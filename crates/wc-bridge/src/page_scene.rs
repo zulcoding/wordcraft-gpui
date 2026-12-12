@@ -36,12 +36,12 @@ pub struct Rect {
 pub struct GlyphRun {
     pub face_id: u32,
     pub gpui_family: String,
-    /// Exact bytes to register under `gpui_family` when they differ
-    /// from the engine face bytes (twin-family collision rewrite,
-    /// settled during extraction). `None` = register original face
-    /// bytes. Carrying the Arc keeps the settled registration linked
-    /// to the op even if the scene outlives the bridge.
-    pub font_bytes: Option<Arc<Vec<u8>>>,
+    /// Exact settled bytes to register under `gpui_family` via GPUI
+    /// `add_fonts` (original face bytes, or SFNT-rewritten copy on
+    /// twin-family collision). Arc shared per face; carrying it
+    /// keeps the registration linked to the op even if the scene
+    /// outlives the bridge.
+    pub font_bytes: Arc<Vec<u8>>,
     pub weight: f32,
     pub italic: bool,
     pub size: f32,
@@ -246,7 +246,7 @@ fn extract_into(
                             OpKind::GlyphRun(GlyphRun {
                                 face_id: face.id(),
                                 gpui_family: settled.registration.gpui_family,
-                                font_bytes: settled.rewritten_bytes,
+                                font_bytes: settled.bytes,
                                 weight: face.weight,
                                 italic: face.italic,
                                 size: *size,
@@ -732,7 +732,7 @@ mod tests {
         let scene = extract(&[glyph], &mut bridge);
         let run = scene.glyph_runs().next().expect("native run");
         assert!(run.gpui_family.starts_with("__wc_"), "{}", run.gpui_family);
-        let bytes = run.font_bytes.as_ref().expect("rewritten bytes linked");
+        let bytes = &run.font_bytes;
         assert!(
             crate::font_bridge::read_name_records(bytes)
                 .unwrap()

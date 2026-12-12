@@ -6879,6 +6879,8 @@ name = "wc-gpui"
 version = "0.1.0-alpha.0"
 dependencies = [
  "gpui",
+ "image",
+ "smallvec",
  "wc-bridge",
 ]
 
