@@ -5,3 +5,6 @@ screenshots-*/
 *.docx.wc-tmp
 recovery/
 .DS_Store
+
+# Local linker opt-in (see .cargo/config.toml.example)
+.cargo/config.toml

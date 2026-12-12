@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = ["crates/wc-bridge", "crates/wc-gpui", "crates/wc-gate"]
+
+[workspace.package]
+version = "0.1.0-alpha.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zulcoding/wordcraft-gpui"
+
+[workspace.dependencies]
+serde_json = "1"
+# Upstream engine, pinned. UI crates of upstream (egui) are not depended on.
+wordcraft-engine = { git = "https://github.com/storytold/wordcraft", rev = "286aa144262585486645b852ae64dd36ece6478b" }
+# GPUI pinned to v0.3.0 (531fd5df). Do not change without an issue first.
+gpui = { git = "https://github.com/zed-industries/gpui", tag = "v0.3.0" }
+gpui_platform = { git = "https://github.com/zed-industries/gpui", tag = "v0.3.0", features = ["font-kit", "wayland", "x11"] }
+
+# Consumers of wordcraft-engine must replicate upstream's [patch.crates-io]
+# for krilla (the only vendored craft-libs crate in this graph; upstream
+# also patches hayro*/linesweeper for its egui/PDF surfaces): Cargo does not carry patches over to
+# git dependents, and craft-pdf fails against crates.io krilla 0.8.2 without
+# it. Full rev is required (short rev fails to fetch as a patch source).
+# The egui/winit patches from upstream are intentionally NOT replicated:
+# this frontend must keep egui = 0 in its graph.
+[patch.crates-io]
+krilla = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }
+
+# Dev build ergonomics (issue #2): the spike debug binary was 1.6GB and
+# incremental linking dominated iteration. Line-tables keep backtraces
+# useful at a fraction of the size; split debuginfo keeps the binary lean.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+# Engine/render inner loops optimized even in dev, so typing-loop
+# measurements are not debug-build artifacts (Gate B finding).
+[profile.dev.package.wordcraft-engine]
+opt-level = 3
+[profile.dev.package.wordcraft-layout]
+opt-level = 3
+[profile.dev.package.wordcraft-render]
+opt-level = 3
+[profile.dev.package.wordcraft-doc]
+opt-level = 3
+[profile.dev.package.wordcraft-fonts]
+opt-level = 3
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.skrifa]
+opt-level = 3
+[profile.dev.package.harfrust]
+opt-level = 3

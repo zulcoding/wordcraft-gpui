@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-test:
+    name: cargo check + test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # clang+lld linking is CI-only (installed below); a fresh clone
+      # must build with the default linker. Local opt-in:
+      # .cargo/config.toml.example (see CONTRIBUTING).
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      RUSTFLAGS: "-D warnings -C link-arg=-fuse-ld=lld"
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      # Hard guards: egui must stay out of the graph, and no dependency
+      # may point at a local path outside this repo.
+      - name: Guard egui=0 and no local paths
+        run: |
+          if grep -Eq 'name = "(egui|eframe)"' Cargo.lock; then
+            echo "::error::egui/eframe found in Cargo.lock"; exit 1
+          fi
+          if grep -RInE 'path = "(\.\./\.\.|/)' --include=Cargo.toml .; then
+            echo "::error::local path dependency outside repo"; exit 1
+          fi
+          echo "guards OK: egui=0, no external local paths"
+
+      - name: Install GPUI Linux system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libfontconfig-dev libfreetype-dev libvulkan1 libwayland-dev \
+            libx11-dev libx11-xcb-dev libxkbcommon-dev \
+            libxkbcommon-x11-dev mesa-vulkan-drivers lld clang
+
+      - name: Install Rust (rust-toolchain.toml)
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
+        with:
+          cache: false
+
+      - name: cargo fmt --check
+        run: cargo fmt --all -- --check
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+
+      - name: cargo check
+        run: cargo check --workspace --all-targets --locked
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: cargo test
+        run: cargo test --workspace --locked

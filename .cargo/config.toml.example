@@ -1,0 +1,10 @@
+# OPTIONAL local faster linking on Linux with lld (issue #2).
+# This file is NOT active as tracked: copy it to .cargo/config.toml
+# (gitignored) only if clang + lld are installed on your machine:
+#   cp .cargo/config.toml.example .cargo/config.toml
+# The workspace builds with the default linker without it, just slower.
+# CI sets the equivalent linker via workflow env, not via this file,
+# so a fresh clone never requires clang/lld.
+[target.x86_64-unknown-linux-gnu]
+linker = "clang"
+rustflags = ["-C", "link-arg=-fuse-ld=lld"]

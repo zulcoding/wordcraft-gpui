@@ -31,6 +31,12 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+Optional faster local linking (Linux, issue #2): if `clang` + `lld` are
+installed, `cp .cargo/config.toml.example .cargo/config.toml` (the copy is
+gitignored). Never commit an active `.cargo/config.toml` forcing a linker —
+a fresh clone must build with the default toolchain; CI sets clang/lld via
+workflow env only.
+
 Aim for 0 warnings. Rust version is pinned in `rust-toolchain.toml` (local + CI single source of truth). UI/render changes need a smoke test (Xvfb or real display) with screenshot evidence attached to the PR.
 
 ## Evidence belongs in the PR, not in Git history
