@@ -30,3 +30,29 @@ hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "823197fc
 hayro-cmap = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }
 hayro-postscript = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }
 linesweeper = { git = "https://github.com/storytold/craft-libs", rev = "823197fcff9ec689f6e09abca9d6976f64f06f84" }
+
+# Dev build ergonomics (issue #2): the spike debug binary was 1.6GB and
+# incremental linking dominated iteration. Line-tables keep backtraces
+# useful at a fraction of the size; split debuginfo keeps the binary lean.
+[profile.dev]
+debug = "line-tables-only"
+split-debuginfo = "unpacked"
+
+# Engine/render inner loops optimized even in dev, so typing-loop
+# measurements are not debug-build artifacts (Gate B finding).
+[profile.dev.package.wordcraft-engine]
+opt-level = 3
+[profile.dev.package.wordcraft-layout]
+opt-level = 3
+[profile.dev.package.wordcraft-render]
+opt-level = 3
+[profile.dev.package.wordcraft-doc]
+opt-level = 3
+[profile.dev.package.wordcraft-fonts]
+opt-level = 3
+[profile.dev.package.vello_cpu]
+opt-level = 3
+[profile.dev.package.skrifa]
+opt-level = 3
+[profile.dev.package.harfrust]
+opt-level = 3
