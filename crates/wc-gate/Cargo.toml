@@ -11,3 +11,5 @@ gpui.workspace = true
 gpui_platform.workspace = true
 wordcraft-engine.workspace = true
 serde_json.workspace = true
+
+wc-bridge = { path = "../wc-bridge" }

@@ -5,8 +5,10 @@
 //! translate engine state into a `PageScene` for the GPUI frontend and
 //! own atomic file I/O. It must never depend on GPUI (headless-testable).
 //!
-//! Step 0 scope: workspace wiring only. PageScene extraction is issue #7,
-//! the FontBridge classifier is issue #5.
+//! FontBridge classifier is issue #5; PageScene extraction is issue #7.
+
+pub mod font_bridge;
+pub mod page_scene;
 
 /// Pinned upstream engine revision this frontend is built against.
 pub const ENGINE_REV: &str = "286aa144262585486645b852ae64dd36ece6478b";

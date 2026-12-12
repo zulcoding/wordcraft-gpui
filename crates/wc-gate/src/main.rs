@@ -494,8 +494,119 @@ fn bench_csv_lines(
     lines
 }
 
+/// Issue #5 smoke: twin-family collision end-to-end through GPUI.
+/// Two different face byte sets claiming one family: first registers
+/// under the real family, second via FontBridge::registration_bytes
+/// (SFNT name table rewritten to `__wc_<hash>`). PASS iff GPUI
+/// add_fonts accepts both and resolve_font(synthetic) returns a
+/// different FontId whose family is the synthetic name — proving the
+/// rewrite, not a Rust label, drives resolution.
+fn font_smoke() {
+    use wc_bridge::font_bridge::{FaceKey, FontBridge};
+    let mut s = Session::new(sample::sample_document());
+    let lay = s.layout();
+    let draws = page_display(&s.doc, &lay.pages[0], &DisplayOptions::default());
+    let mut faces: Vec<(String, f32, bool, Vec<u8>)> = Vec::new();
+    fn collect(draws: &[Draw], out: &mut Vec<(String, f32, bool, Vec<u8>)>) {
+        for d in draws {
+            match d {
+                Draw::Glyphs { face, .. } => {
+                    if !out.iter().any(|(_, _, _, b)| b == face.data()) {
+                        out.push((
+                            face.family.clone(),
+                            face.weight,
+                            face.italic,
+                            face.data().to_vec(),
+                        ));
+                    }
+                }
+                Draw::Figure { draws, .. }
+                | Draw::Turned { items: draws, .. }
+                | Draw::Rotated { items: draws, .. }
+                | Draw::Clip { items: draws, .. } => collect(draws, out),
+                _ => {}
+            }
+        }
+    }
+    collect(&draws, &mut faces);
+    assert!(
+        faces.len() >= 2,
+        "need 2 distinct faces, got {}",
+        faces.len()
+    );
+    let (family, weight, italic, bytes_a) = faces[0].clone();
+    // Twin: different bytes, same claimed family/weight/style.
+    let bytes_b = faces[1].3.clone();
+    assert_ne!(bytes_a, bytes_b);
+    let mut bridge = FontBridge::new();
+    let key_a = FaceKey::from_fields(
+        &family,
+        "Regular",
+        weight,
+        italic,
+        0,
+        vec![],
+        false,
+        &bytes_a,
+    );
+    let key_b = FaceKey::from_fields(
+        &family,
+        "Regular",
+        weight,
+        italic,
+        0,
+        vec![],
+        false,
+        &bytes_b,
+    );
+    let (reg_a, reg_bytes_a) = bridge.registration_bytes(&key_a, &bytes_a).expect("reg A");
+    let (reg_b, reg_bytes_b) = bridge.registration_bytes(&key_b, &bytes_b).expect("reg B");
+    assert!(!reg_a.collision && reg_b.collision, "{reg_a:?} {reg_b:?}");
+    println!(
+        "font_smoke family={family} synthetic={} bytes_a={} bytes_b_rewritten={}",
+        reg_b.gpui_family,
+        reg_bytes_a.len(),
+        reg_bytes_b.len()
+    );
+    let synthetic = reg_b.gpui_family.clone();
+    application().run(move |cx: &mut App| {
+        let fonts = vec![Cow::Owned(reg_bytes_a), Cow::Owned(reg_bytes_b)];
+        let added = cx.text_system().add_fonts(fonts);
+        println!("font_smoke add_fonts={added:?}");
+        let resolve = |cx: &App, fam: &str| {
+            let font = Font {
+                family: fam.to_string().into(),
+                features: Default::default(),
+                fallbacks: None,
+                weight: FontWeight(weight),
+                style: if italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+            };
+            let fid = cx.text_system().resolve_font(&font);
+            (fid, cx.text_system().get_font_for_id(fid))
+        };
+        let (id_a, font_a) = resolve(cx, &family);
+        let (id_b, font_b) = resolve(cx, &synthetic);
+        println!("font_smoke resolve real -> {id_a:?} {font_a:?}");
+        println!("font_smoke resolve synthetic -> {id_b:?} {font_b:?}");
+        let pass = added.is_ok()
+            && id_a != id_b
+            && font_b.as_ref().map(|f| f.family.as_ref()) == Some(synthetic.as_str());
+        println!("font_smoke {}", if pass { "PASS" } else { "FAIL" });
+        // No window open: app loop would idle forever on cx.quit alone.
+        std::process::exit(if pass { 0 } else { 1 });
+    });
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
+        Some("font-smoke") => {
+            font_smoke();
+            return;
+        }
         Some("bench") => {
             bench("both");
             return;
