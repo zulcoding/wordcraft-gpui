@@ -457,26 +457,41 @@ fn bench(mode: &str) {
         let _ = s.run("text.backspace", &serde_json::json!({}));
         let _ = s.layout();
     }
-    println!(
-        "CSV,native_loop_cpu,{pages},2,p50_p95,{:.3},{:.3}",
-        pct(&nat, 0.5),
-        pct(&nat, 0.95)
-    );
-    println!(
-        "CSV,raster_loop_cpu,{pages},2,p50_p95,{:.3},{:.3}",
-        pct(&ras, 0.5),
-        pct(&ras, 0.95)
-    );
-    println!(
-        "CSV,page_display_extract,{pages},2,p50_p95,{:.3},{:.3}",
-        pct(&disp, 0.5),
-        pct(&disp, 0.95)
-    );
-    println!(
-        "CSV,layout,{pages},2,p50_p95,{:.3},{:.3}",
-        pct(&lay_t, 0.5),
-        pct(&lay_t, 0.95)
-    );
+    for line in bench_csv_lines(mode, pages, &nat, &ras, &disp, &lay_t) {
+        println!("{line}");
+    }
+}
+
+/// CSV rows for paths actually measured in `mode` only: single-mode runs
+/// must not emit a row for the renderer that never ran (its samples would
+/// be insert/layout-only or ~0 and read as a real measurement).
+fn bench_csv_lines(
+    mode: &str,
+    pages: usize,
+    nat: &[f64],
+    ras: &[f64],
+    disp: &[f64],
+    lay_t: &[f64],
+) -> Vec<String> {
+    let row = |name: &str, v: &[f64]| {
+        format!(
+            "CSV,{name},{pages},2,p50_p95,{:.3},{:.3}",
+            pct(v, 0.5),
+            pct(v, 0.95)
+        )
+    };
+    let mut lines = Vec::new();
+    if mode != "raster" {
+        lines.push(row("native_loop_cpu", nat));
+    }
+    if mode != "native" {
+        lines.push(row("raster_loop_cpu", ras));
+    }
+    if mode != "raster" {
+        lines.push(row("page_display_extract", disp));
+    }
+    lines.push(row("layout", lay_t));
+    lines
 }
 
 fn main() {
@@ -587,4 +602,37 @@ fn main() {
             move |_, cx| cx.new(|_| Native { items: std::sync::Arc::new(items), font_ids, caret, sel, painted: false }),
         ).detach_and_log_err(cx);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bench_csv_lines;
+
+    fn names(lines: &[String]) -> Vec<&str> {
+        lines.iter().map(|l| l.split(',').nth(1).unwrap()).collect()
+    }
+
+    #[test]
+    fn csv_rows_only_for_measured_paths() {
+        let v = [1.0, 2.0, 3.0];
+        assert_eq!(
+            names(&bench_csv_lines("both", 46, &v, &v, &v, &v)),
+            [
+                "native_loop_cpu",
+                "raster_loop_cpu",
+                "page_display_extract",
+                "layout"
+            ]
+        );
+        // bench-native never renders raster: no raster row.
+        assert_eq!(
+            names(&bench_csv_lines("native", 46, &v, &v, &v, &v)),
+            ["native_loop_cpu", "page_display_extract", "layout"]
+        );
+        // bench-raster never extracts: no native/extract rows.
+        assert_eq!(
+            names(&bench_csv_lines("raster", 46, &v, &v, &v, &v)),
+            ["raster_loop_cpu", "layout"]
+        );
+    }
 }
