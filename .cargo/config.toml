@@ -1,6 +1,0 @@
-# Faster linking on Linux with lld (issue #2). CI installs clang+lld.
-# Locally, install clang/lld or delete this file — the workspace also
-# builds with the default linker, just slower.
-[target.x86_64-unknown-linux-gnu]
-linker = "clang"
-rustflags = ["-C", "link-arg=-fuse-ld=lld"]

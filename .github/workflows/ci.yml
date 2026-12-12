@@ -21,7 +21,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      RUSTFLAGS: "-D warnings"
+      # clang+lld linking is CI-only (installed below); a fresh clone
+      # must build with the default linker. Local opt-in:
+      # .cargo/config.toml.example (see CONTRIBUTING).
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
+      RUSTFLAGS: "-D warnings -C link-arg=-fuse-ld=lld"
       DEBIAN_FRONTEND: noninteractive
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
