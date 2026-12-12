@@ -1,0 +1,12 @@
+[package]
+name = "wc-gate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native-glyph gate harness: benchmark and visual parity checks"
+
+[dependencies]
+gpui.workspace = true
+gpui_platform.workspace = true
+wordcraft-engine.workspace = true
+wc-bridge = { path = "../wc-bridge" }

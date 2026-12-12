@@ -1,0 +1,10 @@
+[package]
+name = "wc-gpui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Native GPUI frontend for wordcraft-engine (experimental alpha)"
+
+[dependencies]
+gpui.workspace = true
+wc-bridge = { path = "../wc-bridge" }

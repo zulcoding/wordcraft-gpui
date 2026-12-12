@@ -1,0 +1,9 @@
+[package]
+name = "wc-bridge"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-Rust adapter between wordcraft-engine and the GPUI frontend (no GPUI dependency)"
+
+[dependencies]
+wordcraft-engine.workspace = true

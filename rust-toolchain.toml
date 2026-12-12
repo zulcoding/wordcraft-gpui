@@ -1,0 +1,6 @@
+# Single source of truth for the Rust version (local + CI), same pin as
+# figcraft-gpui: GPUI v0.3.0 macros need a recent toolchain.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]
