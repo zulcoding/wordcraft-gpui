@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+screenshots-*/
+*.docx.bak
+*.docx.wc-tmp
+recovery/
+.DS_Store

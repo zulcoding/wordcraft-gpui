@@ -1,0 +1,38 @@
+name: Task
+description: One measurable task/step (Figcraft flow — parallel tasks land in one combined PR per batch)
+title: "[Step ] "
+labels: ["task"]
+body:
+  - type: input
+    id: step
+    attributes:
+      label: Step / milestone
+      placeholder: "Step 0 — Portability & build hygiene"
+    validations:
+      required: true
+  - type: textarea
+    id: deliverable
+    attributes:
+      label: Deliverable
+      description: What exactly will exist when this is done?
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance test
+      description: Observable checks with exact commands/numbers. No claim without evidence.
+    validations:
+      required: true
+  - type: textarea
+    id: kill-pivot
+    attributes:
+      label: Kill / pivot trigger
+      description: What result would stop or redirect this task?
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes / constraints
+      description: egui=0, no local paths, GPUI pin, synthetic fixtures only.
