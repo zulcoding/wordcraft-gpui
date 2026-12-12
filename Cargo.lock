@@ -6869,7 +6869,7 @@ version = "0.1.0-alpha.0"
 dependencies = [
  "gpui",
  "gpui_platform",
- "wc-bridge",
+ "serde_json",
  "wordcraft-engine",
 ]
 
@@ -6878,7 +6878,6 @@ name = "wc-gpui"
 version = "0.1.0-alpha.0"
 dependencies = [
  "gpui",
- "gpui_platform",
  "wc-bridge",
 ]
 
@@ -8447,38 +8446,3 @@ dependencies = [
  "syn 3.0.10",
  "winnow 1.0.5",
 ]
-
-[[patch.unused]]
-name = "hayro"
-version = "0.7.1"
-source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
-
-[[patch.unused]]
-name = "hayro-cmap"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
-
-[[patch.unused]]
-name = "hayro-interpret"
-version = "0.7.0"
-source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
-
-[[patch.unused]]
-name = "hayro-jbig2"
-version = "0.3.0"
-source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
-
-[[patch.unused]]
-name = "hayro-postscript"
-version = "0.1.0"
-source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
-
-[[patch.unused]]
-name = "hayro-syntax"
-version = "0.7.2"
-source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"
-
-[[patch.unused]]
-name = "linesweeper"
-version = "0.5.0"
-source = "git+https://github.com/storytold/craft-libs?rev=823197fcff9ec689f6e09abca9d6976f64f06f84#823197fcff9ec689f6e09abca9d6976f64f06f84"

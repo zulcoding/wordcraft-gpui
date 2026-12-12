@@ -11,6 +11,10 @@
 /// Pinned upstream engine revision this frontend is built against.
 pub const ENGINE_REV: &str = "286aa144262585486645b852ae64dd36ece6478b";
 
+/// The upstream session type the bridge owns on the main thread
+/// (`!Sync`; see design plan). PageScene extraction lands in issue #7.
+pub type EngineSession = wordcraft_engine::Session;
+
 #[cfg(test)]
 mod tests {
     #[test]

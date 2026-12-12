@@ -3,6 +3,7 @@ name = "wc-gpui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "Native GPUI frontend for wordcraft-engine (experimental alpha)"
 
 [dependencies]
