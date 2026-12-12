@@ -1,14 +1,10 @@
-//! wc-gpui: native GPUI frontend shell.
-//!
-//! #8 painter landed; window shell is issue #9, editing/IME #10-#11.
+//! wc-gpui: native GPUI frontend (experimental alpha).
+//! #8 painter + #9 read-only shell; editing/IME in #10-#11.
+//! Usage: wordcraft-gpui [document.docx] (default: sample document)
 
-#[allow(dead_code)] // wired into the shell in #9
+mod app;
 mod painter;
 
 fn main() {
-    let _ = std::any::type_name::<gpui::App>();
-    println!(
-        "wordcraft-gpui pre-alpha (engine {}) — shell lands in #9",
-        wc_bridge::ENGINE_REV
-    );
+    app::run(std::env::args().nth(1).map(std::path::PathBuf::from));
 }
