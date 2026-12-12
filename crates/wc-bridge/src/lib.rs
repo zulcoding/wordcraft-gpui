@@ -8,6 +8,7 @@
 //! FontBridge classifier is issue #5; PageScene extraction is issue #7.
 
 pub mod font_bridge;
+pub mod page_scene;
 
 /// Pinned upstream engine revision this frontend is built against.
 pub const ENGINE_REV: &str = "286aa144262585486645b852ae64dd36ece6478b";
