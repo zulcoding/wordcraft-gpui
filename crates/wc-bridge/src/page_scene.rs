@@ -47,6 +47,9 @@ pub struct GlyphRun {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotKind {
     FallbackRun,
+    /// Turned/Rotated subtree collapsed to one slot: GPUI paint_glyph
+    /// has no rotation; painting children unrotated would be wrong.
+    Rotated,
     Image,
     Shape,
     Ink,
@@ -105,13 +108,53 @@ impl SceneStats {
     }
 }
 
+/// One paint operation in engine z-order. Painter MUST paint `ops`
+/// in Vec order (== ascending `z_index` == engine Draw order);
+/// grouping by kind would break layering. `clip` is the intersected
+/// Clip rect enclosing this op; painter masks to it. Rotated
+/// subtrees never reach here as glyphs (collapsed to RasterSlot).
+#[derive(Clone, Debug)]
+pub struct SceneOp {
+    pub z_index: usize,
+    pub clip: Option<Rect>,
+    pub kind: OpKind,
+}
+
+#[derive(Clone, Debug)]
+pub enum OpKind {
+    GlyphRun(GlyphRun),
+    Fill(FillRect),
+    Line(LineSeg),
+    RasterSlot(RasterSlot),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct PageScene {
-    pub glyph_runs: Vec<GlyphRun>,
-    pub raster_slots: Vec<RasterSlot>,
-    pub fills: Vec<FillRect>,
-    pub lines: Vec<LineSeg>,
+    pub ops: Vec<SceneOp>,
     pub stats: SceneStats,
+}
+
+impl PageScene {
+    pub fn glyph_runs(&self) -> impl Iterator<Item = &GlyphRun> {
+        self.ops.iter().filter_map(|op| match &op.kind {
+            OpKind::GlyphRun(r) => Some(r),
+            _ => None,
+        })
+    }
+    pub fn raster_slots(&self) -> impl Iterator<Item = &RasterSlot> {
+        self.ops.iter().filter_map(|op| match &op.kind {
+            OpKind::RasterSlot(r) => Some(r),
+            _ => None,
+        })
+    }
+    fn push(&mut self, clip: Option<Rect>, kind: OpKind) {
+        let z_index = self.ops.len();
+        self.ops.push(SceneOp {
+            z_index,
+            clip,
+            kind,
+        });
+    }
 }
 
 fn rgba(c: wordcraft_engine::doc::props::Rgb, alpha: f32) -> Rgba {
@@ -127,14 +170,24 @@ fn rgba(c: wordcraft_engine::doc::props::Rgb, alpha: f32) -> Rgba {
 /// the FontBridge (which also registers faces / detects collisions).
 pub fn extract(draws: &[Draw], bridge: &mut FontBridge) -> PageScene {
     let mut scene = PageScene::default();
-    extract_into(draws, bridge, &mut scene);
-    scene.stats.raster_slots = scene.raster_slots.len();
-    scene.stats.fills = scene.fills.len();
-    scene.stats.lines = scene.lines.len();
+    extract_into(draws, bridge, None, &mut scene);
+    for op in &scene.ops {
+        match &op.kind {
+            OpKind::RasterSlot(_) => scene.stats.raster_slots += 1,
+            OpKind::Fill(_) => scene.stats.fills += 1,
+            OpKind::Line(_) => scene.stats.lines += 1,
+            OpKind::GlyphRun(_) => {}
+        }
+    }
     scene
 }
 
-fn extract_into(draws: &[Draw], bridge: &mut FontBridge, scene: &mut PageScene) {
+fn extract_into(
+    draws: &[Draw],
+    bridge: &mut FontBridge,
+    clip: Option<Rect>,
+    scene: &mut PageScene,
+) {
     for d in draws {
         match d {
             Draw::Glyphs {
@@ -168,38 +221,47 @@ fn extract_into(draws: &[Draw], bridge: &mut FontBridge, scene: &mut PageScene) 
                         let reg: Registration = bridge.register(&key);
                         scene.stats.native_runs += 1;
                         scene.stats.native_glyphs += glyphs.len();
-                        scene.glyph_runs.push(GlyphRun {
-                            face_id: face.id(),
-                            gpui_family: reg.gpui_family,
-                            weight: face.weight,
-                            italic: face.italic,
-                            size: *size,
-                            glyphs: glyphs.clone(),
-                            color: rgba(*color, *alpha),
-                        });
+                        scene.push(
+                            clip,
+                            OpKind::GlyphRun(GlyphRun {
+                                face_id: face.id(),
+                                gpui_family: reg.gpui_family,
+                                weight: face.weight,
+                                italic: face.italic,
+                                size: *size,
+                                glyphs: glyphs.clone(),
+                                color: rgba(*color, *alpha),
+                            }),
+                        );
                     }
                     RunClass::FallbackRaster(reasons) => {
                         scene.stats.fallback_runs += 1;
                         scene.stats.fallback_glyphs += glyphs.len();
-                        scene.raster_slots.push(RasterSlot {
-                            kind: SlotKind::FallbackRun,
-                            rect: run_bounds(glyphs, *size),
-                            reasons,
-                        });
+                        scene.push(
+                            clip,
+                            OpKind::RasterSlot(RasterSlot {
+                                kind: SlotKind::FallbackRun,
+                                rect: run_bounds(glyphs, *size),
+                                reasons,
+                            }),
+                        );
                     }
                 }
             }
             Draw::Fill {
                 rect, color, alpha, ..
-            } => scene.fills.push(FillRect {
-                rect: Rect {
-                    x: rect.x,
-                    y: rect.y,
-                    w: rect.w,
-                    h: rect.h,
-                },
-                color: rgba(*color, *alpha),
-            }),
+            } => scene.push(
+                clip,
+                OpKind::Fill(FillRect {
+                    rect: Rect {
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                    },
+                    color: rgba(*color, *alpha),
+                }),
+            ),
             Draw::Line {
                 x0,
                 y0,
@@ -209,60 +271,171 @@ fn extract_into(draws: &[Draw], bridge: &mut FontBridge, scene: &mut PageScene) 
                 color,
                 alpha,
                 ..
-            } => scene.lines.push(LineSeg {
-                x0: *x0,
-                y0: *y0,
-                x1: *x1,
-                y1: *y1,
-                width: *width,
-                color: rgba(*color, *alpha),
-            }),
-            Draw::Image { rect, .. } => scene.raster_slots.push(RasterSlot {
-                kind: SlotKind::Image,
-                rect: Some(Rect {
+            } => scene.push(
+                clip,
+                OpKind::Line(LineSeg {
+                    x0: *x0,
+                    y0: *y0,
+                    x1: *x1,
+                    y1: *y1,
+                    width: *width,
+                    color: rgba(*color, *alpha),
+                }),
+            ),
+            Draw::Image { rect, .. } => scene.push(
+                clip,
+                OpKind::RasterSlot(RasterSlot {
+                    kind: SlotKind::Image,
+                    rect: Some(Rect {
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                    }),
+                    reasons: vec![],
+                }),
+            ),
+            Draw::Shape { rect, .. } => scene.push(
+                clip,
+                OpKind::RasterSlot(RasterSlot {
+                    kind: SlotKind::Shape,
+                    rect: Some(Rect {
+                        x: rect.x,
+                        y: rect.y,
+                        w: rect.w,
+                        h: rect.h,
+                    }),
+                    reasons: vec![],
+                }),
+            ),
+            Draw::Ink { .. } => scene.push(
+                clip,
+                OpKind::RasterSlot(RasterSlot {
+                    kind: SlotKind::Ink,
+                    rect: None,
+                    reasons: vec![],
+                }),
+            ),
+            Draw::Path { .. } => scene.push(
+                clip,
+                OpKind::RasterSlot(RasterSlot {
+                    kind: SlotKind::Path,
+                    rect: None,
+                    reasons: vec![],
+                }),
+            ),
+            Draw::Art { .. } => scene.push(
+                clip,
+                OpKind::RasterSlot(RasterSlot {
+                    kind: SlotKind::Art,
+                    rect: None,
+                    reasons: vec![],
+                }),
+            ),
+            Draw::Mark { .. } | Draw::MarkText { .. } => scene.push(
+                clip,
+                OpKind::RasterSlot(RasterSlot {
+                    kind: SlotKind::Mark,
+                    rect: None,
+                    reasons: vec![],
+                }),
+            ),
+            // Figure is grouping only: children keep z-order/clip.
+            Draw::Figure { draws, .. } => extract_into(draws, bridge, clip, scene),
+            // Turned/Rotated: collapse subtree to ONE raster slot.
+            // Recursing would paint glyphs unrotated, silently wrong.
+            Draw::Turned { items, .. } | Draw::Rotated { items, .. } => {
+                scene.stats.fallback_glyphs += count_glyphs(items);
+                scene.push(
+                    clip,
+                    OpKind::RasterSlot(RasterSlot {
+                        kind: SlotKind::Rotated,
+                        rect: subtree_bounds(items),
+                        reasons: vec![],
+                    }),
+                );
+            }
+            // Clip rect carried on enclosed ops, intersected outer.
+            Draw::Clip { rect, items } => {
+                let inner = Rect {
                     x: rect.x,
                     y: rect.y,
                     w: rect.w,
                     h: rect.h,
-                }),
-                reasons: vec![],
-            }),
-            Draw::Shape { rect, .. } => scene.raster_slots.push(RasterSlot {
-                kind: SlotKind::Shape,
-                rect: Some(Rect {
-                    x: rect.x,
-                    y: rect.y,
-                    w: rect.w,
-                    h: rect.h,
-                }),
-                reasons: vec![],
-            }),
-            Draw::Ink { .. } => scene.raster_slots.push(RasterSlot {
-                kind: SlotKind::Ink,
-                rect: None,
-                reasons: vec![],
-            }),
-            Draw::Path { .. } => scene.raster_slots.push(RasterSlot {
-                kind: SlotKind::Path,
-                rect: None,
-                reasons: vec![],
-            }),
-            Draw::Art { .. } => scene.raster_slots.push(RasterSlot {
-                kind: SlotKind::Art,
-                rect: None,
-                reasons: vec![],
-            }),
-            Draw::Mark { .. } | Draw::MarkText { .. } => scene.raster_slots.push(RasterSlot {
-                kind: SlotKind::Mark,
-                rect: None,
-                reasons: vec![],
-            }),
+                };
+                let merged = Some(match clip {
+                    Some(outer) => intersect(outer, inner),
+                    None => inner,
+                });
+                extract_into(items, bridge, merged, scene);
+            }
+        }
+    }
+}
+
+fn intersect(a: Rect, b: Rect) -> Rect {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    Rect {
+        x,
+        y,
+        w: ((a.x + a.w).min(b.x + b.w) - x).max(0.0),
+        h: ((a.y + a.h).min(b.y + b.h) - y).max(0.0),
+    }
+}
+
+fn count_glyphs(draws: &[Draw]) -> usize {
+    draws
+        .iter()
+        .map(|d| match d {
+            Draw::Glyphs { glyphs, .. } => glyphs.len(),
             Draw::Figure { draws, .. }
             | Draw::Turned { items: draws, .. }
             | Draw::Rotated { items: draws, .. }
-            | Draw::Clip { items: draws, .. } => extract_into(draws, bridge, scene),
+            | Draw::Clip { items: draws, .. } => count_glyphs(draws),
+            _ => 0,
+        })
+        .sum()
+}
+
+/// Approx page bounds of collapsed subtree (union, untransformed;
+/// slot rasterizer re-derives exact bounds from engine).
+fn subtree_bounds(draws: &[Draw]) -> Option<Rect> {
+    let mut acc: Option<Rect> = None;
+    for d in draws {
+        let r = match d {
+            Draw::Glyphs { glyphs, size, .. } => run_bounds(glyphs, *size),
+            Draw::Fill { rect, .. } | Draw::Image { rect, .. } | Draw::Shape { rect, .. } => {
+                Some(Rect {
+                    x: rect.x,
+                    y: rect.y,
+                    w: rect.w,
+                    h: rect.h,
+                })
+            }
+            Draw::Figure { draws, .. }
+            | Draw::Turned { items: draws, .. }
+            | Draw::Rotated { items: draws, .. }
+            | Draw::Clip { items: draws, .. } => subtree_bounds(draws),
+            _ => None,
+        };
+        if let Some(r) = r {
+            acc = Some(match acc {
+                None => r,
+                Some(a) => {
+                    let x = a.x.min(r.x);
+                    let y = a.y.min(r.y);
+                    Rect {
+                        x,
+                        y,
+                        w: (a.x + a.w).max(r.x + r.w) - x,
+                        h: (a.y + a.h).max(r.y + r.h) - y,
+                    }
+                }
+            });
         }
     }
+    acc
 }
 
 fn run_bounds(glyphs: &[(u32, f32, f32)], size: f32) -> Option<Rect> {
@@ -340,13 +513,13 @@ mod tests {
         let scene = extract(&draws, &mut bridge);
         assert!(scene.stats.native_runs > 0, "stats: {:?}", scene.stats);
         assert!(scene.stats.native_glyphs > 0);
-        assert_eq!(scene.stats.native_runs, scene.glyph_runs.len());
+        assert_eq!(scene.stats.native_runs, scene.glyph_runs().count());
         assert!(
             scene.stats.native_glyph_share() > 0.9,
             "stats: {:?}",
             scene.stats
         );
-        assert!(!scene.fills.is_empty() || !scene.lines.is_empty());
+        assert!(scene.stats.fills + scene.stats.lines > 0);
     }
 
     #[test]
@@ -371,5 +544,96 @@ mod tests {
         };
         assert!((s.native_glyph_share() - 0.9).abs() < 1e-6);
         assert_eq!(SceneStats::default().native_glyph_share(), 1.0);
+    }
+    fn first_glyph_and_fill() -> (Draw, Draw) {
+        let draws = sample_draws();
+        let glyph = draws
+            .iter()
+            .find(|d| matches!(d, Draw::Glyphs { .. }))
+            .unwrap()
+            .clone();
+        let fill = draws
+            .iter()
+            .find(|d| matches!(d, Draw::Fill { .. }))
+            .unwrap()
+            .clone();
+        (glyph, fill)
+    }
+
+    #[test]
+    fn ops_preserve_engine_z_order() {
+        let (glyph, fill) = first_glyph_and_fill();
+        // Fill UNDER glyph UNDER fill: grouping by kind would break it.
+        let draws = vec![fill.clone(), glyph, fill];
+        let scene = extract(&draws, &mut FontBridge::new());
+        let kinds: Vec<&str> = scene
+            .ops
+            .iter()
+            .map(|op| match &op.kind {
+                OpKind::Fill(_) => "fill",
+                OpKind::GlyphRun(_) => "glyph",
+                OpKind::Line(_) => "line",
+                OpKind::RasterSlot(_) => "slot",
+            })
+            .collect();
+        assert_eq!(kinds, ["fill", "glyph", "fill"]);
+        assert!(scene.ops.iter().enumerate().all(|(i, op)| op.z_index == i));
+        assert!(scene.ops.iter().all(|op| op.clip.is_none()));
+    }
+
+    #[test]
+    fn turned_subtree_collapses_to_one_rotated_slot() {
+        use wordcraft_engine::doc::props::TextDirection;
+        let (glyph, fill) = first_glyph_and_fill();
+        let draws = vec![
+            fill,
+            Draw::Turned {
+                x: 0.0,
+                y: 0.0,
+                turn: TextDirection::Down,
+                items: vec![glyph],
+            },
+        ];
+        let scene = extract(&draws, &mut FontBridge::new());
+        assert_eq!(scene.ops.len(), 2, "fill + one collapsed slot");
+        assert_eq!(scene.glyph_runs().count(), 0, "no unrotated glyphs leak");
+        let slot = scene.raster_slots().next().unwrap();
+        assert_eq!(slot.kind, SlotKind::Rotated);
+        assert!(slot.rect.is_some());
+        assert!(scene.stats.fallback_glyphs > 0);
+        assert_eq!(scene.stats.native_glyphs, 0);
+    }
+
+    #[test]
+    fn clip_rect_carried_and_intersected() {
+        let (glyph, fill) = first_glyph_and_fill();
+        let rect = match &fill {
+            Draw::Fill { rect, .. } => *rect,
+            _ => unreachable!(),
+        };
+        // Outer clip = fill rect; inner clip shifted +10x: enclosed
+        // glyph op must carry the intersection, sibling fill none.
+        let mut inner = rect;
+        inner.x += 10.0;
+        let draws = vec![
+            fill,
+            Draw::Clip {
+                rect,
+                items: vec![Draw::Clip {
+                    rect: inner,
+                    items: vec![glyph],
+                }],
+            },
+        ];
+        let scene = extract(&draws, &mut FontBridge::new());
+        assert_eq!(scene.ops.len(), 2);
+        assert!(scene.ops[0].clip.is_none());
+        let clip = scene.ops[1].clip.expect("clip carried");
+        assert!(
+            (clip.x - (rect.x + 10.0)).abs() < 0.01,
+            "{clip:?} vs {rect:?}"
+        );
+        assert!((clip.w - (rect.w - 10.0)).abs() < 0.01);
+        assert!((clip.y - rect.y).abs() < 0.01 && (clip.h - rect.h).abs() < 0.01);
     }
 }
