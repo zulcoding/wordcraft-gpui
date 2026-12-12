@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use wordcraft_engine::layout::display::Draw;
 
-use crate::font_bridge::{FaceKey, FontBridge, Registration, RunClass, RunTraits, classify};
+use crate::font_bridge::{FaceKey, FallbackReason, FontBridge, RunClass, RunTraits, classify};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgba {
@@ -36,6 +36,12 @@ pub struct Rect {
 pub struct GlyphRun {
     pub face_id: u32,
     pub gpui_family: String,
+    /// Exact bytes to register under `gpui_family` when they differ
+    /// from the engine face bytes (twin-family collision rewrite,
+    /// settled during extraction). `None` = register original face
+    /// bytes. Carrying the Arc keeps the settled registration linked
+    /// to the op even if the scene outlives the bridge.
+    pub font_bytes: Option<Arc<Vec<u8>>>,
     pub weight: f32,
     pub italic: bool,
     pub size: f32,
@@ -201,31 +207,46 @@ fn extract_into(
                 x_scale,
                 ..
             } => {
-                let key = FaceKey::from_fields(
-                    &face.family,
-                    &face.style,
-                    face.weight,
-                    face.italic,
-                    face.index(),
-                    face.coords.clone(),
-                    face.has_color_glyphs(),
-                    face.data(),
-                );
+                // Identity memoized per face id: hashing the whole
+                // face happens once per face, not once per run.
+                let key = bridge.face_identity(face.id(), || {
+                    FaceKey::from_fields(
+                        &face.family,
+                        &face.style,
+                        face.weight,
+                        face.italic,
+                        face.index(),
+                        face.coords.clone(),
+                        face.has_color_glyphs(),
+                        face.data(),
+                    )
+                });
                 let traits = RunTraits {
                     synth_bold: *synth_bold,
                     synth_italic: *synth_italic,
                     x_scale: *x_scale,
                 };
-                match classify(&key, traits) {
-                    RunClass::NativeGlyph => {
-                        let reg: Registration = bridge.register(&key);
+                // Settle registration BEFORE emitting a native op:
+                // a collision whose rewrite is impossible must fall
+                // back here, never commit native + native stats for
+                // a family GPUI cannot register.
+                let native = match classify(&key, traits) {
+                    RunClass::NativeGlyph => match bridge.settle_registration(&key, face.data()) {
+                        Some(settled) => Ok(settled),
+                        None => Err(vec![FallbackReason::RegistrationUnavailable]),
+                    },
+                    RunClass::FallbackRaster(reasons) => Err(reasons),
+                };
+                match native {
+                    Ok(settled) => {
                         scene.stats.native_runs += 1;
                         scene.stats.native_glyphs += glyphs.len();
                         scene.push(
                             clip,
                             OpKind::GlyphRun(GlyphRun {
                                 face_id: face.id(),
-                                gpui_family: reg.gpui_family,
+                                gpui_family: settled.registration.gpui_family,
+                                font_bytes: settled.rewritten_bytes,
                                 weight: face.weight,
                                 italic: face.italic,
                                 size: *size,
@@ -234,7 +255,7 @@ fn extract_into(
                             }),
                         );
                     }
-                    RunClass::FallbackRaster(reasons) => {
+                    Err(reasons) => {
                         scene.stats.fallback_runs += 1;
                         scene.stats.fallback_glyphs += glyphs.len();
                         scene.push(
@@ -635,5 +656,90 @@ mod tests {
         );
         assert!((clip.w - (rect.w - 10.0)).abs() < 0.01);
         assert!((clip.y - rect.y).abs() < 0.01 && (clip.h - rect.h).abs() < 0.01);
+    }
+
+    #[test]
+    fn unavailable_collision_rewrite_falls_back_to_raster_slot() {
+        // Regression (Dot PR17 P2): extraction must not commit a
+        // native op + native stats for a collision face whose SFNT
+        // rewrite is impossible. Settle that identity unavailable
+        // first (twin key, malformed bytes), then extract its runs.
+        let (glyph, _) = first_glyph_and_fill();
+        let (family, style, weight, italic, data) = match &glyph {
+            Draw::Glyphs { face, .. } => (
+                face.family.clone(),
+                face.style.clone(),
+                face.weight,
+                face.italic,
+                face.data().to_vec(),
+            ),
+            _ => unreachable!(),
+        };
+        let mut bridge = FontBridge::new();
+        // Another face already owns family+weight+style.
+        let owner = FaceKey {
+            family: family.clone(),
+            style: style.clone(),
+            weight,
+            italic,
+            index: 0,
+            coords: vec![],
+            has_color_glyphs: false,
+            data_hash: 0x0bad_f00d,
+        };
+        assert!(!bridge.register(&owner).collision);
+        let twin = FaceKey::from_fields(&family, &style, weight, italic, 0, vec![], false, &data);
+        assert!(
+            bridge.settle_registration(&twin, b"ttcf garbage").is_none(),
+            "collision rewrite unavailable"
+        );
+        let scene = extract(&[glyph.clone(), glyph], &mut bridge);
+        assert_eq!(scene.glyph_runs().count(), 0, "no native op committed");
+        assert_eq!(scene.stats.native_runs, 0);
+        assert_eq!(scene.stats.native_glyphs, 0);
+        assert_eq!(scene.stats.fallback_runs, 2, "cached outcome reused");
+        assert!(scene.stats.fallback_glyphs > 0);
+        for slot in scene.raster_slots() {
+            assert_eq!(slot.kind, SlotKind::FallbackRun);
+            assert_eq!(slot.reasons, [FallbackReason::RegistrationUnavailable]);
+        }
+    }
+
+    #[test]
+    fn settled_collision_carries_rewritten_bytes_on_op() {
+        let (glyph, _) = first_glyph_and_fill();
+        let (family, style, weight, italic) = match &glyph {
+            Draw::Glyphs { face, .. } => (
+                face.family.clone(),
+                face.style.clone(),
+                face.weight,
+                face.italic,
+            ),
+            _ => unreachable!(),
+        };
+        let mut bridge = FontBridge::new();
+        let owner = FaceKey {
+            family,
+            style,
+            weight,
+            italic,
+            index: 0,
+            coords: vec![],
+            has_color_glyphs: false,
+            data_hash: 0x0bad_f00d,
+        };
+        bridge.register(&owner);
+        let scene = extract(&[glyph], &mut bridge);
+        let run = scene.glyph_runs().next().expect("native run");
+        assert!(run.gpui_family.starts_with("__wc_"), "{}", run.gpui_family);
+        let bytes = run.font_bytes.as_ref().expect("rewritten bytes linked");
+        assert!(
+            crate::font_bridge::read_name_records(bytes)
+                .unwrap()
+                .iter()
+                .any(|(p, _, _, i, s)| *p == 3 && *i == 1 && s == &run.gpui_family),
+            "settled bytes really carry synthetic family"
+        );
+        assert_eq!(scene.stats.native_runs, 1);
     }
 }

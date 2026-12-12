@@ -13,6 +13,7 @@
 //! back to raster — never a wrong-face glyph).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 /// POD description of an engine face, decoupled from engine types so the
 /// classifier is unit-testable with synthetic faces.
@@ -91,6 +92,10 @@ pub enum FallbackReason {
     VariableCoords,
     TtcIndex,
     ColorGlyphs,
+    /// Twin-family collision whose SFNT name rewrite is impossible:
+    /// the face cannot be registered under a synthetic family, so
+    /// native paint would resolve to the wrong face.
+    RegistrationUnavailable,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,10 +152,28 @@ pub struct Registration {
 /// family name; a later *different* face (different bytes) under the
 /// same resolve key is a twin-family collision and gets a synthetic
 /// unique family. Re-registering the same bytes is idempotent.
+/// A registration settled against the actual font bytes: collision
+/// rewrite already proven (or proven impossible) before any scene op
+/// commits to native paint. `rewritten_bytes` is `Some` only on
+/// collision; otherwise the painter registers the original face bytes.
+#[derive(Clone, Debug)]
+pub struct SettledRegistration {
+    pub registration: Registration,
+    pub rewritten_bytes: Option<Arc<Vec<u8>>>,
+}
+
 #[derive(Default)]
 pub struct FontBridge {
     owners: HashMap<(String, u32, bool), u64>,
     registrations: HashMap<u64, Registration>,
+    /// Settled outcome per face identity (data hash); `None` =
+    /// registration unavailable, runs must fall back to raster.
+    settled: HashMap<u64, Option<SettledRegistration>>,
+    /// Face identity memo per engine face id. Engine face ids are
+    /// process-unique, monotonic, and faces are never unloaded, so an
+    /// id can never be reused for a different face while this bridge
+    /// lives; hashing the whole face per run is avoided.
+    identities: HashMap<u32, Arc<FaceKey>>,
 }
 
 impl FontBridge {
@@ -195,12 +218,61 @@ impl FontBridge {
         face: &FaceKey,
         data: &[u8],
     ) -> Option<(Registration, Vec<u8>)> {
-        let reg = self.register(face);
-        if !reg.collision {
-            return Some((reg, data.to_vec()));
+        let settled = self.settle_registration(face, data)?;
+        let bytes = match &settled.rewritten_bytes {
+            Some(b) => (**b).clone(),
+            None => data.to_vec(),
+        };
+        Some((settled.registration, bytes))
+    }
+
+    /// Settle registration against the actual bytes, memoized per
+    /// face identity: on collision the SFNT rewrite is attempted
+    /// once and the outcome (rewritten bytes, or unavailable) is
+    /// cached. Scene extraction must call this BEFORE emitting a
+    /// native glyph op, so a run can never commit to a family that
+    /// cannot be registered. `None` = route to FallbackRaster with
+    /// [`FallbackReason::RegistrationUnavailable`].
+    pub fn settle_registration(
+        &mut self,
+        face: &FaceKey,
+        data: &[u8],
+    ) -> Option<SettledRegistration> {
+        if let Some(outcome) = self.settled.get(&face.data_hash) {
+            return outcome.clone();
         }
-        let rewritten = rewrite_family_name(data, &reg.gpui_family)?;
-        Some((reg, rewritten))
+        let reg = self.register(face);
+        let outcome = if reg.collision {
+            rewrite_family_name(data, &reg.gpui_family).map(|b| SettledRegistration {
+                registration: reg,
+                rewritten_bytes: Some(Arc::new(b)),
+            })
+        } else {
+            Some(SettledRegistration {
+                registration: reg,
+                rewritten_bytes: None,
+            })
+        };
+        self.settled.insert(face.data_hash, outcome.clone());
+        outcome
+    }
+
+    /// Memoized face identity per engine face id: `build` (which
+    /// hashes the whole face bytes) runs only on first sight of the
+    /// id. See `identities` for why the id is a sound lifetime key.
+    pub fn face_identity(&mut self, face_id: u32, build: impl FnOnce() -> FaceKey) -> Arc<FaceKey> {
+        Arc::clone(
+            self.identities
+                .entry(face_id)
+                .or_insert_with(|| Arc::new(build())),
+        )
+    }
+
+    /// Settled registration for a previously seen face id, if its
+    /// registration was settled and available.
+    pub fn registration_for_face(&self, face_id: u32) -> Option<SettledRegistration> {
+        let key = self.identities.get(&face_id)?;
+        self.settled.get(&key.data_hash).cloned().flatten()
     }
 }
 
@@ -592,5 +664,37 @@ mod tests {
                 .any(|(p, _, _, i, s)| *p == 3 && *i == 1 && s == &reg_b.gpui_family)
         );
         assert_eq!(table_checksum(&bytes_b), 0xB1B0_AFBA);
+    }
+
+    #[test]
+    fn settle_unavailable_collision_is_cached_none() {
+        let mut bridge = FontBridge::new();
+        bridge.register(&face("Inter", 0xaaaa));
+        // Twin whose bytes cannot be rewritten (TTC/garbage): settle
+        // must report unavailable, memoized, never a synthetic family
+        // GPUI cannot register.
+        let twin = face("Inter", 0xbbbb);
+        assert!(bridge.settle_registration(&twin, b"ttcf garbage").is_none());
+        assert!(bridge.settle_registration(&twin, b"ttcf garbage").is_none());
+        assert!(bridge.registration_bytes(&twin, b"ttcf garbage").is_none());
+    }
+
+    #[test]
+    fn face_identity_memoized_per_face_id() {
+        use std::cell::Cell;
+        let mut bridge = FontBridge::new();
+        let builds = Cell::new(0);
+        let build = |hash| {
+            builds.set(builds.get() + 1);
+            face("Inter", hash)
+        };
+        let a = bridge.face_identity(7, || build(0xaaaa));
+        let b = bridge.face_identity(7, || build(0xbbbb));
+        assert_eq!(builds.get(), 1, "whole-face hash once per face id");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert_eq!(a.data_hash, 0xaaaa);
+        let c = bridge.face_identity(8, || build(0xbbbb));
+        assert_eq!(builds.get(), 2);
+        assert_eq!(c.data_hash, 0xbbbb);
     }
 }
