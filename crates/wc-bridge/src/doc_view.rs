@@ -44,6 +44,10 @@ pub struct DocumentView {
     /// Targets already backed up this session: first overwrite
     /// of EACH target gets a `.bak`, not just the first target.
     backed_up: HashSet<PathBuf>,
+    /// Recovery copies offered to the user but not yet decided
+    /// (Dot PR #21 round 2): save cleanup must never delete
+    /// them, and they are never valid save targets.
+    protected_recovery: Vec<PathBuf>,
     edits_since_save: u64,
     edits_since_autosave: u64,
     last_autosaved_revision: Option<u64>,
@@ -79,6 +83,7 @@ impl DocumentView {
             name,
             path: None,
             backed_up: HashSet::new(),
+            protected_recovery: Vec::new(),
             edits_since_save: 0,
             edits_since_autosave: 0,
             last_autosaved_revision: None,
@@ -486,8 +491,20 @@ impl DocumentView {
         if !name.to_lowercase().ends_with(".docx") {
             return Err("alpha save supports .docx only".into());
         }
-        let bytes = io::save_bytes(&name, &self.session.doc)?;
+        // Dot PR #21 round 2 P1: a recovery copy is never a
+        // save target. Saving A.docx onto A.wc-recovery.docx
+        // used to succeed, then cleanup deleted the just-saved
+        // file while reporting clean. Reject before any write:
+        // this document's recovery path, any protected (offered,
+        // undecided) copy, and any recovery-named file.
         let previous_recovery = self.recovery_path();
+        if target == previous_recovery
+            || self.protected_recovery.iter().any(|p| p == target)
+            || is_recovery_file_name(&name)
+        {
+            return Err("cannot save onto a recovery copy — choose another name".into());
+        }
+        let bytes = io::save_bytes(&name, &self.session.doc)?;
         let overwriting = target.exists();
         atomic_write_docx(target, &bytes, !self.backed_up.contains(target))?;
         if overwriting {
@@ -501,10 +518,17 @@ impl DocumentView {
         self.session.dirty = false;
         self.edits_since_save = 0;
         self.edits_since_autosave = 0;
-        // Explicit save supersedes recovery copies for both the
-        // previous path (Save As) and the new target.
-        let _ = std::fs::remove_file(&previous_recovery);
-        let _ = std::fs::remove_file(self.recovery_path());
+        // Explicit save supersedes this session's recovery
+        // copies for both the previous path (Save As) and the
+        // new target — but never a protected copy: an offered,
+        // undecided recovery (Dot PR #21 round 2 P1: Save As B
+        // deleted the pending offer for A) survives until the
+        // user chooses Recover or Discard.
+        for recovery in [previous_recovery, self.recovery_path()] {
+            if !self.protected_recovery.contains(&recovery) {
+                let _ = std::fs::remove_file(&recovery);
+            }
+        }
         Ok(())
     }
 
@@ -549,7 +573,18 @@ impl DocumentView {
     }
 
     pub fn clear_recovery(&self) {
-        let _ = std::fs::remove_file(self.recovery_path());
+        let recovery = self.recovery_path();
+        if !self.protected_recovery.contains(&recovery) {
+            let _ = std::fs::remove_file(recovery);
+        }
+    }
+
+    /// Mark recovery copies as offered-but-undecided: save
+    /// cleanup preserves them and they cannot be save targets.
+    /// The shell sets this for every candidate it displays and
+    /// clears a path only after Recover/Discard decides it.
+    pub fn protect_recovery(&mut self, paths: &[PathBuf]) {
+        self.protected_recovery = paths.to_vec();
     }
 
     /// Load a recovery file as the document, keeping the
@@ -603,6 +638,21 @@ impl DocumentView {
         }
         Some((w, h, out))
     }
+}
+
+/// Recovery-copy file names (`*.wc-recovery.docx`,
+/// `*.wc-session-recovery.docx`, `*.wc-session2-recovery.docx`,
+/// …) are reserved: never valid explicit save targets.
+pub fn is_recovery_file_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let Some(stem) = lower.strip_suffix("-recovery.docx") else {
+        return false;
+    };
+    stem.ends_with(".wc")
+        || stem
+            .rsplit(".wc-session")
+            .next()
+            .is_some_and(|n| stem.contains(".wc-session") && n.chars().all(|c| c.is_ascii_digit()))
 }
 
 pub fn recovery_path_for(path: Option<&Path>) -> PathBuf {
@@ -1303,6 +1353,73 @@ mod tests {
         assert_eq!(v.edits_since_autosave(), 1);
         v.autosave_recovery().unwrap();
         assert_ne!(std::fs::read(&recovery).unwrap(), b"sentinel");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_onto_recovery_copy_rejected_before_write() {
+        // Dot PR #21 round 2 P1: Save As onto A.wc-recovery.docx
+        // used to write, then cleanup deleted the just-saved
+        // file while dirty=false. Reject before any write; the
+        // recovery file stays byte-identical and reopenable.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("RecoverMe ").unwrap();
+        let recovery = v.autosave_recovery().unwrap();
+        let recovery_bytes = std::fs::read(&recovery).unwrap();
+
+        assert!(v.save_to(&recovery).is_err(), "recovery target rejected");
+        assert_eq!(std::fs::read(&recovery).unwrap(), recovery_bytes);
+        assert!(v.dirty(), "rejected save keeps dirty state");
+        assert_eq!(v.path(), Some(a.as_path()), "path unchanged");
+        // The recovery copy still opens with its content.
+        let reopened = DocumentView::open_recovery(&recovery, Some(&a)).unwrap();
+        assert!(reopened.dirty());
+        // Any recovery-named target is rejected, not just ours.
+        let other = dir.join("other.wc-session2-recovery.docx");
+        assert!(v.save_to(&other).is_err());
+        assert!(!other.exists(), "nothing written to rejected target");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_preserves_protected_pending_recovery_offer() {
+        // Dot PR #21 round 2 P1: opening A with a pending
+        // recovery offer, editing, then Save As B deleted the
+        // undecided offer for A. Protected copies survive save
+        // cleanup; only this session's copies are cleaned.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-offer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("Offered ").unwrap();
+        let offer = v.autosave_recovery().unwrap();
+        let offer_bytes = std::fs::read(&offer).unwrap();
+        // Shell marks the displayed offer protected, user edits
+        // the opened A and saves as B without deciding.
+        v.protect_recovery(std::slice::from_ref(&offer));
+        v.insert_text("Newer ").unwrap();
+        v.save_to(&b).unwrap();
+        assert!(b.exists(), "Save As B written");
+        assert_eq!(
+            std::fs::read(&offer).unwrap(),
+            offer_bytes,
+            "pending offer for A survives Save As B"
+        );
+        // Plain save back on A also preserves the offer.
+        v.save_to(&a).unwrap();
+        assert_eq!(std::fs::read(&offer).unwrap(), offer_bytes);
+        // Once decided (protection cleared), cleanup resumes.
+        v.protect_recovery(&[]);
+        v.clear_recovery();
+        assert!(!offer.exists(), "decided recovery cleaned up");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

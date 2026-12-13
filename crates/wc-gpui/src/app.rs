@@ -197,31 +197,52 @@ fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
     true
 }
 
-/// Discard confirmation bound to one document at one revision
-/// (Dot PR #21 P1): arming it for document A (or an older
-/// revision of B) never authorizes discarding B's newer edits.
-type DiscardConfirm = Rc<Cell<Option<(u64, u64)>>>;
+/// Which destructive action a discard confirmation authorizes.
+/// Dot PR #21 round 2 P1: confirmation used to match only
+/// (document, revision), so arming via one Open click let a
+/// following Close discard without its own warning, and a
+/// Close attempt let Recover replace the edits. The action is
+/// part of the key: each action needs its own second attempt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DiscardAction {
+    Open,
+    Close,
+    Recover,
+}
 
-fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm) -> bool {
-    confirm.get() == Some((doc.id(), doc.revision()))
+/// Discard confirmation bound to one action on one document at
+/// one revision: arming it for document A (or an older revision
+/// of B, or a different action) never authorizes discarding
+/// B's newer edits.
+type DiscardConfirm = Rc<Cell<Option<(DiscardAction, u64, u64)>>>;
+
+fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm, action: DiscardAction) -> bool {
+    confirm.get() == Some((action, doc.id(), doc.revision()))
+}
+
+/// Guard shared by Open/Close/Recover: clean documents always
+/// pass; a dirty document passes only when this exact action
+/// was already armed at this exact (document, revision) —
+/// otherwise arm it and refuse, so the user confirms with a
+/// second attempt at the same action.
+fn discard_allowed(doc: &DocumentView, confirm: &DiscardConfirm, action: DiscardAction) -> bool {
+    if doc.dirty() && !discard_armed(doc, confirm, action) {
+        confirm.set(Some((action, doc.id(), doc.revision())));
+        return false;
+    }
+    true
 }
 
 /// Close guard reads the ACTIVE document slot, which is updated
 /// on every Open/Recover — never a document captured when the
-/// callback was installed. First dirty close arms confirmation
-/// for that exact (document, revision) and refuses; a second
-/// attempt at the same state discards.
+/// callback was installed.
 fn close_allowed(
     active: &Rc<RefCell<Rc<RefCell<DocumentView>>>>,
     confirm: &DiscardConfirm,
 ) -> bool {
     let doc = active.borrow().clone();
     let doc = doc.borrow();
-    if doc.dirty() && !discard_armed(&doc, confirm) {
-        confirm.set(Some((doc.id(), doc.revision())));
-        return false;
-    }
-    true
+    discard_allowed(&doc, confirm, DiscardAction::Close)
 }
 
 /// Save / Save As without holding a `RefMut` across the result
@@ -243,21 +264,54 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
     result
 }
 
-/// Where autosave writes (Dot PR #21 P1): while an older
-/// recovery copy is on offer, autosave must never overwrite it
-/// before the user chooses Recover/Discard — current edits go
-/// to a separate session recovery path beside it.
-fn session_recovery_path(offered: &Path) -> PathBuf {
-    offered.with_extension("wc-session-recovery.docx")
+/// Session recovery path beside the main recovery copy:
+/// `doc.wc-recovery.wc-session-recovery.docx`, then
+/// `…wc-session2-recovery.docx`, and so on.
+fn session_recovery_path_n(offered: &Path, n: u32) -> PathBuf {
+    if n <= 1 {
+        offered.with_extension("wc-session-recovery.docx")
+    } else {
+        offered.with_extension(format!("wc-session{n}-recovery.docx"))
+    }
 }
 
-fn autosave_target(
-    offered: Option<&Path>,
-    session: Option<&Path>,
-    doc_recovery: PathBuf,
-) -> PathBuf {
-    match (offered, session) {
-        (Some(_), Some(session)) => session.to_path_buf(),
+/// Every undecided recovery candidate beside a document
+/// (Dot PR #21 round 2 P2): after a second crash both the
+/// original recovery copy AND the previous session's autosave
+/// exist. Both are offered — the session copy used to be
+/// silently overwritten by the next autosave because only the
+/// main copy was ever displayed.
+fn recovery_candidates(doc_recovery: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    if doc_recovery.exists() {
+        out.push(doc_recovery.to_path_buf());
+    }
+    for n in 1..=16 {
+        let candidate = session_recovery_path_n(doc_recovery, n);
+        if candidate.exists() {
+            out.push(candidate);
+        }
+    }
+    out
+}
+
+/// First session path that does not exist yet: while offers
+/// pend, autosave writes here so it can never overwrite an
+/// undecided candidate. After another crash this file exists
+/// and joins the candidate list instead.
+fn fresh_session_path(doc_recovery: &Path) -> PathBuf {
+    (1..=64)
+        .map(|n| session_recovery_path_n(doc_recovery, n))
+        .find(|p| !p.exists())
+        .unwrap_or_else(|| session_recovery_path_n(doc_recovery, 65))
+}
+
+/// Where autosave writes: while any recovery candidate is on
+/// offer, autosave goes to this session's fresh path, never
+/// onto an offered copy.
+fn autosave_target(offers_pending: bool, session: Option<&Path>, doc_recovery: PathBuf) -> PathBuf {
+    match (offers_pending, session) {
+        (true, Some(session)) => session.to_path_buf(),
         _ => doc_recovery,
     }
 }
@@ -291,8 +345,15 @@ struct Shell {
     /// Mirror of `doc` for the close callback, updated on every
     /// document replacement so the guard reads the active doc.
     active_doc: Rc<RefCell<Rc<RefCell<DocumentView>>>>,
-    recovery_offer: Option<PathBuf>,
-    /// Separate autosave target while a recovery offer pends.
+    /// Undecided recovery candidates for the active document,
+    /// each displayed with its own Recover/Discard. A second
+    /// crash can leave two (main + previous session autosave);
+    /// none is overwritten or deleted before the user decides.
+    recovery_offers: Vec<PathBuf>,
+    /// Original document the offers belong to (Recover saves
+    /// back here even after Save As moved the active path).
+    recovery_offer_original: Option<PathBuf>,
+    /// Separate autosave target while recovery offers pend.
     session_recovery: Option<PathBuf>,
     last_revision: u64,
     last_edit_at: std::time::Instant,
@@ -300,18 +361,22 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(doc: DocumentView, cx: &mut Context<Self>) -> Self {
-        // Crash recovery offer (#15): a leftover recovery file
-        // is offered, never silently applied or overwritten.
+    fn new(mut doc: DocumentView, cx: &mut Context<Self>) -> Self {
+        // Crash recovery offers (#15): leftover recovery files
+        // (possibly two after a second crash) are offered,
+        // never silently applied, overwritten, or deleted.
         let recovery = doc.recovery_path();
-        let recovery_offer = recovery.exists().then_some(recovery);
+        let recovery_offers = recovery_candidates(&recovery);
+        let recovery_offer_original = doc.path().map(|p| p.to_path_buf());
+        let session_recovery = (!recovery_offers.is_empty()).then(|| fresh_session_path(&recovery));
+        doc.protect_recovery(&recovery_offers);
         let last_revision = doc.revision();
-        let session_recovery = recovery_offer.as_deref().map(session_recovery_path);
         let doc = Rc::new(RefCell::new(doc));
         Self {
             active_doc: Rc::new(RefCell::new(doc.clone())),
             session_recovery,
-            recovery_offer,
+            recovery_offers,
+            recovery_offer_original,
             last_revision,
             last_edit_at: std::time::Instant::now(),
             last_autosave_at: std::time::Instant::now(),
@@ -561,12 +626,88 @@ impl Shell {
     }
 
     fn after_save(&mut self, path: &Path) {
+        // This session's autosave is superseded by the explicit
+        // save. Undecided recovery offers are NOT: Save/Save As
+        // must never silently decide them (Dot PR #21 round 2
+        // P1) — they stay displayed and protected until the
+        // user picks Recover or Discard for each.
+        if let Some(session) = self.session_recovery.take() {
+            let _ = std::fs::remove_file(&session);
+            if !self.recovery_offers.is_empty() {
+                // Offers still pend: future autosaves need a
+                // fresh session path again.
+                let recovery = self.doc.borrow().recovery_path();
+                self.session_recovery = Some(fresh_session_path(&recovery));
+            }
+        }
+        self.confirm_discard.set(None);
+        self.status = format!("Saved {}", path.display());
+    }
+
+    /// Recover one candidate (discard confirmation already
+    /// passed): it becomes the active document, saving back to
+    /// the original path. Remaining candidates stay offered
+    /// and protected; the recovered content is immediately
+    /// autosaved to this session's target so a second crash
+    /// cannot lose it before the next timer tick.
+    fn recover_candidate(&mut self, recovery: &Path) -> Result<(), String> {
+        let original = self
+            .recovery_offer_original
+            .clone()
+            .or_else(|| self.doc.borrow().path().map(|p| p.to_path_buf()));
+        let doc = DocumentView::open_recovery(recovery, original.as_deref())?;
         if let Some(session) = self.session_recovery.take() {
             let _ = std::fs::remove_file(session);
         }
-        self.recovery_offer = None;
-        self.confirm_discard.set(None);
-        self.status = format!("Saved {}", path.display());
+        self.replace_doc(doc);
+        let remaining: Vec<PathBuf> = self
+            .recovery_offers
+            .iter()
+            .filter(|p| p.as_path() != recovery)
+            .cloned()
+            .collect();
+        let target = if remaining.is_empty() {
+            self.session_recovery = None;
+            self.doc.borrow().recovery_path()
+        } else {
+            let fresh = fresh_session_path(&self.doc.borrow().recovery_path());
+            self.session_recovery = Some(fresh.clone());
+            fresh
+        };
+        match self.doc.borrow_mut().autosave_recovery_to(&target) {
+            Ok(_) => {
+                self.recovery_offers = remaining;
+                if recovery != target {
+                    let _ = std::fs::remove_file(recovery);
+                }
+            }
+            Err(_) => {
+                // Keep the candidate offered: it is still the
+                // only durable copy of the recovered content.
+                self.session_recovery =
+                    Some(fresh_session_path(&self.doc.borrow().recovery_path()));
+            }
+        }
+        let offers = self.recovery_offers.clone();
+        self.doc.borrow_mut().protect_recovery(&offers);
+        Ok(())
+    }
+
+    /// Discard one candidate: only that file is deleted.
+    /// When the last offer is decided, this session's autosave
+    /// is promoted to the main recovery copy.
+    fn discard_candidate(&mut self, recovery: &Path) {
+        self.recovery_offers.retain(|p| p.as_path() != recovery);
+        let _ = std::fs::remove_file(recovery);
+        if self.recovery_offers.is_empty()
+            && let Some(session) = self.session_recovery.take()
+            && session.exists()
+        {
+            let main = self.doc.borrow().recovery_path();
+            let _ = std::fs::rename(&session, &main);
+        }
+        let offers = self.recovery_offers.clone();
+        self.doc.borrow_mut().protect_recovery(&offers);
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -611,8 +752,7 @@ impl Shell {
         // confirmation instead of silently dropping edits.
         {
             let doc = self.doc.borrow();
-            if doc.dirty() && !discard_armed(&doc, &self.confirm_discard) {
-                self.confirm_discard.set(Some((doc.id(), doc.revision())));
+            if !discard_allowed(&doc, &self.confirm_discard, DiscardAction::Open) {
                 self.status =
                     "Unsaved changes — Ctrl+S to save, or click Open again to discard".into();
                 cx.notify();
@@ -632,14 +772,20 @@ impl Shell {
             {
                 let _ = this.update(cx, |shell, cx| {
                     match DocumentView::open_path(&path) {
-                        Ok(doc) => {
+                        Ok(mut doc) => {
                             shell.status = format!("Opened {}", doc.name);
                             // No composition state exists to carry
                             // into the new document (#11 deferred).
+                            // All undecided candidates for the new
+                            // document are offered and protected;
+                            // the previous document's offers stay
+                            // on disk for its next open.
                             let recovery = doc.recovery_path();
-                            shell.recovery_offer = recovery.exists().then_some(recovery);
-                            shell.session_recovery =
-                                shell.recovery_offer.as_deref().map(session_recovery_path);
+                            shell.recovery_offers = recovery_candidates(&recovery);
+                            shell.recovery_offer_original = doc.path().map(|p| p.to_path_buf());
+                            shell.session_recovery = (!shell.recovery_offers.is_empty())
+                                .then(|| fresh_session_path(&recovery));
+                            doc.protect_recovery(&shell.recovery_offers);
                             shell.replace_doc(doc);
                             shell.painter.borrow_mut().clear_slots(cx);
                         }
@@ -702,7 +848,7 @@ impl Render for Shell {
                             && autosaved_revision != Some(revision)
                         {
                             let target = autosave_target(
-                                shell.recovery_offer.as_deref(),
+                                !shell.recovery_offers.is_empty(),
                                 shell.session_recovery.as_deref(),
                                 shell.doc.borrow().recovery_path(),
                             );
@@ -915,74 +1061,52 @@ impl Render for Shell {
             .child(
                 div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
-            .when_some(self.recovery_offer.clone(), |el, recovery| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap_2()
-                        .px_3()
-                        .py_1()
-                        .bg(rgb(0x402020))
-                        .text_color(rgb(0xffbbbb))
-                        .child(format!(
-                            "Recovery copy found ({}) — recovered content is unsaved until you Save.",
-                            recovery.display()
-                        ))
-                        .child(button("Recover").on_click(cx.listener(|s, _, _, cx| {
-                            // Recover replaces the active document:
-                            // with unsaved edits present, first
-                            // click arms confirmation for this exact
-                            // (document, revision); second proceeds.
-                            let armed = {
-                                let doc = s.doc.borrow();
-                                !doc.dirty() || discard_armed(&doc, &s.confirm_discard)
-                            };
-                            if !armed {
-                                let doc = s.doc.borrow();
-                                s.confirm_discard
-                                    .set(Some((doc.id(), doc.revision())));
-                                s.status = "Unsaved edits — click Recover again to replace them with the recovery copy".into();
-                                cx.notify();
-                                return;
-                            }
-                            if let Some(recovery) = s.recovery_offer.take() {
-                                let original = s.doc.borrow().path().map(|p| p.to_path_buf());
-                                match DocumentView::open_recovery(&recovery, original.as_deref()) {
-                                    Ok(doc) => {
-                                        if let Some(session) = s.session_recovery.take() {
-                                            let _ = std::fs::remove_file(session);
-                                        }
-                                        s.replace_doc(doc);
-                                        s.status = "Recovered autosave — Ctrl+S to save".into();
-                                        s.painter.borrow_mut().clear_slots(cx);
-                                    }
-                                    Err(e) => {
-                                        s.recovery_offer = Some(recovery);
-                                        s.status = format!("Recovery failed: {e}");
-                                    }
-                                }
-                            }
+            .children(self.recovery_offers.clone().into_iter().map(|recovery| {
+                let recover_path = recovery.clone();
+                let discard_path = recovery.clone();
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(0x402020))
+                    .text_color(rgb(0xffbbbb))
+                    .child(format!(
+                        "Recovery copy found ({}) — recovered content is unsaved until you Save.",
+                        recovery.display()
+                    ))
+                    .child(button("Recover").on_click(cx.listener(move |s, _, _, cx| {
+                        // Recover replaces the active document:
+                        // with unsaved edits present, first click
+                        // arms confirmation for this exact action,
+                        // document, and revision; second proceeds.
+                        // Arming Open or Close never authorizes it.
+                        let allowed = {
+                            let doc = s.doc.borrow();
+                            discard_allowed(&doc, &s.confirm_discard, DiscardAction::Recover)
+                        };
+                        if !allowed {
+                            s.status = "Unsaved edits — click Recover again to replace them with the recovery copy".into();
                             cx.notify();
-                        })))
-                        .child(button("Discard recovery").on_click(cx.listener(|s, _, _, cx| {
-                            if let Some(recovery) = s.recovery_offer.take() {
-                                let _ = std::fs::remove_file(&recovery);
-                                // Session autosave (current edits)
-                                // becomes the recovery copy now that
-                                // the offered one is discarded.
-                                if let Some(session) = s.session_recovery.take()
-                                    && session.exists()
-                                {
-                                    let _ = std::fs::rename(&session, &recovery);
-                                }
-                                s.status = "Recovery copy discarded".into();
+                            return;
+                        }
+                        match s.recover_candidate(&recover_path) {
+                            Ok(()) => {
+                                s.status = "Recovered autosave — Ctrl+S to save".into();
+                                s.painter.borrow_mut().clear_slots(cx);
                             }
-                            cx.notify();
-                        }))),
-                )
-            })
+                            Err(e) => s.status = format!("Recovery failed: {e}"),
+                        }
+                        cx.notify();
+                    })))
+                    .child(button("Discard recovery").on_click(cx.listener(move |s, _, _, cx| {
+                        s.discard_candidate(&discard_path);
+                        s.status = "Recovery copy discarded".into();
+                        cx.notify();
+                    })))
+            }))
             .child(
                 div()
                     .flex_1()
@@ -1598,16 +1722,78 @@ mod tests {
         // Dot PR #21 P1: while an offer pends, autosave writes
         // the session path; the offered copy stays untouched.
         let offered = PathBuf::from("/tmp/doc.wc-recovery.docx");
-        let session = session_recovery_path(&offered);
+        let session = session_recovery_path_n(&offered, 1);
         assert_ne!(session, offered);
         assert_eq!(
-            autosave_target(Some(&offered), Some(&session), offered.clone()),
+            autosave_target(true, Some(&session), offered.clone()),
             session
         );
         assert_eq!(
-            autosave_target(None, None, offered.clone()),
+            autosave_target(false, None, offered.clone()),
             offered,
             "no offer: normal recovery path"
         );
+    }
+
+    #[test]
+    fn discard_confirmation_is_bound_to_action() {
+        // Dot PR #21 round 2 P1: arming one action must never
+        // authorize another. Open -> Close and Close -> Recover
+        // each need their own second attempt.
+        let confirm: DiscardConfirm = Rc::new(Cell::new(None));
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        doc.insert_text("Unsaved ").unwrap();
+
+        // First Open arms Open only; Close is still refused
+        // (and re-arms as Close), Recover likewise.
+        assert!(!discard_allowed(&doc, &confirm, DiscardAction::Open));
+        assert!(
+            !discard_allowed(&doc, &confirm, DiscardAction::Close),
+            "Open arming must not authorize Close"
+        );
+        assert!(
+            !discard_allowed(&doc, &confirm, DiscardAction::Recover),
+            "Close arming must not authorize Recover"
+        );
+        // Second attempt at the same action proceeds.
+        assert!(discard_allowed(&doc, &confirm, DiscardAction::Recover));
+        // …but that does not authorize Open or Close either.
+        assert!(!discard_allowed(&doc, &confirm, DiscardAction::Open));
+        assert!(discard_allowed(&doc, &confirm, DiscardAction::Open));
+        assert!(!discard_allowed(&doc, &confirm, DiscardAction::Close));
+        assert!(discard_allowed(&doc, &confirm, DiscardAction::Close));
+    }
+
+    #[test]
+    fn second_crash_offers_both_recovery_candidates() {
+        // Dot PR #21 round 2 P2: main recovery + previous
+        // session autosave both exist after a second crash.
+        // Both are candidates, and the next autosave target is
+        // a fresh path that overwrites neither.
+        let dir = std::env::temp_dir().join(format!("wc-two-crash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc_path = dir.join("doc.docx");
+        let recovery = recovery_path_for_test(&doc_path);
+        let session = session_recovery_path_n(&recovery, 1);
+        std::fs::write(&recovery, b"first crash").unwrap();
+        std::fs::write(&session, b"second crash").unwrap();
+
+        let candidates = recovery_candidates(&recovery);
+        assert_eq!(candidates, vec![recovery.clone(), session.clone()]);
+        let fresh = fresh_session_path(&recovery);
+        assert!(
+            !candidates.contains(&fresh),
+            "autosave target overwrites no candidate"
+        );
+        assert_eq!(fresh, session_recovery_path_n(&recovery, 2));
+        // Deciding one candidate leaves the other offered.
+        std::fs::remove_file(&recovery).unwrap();
+        assert_eq!(recovery_candidates(&recovery), vec![session]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn recovery_path_for_test(doc: &Path) -> PathBuf {
+        doc.with_extension("wc-recovery.docx")
     }
 }
