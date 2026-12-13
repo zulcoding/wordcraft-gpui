@@ -2,20 +2,21 @@
 //! (Open / zoom only — every control works), status bar, virtual
 //! viewport painting visible pages ±1, discrete zoom 50–200% + fit
 //! width, click/drag hit-testing, keyboard navigation, blinking
-//! caret + selection overlay, typing loop, plain clipboard, and
-//! EntityInputHandler IME with separate preedit (#11).
+//! caret + selection overlay, ordinary typing loop, and plain
+//! clipboard. IME composition is deferred to #11: it is disabled
+//! at the platform input boundary (see `IME_COMPOSITION_SUPPORTED`),
+//! so no marked text can mutate the document.
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    Font, FontStyle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, TextRun, UTF16Selection,
-    Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, Point, Render, ScrollEvent, UTF16Selection, Window, WindowBounds, WindowOptions, div,
+    fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::DocumentView;
@@ -74,222 +75,120 @@ pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
     utf16_len(&s[..byte.min(s.len())])
 }
 
-/// Window in which an exact-match commit after a cancelled
-/// composition is treated as that composition's stale ending
-/// callback and dropped once (see `Preedit`).
-const STALE_CANCEL_WINDOW_MS: u64 = 80;
-
-/// One-shot guard armed when a non-empty composition is aborted:
-/// the exact cancelled text, expiring `STALE_CANCEL_WINDOW_MS`
-/// after the abort.
-struct SuppressedCancel {
-    text: String,
-    expires_at_ms: u64,
-}
-
-/// IME composition state, bound to the (document id, paragraph key)
-/// it started in. A stale owner means the document or paragraph
-/// changed under it: the composition must be cancelled, never
-/// committed or painted into the new context.
+/// IME composition is deferred to #11 (ChatGPT High decision,
+/// PR #19). GPUI callbacks carry no composition provenance token,
+/// and on Wayland a one-byte IME commit arrives as a synthetic
+/// `KeyDown` identical to a physical press, so no app-level
+/// heuristic (timing window, text match, held commit) can tell a
+/// stale commit from fresh typing. Composition is therefore
+/// disabled at the input boundary instead of guessed at:
 ///
-/// Zero-Hold design (Gemini decision, PR #19): GPUI has no
-/// discard-marked-text platform API and callbacks carry no
-/// composition token, and in pinned GPUI v0.3.0 on Wayland a
-/// one-byte IME `CommitString` arrives as a synthetic `KeyDown`
-/// field-identical to a physical plain-ASCII press. Holding
-/// ambiguous commits for `KeyUp` proof broke ordinary rollover /
-/// repeat / shift-release, so nothing is ever held: input inserts
-/// immediately, in arrival order, and `KeyUp` is ignored.
-///
-/// The only guard is `suppressed`: aborting a non-empty preedit
-/// (Escape, click/caret move, document switch) arms it with the
-/// exact cancelled text for `STALE_CANCEL_WINDOW_MS`. A commit
-/// whose text exactly matches inside the window is dropped once
-/// (the stale ending callback, total no-op, range included);
-/// anything else — different text, expired window, fresh mark,
-/// or another editing/selection event — disarms it and applies
-/// immediately. Unmark does not disarm it, so a delayed commit
-/// after an unmark is still dropped.
-///
-/// Bounded loss, accepted for alpha and tracked in #11 (real-
-/// display IME verification): retyping the identical text within
-/// 80 ms after cancelling its preedit drops exactly that one
-/// input (the next one enters), and a stale flush arriving after
-/// the window, or with text different from the cancelled preedit,
-/// can leak that one commit into the new context — cleanable
-/// with one undo/backspace, never held or reordered.
-#[derive(Default)]
-struct Preedit {
-    text: String,
-    base: Option<(usize, usize)>,
-    selected: Option<Range<usize>>,
-    owner: Option<(u64, String)>,
-    suppressed: Option<SuppressedCancel>,
-}
+/// * `accepts_text_input` returns this flag, which makes GPUI
+///   disable platform IME (Wayland `text_input.disable`), so the
+///   platform never starts a composition or synthesizes commits.
+/// * Mark/unmark/commit callbacks are total no-ops as defense in
+///   depth: marked text is never stored, painted, or inserted,
+///   even if a platform delivers one anyway.
+/// * Ordinary typing is the supported path: physical `key_char`
+///   from `on_key_down`, inserted exactly once in arrival order.
+const IME_COMPOSITION_SUPPORTED: bool = false;
 
-impl Preedit {
-    /// Clear composition state and any suppressed-cancel guard
-    /// (live commit/unmark, consumed stale commit).
-    fn cancel(&mut self) {
-        *self = Self::default();
-    }
-
-    fn reset_composition(&mut self) {
-        self.text.clear();
-        self.base = None;
-        self.selected = None;
-        self.owner = None;
-    }
-
-    fn active(&self) -> bool {
-        !self.text.is_empty() || self.base.is_some()
-    }
-
-    fn stale(&self, doc_id: u64, paragraph_key: &str) -> bool {
-        self.active() && self.owner.as_ref() != Some(&(doc_id, paragraph_key.to_string()))
-    }
-
-    /// Boundary abort: drop the marked text and, if it was
-    /// non-empty, arm the one-shot suppressed guard with its
-    /// exact text so the delayed ending commit is dropped.
-    /// No active composition: an already-armed guard is kept
-    /// (e.g. Open after a click-cancel), so ordinary typing
-    /// after a plain click is never suppressed.
-    fn cancel_at_boundary(&mut self, now_ms: u64) {
-        if self.active() {
-            if !self.text.is_empty() {
-                self.suppressed = Some(SuppressedCancel {
-                    text: self.text.clone(),
-                    expires_at_ms: now_ms + STALE_CANCEL_WINDOW_MS,
-                });
-            }
-            self.reset_composition();
-        }
-    }
-
-    /// Another editing/selection event touches the guard:
-    /// disarm it and let that event execute normally.
-    fn disarm_suppressed(&mut self) {
-        self.suppressed = None;
-    }
-}
-
-/// IME commit / plain typing (`replace_text_in_range`), applied
-/// immediately in arrival order — never held for `KeyUp`.
-/// Returns `Ok(false)` only for a dropped commit: a stale-owner
-/// composition commit, or an exact match with the suppressed
-/// cancelled text inside its window (one-shot; the guard is
-/// spent either way, so the next input enters). A mismatched or
-/// expired guard disarms and the commit inserts/replaces exactly
-/// as given, explicit range included.
-fn commit_replace_text(
-    preedit: &mut Preedit,
+/// Supported ordinary-input path: insert `text` at the caret /
+/// selection, or over an explicit UTF-16 replacement range in
+/// the caret paragraph. Empty text over a range/selection
+/// deletes it. Unicode text inserts verbatim.
+fn insert_plain_text(
     doc: &mut DocumentView,
     range: Option<Range<usize>>,
     text: &str,
-    now_ms: u64,
 ) -> Result<bool, String> {
-    if preedit.stale(doc.id(), &doc.paragraph_key()) {
-        // Owner moved with no boundary first: this ending commit
-        // belongs to the old document/paragraph, never insert it
-        // into the new context.
-        preedit.cancel();
-        return Ok(false);
-    }
-    if let Some(suppressed) = preedit.suppressed.take()
-        && !text.is_empty()
-        && text == suppressed.text
-        && now_ms <= suppressed.expires_at_ms
-    {
-        return Ok(false);
-    }
-    let para = doc.paragraph_text();
-    if let Some((start, end)) = preedit.base.take() {
-        // Commit over the marked base range.
-        doc.set_paragraph_selection_bytes(start, end);
-    } else if let Some(range) = range {
+    if let Some(range) = range {
+        let para = doc.paragraph_text();
         let start = byte_for_utf16(&para, range.start);
         let end = byte_for_utf16(&para, range.end).max(start);
         doc.set_paragraph_selection_bytes(start, end);
     }
-    preedit.cancel();
     if text.is_empty() {
         if doc.has_selection() {
             doc.backspace()?;
+            return Ok(true);
         }
-    } else {
-        doc.insert_text(text)?;
+        return Ok(false);
     }
+    doc.insert_text(text)?;
     Ok(true)
 }
 
-/// IME mark (`replace_and_mark_text_in_range`); returns whether
-/// the mark was applied. A fresh mark disarms any suppressed
-/// guard — the platform ends a killed composition with
-/// commit/unmark, not a mark, so a mark is fresh composition by
-/// definition. A mark on a stale active composition (owner
-/// moved, no boundary yet) aborts it and is ignored.
-fn mark_text(
-    preedit: &mut Preedit,
-    doc: &DocumentView,
-    range: Option<Range<usize>>,
-    new_text: &str,
-    new_selected_range: Option<Range<usize>>,
-    now_ms: u64,
+/// Text a physical key press contributes on the supported path,
+/// or `None` for command/navigation/modifier keys. Shift is
+/// already reflected in `key_char`; AltGr character input
+/// (`prefer_character_input`) counts as ordinary typing, plain
+/// Alt/Ctrl/platform chords do not.
+fn ordinary_key_text(
+    key: &str,
+    key_char: Option<&str>,
+    control: bool,
+    platform: bool,
+    alt: bool,
+    prefer_character_input: bool,
+) -> Option<String> {
+    if control || platform || (alt && !prefer_character_input) {
+        return None;
+    }
+    if matches!(
+        key,
+        "backspace"
+            | "delete"
+            | "enter"
+            | "tab"
+            | "escape"
+            | "left"
+            | "right"
+            | "up"
+            | "down"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+    ) {
+        return None;
+    }
+    let text = key_char?;
+    if text.is_empty() || text.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// Deferred composition callbacks (#11): total no-ops. Marked
+/// text never enters the document, whatever the range or text,
+/// and no composition state exists to go stale across document
+/// switches, focus loss, or caret moves.
+fn deferred_mark_text(
+    _doc: &mut DocumentView,
+    _range: Option<Range<usize>>,
+    _text: &str,
+    _selected: Option<Range<usize>>,
 ) -> bool {
-    if preedit.stale(doc.id(), &doc.paragraph_key()) {
-        preedit.cancel_at_boundary(now_ms);
-        return false;
-    }
-    preedit.disarm_suppressed();
-    if preedit.base.is_none() {
-        preedit.owner = Some((doc.id(), doc.paragraph_key()));
-        let para = doc.paragraph_text();
-        preedit.base = Some(match range {
-            Some(range) => {
-                let start = byte_for_utf16(&para, range.start);
-                let end = byte_for_utf16(&para, range.end).max(start);
-                (start, end)
-            }
-            None => {
-                let (anchor, focus) = doc.paragraph_selection_bytes();
-                (anchor.min(focus), anchor.max(focus))
-            }
-        });
-    }
-    preedit.text = new_text.to_string();
-    preedit.selected = new_selected_range;
-    if preedit.text.is_empty() {
-        preedit.cancel();
-    }
-    true
+    false
 }
 
-/// IME unmark (`unmark_text`). Live composition: insert the
-/// marked text. Aborted composition: insert nothing and keep
-/// the suppressed guard armed — unmark must not open the gate
-/// for a delayed stale commit arriving after it. Returns
-/// whether text landed.
-fn unmark_text(preedit: &mut Preedit, doc: &mut DocumentView, now_ms: u64) -> Result<bool, String> {
-    if preedit.stale(doc.id(), &doc.paragraph_key()) {
-        preedit.cancel_at_boundary(now_ms);
-        return Ok(false);
-    }
-    if preedit.text.is_empty() {
-        return Ok(false);
-    }
-    let text = std::mem::take(&mut preedit.text);
-    if let Some((start, end)) = preedit.base.take() {
-        doc.set_paragraph_selection_bytes(start, end);
-    }
-    preedit.cancel();
-    doc.insert_text(&text)?;
-    Ok(true)
+fn deferred_unmark_text(_doc: &mut DocumentView) -> bool {
+    false
+}
+
+fn deferred_composition_commit(
+    _doc: &mut DocumentView,
+    _range: Option<Range<usize>>,
+    _text: &str,
+) -> bool {
+    false
 }
 
 /// UTF-16 character index at a page point, in the caret
 /// paragraph's coordinates. Points in another paragraph return
-/// `None`: their offset is meaningless in the IME model.
+/// `None`: their offset is meaningless in this model. Read-only:
+/// selection, caret, and page hint never move.
 fn character_index_at(doc: &DocumentView, page: usize, x: f32, y: f32) -> Option<usize> {
     let (key, para, off) = doc.hit_probe(page, x, y)?;
     if key != doc.paragraph_key() {
@@ -304,10 +203,6 @@ struct Shell {
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
-    /// IME preedit, kept out of the document until commit (#11).
-    preedit: Preedit,
-    /// Monotonic clock origin for the suppressed-cancel window.
-    started: Instant,
     zoom: f32,
     fit: bool,
     scroll_y: f32,
@@ -325,8 +220,6 @@ impl Shell {
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
-            preedit: Preedit::default(),
-            started: Instant::now(),
             zoom: 1.0,
             fit: false,
             scroll_y: 0.0,
@@ -334,41 +227,6 @@ impl Shell {
             painter: Rc::new(RefCell::new(Painter::new())),
             status: "Alpha — editing shell".into(),
             painted_once: false,
-        }
-    }
-
-    fn preedit_stale(&self) -> bool {
-        let doc = self.doc.borrow();
-        self.preedit.stale(doc.id(), &doc.paragraph_key())
-    }
-
-    fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
-    }
-
-    /// Abort the composition if its document/paragraph owner
-    /// changed, arming the suppressed guard so its exact-text
-    /// ending commit is dropped once (see `Preedit`).
-    fn drop_stale_preedit(&mut self) {
-        if self.preedit_stale() {
-            let now = self.now_ms();
-            self.preedit.cancel_at_boundary(now);
-        }
-    }
-
-    /// Boundary cancel with platform notification: marked range
-    /// becomes `None` and the IME panel position is invalidated so
-    /// the candidate window dismisses instead of following the
-    /// caret into the new context.
-    fn cancel_composition_at_boundary(&mut self, window: &Window) {
-        if self.preedit.active() {
-            let now = self.now_ms();
-            self.preedit.cancel_at_boundary(now);
-            window.invalidate_character_coordinates();
-        } else {
-            // Another editing/selection event: disarm the guard
-            // and let this event execute normally.
-            self.preedit.disarm_suppressed();
         }
     }
 
@@ -414,9 +272,6 @@ impl Shell {
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // Clicking away ends any composition; its commit must not
-        // land at the new caret.
-        self.cancel_composition_at_boundary(window);
         window.focus(&self.focus, cx);
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.selecting = true;
@@ -436,36 +291,12 @@ impl Shell {
         }
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
-        // Keys that move the caret or edit the document end any
-        // composition first (copy/escape leave it to the platform).
-        let boundary_key = matches!(
-            ks.key.as_str(),
-            "backspace"
-                | "delete"
-                | "enter"
-                | "tab"
-                | "left"
-                | "right"
-                | "up"
-                | "down"
-                | "home"
-                | "end"
-                | "pageup"
-                | "pagedown"
-        ) || (cmd_mod && matches!(ks.key.as_str(), "a" | "x" | "v"));
-        if boundary_key {
-            self.cancel_composition_at_boundary(window);
-        }
-        // Printable key presses insert via EntityInputHandler
-        // immediately on commit; key-down itself must not touch
-        // the suppressed guard (a stale one-byte Wayland IME
-        // commit arrives as exactly this event, see `Preedit`).
-        // Plain clipboard + select-all (#11). Printable text arrives
-        // via EntityInputHandler, not key_down (no double insert).
+        // Ordinary typing inserts from the physical key_char
+        // below; composition is disabled at the boundary (#11).
         if cmd_mod {
             match ks.key.as_str() {
                 "a" => {
@@ -531,11 +362,24 @@ impl Shell {
                 return;
             }
             "escape" => {
-                self.cancel_composition_at_boundary(window);
-                cx.notify();
                 return;
             }
             _ => {}
+        }
+        if let Some(text) = ordinary_key_text(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.platform,
+            ks.modifiers.alt,
+            ev.prefer_character_input,
+        ) {
+            if let Err(e) = insert_plain_text(&mut self.doc.borrow_mut(), None, &text) {
+                self.status = e;
+            }
+            self.caret_on.set(true);
+            cx.notify();
+            return;
         }
         let cmd = match ks.key.as_str() {
             "left" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordLeft"),
@@ -578,12 +422,8 @@ impl Shell {
                     match DocumentView::open_path(&path) {
                         Ok(doc) => {
                             shell.status = format!("Opened {}", doc.name);
-                            // Composition belongs to the old document:
-                            // abort it so its exact-text ending commit
-                            // inside the window is dropped, not
-                            // inserted into the new document.
-                            let now = shell.now_ms();
-                            shell.preedit.cancel_at_boundary(now);
+                            // No composition state exists to carry
+                            // into the new document (#11 deferred).
                             shell.selecting = false;
                             shell.doc = Rc::new(RefCell::new(doc));
                             shell.scroll_y = 0.0;
@@ -601,7 +441,6 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.drop_stale_preedit();
         if !self.painted_once {
             self.painted_once = true;
             let caret_on = self.caret_on.clone();
@@ -618,17 +457,13 @@ impl Render for Shell {
             })
             .detach();
             if std::env::var_os("WC_DEMO_EDIT").is_some() {
-                // Scripted evidence: type, select, preedit (screenshot).
+                // Scripted evidence: type + select (screenshot).
                 let mut doc = self.doc.borrow_mut();
                 let _ = doc.nav("caret.docStart", false);
                 let _ = doc.insert_text("Typed in GPUI: ");
                 let _ = doc.nav("caret.home", false);
                 let _ = doc.nav("caret.end", true);
                 drop(doc);
-                self.preedit.text = "preedit".into();
-                self.preedit.base = Some((0, 0));
-                self.preedit.owner =
-                    Some((self.doc.borrow().id(), self.doc.borrow().paragraph_key()));
             }
             if std::env::var_os("WC_SHOT").is_some() {
                 cx.spawn(async move |_, cx| {
@@ -682,7 +517,6 @@ impl Render for Shell {
         let caret_rect = self.doc.borrow().caret_rect();
         let caret_visible = self.caret_on.get();
         let canvas_bounds = self.canvas_bounds.clone();
-        let preedit = self.preedit.text.clone();
         let entity = cx.entity();
         let focus = self.focus.clone();
         let painter = self.painter.clone();
@@ -879,60 +713,6 @@ impl Render for Shell {
                                             rgb(0x1a73e8),
                                         ));
                                     }
-                                    if !preedit.is_empty()
-                                        && let Some((caret_page, r)) = &caret_rect
-                                        && caret_page == page
-                                    {
-                                        let font_size = px(r.h * zoom * 0.85);
-                                        let line = window.text_system().shape_line(
-                                            preedit.clone().into(),
-                                            font_size,
-                                            &[TextRun {
-                                                len: preedit.len(),
-                                                font: Font {
-                                                    family: "sans-serif".into(),
-                                                    features: Default::default(),
-                                                    fallbacks: None,
-                                                    weight: FontWeight::NORMAL,
-                                                    style: FontStyle::Normal,
-                                                },
-                                                color: rgb(0x111111).into(),
-                                                background_color: None,
-                                                underline: None,
-                                                strikethrough: None,
-                                            }],
-                                            None,
-                                        );
-                                        let origin = point(
-                                            x + px(r.x * zoom),
-                                            y + px(r.y * zoom),
-                                        );
-                                        window.paint_quad(fill(
-                                            Bounds {
-                                                origin,
-                                                size: size(line.width, px(r.h * zoom)),
-                                            },
-                                            rgba(0xfff3b0ee),
-                                        ));
-                                        let _ = line.paint(
-                                            origin,
-                                            px(r.h * zoom),
-                                            gpui::TextAlign::Left,
-                                            None,
-                                            window,
-                                            cx,
-                                        );
-                                        window.paint_quad(fill(
-                                            Bounds {
-                                                origin: point(
-                                                    origin.x,
-                                                    origin.y + px(r.h * zoom - 2.0),
-                                                ),
-                                                size: size(line.width, px(2.0)),
-                                            },
-                                            rgb(0x1a73e8),
-                                        ));
-                                    }
                                     println!(
                                         "paint page={} glyphs={} errors={} fills={} lines={} slots={} placeholder={}",
                                         page,
@@ -961,24 +741,6 @@ impl Render for Shell {
 }
 
 impl Shell {
-    /// Virtual paragraph text: preedit spliced over its base range.
-    fn virtual_text(&self) -> String {
-        let para = self.doc.borrow().paragraph_text();
-        match self.preedit.base {
-            Some((start, end))
-                if !self.preedit.text.is_empty()
-                    && !self
-                        .preedit
-                        .stale(self.doc.borrow().id(), &self.doc.borrow().paragraph_key()) =>
-            {
-                let start = start.min(para.len());
-                let end = end.min(para.len()).max(start);
-                format!("{}{}{}", &para[..start], self.preedit.text, &para[end..])
-            }
-            _ => para,
-        }
-    }
-
     fn page_origin(&self, page: usize) -> Option<Point<Pixels>> {
         let bounds = self.canvas_bounds.get()?;
         let zoom = self.effective_zoom();
@@ -992,6 +754,14 @@ impl Shell {
 }
 
 impl EntityInputHandler for Shell {
+    /// Composition deferred (#11): returning false disables
+    /// platform IME, so no composition ever starts and no
+    /// synthetic commit is generated. Ordinary typing arrives
+    /// as physical `key_char` in `on_key_down`.
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        IME_COMPOSITION_SUPPORTED
+    }
+
     fn text_for_range(
         &mut self,
         range: Range<usize>,
@@ -999,7 +769,7 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        let text = self.virtual_text();
+        let text = self.doc.borrow().paragraph_text();
         let start = byte_for_utf16(&text, range.start);
         let end = byte_for_utf16(&text, range.end).max(start);
         *adjusted_range = Some(utf16_for_byte(&text, start)..utf16_for_byte(&text, end));
@@ -1012,21 +782,6 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        self.drop_stale_preedit();
-        if !self.preedit.text.is_empty() {
-            let (base_start, _) = self.preedit.base.unwrap_or((0, 0));
-            let para = self.doc.borrow().paragraph_text();
-            let start = utf16_for_byte(&para, base_start.min(para.len()));
-            let sel = self
-                .preedit
-                .selected
-                .clone()
-                .unwrap_or(0..utf16_len(&self.preedit.text));
-            return Some(UTF16Selection {
-                range: start + sel.start..start + sel.end,
-                reversed: false,
-            });
-        }
         let para = self.doc.borrow().paragraph_text();
         let (anchor, focus) = self.doc.borrow().paragraph_selection_bytes();
         let (a, f) = (
@@ -1044,27 +799,12 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        if self.preedit.text.is_empty()
-            || self
-                .preedit
-                .stale(self.doc.borrow().id(), &self.doc.borrow().paragraph_key())
-        {
-            return None;
-        }
-        let (base_start, _) = self.preedit.base.unwrap_or((0, 0));
-        let para = self.doc.borrow().paragraph_text();
-        let start = utf16_for_byte(&para, base_start.min(para.len()));
-        Some(start..start + utf16_len(&self.preedit.text))
+        // No composition state exists (#11 deferred).
+        None
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        // Aborted composition inserts nothing and keeps the
-        // suppressed guard armed (see `unmark_text`).
-        let now = self.now_ms();
-        if let Err(e) = unmark_text(&mut self.preedit, &mut self.doc.borrow_mut(), now) {
-            self.status = e;
-        }
-        cx.notify();
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        deferred_unmark_text(&mut self.doc.borrow_mut());
     }
 
     fn replace_text_in_range(
@@ -1072,24 +812,12 @@ impl EntityInputHandler for Shell {
         range: Option<Range<usize>>,
         text: &str,
         _window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
-        // Zero-Hold: insert immediately, except a stale-owner
-        // commit or the exact suppressed text inside its window.
-        let now = self.now_ms();
-        let result = commit_replace_text(
-            &mut self.preedit,
-            &mut self.doc.borrow_mut(),
-            range,
-            text,
-            now,
-        );
-        match result {
-            Ok(true) => self.caret_on.set(true),
-            Ok(false) => {}
-            Err(e) => self.status = e,
-        }
-        cx.notify();
+        // Composition commit entry point: deferred (#11), total
+        // no-op even if a platform delivers one despite IME
+        // being disabled. Ordinary typing uses `on_key_down`.
+        deferred_composition_commit(&mut self.doc.borrow_mut(), range, text);
     }
 
     fn replace_and_mark_text_in_range(
@@ -1098,64 +826,26 @@ impl EntityInputHandler for Shell {
         new_text: &str,
         new_selected_range: Option<Range<usize>>,
         _window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) {
-        let now = self.now_ms();
-        mark_text(
-            &mut self.preedit,
-            &self.doc.borrow(),
+        // Marked text is never stored or painted (#11 deferred).
+        deferred_mark_text(
+            &mut self.doc.borrow_mut(),
             range,
             new_text,
             new_selected_range,
-            now,
         );
-        cx.notify();
     }
 
     fn bounds_for_range(
         &mut self,
         range_utf16: Range<usize>,
         _element_bounds: Bounds<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        self.drop_stale_preedit();
-        // Accurate engine rect for document ranges; shaped preedit
-        // width for ranges inside the marked text.
         let para = self.doc.borrow().paragraph_text();
         let zoom = self.effective_zoom();
-        if !self.preedit.text.is_empty()
-            && let Some(marked) = self.marked_text_range(window, cx)
-            && range_utf16.start >= marked.start
-            && range_utf16.end <= marked.end
-        {
-            let (page, r) = self.doc.borrow().caret_rect()?;
-            let origin = self.page_origin(page)?;
-            let font_size = px(r.h * zoom * 0.85);
-            let line = window.text_system().shape_line(
-                self.preedit.text.clone().into(),
-                font_size,
-                &[TextRun {
-                    len: self.preedit.text.len(),
-                    font: Font {
-                        family: "sans-serif".into(),
-                        features: Default::default(),
-                        fallbacks: None,
-                        weight: FontWeight::NORMAL,
-                        style: FontStyle::Normal,
-                    },
-                    color: rgb(0x111111).into(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                }],
-                None,
-            );
-            return Some(Bounds {
-                origin: point(origin.x + px(r.x * zoom), origin.y + px(r.y * zoom)),
-                size: size(line.width.max(px(2.0)), px(r.h * zoom)),
-            });
-        }
         let start = byte_for_utf16(&para, range_utf16.start);
         let end = byte_for_utf16(&para, range_utf16.end).max(start);
         let (page, r) = self.doc.borrow().paragraph_range_rect(start, end)?;
@@ -1227,287 +917,165 @@ mod tests {
         assert_eq!(fit_width_zoom(200.0, 612.0), 0.5);
         assert_eq!(fit_width_zoom(5000.0, 612.0), 2.0);
     }
-    #[test]
-    fn preedit_bound_to_document_and_paragraph() {
-        let mut p = Preedit {
-            text: "かな".into(),
-            base: Some((3, 3)),
-            selected: Some(0..2),
-            owner: Some((7, "Body:0".into())),
-            suppressed: Some(SuppressedCancel {
-                text: "x".into(),
-                expires_at_ms: 80,
-            }),
-        };
-        assert!(!p.stale(7, "Body:0"));
-        // New document (Open) or caret paragraph change: stale.
-        assert!(p.stale(8, "Body:0"));
-        assert!(p.stale(7, "Body:1"));
-        p.cancel();
-        assert!(p.text.is_empty() && p.base.is_none() && p.owner.is_none());
-        assert!(p.suppressed.is_none());
-        assert!(!p.stale(8, "Body:1"));
-    }
-
-    fn composing_in(doc: &DocumentView) -> Preedit {
-        composing_text(doc, "かな")
-    }
-
-    fn composing_text(doc: &DocumentView, text: &str) -> Preedit {
-        let mut p = Preedit::default();
-        assert!(mark_text(
-            &mut p,
-            doc,
-            None,
-            text,
-            Some(0..utf16_len(text)),
-            0
-        ));
-        p
-    }
-
     fn doc_at_start() -> DocumentView {
         let mut doc = DocumentView::sample();
         doc.nav("caret.docStart", false).unwrap();
         doc
     }
 
-    #[test]
-    fn stale_commit_after_open_is_total_noop() {
-        // Composition starts in document A, Open swaps in B, then
-        // the platform commits the exact cancelled text inside
-        // the window: nothing may land in B, with or without an
-        // explicit replacement range.
-        for range in [None, Some(0..3)] {
-            let doc_a = DocumentView::sample();
-            let mut preedit = composing_in(&doc_a);
-            preedit.cancel_at_boundary(0); // Open boundary
-            let mut doc_b = DocumentView::sample();
-            let before = doc_b.paragraph_text();
-            let applied = commit_replace_text(&mut preedit, &mut doc_b, range, "かな", 20).unwrap();
-            assert!(!applied);
-            assert_eq!(doc_b.paragraph_text(), before);
-            assert!(!doc_b.dirty());
-            assert!(!preedit.active() && preedit.suppressed.is_none());
-        }
-        // Even without the boundary abort (owner mismatch
-        // detected at commit time) the commit is a no-op.
-        let doc_a = DocumentView::sample();
-        let mut preedit = composing_in(&doc_a);
-        let mut doc_b = DocumentView::sample();
-        let before = doc_b.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc_b, Some(0..3), "かな", 0).unwrap());
-        assert_eq!(doc_b.paragraph_text(), before);
-        assert!(!doc_b.dirty());
-    }
-
-    #[test]
-    fn stale_commit_after_paragraph_change_is_total_noop() {
-        for range in [None, Some(0..3)] {
-            let mut doc = doc_at_start();
-            let mut preedit = composing_in(&doc);
-            doc.nav("caret.paraDown", false).unwrap();
-            doc.nav("caret.paraDown", false).unwrap();
-            assert!(preedit.stale(doc.id(), &doc.paragraph_key()));
-            let before = doc.paragraph_text();
-            let applied = commit_replace_text(&mut preedit, &mut doc, range, "かな", 0).unwrap();
-            assert!(!applied);
-            assert_eq!(doc.paragraph_text(), before);
-            assert!(!doc.dirty());
+    fn type_key(doc: &mut DocumentView, key: &str, key_char: Option<&str>) {
+        if let Some(text) = ordinary_key_text(key, key_char, false, false, false, false) {
+            insert_plain_text(doc, None, &text).unwrap();
         }
     }
 
-    #[test]
-    fn cancel_without_terminal_callback_fresh_input_lives() {
-        // Boundary abort, then the platform never sends
-        // commit/unmark. Fresh mark/input after the boundary
-        // must live immediately, not be swallowed or held.
-        let mut doc = doc_at_start();
-        let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary(0);
-        assert!(preedit.suppressed.is_some());
-        // Fresh mark disarms the guard and commits.
-        assert!(mark_text(&mut preedit, &doc, None, "あ", Some(0..1), 5));
-        assert!(preedit.suppressed.is_none());
-        assert_eq!(preedit.text, "あ");
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "あ", 6).unwrap());
-        assert!(doc.paragraph_text().starts_with('あ'));
+    // ChatGPT High acceptance checklist (PR #19, option B):
+    // no timing/text-match/held heuristic remains (composition
+    // is disabled at the boundary); the tests below cover the
+    // behavioral items.
 
-        // Fresh plain typing with different text applies at once.
-        let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary(10);
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "X", 15).unwrap());
-        assert!(doc.paragraph_text().contains('X'));
-        assert!(preedit.suppressed.is_none());
+    #[test]
+    fn composition_disabled_at_input_boundary() {
+        const { assert!(!IME_COMPOSITION_SUPPORTED) };
     }
 
     #[test]
-    fn unmark_does_not_open_gate_for_delayed_stale_commit() {
-        // Boundary abort, unmark arrives, then the dead
-        // composition's delayed exact-text commit inside the
-        // window. Unmark must not disarm the guard.
+    fn ordinary_typing_inserts_each_character_exactly_once() {
         let mut doc = doc_at_start();
-        let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary(0);
-        let before = doc.paragraph_text();
-        assert!(!unmark_text(&mut preedit, &mut doc, 10).unwrap());
-        assert!(preedit.suppressed.is_some());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "かな", 20).unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(!doc.dirty());
-        // Typing recovers afterwards: fresh mark and plain input.
-        assert!(mark_text(&mut preedit, &doc, None, "あ", Some(0..1), 25));
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "あ", 26).unwrap());
-        assert!(doc.paragraph_text().starts_with('あ'));
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "Z", 27).unwrap());
-        assert!(doc.paragraph_text().contains('Z'));
-
-        // Live unmark still inserts the marked text.
-        let mut preedit = composing_in(&doc);
-        assert!(unmark_text(&mut preedit, &mut doc, 30).unwrap());
-        assert!(doc.paragraph_text().contains("かな"));
-        assert!(!preedit.active() && preedit.suppressed.is_none());
-    }
-
-    #[test]
-    fn synthetic_one_byte_commit_after_unmark_is_noop() {
-        // Wayland: a one-byte IME commit arrives as a synthetic
-        // KeyDown identical to a physical press, with no KeyUp.
-        // Zero-Hold never waits for KeyUp: the exact cancelled
-        // text inside the window is dropped once, and fresh
-        // typing right after inserts immediately.
-        let mut doc = doc_at_start();
-        let mut preedit = composing_text(&doc, "a");
-        preedit.cancel_at_boundary(0);
-        assert!(!unmark_text(&mut preedit, &mut doc, 10).unwrap());
-        assert!(preedit.suppressed.is_some());
-        let before = doc.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a", 20).unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(!doc.dirty());
-        // One-shot spent: fresh typing enters at once, no KeyUp.
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 25).unwrap());
-        assert!(doc.paragraph_text().starts_with('b'));
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 30).unwrap());
-        assert!(doc.paragraph_text().starts_with("ba"));
-    }
-
-    #[test]
-    fn same_paragraph_commit_and_typing_still_edit() {
-        let mut doc = doc_at_start();
-        // Live composition commits over its base range.
-        let mut preedit = composing_in(&doc);
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "かな", 0).unwrap());
-        assert!(doc.paragraph_text().starts_with("かな"));
+        for ch in ["h", "i", " ", "a"] {
+            type_key(&mut doc, ch, Some(ch));
+        }
+        // Engine autocapitalizes the first letter.
+        assert!(doc.paragraph_text().starts_with("Hi a"));
         assert!(doc.dirty());
-        // Plain typing with an explicit range replaces it.
-        let mut none = Preedit::default();
-        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "AB", 1).unwrap());
-        assert!(doc.paragraph_text().starts_with("AB"));
-        // Empty text over a range deletes the range.
-        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "", 2).unwrap());
-        assert!(!doc.paragraph_text().starts_with("AB"));
-    }
-
-    // Gemini Zero-Hold acceptance tests, deterministic clock.
-
-    #[test]
-    fn stale_commit_exact_1byte_within_window_dropped() {
-        let mut doc = doc_at_start();
-        let mut preedit = composing_text(&doc, "a");
-        preedit.cancel_at_boundary(0);
-        let before = doc.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a", 20).unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(!doc.dirty());
-        assert!(preedit.suppressed.is_none());
     }
 
     #[test]
-    fn stale_commit_multibyte_within_window_dropped() {
+    fn rapid_repeat_rollover_and_modifier_releases() {
         let mut doc = doc_at_start();
-        let mut preedit = composing_text(&doc, "日本");
-        preedit.cancel_at_boundary(0);
-        let before = doc.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "日本", 15).unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(!doc.dirty());
-    }
-
-    #[test]
-    fn fresh_typing_different_char_immediately_after_abort() {
-        let mut doc = doc_at_start();
-        let mut preedit = composing_text(&doc, "a");
-        preedit.cancel_at_boundary(0);
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 5).unwrap());
-        assert!(doc.paragraph_text().starts_with('b'));
-        assert!(preedit.suppressed.is_none());
-    }
-
-    #[test]
-    fn fresh_typing_same_char_after_window_commits() {
-        let mut doc = doc_at_start();
-        let mut preedit = composing_text(&doc, "a");
-        preedit.cancel_at_boundary(0);
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 81).unwrap());
-        assert!(doc.paragraph_text().starts_with('a'));
-        assert!(preedit.suppressed.is_none());
-    }
-
-    #[test]
-    fn bounded_loss_same_1byte_within_window_drops_only_once() {
-        let mut doc = doc_at_start();
-        let mut preedit = composing_text(&doc, "a");
-        preedit.cancel_at_boundary(0);
-        let before = doc.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a", 10).unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 20).unwrap());
-        assert!(doc.paragraph_text().starts_with('a'));
-    }
-
-    #[test]
-    fn rollover_preserves_exact_order() {
-        // Down a, Down b, Up b, Up a: commits insert on arrival,
-        // KeyUp is ignored, so order is exactly "ab".
-        let mut doc = doc_at_start();
-        let mut preedit = Preedit::default();
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 0).unwrap());
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 1).unwrap());
-        assert!(doc.paragraph_text().starts_with("ab"));
-    }
-
-    #[test]
-    fn key_repeat_commits_every_event_without_keyup() {
-        let mut doc = doc_at_start();
-        let mut preedit = Preedit::default();
-        for t in 0..5 {
-            assert!(commit_replace_text(&mut preedit, &mut doc, None, "x", t).unwrap());
+        // Rollover: Down a, Down b (releases in any order are
+        // not input events here) inserts in arrival order.
+        type_key(&mut doc, "a", Some("a"));
+        type_key(&mut doc, "b", Some("b"));
+        // Key repeat: every event inserts, no KeyUp needed.
+        for _ in 0..5 {
+            type_key(&mut doc, "x", Some("x"));
         }
-        assert!(doc.paragraph_text().starts_with("xxxxx"));
+        // Shift reflected in key_char; releasing Shift first
+        // discards nothing.
+        type_key(&mut doc, "a", Some("A"));
+        assert!(doc.paragraph_text().starts_with("abxxxxxA"));
+        // Command chords and navigation keys insert nothing.
+        assert_eq!(
+            ordinary_key_text("a", Some("a"), true, false, false, false),
+            None
+        );
+        assert_eq!(
+            ordinary_key_text("a", Some("a"), false, true, false, false),
+            None
+        );
+        assert_eq!(
+            ordinary_key_text("a", Some("a"), false, false, true, false),
+            None
+        );
+        // AltGr character input is ordinary typing.
+        assert_eq!(
+            ordinary_key_text("e", Some("é"), false, false, true, true),
+            Some("é".to_string())
+        );
+        for key in ["left", "enter", "tab", "backspace", "escape"] {
+            assert_eq!(
+                ordinary_key_text(key, Some("x"), false, false, false, false),
+                None
+            );
+        }
+        assert_eq!(
+            ordinary_key_text("f1", None, false, false, false, false),
+            None
+        );
     }
 
     #[test]
-    fn shift_released_before_key_does_not_discard() {
-        // Down Shift, Down "A", Up Shift, Up "a": the commit
-        // already landed on arrival; releases discard nothing.
+    fn unicode_direct_input_and_explicit_range() {
         let mut doc = doc_at_start();
-        let mut preedit = Preedit::default();
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "A", 0).unwrap());
-        assert!(doc.paragraph_text().starts_with('A'));
+        assert!(insert_plain_text(&mut doc, None, "日本😀é").unwrap());
+        assert!(doc.paragraph_text().starts_with("日本😀é"));
+        // Explicit UTF-16 range replaces exactly that span
+        // (日=1, 本=1, 😀=2 units).
+        assert!(insert_plain_text(&mut doc, Some(0..4), "AB").unwrap());
+        assert!(doc.paragraph_text().starts_with("ABé"));
+        // Empty text over a range deletes it; empty at a caret
+        // with no selection is a no-op.
+        assert!(insert_plain_text(&mut doc, Some(0..2), "").unwrap());
+        assert!(doc.paragraph_text().starts_with('é'));
+        doc.nav("caret.home", false).unwrap();
+        assert!(!insert_plain_text(&mut doc, None, "").unwrap());
     }
 
     #[test]
-    fn missing_keyup_on_blur_leaves_clean_state() {
-        // Down "a", focus lost/gained with no KeyUp, Down "b".
+    fn composition_callbacks_cannot_mutate_document() {
         let mut doc = doc_at_start();
-        let mut preedit = Preedit::default();
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 0).unwrap());
-        preedit.disarm_suppressed();
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 1).unwrap());
-        assert!(doc.paragraph_text().starts_with("ab"));
-        assert!(preedit.text.is_empty() && preedit.suppressed.is_none());
+        let before = doc.paragraph_text();
+        // Mark (any text/range), unmark, and commit (any
+        // text/range, including empty-range delete) are no-ops.
+        assert!(!deferred_mark_text(&mut doc, None, "かな", Some(0..2)));
+        assert!(!deferred_mark_text(&mut doc, Some(0..3), "a", None));
+        assert!(!deferred_unmark_text(&mut doc));
+        assert!(!deferred_composition_commit(&mut doc, None, "かな"));
+        assert!(!deferred_composition_commit(&mut doc, Some(0..3), "x"));
+        assert!(!deferred_composition_commit(&mut doc, Some(0..3), ""));
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+        // Ordinary typing still works immediately after.
+        type_key(&mut doc, "z", Some("z"));
+        assert!(doc.paragraph_text().starts_with('z'));
+    }
+
+    #[test]
+    fn doc_switch_focus_and_caret_move_stale_composition_noop() {
+        // Composition attempted in A, document switches to B:
+        // every later composition callback is a no-op in B, and
+        // ordinary typing in B is unaffected.
+        let mut doc_a = doc_at_start();
+        assert!(!deferred_mark_text(&mut doc_a, None, "かな", Some(0..2)));
+        let mut doc_b = doc_at_start();
+        let before_b = doc_b.paragraph_text();
+        assert!(!deferred_composition_commit(&mut doc_b, None, "かな"));
+        assert!(!deferred_composition_commit(&mut doc_b, Some(0..2), ""));
+        assert!(!deferred_unmark_text(&mut doc_b));
+        assert_eq!(doc_b.paragraph_text(), before_b);
+        assert!(!doc_b.dirty());
+        type_key(&mut doc_b, "q", Some("q"));
+        assert!(doc_b.paragraph_text().starts_with('q'));
+
+        // Caret/paragraph move and focus loss/gain (no state to
+        // lose) likewise leave composition callbacks inert.
+        let mut doc = doc_at_start();
+        assert!(!deferred_mark_text(&mut doc, None, "a", Some(0..1)));
+        doc.nav("caret.paraDown", false).unwrap();
+        doc.nav("caret.paraDown", false).unwrap();
+        let before = doc.paragraph_text();
+        assert!(!deferred_composition_commit(&mut doc, None, "a"));
+        assert!(!deferred_unmark_text(&mut doc));
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+        type_key(&mut doc, "b", Some("b"));
+        assert!(doc.paragraph_text().contains('b'));
+    }
+
+    #[test]
+    fn plain_clipboard_preserved() {
+        let mut doc = doc_at_start();
+        doc.nav("caret.end", true).unwrap();
+        let copied = doc.copy_plain().unwrap();
+        assert!(!copied.is_empty());
+        doc.nav("caret.home", false).unwrap();
+        doc.paste_plain("Pasted: ").unwrap();
+        assert!(doc.paragraph_text().starts_with("Pasted: "));
+    }
+
+    fn caret_rect_x(doc: &DocumentView) -> f32 {
+        doc.caret_rect().map(|(_, r)| r.x + 1.0).unwrap_or(0.0)
     }
 
     #[test]
@@ -1521,6 +1089,16 @@ mod tests {
         // Point far below (another paragraph): no index.
         let (pw, _) = doc.page_size(0);
         assert_eq!(character_index_at(&doc, 0, pw / 2.0, 400.0), None);
+        // Probing preserves selection, caret, and page hint.
+        doc.nav("caret.end", true).unwrap();
+        let selection = doc.paragraph_selection_bytes();
+        let caret = doc.caret_rect().map(|(p, r)| (p, r.x, r.y));
+        let hint = doc.page_hint();
+        let _ = character_index_at(&doc, 0, pw / 2.0, 400.0);
+        let _ = character_index_at(&doc, page, caret_rect_x(&doc), 10.0);
+        assert_eq!(doc.paragraph_selection_bytes(), selection);
+        assert_eq!(doc.caret_rect().map(|(p, r)| (p, r.x, r.y)), caret);
+        assert_eq!(doc.page_hint(), hint);
     }
 
     #[test]

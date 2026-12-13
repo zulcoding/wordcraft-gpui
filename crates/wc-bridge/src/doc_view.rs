@@ -18,8 +18,9 @@ use crate::font_bridge::FontBridge;
 use crate::page_scene::{PageScene, Rect, SceneCache};
 
 pub struct DocumentView {
-    /// Process-unique identity; IME composition binds to it so a
-    /// preedit can never leak into a newly opened document.
+    /// Process-unique identity, kept for #11: future IME
+    /// composition binds to it so it can never leak into a
+    /// newly opened document. Composition is currently deferred.
     id: u64,
     session: Session,
     layout: Arc<DocLayout>,
@@ -127,10 +128,10 @@ impl DocumentView {
         true
     }
 
-    /// Read-only hit probe for IME `character_index_for_point`:
+    /// Read-only hit probe for `character_index_for_point`:
     /// (paragraph key, paragraph plain text, byte offset) at the
     /// point. The key lets the shell reject offsets into a paragraph
-    /// other than the caret paragraph (the IME model is caret-
+    /// other than the caret paragraph (the input model is caret-
     /// paragraph-relative). Takes `&self` — selection and page hint
     /// cannot move.
     pub fn hit_probe(&self, page: usize, x: f32, y: f32) -> Option<(String, String, usize)> {
@@ -268,9 +269,10 @@ impl DocumentView {
         self.session.selected_text()
     }
 
-    // --- IME model (#11): ranges are UTF-16 offsets into the caret
-    // paragraph's plain text; preedit lives in the shell, spliced
-    // virtually at the caret, never in the document until commit.
+    // --- Input model: ranges are UTF-16 offsets into the caret
+    // paragraph's plain text. IME composition is deferred (#11)
+    // and disabled at the shell input boundary; these accessors
+    // serve ordinary typing, selection, and clipboard.
 
     pub fn paragraph_text(&self) -> String {
         self.session
