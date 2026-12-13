@@ -185,6 +185,18 @@ fn deferred_composition_commit(
     false
 }
 
+/// Toolbar Undo/Redo click (Dot PR #20 P2): a disabled button is
+/// non-interactive — no command, no revision bump, no repaint.
+/// Returns whether the action ran. The bridge guards again, so
+/// keyboard shortcuts share the same no-op semantics.
+fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
+    if !(if redo { doc.can_redo() } else { doc.can_undo() }) {
+        return false;
+    }
+    let _ = if redo { doc.redo() } else { doc.undo() };
+    true
+}
+
 /// UTF-16 character index at a page point, in the caret
 /// paragraph's coordinates. Points in another paragraph return
 /// `None`: their offset is meaningless in this model. Read-only:
@@ -600,8 +612,11 @@ impl Render for Shell {
                 } else {
                     rgb(0x777777)
                 })
-                .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x3d3d3d)))
+                // Disabled (Undo/Redo with empty history) is truly
+                // non-interactive: default cursor, no hover affordance.
+                .when(enabled, |s| {
+                    s.cursor_pointer().hover(|s| s.bg(rgb(0x3d3d3d)))
+                })
                 .child(label)
         };
 
@@ -627,8 +642,16 @@ impl Render for Shell {
                     .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
                     .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
-                    .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().undo(); cx.notify(); })))
-                    .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().redo(); cx.notify(); })))
+                    .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
+                        if undo_redo_click(&mut s.doc.borrow_mut(), false) {
+                            cx.notify();
+                        }
+                    })))
+                    .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, _, _, cx| {
+                        if undo_redo_click(&mut s.doc.borrow_mut(), true) {
+                            cx.notify();
+                        }
+                    })))
                     .child(button("−").on_click(cx.listener(|s, _, _, cx| {
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
@@ -1175,6 +1198,30 @@ mod tests {
         assert_eq!(doc.paragraph_selection_bytes(), selection);
         assert_eq!(doc.caret_rect().map(|(p, r)| (p, r.x, r.y)), caret);
         assert_eq!(doc.page_hint(), hint);
+    }
+
+    #[test]
+    fn disabled_undo_redo_click_is_noninteractive() {
+        // Dot PR #20 P2 regression: disabled toolbar Undo/Redo
+        // clicks run nothing and leave revision/dirty untouched;
+        // enabled clicks act exactly once.
+        let mut doc = doc_at_start();
+        assert!(!doc.can_undo() && !doc.can_redo() && !doc.dirty());
+        let rev = doc.revision();
+        assert!(!undo_redo_click(&mut doc, false));
+        assert!(!undo_redo_click(&mut doc, true));
+        assert_eq!(doc.revision(), rev);
+        assert!(!doc.dirty());
+
+        type_key(&mut doc, "x", Some("x"));
+        assert!(doc.can_undo() && !doc.can_redo());
+        let rev = doc.revision();
+        assert!(!undo_redo_click(&mut doc, true));
+        assert_eq!(doc.revision(), rev);
+        assert!(undo_redo_click(&mut doc, false));
+        assert!(doc.can_redo());
+        assert!(undo_redo_click(&mut doc, true));
+        assert!(!doc.can_redo());
     }
 
     #[test]

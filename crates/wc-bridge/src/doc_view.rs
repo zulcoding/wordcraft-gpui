@@ -341,10 +341,19 @@ impl DocumentView {
         self.session.can_redo()
     }
     pub fn undo(&mut self) -> Result<(), String> {
+        // Disabled undo is a total no-op: running the command would
+        // bump the scene revision and invalidate cached scenes for
+        // a click that cannot change anything (Dot PR #20 P2).
+        if !self.can_undo() {
+            return Ok(());
+        }
         self.run("edit.undo", serde_json::json!({}))?;
         Ok(())
     }
     pub fn redo(&mut self) -> Result<(), String> {
+        if !self.can_redo() {
+            return Ok(());
+        }
         self.run("edit.redo", serde_json::json!({}))?;
         Ok(())
     }
@@ -618,6 +627,31 @@ mod tests {
         assert_eq!(v.page_hint(), hint_before);
         assert_eq!(v.caret_rect(), caret_before);
         assert!(v.hit_probe(9999, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn disabled_undo_redo_are_total_noops() {
+        // Dot PR #20 P2: clicking disabled Undo/Redo must not run
+        // the engine command, bump revision, or dirty the document.
+        let mut v = DocumentView::sample();
+        assert!(!v.can_undo() && !v.can_redo() && !v.dirty());
+        let rev = v.revision();
+        v.undo().unwrap();
+        v.redo().unwrap();
+        assert_eq!(v.revision(), rev);
+        assert!(!v.dirty());
+
+        // Enabled path still works, and redo disables again after use.
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("x").unwrap();
+        assert!(v.can_undo() && !v.can_redo());
+        let rev = v.revision();
+        v.redo().unwrap();
+        assert_eq!(v.revision(), rev, "disabled redo stays a no-op");
+        v.undo().unwrap();
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert!(!v.can_redo());
     }
 
     #[test]
