@@ -222,6 +222,7 @@ struct Shell {
     painter: Rc<RefCell<Painter>>,
     status: String,
     painted_once: bool,
+    confirm_discard: Rc<Cell<bool>>,
 }
 
 impl Shell {
@@ -239,6 +240,7 @@ impl Shell {
             painter: Rc::new(RefCell::new(Painter::new())),
             status: "Alpha — editing shell".into(),
             painted_once: false,
+            confirm_discard: Rc::new(Cell::new(false)),
         }
     }
 
@@ -311,6 +313,14 @@ impl Shell {
         // below; composition is disabled at the boundary (#11).
         if cmd_mod {
             match ks.key.as_str() {
+                "s" if extend => {
+                    self.save_as_dialog(cx);
+                    return;
+                }
+                "s" => {
+                    self.save(cx);
+                    return;
+                }
                 "a" => {
                     let _ = self.doc.borrow_mut().select_all();
                     cx.notify();
@@ -449,7 +459,59 @@ impl Shell {
         }
     }
 
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.doc.borrow().path().is_none() {
+            self.save_as_dialog(cx);
+            return;
+        }
+        match self.doc.borrow_mut().save() {
+            Ok(path) => {
+                self.confirm_discard.set(false);
+                self.status = format!("Saved {}", path.display());
+            }
+            Err(e) => self.status = format!("Save failed: {e}"),
+        }
+        cx.notify();
+    }
+
+    fn save_as_dialog(&mut self, cx: &mut Context<Self>) {
+        let suggested = {
+            let d = self.doc.borrow();
+            if d.name.to_lowercase().ends_with(".docx") {
+                d.name.clone()
+            } else {
+                "untitled.docx".into()
+            }
+        };
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |shell, cx| {
+                    match shell.doc.borrow_mut().save_to(&path) {
+                        Ok(()) => {
+                            shell.confirm_discard.set(false);
+                            shell.status = format!("Saved {}", path.display());
+                        }
+                        Err(e) => shell.status = format!("Save failed: {e}"),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
     fn open_dialog(&mut self, cx: &mut Context<Self>) {
+        // Unsaved guard: first Open with dirty doc arms discard
+        // confirmation instead of silently dropping edits.
+        if self.doc.borrow().dirty() && !self.confirm_discard.get() {
+            self.confirm_discard.set(true);
+            self.status = "Unsaved changes — Ctrl+S to save, or click Open again to discard".into();
+            cx.notify();
+            return;
+        }
+        self.confirm_discard.set(false);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -482,9 +544,21 @@ impl Shell {
 }
 
 impl Render for Shell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.painted_once {
             self.painted_once = true;
+            // Unsaved close guard: first close attempt with a
+            // dirty doc is refused and arms confirmation; a
+            // second attempt discards. Never silent data loss.
+            let doc = self.doc.clone();
+            let confirm = self.confirm_discard.clone();
+            window.on_window_should_close(cx, move |_, _| {
+                if doc.borrow().dirty() && !confirm.get() {
+                    confirm.set(true);
+                    return false;
+                }
+                true
+            });
             let caret_on = self.caret_on.clone();
             cx.spawn(async move |this, cx| {
                 loop {
@@ -589,14 +663,14 @@ impl Render for Shell {
 
         let unsupported = self.doc.borrow_mut().unsupported_elements();
         let banner = if unsupported.is_empty() {
-            "ALPHA — IME composition deferred (#11) · Save not yet available (#14) · all elements native".to_string()
+            "ALPHA — IME composition deferred (#11) · Save available (atomic .docx) · all elements native".to_string()
         } else {
             let parts: Vec<String> = unsupported
                 .iter()
                 .map(|(l, n)| format!("{l} ×{n}"))
                 .collect();
             format!(
-                "ALPHA — IME composition deferred (#11) · Save not yet available (#14) · hybrid raster: {}",
+                "ALPHA — IME composition deferred (#11) · Save available (atomic .docx) · hybrid raster: {}",
                 parts.join(", ")
             )
         };
@@ -639,6 +713,8 @@ impl Render for Shell {
                     .py_2()
                     .bg(rgb(0x252526))
                     .child(button("Open").on_click(cx.listener(|s, _, _, cx| s.open_dialog(cx))))
+                    .child(button("Save").on_click(cx.listener(|s, _, _, cx| s.save(cx))))
+                    .child(button("Save As").on_click(cx.listener(|s, _, _, cx| s.save_as_dialog(cx))))
                     .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
                     .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))

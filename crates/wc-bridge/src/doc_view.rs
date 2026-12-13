@@ -4,7 +4,8 @@
 //! page scenes, hybrid-slot rasters, caret/selection geometry, and
 //! runs engine commands through here.
 
-use std::path::Path;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -38,6 +39,9 @@ pub struct DocumentView {
     revision: u64,
     unsupported_cache: Option<(u64, Vec<(String, usize)>)>,
     pub name: String,
+    path: Option<PathBuf>,
+    backed_up: bool,
+    edits_since_save: u64,
 }
 
 impl DocumentView {
@@ -51,7 +55,9 @@ impl DocumentView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        Ok(Self::from_session(Session::new(doc), name))
+        let mut view = Self::from_session(Session::new(doc), name);
+        view.path = Some(path.to_path_buf());
+        Ok(view)
     }
 
     fn from_session(mut session: Session, name: String) -> Self {
@@ -66,6 +72,9 @@ impl DocumentView {
             revision: 1,
             unsupported_cache: None,
             name,
+            path: None,
+            backed_up: false,
+            edits_since_save: 0,
         }
     }
 
@@ -248,6 +257,7 @@ impl DocumentView {
         if mutates {
             self.layout = self.session.layout();
             self.revision += 1;
+            self.edits_since_save += 1;
         }
         Ok(out)
     }
@@ -442,6 +452,42 @@ impl DocumentView {
         Ok(())
     }
 
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+    pub fn edits_since_save(&self) -> u64 {
+        self.edits_since_save
+    }
+
+    /// Atomic save (#14): export bytes, validate ZIP magic, write
+    /// tmp in the same directory, fsync, first-save `.bak` copy of
+    /// the previous file, rename over target, fsync directory.
+    /// A crash leaves either the old file or the new file, never a
+    /// torn one. Alpha supports .docx only.
+    pub fn save_to(&mut self, target: &Path) -> Result<(), String> {
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("save target has no file name")?;
+        if !name.to_lowercase().ends_with(".docx") {
+            return Err("alpha save supports .docx only".into());
+        }
+        let bytes = io::save_bytes(&name, &self.session.doc)?;
+        atomic_write_docx(target, &bytes, !self.backed_up)?;
+        self.backed_up = true;
+        self.path = Some(target.to_path_buf());
+        self.name = name;
+        self.session.dirty = false;
+        self.edits_since_save = 0;
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<PathBuf, String> {
+        let target = self.path.clone().ok_or("no file yet — use Save As")?;
+        self.save_to(&target)?;
+        Ok(target)
+    }
+
     /// Hybrid slot raster: engine page raster at `scale`, cropped to
     /// the slot rect, premultiplied BGRA8 for GPUI RenderImage.
     /// Returns (width, height, pixels).
@@ -474,6 +520,50 @@ impl DocumentView {
         }
         Some((w, h, out))
     }
+}
+
+/// Write docx bytes atomically. `backup` copies an existing
+/// target to `<target>.bak` before the rename (first save only,
+/// decided by the caller).
+pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<(), String> {
+    if bytes.len() < 4 || &bytes[..4] != b"PK\x03\x04" {
+        return Err("export is not a ZIP/docx package".into());
+    }
+    let dir = target
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let tmp = dir.join(format!(
+        ".wc-tmp-{}-{}",
+        std::process::id(),
+        target.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let write_tmp = || -> Result<(), String> {
+        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(bytes).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())
+    };
+    if let Err(e) = write_tmp() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if backup && target.exists() {
+        let bak = target.with_extension("docx.bak");
+        if let Err(e) = std::fs::copy(target, &bak) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("backup failed: {e}"));
+        }
+    }
+    std::fs::rename(&tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(&dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -841,5 +931,54 @@ mod tests {
         let b = DocumentView::sample();
         assert_ne!(a.id(), b.id());
         assert_eq!(a.paragraph_key(), a.paragraph_key());
+    }
+    #[test]
+    fn atomic_save_round_trip_and_first_save_backup() {
+        let dir = std::env::temp_dir().join(format!("wc-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("round.docx");
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("SavedOnce ").unwrap();
+        assert!(v.dirty() && v.edits_since_save() > 0);
+        v.save_to(&target).unwrap();
+        assert!(!v.dirty() && v.edits_since_save() == 0);
+        assert_eq!(v.path(), Some(target.as_path()));
+        let bytes = std::fs::read(&target).unwrap();
+        assert_eq!(&bytes[..4], b"PK\x03\x04", "ZIP magic");
+        // No tmp litter, no .bak on first create.
+        assert!(!dir.join("round.docx.bak").exists());
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("wc-tmp"))
+        );
+        // Reopen: round-trip text survives.
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        reopened.nav("caret.docStart", false).unwrap();
+        assert!(reopened.paragraph_text().contains("SavedOnce"));
+        // First overwrite in a session backs up previous bytes.
+        reopened.insert_text("Again ").unwrap();
+        reopened.save().unwrap();
+        let bak = std::fs::read(dir.join("round.docx.bak")).unwrap();
+        assert_eq!(bak, bytes, ".bak holds pre-overwrite file");
+        // Second save does not refresh .bak.
+        reopened.insert_text("Third ").unwrap();
+        reopened.save().unwrap();
+        assert_eq!(std::fs::read(dir.join("round.docx.bak")).unwrap(), bytes);
+        let mut again = DocumentView::open_path(&target).unwrap();
+        again.nav("caret.docStart", false).unwrap();
+        assert!(again.paragraph_text().contains("Third"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_rejects_non_docx_and_bad_magic() {
+        let mut v = DocumentView::sample();
+        assert!(v.save().is_err(), "sample has no path");
+        assert!(v.save_to(Path::new("/tmp/x.txt")).is_err());
+        assert!(atomic_write_docx(Path::new("/tmp/x.docx"), b"nope", false).is_err());
     }
 }
