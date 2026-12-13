@@ -203,21 +203,24 @@ fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
 /// following Close discard without its own warning, and a
 /// Close attempt let Recover replace the edits. The action is
 /// part of the key: each action needs its own second attempt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DiscardAction {
     Open,
     Close,
-    Recover,
+    /// Recover is bound to the exact candidate path (Dot PR #21
+    /// round 3 P2): arming Recover for candidate 1 must never
+    /// authorize the first click on candidate 2.
+    Recover(PathBuf),
 }
 
 /// Discard confirmation bound to one action on one document at
 /// one revision: arming it for document A (or an older revision
 /// of B, or a different action) never authorizes discarding
 /// B's newer edits.
-type DiscardConfirm = Rc<Cell<Option<(DiscardAction, u64, u64)>>>;
+type DiscardConfirm = Rc<RefCell<Option<(DiscardAction, u64, u64)>>>;
 
-fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm, action: DiscardAction) -> bool {
-    confirm.get() == Some((action, doc.id(), doc.revision()))
+fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm, action: &DiscardAction) -> bool {
+    confirm.borrow().as_ref() == Some(&(action.clone(), doc.id(), doc.revision()))
 }
 
 /// Guard shared by Open/Close/Recover: clean documents always
@@ -226,8 +229,8 @@ fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm, action: DiscardAc
 /// otherwise arm it and refuse, so the user confirms with a
 /// second attempt at the same action.
 fn discard_allowed(doc: &DocumentView, confirm: &DiscardConfirm, action: DiscardAction) -> bool {
-    if doc.dirty() && !discard_armed(doc, confirm, action) {
-        confirm.set(Some((action, doc.id(), doc.revision())));
+    if doc.dirty() && !discard_armed(doc, confirm, &action) {
+        *confirm.borrow_mut() = Some((action, doc.id(), doc.revision()));
         return false;
     }
     true
@@ -259,7 +262,7 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
         }
     };
     if result.is_ok() {
-        doc.borrow().clear_recovery();
+        doc.borrow_mut().clear_recovery();
     }
     result
 }
@@ -281,12 +284,19 @@ fn session_recovery_path_n(offered: &Path, n: u32) -> PathBuf {
 /// exist. Both are offered — the session copy used to be
 /// silently overwritten by the next autosave because only the
 /// main copy was ever displayed.
+/// Session recovery slots beside a document. Candidate
+/// discovery and fresh-slot allocation share this exact range
+/// (Dot PR #21 round 3 P2: discovery stopped at 16 while
+/// allocation wrote up to 65, so session17+ copies were never
+/// offered and slot 65 was silently overwritten).
+const MAX_SESSION_RECOVERY: u32 = 64;
+
 fn recovery_candidates(doc_recovery: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if doc_recovery.exists() {
         out.push(doc_recovery.to_path_buf());
     }
-    for n in 1..=16 {
+    for n in 1..=MAX_SESSION_RECOVERY {
         let candidate = session_recovery_path_n(doc_recovery, n);
         if candidate.exists() {
             out.push(candidate);
@@ -299,20 +309,28 @@ fn recovery_candidates(doc_recovery: &Path) -> Vec<PathBuf> {
 /// pend, autosave writes here so it can never overwrite an
 /// undecided candidate. After another crash this file exists
 /// and joins the candidate list instead.
-fn fresh_session_path(doc_recovery: &Path) -> PathBuf {
-    (1..=64)
+/// `None` when every slot holds an undecided candidate:
+/// autosave must refuse to write rather than overwrite one.
+fn fresh_session_path(doc_recovery: &Path) -> Option<PathBuf> {
+    (1..=MAX_SESSION_RECOVERY)
         .map(|n| session_recovery_path_n(doc_recovery, n))
         .find(|p| !p.exists())
-        .unwrap_or_else(|| session_recovery_path_n(doc_recovery, 65))
 }
 
 /// Where autosave writes: while any recovery candidate is on
 /// offer, autosave goes to this session's fresh path, never
 /// onto an offered copy.
-fn autosave_target(offers_pending: bool, session: Option<&Path>, doc_recovery: PathBuf) -> PathBuf {
-    match (offers_pending, session) {
-        (true, Some(session)) => session.to_path_buf(),
-        _ => doc_recovery,
+fn autosave_target(
+    offers_pending: bool,
+    session: Option<&Path>,
+    doc_recovery: PathBuf,
+) -> Option<PathBuf> {
+    if offers_pending {
+        // No free session slot: refuse, never fall back onto
+        // an offered copy.
+        session.map(|s| s.to_path_buf())
+    } else {
+        Some(doc_recovery)
     }
 }
 
@@ -368,7 +386,11 @@ impl Shell {
         let recovery = doc.recovery_path();
         let recovery_offers = recovery_candidates(&recovery);
         let recovery_offer_original = doc.path().map(|p| p.to_path_buf());
-        let session_recovery = (!recovery_offers.is_empty()).then(|| fresh_session_path(&recovery));
+        let session_recovery = if recovery_offers.is_empty() {
+            None
+        } else {
+            fresh_session_path(&recovery)
+        };
         doc.protect_recovery(&recovery_offers);
         let last_revision = doc.revision();
         let doc = Rc::new(RefCell::new(doc));
@@ -392,7 +414,7 @@ impl Shell {
             painter: Rc::new(RefCell::new(Painter::new())),
             status: "Alpha — editing shell".into(),
             painted_once: false,
-            confirm_discard: Rc::new(Cell::new(None)),
+            confirm_discard: Rc::new(RefCell::new(None)),
         }
     }
 
@@ -618,7 +640,7 @@ impl Shell {
         self.last_revision = doc.revision();
         self.last_edit_at = std::time::Instant::now();
         self.last_autosave_at = std::time::Instant::now();
-        self.confirm_discard.set(None);
+        *self.confirm_discard.borrow_mut() = None;
         self.doc = Rc::new(RefCell::new(doc));
         *self.active_doc.borrow_mut() = self.doc.clone();
         self.selecting = false;
@@ -637,10 +659,10 @@ impl Shell {
                 // Offers still pend: future autosaves need a
                 // fresh session path again.
                 let recovery = self.doc.borrow().recovery_path();
-                self.session_recovery = Some(fresh_session_path(&recovery));
+                self.session_recovery = fresh_session_path(&recovery);
             }
         }
-        self.confirm_discard.set(None);
+        *self.confirm_discard.borrow_mut() = None;
         self.status = format!("Saved {}", path.display());
     }
 
@@ -669,10 +691,16 @@ impl Shell {
         let target = if remaining.is_empty() {
             self.session_recovery = None;
             self.doc.borrow().recovery_path()
-        } else {
-            let fresh = fresh_session_path(&self.doc.borrow().recovery_path());
+        } else if let Some(fresh) = fresh_session_path(&self.doc.borrow().recovery_path()) {
             self.session_recovery = Some(fresh.clone());
             fresh
+        } else {
+            // All slots full of undecided candidates: autosave
+            // the recovered content back onto its own candidate
+            // file (same content, now this session's own copy);
+            // timer autosave refuses until a slot frees up.
+            self.session_recovery = None;
+            recovery.to_path_buf()
         };
         match self.doc.borrow_mut().autosave_recovery_to(&target) {
             Ok(_) => {
@@ -684,8 +712,7 @@ impl Shell {
             Err(_) => {
                 // Keep the candidate offered: it is still the
                 // only durable copy of the recovered content.
-                self.session_recovery =
-                    Some(fresh_session_path(&self.doc.borrow().recovery_path()));
+                self.session_recovery = fresh_session_path(&self.doc.borrow().recovery_path());
             }
         }
         let offers = self.recovery_offers.clone();
@@ -704,7 +731,9 @@ impl Shell {
             && session.exists()
         {
             let main = self.doc.borrow().recovery_path();
-            let _ = std::fs::rename(&session, &main);
+            if std::fs::rename(&session, &main).is_ok() {
+                self.doc.borrow_mut().mark_own_recovery(&main);
+            }
         }
         let offers = self.recovery_offers.clone();
         self.doc.borrow_mut().protect_recovery(&offers);
@@ -759,7 +788,7 @@ impl Shell {
                 return;
             }
         }
-        self.confirm_discard.set(None);
+        *self.confirm_discard.borrow_mut() = None;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -783,8 +812,11 @@ impl Shell {
                             let recovery = doc.recovery_path();
                             shell.recovery_offers = recovery_candidates(&recovery);
                             shell.recovery_offer_original = doc.path().map(|p| p.to_path_buf());
-                            shell.session_recovery = (!shell.recovery_offers.is_empty())
-                                .then(|| fresh_session_path(&recovery));
+                            shell.session_recovery = if shell.recovery_offers.is_empty() {
+                                None
+                            } else {
+                                fresh_session_path(&recovery)
+                            };
                             doc.protect_recovery(&shell.recovery_offers);
                             shell.replace_doc(doc);
                             shell.painter.borrow_mut().clear_slots(cx);
@@ -852,12 +884,22 @@ impl Render for Shell {
                                 shell.session_recovery.as_deref(),
                                 shell.doc.borrow().recovery_path(),
                             );
-                            match shell.doc.borrow_mut().autosave_recovery_to(&target) {
-                                Ok(_) => {
-                                    shell.last_autosave_at = now;
-                                    shell.status = "Autosaved recovery copy".into();
+                            match target {
+                                Some(target) => {
+                                    match shell.doc.borrow_mut().autosave_recovery_to(&target) {
+                                        Ok(_) => {
+                                            shell.last_autosave_at = now;
+                                            shell.status = "Autosaved recovery copy".into();
+                                        }
+                                        Err(e) => {
+                                            shell.status = format!("Autosave failed: {e}")
+                                        }
+                                    }
                                 }
-                                Err(e) => shell.status = format!("Autosave failed: {e}"),
+                                None => {
+                                    shell.last_autosave_at = now;
+                                    shell.status = "Autosave paused: recovery slots full — Recover or Discard a recovery copy".into();
+                                }
                             }
                             cx.notify();
                         }
@@ -1085,7 +1127,7 @@ impl Render for Shell {
                         // Arming Open or Close never authorizes it.
                         let allowed = {
                             let doc = s.doc.borrow();
-                            discard_allowed(&doc, &s.confirm_discard, DiscardAction::Recover)
+                            discard_allowed(&doc, &s.confirm_discard, DiscardAction::Recover(recover_path.clone()))
                         };
                         if !allowed {
                             s.status = "Unsaved edits — click Recover again to replace them with the recovery copy".into();
@@ -1692,7 +1734,7 @@ mod tests {
     fn close_guard_reads_active_document() {
         // Dot PR #21 P1: open B from clean A, edit B, close must
         // be refused even though A (captured at install) is clean.
-        let confirm: DiscardConfirm = Rc::new(Cell::new(None));
+        let confirm: DiscardConfirm = Rc::new(RefCell::new(None));
         let a = Rc::new(RefCell::new(DocumentView::sample()));
         let active = Rc::new(RefCell::new(a.clone()));
         assert!(close_allowed(&active, &confirm), "clean A closes");
@@ -1726,11 +1768,11 @@ mod tests {
         assert_ne!(session, offered);
         assert_eq!(
             autosave_target(true, Some(&session), offered.clone()),
-            session
+            Some(session)
         );
         assert_eq!(
             autosave_target(false, None, offered.clone()),
-            offered,
+            Some(offered),
             "no offer: normal recovery path"
         );
     }
@@ -1740,7 +1782,7 @@ mod tests {
         // Dot PR #21 round 2 P1: arming one action must never
         // authorize another. Open -> Close and Close -> Recover
         // each need their own second attempt.
-        let confirm: DiscardConfirm = Rc::new(Cell::new(None));
+        let confirm: DiscardConfirm = Rc::new(RefCell::new(None));
         let mut doc = DocumentView::sample();
         doc.nav("caret.docStart", false).unwrap();
         doc.insert_text("Unsaved ").unwrap();
@@ -1752,12 +1794,17 @@ mod tests {
             !discard_allowed(&doc, &confirm, DiscardAction::Close),
             "Open arming must not authorize Close"
         );
+        let candidate = PathBuf::from("/tmp/doc.wc-recovery.docx");
         assert!(
-            !discard_allowed(&doc, &confirm, DiscardAction::Recover),
+            !discard_allowed(&doc, &confirm, DiscardAction::Recover(candidate.clone())),
             "Close arming must not authorize Recover"
         );
         // Second attempt at the same action proceeds.
-        assert!(discard_allowed(&doc, &confirm, DiscardAction::Recover));
+        assert!(discard_allowed(
+            &doc,
+            &confirm,
+            DiscardAction::Recover(candidate)
+        ));
         // …but that does not authorize Open or Close either.
         assert!(!discard_allowed(&doc, &confirm, DiscardAction::Open));
         assert!(discard_allowed(&doc, &confirm, DiscardAction::Open));
@@ -1781,7 +1828,7 @@ mod tests {
 
         let candidates = recovery_candidates(&recovery);
         assert_eq!(candidates, vec![recovery.clone(), session.clone()]);
-        let fresh = fresh_session_path(&recovery);
+        let fresh = fresh_session_path(&recovery).unwrap();
         assert!(
             !candidates.contains(&fresh),
             "autosave target overwrites no candidate"
@@ -1790,6 +1837,67 @@ mod tests {
         // Deciding one candidate leaves the other offered.
         std::fs::remove_file(&recovery).unwrap();
         assert_eq!(recovery_candidates(&recovery), vec![session]);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn recover_confirmation_is_bound_to_candidate() {
+        // Dot PR #21 round 3 P2: dirty doc, click Recover on
+        // candidate 1 (arms), then candidate 2 must NOT proceed
+        // on its first click; only 2 -> 2 does.
+        let confirm: DiscardConfirm = Rc::new(RefCell::new(None));
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        doc.insert_text("Unsaved ").unwrap();
+        let cand1 = PathBuf::from("/tmp/doc.wc-recovery.docx");
+        let cand2 = PathBuf::from("/tmp/doc.wc-session-recovery.docx");
+        assert!(!discard_allowed(
+            &doc,
+            &confirm,
+            DiscardAction::Recover(cand1)
+        ));
+        assert!(
+            !discard_allowed(&doc, &confirm, DiscardAction::Recover(cand2.clone())),
+            "candidate 1 arming must not authorize candidate 2"
+        );
+        assert!(
+            discard_allowed(&doc, &confirm, DiscardAction::Recover(cand2)),
+            "second click on candidate 2 proceeds"
+        );
+    }
+
+    #[test]
+    fn session_recovery_slots_full_refuses_autosave() {
+        // Dot PR #21 round 3 P2: discovery and allocation share
+        // 1..=64; with every slot undecided there is no fresh
+        // path and autosave refuses instead of overwriting.
+        let dir = std::env::temp_dir().join(format!("wc-slots-full-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let recovery = recovery_path_for_test(&dir.join("doc.docx"));
+        std::fs::write(&recovery, b"main").unwrap();
+        for n in 1..=MAX_SESSION_RECOVERY {
+            std::fs::write(session_recovery_path_n(&recovery, n), b"candidate").unwrap();
+        }
+        let candidates = recovery_candidates(&recovery);
+        assert_eq!(candidates.len(), 1 + MAX_SESSION_RECOVERY as usize);
+        assert!(
+            candidates.contains(&session_recovery_path_n(&recovery, 17)),
+            "session17 is offered, not lost"
+        );
+        assert!(
+            candidates.contains(&session_recovery_path_n(&recovery, MAX_SESSION_RECOVERY)),
+            "last slot is offered"
+        );
+        assert_eq!(fresh_session_path(&recovery), None, "no slot to write");
+        assert_eq!(
+            autosave_target(true, None, recovery.clone()),
+            None,
+            "autosave refuses while offers pend with no free slot"
+        );
+        // Freeing one slot makes exactly that slot allocatable.
+        let freed = session_recovery_path_n(&recovery, 17);
+        std::fs::remove_file(&freed).unwrap();
+        assert_eq!(fresh_session_path(&recovery), Some(freed));
         std::fs::remove_dir_all(&dir).ok();
     }
 

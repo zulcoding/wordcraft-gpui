@@ -48,6 +48,11 @@ pub struct DocumentView {
     /// (Dot PR #21 round 2): save cleanup must never delete
     /// them, and they are never valid save targets.
     protected_recovery: Vec<PathBuf>,
+    /// Recovery copies THIS session wrote (autosave) or the user
+    /// explicitly recovered from: the only ones save cleanup may
+    /// delete. A pre-existing recovery copy for a Save As target
+    /// (Dot PR #21 round 3 P1) is not ours and survives.
+    own_recovery: HashSet<PathBuf>,
     edits_since_save: u64,
     edits_since_autosave: u64,
     last_autosaved_revision: Option<u64>,
@@ -84,6 +89,7 @@ impl DocumentView {
             path: None,
             backed_up: HashSet::new(),
             protected_recovery: Vec::new(),
+            own_recovery: HashSet::new(),
             edits_since_save: 0,
             edits_since_autosave: 0,
             last_autosaved_revision: None,
@@ -518,17 +524,13 @@ impl DocumentView {
         self.session.dirty = false;
         self.edits_since_save = 0;
         self.edits_since_autosave = 0;
-        // Explicit save supersedes this session's recovery
-        // copies for both the previous path (Save As) and the
-        // new target — but never a protected copy: an offered,
-        // undecided recovery (Dot PR #21 round 2 P1: Save As B
-        // deleted the pending offer for A) survives until the
-        // user chooses Recover or Discard.
-        for recovery in [previous_recovery, self.recovery_path()] {
-            if !self.protected_recovery.contains(&recovery) {
-                let _ = std::fs::remove_file(&recovery);
-            }
-        }
+        // Explicit save supersedes only recovery copies this
+        // session itself wrote — never a protected offered copy
+        // (round 2 P1) and never a pre-existing recovery copy
+        // belonging to the Save As target (round 3 P1: A -> B
+        // deleted B's undecided crash recovery; B.docx.bak only
+        // held the last saved B, not the crashed edits).
+        self.clear_recovery();
         Ok(())
     }
 
@@ -559,6 +561,7 @@ impl DocumentView {
     /// already holds this exact state.
     pub fn autosave_recovery_to(&mut self, target: &Path) -> Result<PathBuf, String> {
         if self.last_autosaved_revision == Some(self.revision) && target.exists() {
+            self.own_recovery.insert(target.to_path_buf());
             return Ok(target.to_path_buf());
         }
         let name = target
@@ -567,16 +570,32 @@ impl DocumentView {
             .unwrap_or_default();
         let bytes = io::save_bytes(&name, &self.session.doc)?;
         atomic_write_docx(target, &bytes, false)?;
+        self.own_recovery.insert(target.to_path_buf());
         self.edits_since_autosave = 0;
         self.last_autosaved_revision = Some(self.revision);
         Ok(target.to_path_buf())
     }
 
-    pub fn clear_recovery(&self) {
-        let recovery = self.recovery_path();
-        if !self.protected_recovery.contains(&recovery) {
-            let _ = std::fs::remove_file(recovery);
-        }
+    /// Delete this session's own recovery copies, preserving
+    /// protected (offered, undecided) ones for a later decision.
+    pub fn clear_recovery(&mut self) {
+        let protected = &self.protected_recovery;
+        self.own_recovery.retain(|recovery| {
+            if protected.contains(recovery) {
+                true
+            } else {
+                let _ = std::fs::remove_file(recovery);
+                false
+            }
+        });
+    }
+
+    /// Claim a recovery file as this session's own (shell
+    /// promotes its session autosave to the main recovery copy
+    /// after the last offer is discarded; save cleanup may
+    /// then delete it like any autosave this session wrote).
+    pub fn mark_own_recovery(&mut self, path: &Path) {
+        self.own_recovery.insert(path.to_path_buf());
     }
 
     /// Mark recovery copies as offered-but-undecided: save
@@ -600,6 +619,9 @@ impl DocumentView {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_else(|| orig.display().to_string());
         }
+        // User explicitly chose this copy: it is ours to clean
+        // up after a successful save.
+        view.own_recovery.insert(recovery.to_path_buf());
         view.session.dirty = true;
         view.edits_since_save = 1;
         view.edits_since_autosave = 1;
@@ -1420,6 +1442,49 @@ mod tests {
         v.protect_recovery(&[]);
         v.clear_recovery();
         assert!(!offer.exists(), "decided recovery cleaned up");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_preserves_targets_preexisting_recovery() {
+        // Dot PR #21 round 3 P1: B already has an undecided
+        // crash recovery; Save As A -> B (and the following
+        // plain Save) must not delete it. Only recovery copies
+        // this session wrote are cleaned up.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-target-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        // B exists with its own crashed-edit recovery copy.
+        let mut other = DocumentView::sample();
+        other.save_to(&b).unwrap();
+        let b_recovery = other.recovery_path();
+        std::fs::write(&b_recovery, b"B crashed edits").unwrap();
+
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("FromA ").unwrap();
+        let a_recovery = v.autosave_recovery().unwrap();
+        assert!(a_recovery.exists(), "this session's autosave exists");
+
+        v.save_to(&b).unwrap();
+        assert_eq!(
+            std::fs::read(&b_recovery).unwrap(),
+            b"B crashed edits",
+            "target's undecided recovery survives Save As"
+        );
+        assert!(
+            !a_recovery.exists(),
+            "this session's own autosave is cleaned up"
+        );
+        v.insert_text("More ").unwrap();
+        v.save().unwrap();
+        assert_eq!(
+            std::fs::read(&b_recovery).unwrap(),
+            b"B crashed edits",
+            "target's undecided recovery survives plain Save too"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 }
