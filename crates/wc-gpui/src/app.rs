@@ -9,13 +9,13 @@ use std::cell::{Cell, RefCell};
 use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Instant;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    Font, FontStyle, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, TextRun,
-    UTF16Selection, Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb,
-    rgba, size,
+    Font, FontStyle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, TextRun, UTF16Selection,
+    Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::DocumentView;
@@ -74,73 +74,64 @@ pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
     utf16_len(&s[..byte.min(s.len())])
 }
 
+/// Window in which an exact-match commit after a cancelled
+/// composition is treated as that composition's stale ending
+/// callback and dropped once (see `Preedit`).
+const STALE_CANCEL_WINDOW_MS: u64 = 80;
+
+/// One-shot guard armed when a non-empty composition is aborted:
+/// the exact cancelled text, expiring `STALE_CANCEL_WINDOW_MS`
+/// after the abort.
+struct SuppressedCancel {
+    text: String,
+    expires_at_ms: u64,
+}
+
 /// IME composition state, bound to the (document id, paragraph key)
 /// it started in. A stale owner means the document or paragraph
 /// changed under it: the composition must be cancelled, never
 /// committed or painted into the new context.
 ///
-/// GPUI has no discard-marked-text platform API and callbacks carry
-/// no composition token, so generations separate stale from fresh:
+/// Zero-Hold design (Gemini decision, PR #19): GPUI has no
+/// discard-marked-text platform API and callbacks carry no
+/// composition token, and in pinned GPUI v0.3.0 on Wayland a
+/// one-byte IME `CommitString` arrives as a synthetic `KeyDown`
+/// field-identical to a physical plain-ASCII press. Holding
+/// ambiguous commits for `KeyUp` proof broke ordinary rollover /
+/// repeat / shift-release, so nothing is ever held: input inserts
+/// immediately, in arrival order, and `KeyUp` is ignored.
 ///
-/// - Boundary cancel (Open, caret leaving the paragraph) kills the
-///   current generation and leaves a one-shot tombstone
-///   (`dead_generation`). The next bare commit — the killed
-///   composition's delayed ending callback — is a total no-op,
-///   never an insert into the new document/paragraph.
-/// - A mark after the boundary starts a new generation and lives:
-///   the platform ends a killed composition with commit/unmark,
-///   not with a mark, so a mark is fresh composition by definition.
-///   Without this, a cancel whose terminal callback never arrives
-///   would swallow fresh composition forever.
-/// - Unmark does not clear the tombstone: a delayed commit arriving
-///   after the unmark is still the dead generation and stays a
-///   no-op. Only swallowing that commit or a fresh mark retires it.
-/// - A printable key press must NOT retire it either. In pinned
-///   GPUI v0.3.0 on Wayland, a one-byte IME `CommitString` is
-///   delivered as a synthetic `KeyDown` (`modifiers` default,
-///   `key == key_char == commit text`, `is_held: false`) before
-///   the commit reaches the input handler — field-for-field
-///   identical to a physical plain-ASCII key press, so the two
-///   cannot be told apart at key-down time. The one signal that
-///   differs is the key release: a physical press produces a
-///   `KeyUp`, the synthetic commit never does. So a one-byte
-///   commit arriving while tombstoned is held
-///   (`swallowed_awaiting_key_up`) instead of inserted, and only
-///   lands if the matching physical `KeyUp` follows; a stale
-///   synthetic commit is dropped for good. Fresh multibyte
-///   typing needs no hold: the synthetic path is one-byte only,
-///   so a multibyte commit preceded by its matching key press is
-///   fresh by construction and applies immediately.
+/// The only guard is `suppressed`: aborting a non-empty preedit
+/// (Escape, click/caret move, document switch) arms it with the
+/// exact cancelled text for `STALE_CANCEL_WINDOW_MS`. A commit
+/// whose text exactly matches inside the window is dropped once
+/// (the stale ending callback, total no-op, range included);
+/// anything else — different text, expired window, fresh mark,
+/// or another editing/selection event — disarms it and applies
+/// immediately. Unmark does not disarm it, so a delayed commit
+/// after an unmark is still dropped.
+///
+/// Bounded loss, accepted for alpha and tracked in #11 (real-
+/// display IME verification): retyping the identical text within
+/// 80 ms after cancelling its preedit drops exactly that one
+/// input (the next one enters), and a stale flush arriving after
+/// the window, or with text different from the cancelled preedit,
+/// can leak that one commit into the new context — cleanable
+/// with one undo/backspace, never held or reordered.
 #[derive(Default)]
 struct Preedit {
     text: String,
     base: Option<(usize, usize)>,
     selected: Option<Range<usize>>,
     owner: Option<(u64, String)>,
-    /// Current composition generation; bumped at every boundary.
-    generation: u64,
-    /// Generation killed at a boundary, awaiting its delayed
-    /// terminal commit (one-shot tombstone).
-    dead_generation: Option<u64>,
-    /// `key_char` of the latest printable key press, consumed by
-    /// the commit it produces. Records the gesture only; it never
-    /// retires the tombstone (see above).
-    pending_key_char: Option<String>,
-    /// One-byte commit held while tombstoned, awaiting proof it
-    /// came from a physical key (matching `KeyUp`) rather than a
-    /// stale synthetic Wayland commit (no `KeyUp` ever).
-    swallowed_awaiting_key_up: Option<String>,
+    suppressed: Option<SuppressedCancel>,
 }
 
 impl Preedit {
-    /// Clear composition state and any tombstone (live commit,
-    /// swallowed stale commit, fresh epoch).
+    /// Clear composition state and any suppressed-cancel guard
+    /// (live commit/unmark, consumed stale commit).
     fn cancel(&mut self) {
-        let generation = self.generation;
-        *self = Self {
-            generation,
-            ..Self::default()
-        };
+        *self = Self::default();
     }
 
     fn reset_composition(&mut self) {
@@ -154,83 +145,63 @@ impl Preedit {
         !self.text.is_empty() || self.base.is_some()
     }
 
-    fn tombstoned(&self) -> bool {
-        self.dead_generation.is_some()
-    }
-
     fn stale(&self, doc_id: u64, paragraph_key: &str) -> bool {
         self.active() && self.owner.as_ref() != Some(&(doc_id, paragraph_key.to_string()))
     }
 
-    /// Dead composition: tombstoned at a boundary, or owner moved.
-    /// Its commit/unmark must not touch the document.
-    fn dead(&self, doc_id: u64, paragraph_key: &str) -> bool {
-        self.tombstoned() || self.stale(doc_id, paragraph_key)
-    }
-
-    /// Boundary cancel: kill the current generation, drop the
-    /// marked text, keep its tombstone so the delayed ending
-    /// commit is swallowed. No active composition: no tombstone,
-    /// so ordinary typing after a plain click is never swallowed.
-    fn cancel_at_boundary(&mut self) {
+    /// Boundary abort: drop the marked text and, if it was
+    /// non-empty, arm the one-shot suppressed guard with its
+    /// exact text so the delayed ending commit is dropped.
+    /// No active composition: an already-armed guard is kept
+    /// (e.g. Open after a click-cancel), so ordinary typing
+    /// after a plain click is never suppressed.
+    fn cancel_at_boundary(&mut self, now_ms: u64) {
         if self.active() {
-            self.dead_generation = Some(self.generation);
-            self.generation += 1;
+            if !self.text.is_empty() {
+                self.suppressed = Some(SuppressedCancel {
+                    text: self.text.clone(),
+                    expires_at_ms: now_ms + STALE_CANCEL_WINDOW_MS,
+                });
+            }
             self.reset_composition();
         }
     }
 
-    /// Printable key press: record its `key_char` for the commit
-    /// that follows, but do NOT retire the tombstone — a stale
-    /// one-byte Wayland IME commit arrives as exactly this event
-    /// (see the type docs). Whether the commit is fresh is decided
-    /// in `commit_replace_text` / `recover_swallowed_on_key_up`.
-    fn note_key_down(&mut self, key_char: Option<String>) {
-        self.pending_key_char = key_char;
-    }
-
-    /// Boundary gesture (mouse down, caret/edit key, Open): any
-    /// held commit or unconsumed key gesture belongs to the old
-    /// context and must not land at the new caret.
-    fn note_boundary_gesture(&mut self) {
-        self.pending_key_char = None;
-        self.swallowed_awaiting_key_up = None;
+    /// Another editing/selection event touches the guard:
+    /// disarm it and let that event execute normally.
+    fn disarm_suppressed(&mut self) {
+        self.suppressed = None;
     }
 }
 
-/// IME commit / plain typing (`replace_text_in_range`). Returns
-/// `Ok(false)` for a stale or boundary-cancelled generation: a
-/// total no-op (range `None` or `Some`) that retires the one-shot
-/// tombstone, so typing recovers on the next input. The one
-/// exception is fresh multibyte typing while only a tombstone
-/// remains (cancel whose terminal callback never arrived): the
-/// synthetic Wayland commit path is one-byte only, so a
-/// multibyte commit preceded by its matching key press cannot be
-/// the dead generation and applies. A one-byte commit in that
-/// state is ambiguous (physical press vs stale synthetic commit
-/// are identical events), so it is held for
-/// `recover_swallowed_on_key_up` instead of inserted. Live
-/// compositions and ordinary fresh typing insert/replace exactly
-/// as before.
+/// IME commit / plain typing (`replace_text_in_range`), applied
+/// immediately in arrival order — never held for `KeyUp`.
+/// Returns `Ok(false)` only for a dropped commit: a stale-owner
+/// composition commit, or an exact match with the suppressed
+/// cancelled text inside its window (one-shot; the guard is
+/// spent either way, so the next input enters). A mismatched or
+/// expired guard disarms and the commit inserts/replaces exactly
+/// as given, explicit range included.
 fn commit_replace_text(
     preedit: &mut Preedit,
     doc: &mut DocumentView,
     range: Option<Range<usize>>,
     text: &str,
+    now_ms: u64,
 ) -> Result<bool, String> {
-    let key_char = preedit.pending_key_char.take();
-    if preedit.dead(doc.id(), &doc.paragraph_key()) {
-        let tombstone_only = preedit.tombstoned() && !preedit.active();
-        let preceded_by_key = key_char.as_deref() == Some(text) && !text.is_empty();
-        if !(tombstone_only && preceded_by_key && text.len() > 1) {
-            let held = (preceded_by_key && text.len() == 1).then(|| text.to_string());
-            preedit.cancel();
-            preedit.swallowed_awaiting_key_up = held;
-            return Ok(false);
-        }
-        // Fresh multibyte typing: retire the tombstone, fall
-        // through and apply.
-        preedit.dead_generation = None;
+    if preedit.stale(doc.id(), &doc.paragraph_key()) {
+        // Owner moved with no boundary first: this ending commit
+        // belongs to the old document/paragraph, never insert it
+        // into the new context.
+        preedit.cancel();
+        return Ok(false);
+    }
+    if let Some(suppressed) = preedit.suppressed.take()
+        && !text.is_empty()
+        && text == suppressed.text
+        && now_ms <= suppressed.expires_at_ms
+    {
+        return Ok(false);
     }
     let para = doc.paragraph_text();
     if let Some((start, end)) = preedit.base.take() {
@@ -252,57 +223,25 @@ fn commit_replace_text(
     Ok(true)
 }
 
-/// Physical key release: proof that a held one-byte commit came
-/// from a real key press, not a stale synthetic Wayland commit
-/// (which never produces a `KeyUp`). Insert the held text at the
-/// caret; anything else is a no-op. Returns whether text landed.
-/// A held commit whose key is released outside the window, or
-/// after a boundary gesture cleared it, is dropped — bounded to
-/// that one character, never inserted into the wrong context.
-fn recover_swallowed_on_key_up(
-    preedit: &mut Preedit,
-    doc: &mut DocumentView,
-    key: &str,
-    key_char: Option<&str>,
-) -> Result<bool, String> {
-    let Some(held) = preedit.swallowed_awaiting_key_up.take() else {
-        return Ok(false);
-    };
-    // Shift may be released before the key, so the release can
-    // report the unshifted character for a shifted commit.
-    let matches = key_char == Some(held.as_str())
-        || key == held
-        || key.eq_ignore_ascii_case(&held)
-        || key_char.is_some_and(|c| c.eq_ignore_ascii_case(&held));
-    if !matches {
-        return Ok(false);
-    }
-    doc.insert_text(&held)?;
-    Ok(true)
-}
-
 /// IME mark (`replace_and_mark_text_in_range`); returns whether
-/// the mark was applied. A mark on a stale active composition
-/// (owner moved, no boundary yet) tombstones it and is ignored.
-/// A mark when only a tombstone remains starts a fresh generation
-/// in the current context and lives — otherwise a cancel whose
-/// terminal callback never arrives would swallow fresh input.
+/// the mark was applied. A fresh mark disarms any suppressed
+/// guard — the platform ends a killed composition with
+/// commit/unmark, not a mark, so a mark is fresh composition by
+/// definition. A mark on a stale active composition (owner
+/// moved, no boundary yet) aborts it and is ignored.
 fn mark_text(
     preedit: &mut Preedit,
     doc: &DocumentView,
     range: Option<Range<usize>>,
     new_text: &str,
     new_selected_range: Option<Range<usize>>,
+    now_ms: u64,
 ) -> bool {
     if preedit.stale(doc.id(), &doc.paragraph_key()) {
-        preedit.cancel_at_boundary();
+        preedit.cancel_at_boundary(now_ms);
         return false;
     }
-    // Fresh generation: retire any tombstone from a killed one,
-    // and drop any held commit / key gesture from before it.
-    preedit.dead_generation = None;
-    preedit.pending_key_char = None;
-    preedit.swallowed_awaiting_key_up = None;
+    preedit.disarm_suppressed();
     if preedit.base.is_none() {
         preedit.owner = Some((doc.id(), doc.paragraph_key()));
         let para = doc.paragraph_text();
@@ -327,15 +266,13 @@ fn mark_text(
 }
 
 /// IME unmark (`unmark_text`). Live composition: insert the
-/// marked text. Dead generation: insert nothing and keep the
-/// tombstone armed — unmark must not open the gate for a delayed
-/// stale commit arriving after it. Returns whether text landed.
-fn unmark_text(preedit: &mut Preedit, doc: &mut DocumentView) -> Result<bool, String> {
-    preedit.pending_key_char = None;
-    if preedit.dead(doc.id(), &doc.paragraph_key()) {
-        // Tombstone a stale active composition; an existing
-        // tombstone stays armed for the delayed commit.
-        preedit.cancel_at_boundary();
+/// marked text. Aborted composition: insert nothing and keep
+/// the suppressed guard armed — unmark must not open the gate
+/// for a delayed stale commit arriving after it. Returns
+/// whether text landed.
+fn unmark_text(preedit: &mut Preedit, doc: &mut DocumentView, now_ms: u64) -> Result<bool, String> {
+    if preedit.stale(doc.id(), &doc.paragraph_key()) {
+        preedit.cancel_at_boundary(now_ms);
         return Ok(false);
     }
     if preedit.text.is_empty() {
@@ -369,6 +306,8 @@ struct Shell {
     caret_on: Rc<Cell<bool>>,
     /// IME preedit, kept out of the document until commit (#11).
     preedit: Preedit,
+    /// Monotonic clock origin for the suppressed-cancel window.
+    started: Instant,
     zoom: f32,
     fit: bool,
     scroll_y: f32,
@@ -387,6 +326,7 @@ impl Shell {
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
             preedit: Preedit::default(),
+            started: Instant::now(),
             zoom: 1.0,
             fit: false,
             scroll_y: 0.0,
@@ -402,11 +342,17 @@ impl Shell {
         self.preedit.stale(doc.id(), &doc.paragraph_key())
     }
 
-    /// Tombstone the composition if its document/paragraph owner
-    /// changed, so its ending commit is swallowed (see `Preedit`).
+    fn now_ms(&self) -> u64 {
+        self.started.elapsed().as_millis() as u64
+    }
+
+    /// Abort the composition if its document/paragraph owner
+    /// changed, arming the suppressed guard so its exact-text
+    /// ending commit is dropped once (see `Preedit`).
     fn drop_stale_preedit(&mut self) {
         if self.preedit_stale() {
-            self.preedit.cancel_at_boundary();
+            let now = self.now_ms();
+            self.preedit.cancel_at_boundary(now);
         }
     }
 
@@ -415,10 +361,14 @@ impl Shell {
     /// the candidate window dismisses instead of following the
     /// caret into the new context.
     fn cancel_composition_at_boundary(&mut self, window: &Window) {
-        self.preedit.note_boundary_gesture();
         if self.preedit.active() {
-            self.preedit.cancel_at_boundary();
+            let now = self.now_ms();
+            self.preedit.cancel_at_boundary(now);
             window.invalidate_character_coordinates();
+        } else {
+            // Another editing/selection event: disarm the guard
+            // and let this event execute normally.
+            self.preedit.disarm_suppressed();
         }
     }
 
@@ -509,13 +459,11 @@ impl Shell {
         ) || (cmd_mod && matches!(ks.key.as_str(), "a" | "x" | "v"));
         if boundary_key {
             self.cancel_composition_at_boundary(window);
-        } else if ks.key_char.is_some() && !cmd_mod {
-            // Printable key press: record the gesture for its
-            // commit, but never retire the tombstone here — a
-            // stale one-byte Wayland IME commit arrives as this
-            // exact event (see `Preedit` docs).
-            self.preedit.note_key_down(ks.key_char.clone());
         }
+        // Printable key presses insert via EntityInputHandler
+        // immediately on commit; key-down itself must not touch
+        // the suppressed guard (a stale one-byte Wayland IME
+        // commit arrives as exactly this event, see `Preedit`).
         // Plain clipboard + select-all (#11). Printable text arrives
         // via EntityInputHandler, not key_down (no double insert).
         if cmd_mod {
@@ -615,25 +563,6 @@ impl Shell {
         }
     }
 
-    fn on_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
-        // A physical release proves a held one-byte commit was
-        // fresh typing, not a stale synthetic Wayland commit.
-        let ks = &ev.keystroke;
-        match recover_swallowed_on_key_up(
-            &mut self.preedit,
-            &mut self.doc.borrow_mut(),
-            &ks.key,
-            ks.key_char.as_deref(),
-        ) {
-            Ok(true) => {
-                self.caret_on.set(true);
-                cx.notify();
-            }
-            Ok(false) => {}
-            Err(e) => self.status = e,
-        }
-    }
-
     fn open_dialog(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -650,10 +579,11 @@ impl Shell {
                         Ok(doc) => {
                             shell.status = format!("Opened {}", doc.name);
                             // Composition belongs to the old document:
-                            // tombstone it so its ending commit is a
-                            // no-op in the new document, not an insert.
-                            shell.preedit.note_boundary_gesture();
-                            shell.preedit.cancel_at_boundary();
+                            // abort it so its exact-text ending commit
+                            // inside the window is dropped, not
+                            // inserted into the new document.
+                            let now = shell.now_ms();
+                            shell.preedit.cancel_at_boundary(now);
                             shell.selecting = false;
                             shell.doc = Rc::new(RefCell::new(doc));
                             shell.scroll_y = 0.0;
@@ -782,7 +712,6 @@ impl Render for Shell {
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                 s.on_key_down(ev, window, cx)
             }))
-            .on_key_up(cx.listener(|s, ev: &KeyUpEvent, _, cx| s.on_key_up(ev, cx)))
             .child(
                 div()
                     .flex()
@@ -1040,7 +969,7 @@ impl Shell {
                 if !self.preedit.text.is_empty()
                     && !self
                         .preedit
-                        .dead(self.doc.borrow().id(), &self.doc.borrow().paragraph_key()) =>
+                        .stale(self.doc.borrow().id(), &self.doc.borrow().paragraph_key()) =>
             {
                 let start = start.min(para.len());
                 let end = end.min(para.len()).max(start);
@@ -1118,7 +1047,7 @@ impl EntityInputHandler for Shell {
         if self.preedit.text.is_empty()
             || self
                 .preedit
-                .dead(self.doc.borrow().id(), &self.doc.borrow().paragraph_key())
+                .stale(self.doc.borrow().id(), &self.doc.borrow().paragraph_key())
         {
             return None;
         }
@@ -1129,9 +1058,10 @@ impl EntityInputHandler for Shell {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        // Dead generation inserts nothing and keeps its tombstone
-        // armed for a delayed stale commit (see `unmark_text`).
-        if let Err(e) = unmark_text(&mut self.preedit, &mut self.doc.borrow_mut()) {
+        // Aborted composition inserts nothing and keeps the
+        // suppressed guard armed (see `unmark_text`).
+        let now = self.now_ms();
+        if let Err(e) = unmark_text(&mut self.preedit, &mut self.doc.borrow_mut(), now) {
             self.status = e;
         }
         cx.notify();
@@ -1144,10 +1074,16 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A stale/cancelled composition commit is a total no-op;
-        // it must never insert into the new document/paragraph.
-        let result =
-            commit_replace_text(&mut self.preedit, &mut self.doc.borrow_mut(), range, text);
+        // Zero-Hold: insert immediately, except a stale-owner
+        // commit or the exact suppressed text inside its window.
+        let now = self.now_ms();
+        let result = commit_replace_text(
+            &mut self.preedit,
+            &mut self.doc.borrow_mut(),
+            range,
+            text,
+            now,
+        );
         match result {
             Ok(true) => self.caret_on.set(true),
             Ok(false) => {}
@@ -1164,12 +1100,14 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let now = self.now_ms();
         mark_text(
             &mut self.preedit,
             &self.doc.borrow(),
             range,
             new_text,
             new_selected_range,
+            now,
         );
         cx.notify();
     }
@@ -1296,7 +1234,10 @@ mod tests {
             base: Some((3, 3)),
             selected: Some(0..2),
             owner: Some((7, "Body:0".into())),
-            ..Preedit::default()
+            suppressed: Some(SuppressedCancel {
+                text: "x".into(),
+                expires_at_ms: 80,
+            }),
         };
         assert!(!p.stale(7, "Body:0"));
         // New document (Open) or caret paragraph change: stale.
@@ -1304,39 +1245,58 @@ mod tests {
         assert!(p.stale(7, "Body:1"));
         p.cancel();
         assert!(p.text.is_empty() && p.base.is_none() && p.owner.is_none());
+        assert!(p.suppressed.is_none());
         assert!(!p.stale(8, "Body:1"));
     }
 
     fn composing_in(doc: &DocumentView) -> Preedit {
+        composing_text(doc, "かな")
+    }
+
+    fn composing_text(doc: &DocumentView, text: &str) -> Preedit {
         let mut p = Preedit::default();
-        assert!(mark_text(&mut p, doc, None, "かな", Some(0..2)));
+        assert!(mark_text(
+            &mut p,
+            doc,
+            None,
+            text,
+            Some(0..utf16_len(text)),
+            0
+        ));
         p
+    }
+
+    fn doc_at_start() -> DocumentView {
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        doc
     }
 
     #[test]
     fn stale_commit_after_open_is_total_noop() {
         // Composition starts in document A, Open swaps in B, then
-        // the platform commits: nothing may land in B, with or
-        // without an explicit replacement range.
+        // the platform commits the exact cancelled text inside
+        // the window: nothing may land in B, with or without an
+        // explicit replacement range.
         for range in [None, Some(0..3)] {
             let doc_a = DocumentView::sample();
             let mut preedit = composing_in(&doc_a);
-            preedit.cancel_at_boundary(); // Open boundary
+            preedit.cancel_at_boundary(0); // Open boundary
             let mut doc_b = DocumentView::sample();
             let before = doc_b.paragraph_text();
-            let applied = commit_replace_text(&mut preedit, &mut doc_b, range, "かな").unwrap();
+            let applied = commit_replace_text(&mut preedit, &mut doc_b, range, "かな", 20).unwrap();
             assert!(!applied);
             assert_eq!(doc_b.paragraph_text(), before);
             assert!(!doc_b.dirty());
-            assert!(!preedit.active() && !preedit.tombstoned());
+            assert!(!preedit.active() && preedit.suppressed.is_none());
         }
-        // Even without the boundary tombstone (owner mismatch
+        // Even without the boundary abort (owner mismatch
         // detected at commit time) the commit is a no-op.
         let doc_a = DocumentView::sample();
         let mut preedit = composing_in(&doc_a);
         let mut doc_b = DocumentView::sample();
         let before = doc_b.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc_b, Some(0..3), "かな").unwrap());
+        assert!(!commit_replace_text(&mut preedit, &mut doc_b, Some(0..3), "かな", 0).unwrap());
         assert_eq!(doc_b.paragraph_text(), before);
         assert!(!doc_b.dirty());
     }
@@ -1344,14 +1304,13 @@ mod tests {
     #[test]
     fn stale_commit_after_paragraph_change_is_total_noop() {
         for range in [None, Some(0..3)] {
-            let mut doc = DocumentView::sample();
-            doc.nav("caret.docStart", false).unwrap();
+            let mut doc = doc_at_start();
             let mut preedit = composing_in(&doc);
             doc.nav("caret.paraDown", false).unwrap();
             doc.nav("caret.paraDown", false).unwrap();
             assert!(preedit.stale(doc.id(), &doc.paragraph_key()));
             let before = doc.paragraph_text();
-            let applied = commit_replace_text(&mut preedit, &mut doc, range, "かな").unwrap();
+            let applied = commit_replace_text(&mut preedit, &mut doc, range, "かな", 0).unwrap();
             assert!(!applied);
             assert_eq!(doc.paragraph_text(), before);
             assert!(!doc.dirty());
@@ -1360,138 +1319,195 @@ mod tests {
 
     #[test]
     fn cancel_without_terminal_callback_fresh_input_lives() {
-        // Dot P2 scenario 1: boundary cancel, then the platform
-        // never sends commit/unmark. Fresh mark/input after the
-        // boundary must live, not be swallowed by the tombstone.
-        let mut doc = DocumentView::sample();
-        doc.nav("caret.docStart", false).unwrap();
+        // Boundary abort, then the platform never sends
+        // commit/unmark. Fresh mark/input after the boundary
+        // must live immediately, not be swallowed or held.
+        let mut doc = doc_at_start();
         let mut preedit = composing_in(&doc);
-        let killed = preedit.generation;
-        preedit.cancel_at_boundary();
-        assert_eq!(preedit.dead_generation, Some(killed));
-        assert!(preedit.generation > killed);
-        // Fresh mark starts a new generation and commits.
-        assert!(mark_text(&mut preedit, &doc, None, "あ", Some(0..1)));
-        assert!(!preedit.tombstoned());
+        preedit.cancel_at_boundary(0);
+        assert!(preedit.suppressed.is_some());
+        // Fresh mark disarms the guard and commits.
+        assert!(mark_text(&mut preedit, &doc, None, "あ", Some(0..1), 5));
+        assert!(preedit.suppressed.is_none());
         assert_eq!(preedit.text, "あ");
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "あ").unwrap());
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "あ", 6).unwrap());
         assert!(doc.paragraph_text().starts_with('あ'));
 
-        // Fresh plain typing, one-byte: the key press must not
-        // retire the tombstone (a stale synthetic commit looks
-        // identical), so the commit is held — then the physical
-        // key release proves it fresh and it lands.
+        // Fresh plain typing with different text applies at once.
         let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary();
-        preedit.note_key_down(Some("X".into()));
-        assert!(preedit.tombstoned());
-        let before = doc.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "X").unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(recover_swallowed_on_key_up(&mut preedit, &mut doc, "X", Some("X")).unwrap());
+        preedit.cancel_at_boundary(10);
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "X", 15).unwrap());
         assert!(doc.paragraph_text().contains('X'));
-
-        // Fresh plain typing, multibyte: cannot be the synthetic
-        // one-byte commit path, applies immediately.
-        let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary();
-        preedit.note_key_down(Some("é".into()));
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "é").unwrap());
-        assert!(doc.paragraph_text().contains('é'));
-        assert!(!preedit.tombstoned());
-
-        // Even a bare commit with no gesture/mark is swallowed at
-        // most once (the delayed stale commit); typing recovers.
-        let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary();
-        let before = doc.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "かな").unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "Y").unwrap());
-        assert!(doc.paragraph_text().contains('Y'));
+        assert!(preedit.suppressed.is_none());
     }
 
     #[test]
     fn unmark_does_not_open_gate_for_delayed_stale_commit() {
-        // Dot P2 scenario 2: boundary cancel, unmark arrives, then
-        // the dead generation's delayed commit. Unmark must not
-        // clear the tombstone; the commit stays a total no-op.
-        let mut doc = DocumentView::sample();
-        doc.nav("caret.docStart", false).unwrap();
+        // Boundary abort, unmark arrives, then the dead
+        // composition's delayed exact-text commit inside the
+        // window. Unmark must not disarm the guard.
+        let mut doc = doc_at_start();
         let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary();
+        preedit.cancel_at_boundary(0);
         let before = doc.paragraph_text();
-        assert!(!unmark_text(&mut preedit, &mut doc).unwrap());
-        assert!(preedit.tombstoned());
+        assert!(!unmark_text(&mut preedit, &mut doc, 10).unwrap());
+        assert!(preedit.suppressed.is_some());
         assert_eq!(doc.paragraph_text(), before);
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "かな").unwrap());
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "かな", 20).unwrap());
         assert_eq!(doc.paragraph_text(), before);
         assert!(!doc.dirty());
         // Typing recovers afterwards: fresh mark and plain input.
-        assert!(mark_text(&mut preedit, &doc, None, "あ", Some(0..1)));
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "あ").unwrap());
+        assert!(mark_text(&mut preedit, &doc, None, "あ", Some(0..1), 25));
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "あ", 26).unwrap());
         assert!(doc.paragraph_text().starts_with('あ'));
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "Z").unwrap());
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "Z", 27).unwrap());
         assert!(doc.paragraph_text().contains('Z'));
 
         // Live unmark still inserts the marked text.
         let mut preedit = composing_in(&doc);
-        assert!(unmark_text(&mut preedit, &mut doc).unwrap());
+        assert!(unmark_text(&mut preedit, &mut doc, 30).unwrap());
         assert!(doc.paragraph_text().contains("かな"));
-        assert!(!preedit.active() && !preedit.tombstoned());
+        assert!(!preedit.active() && preedit.suppressed.is_none());
     }
 
     #[test]
     fn synthetic_one_byte_commit_after_unmark_is_noop() {
-        // Dot P2 (Wayland): pinned GPUI v0.3.0 delivers a
-        // one-byte IME CommitString as a synthetic KeyDown
-        // (key == key_char == text, no modifiers) before the
-        // commit. Sequence: boundary cancel, unmark, then the
-        // dead generation's synthetic key-down + commit. The key
-        // press must not retire the tombstone, the commit must
-        // not insert, and with no physical KeyUp ever following,
-        // the held text is dropped. Fresh typing then recovers.
-        let mut doc = DocumentView::sample();
-        doc.nav("caret.docStart", false).unwrap();
-        let mut preedit = composing_in(&doc);
-        preedit.cancel_at_boundary();
-        assert!(!unmark_text(&mut preedit, &mut doc).unwrap());
-        assert!(preedit.tombstoned());
-        // Synthetic KeyDown for the stale one-byte commit "a".
-        preedit.note_key_down(Some("a".into()));
-        assert!(preedit.tombstoned());
+        // Wayland: a one-byte IME commit arrives as a synthetic
+        // KeyDown identical to a physical press, with no KeyUp.
+        // Zero-Hold never waits for KeyUp: the exact cancelled
+        // text inside the window is dropped once, and fresh
+        // typing right after inserts immediately.
+        let mut doc = doc_at_start();
+        let mut preedit = composing_text(&doc, "a");
+        preedit.cancel_at_boundary(0);
+        assert!(!unmark_text(&mut preedit, &mut doc, 10).unwrap());
+        assert!(preedit.suppressed.is_some());
         let before = doc.paragraph_text();
-        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a").unwrap());
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a", 20).unwrap());
         assert_eq!(doc.paragraph_text(), before);
         assert!(!doc.dirty());
-        // No KeyUp follows a synthetic commit; a boundary
-        // gesture drops the held text for good.
-        preedit.note_boundary_gesture();
-        assert!(!recover_swallowed_on_key_up(&mut preedit, &mut doc, "a", Some("a")).unwrap());
-        assert_eq!(doc.paragraph_text(), before);
-        assert!(!doc.dirty());
-        // Fresh physical typing lives: press, commit, release.
-        preedit.note_key_down(Some("b".into()));
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b").unwrap());
+        // One-shot spent: fresh typing enters at once, no KeyUp.
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 25).unwrap());
         assert!(doc.paragraph_text().starts_with('b'));
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 30).unwrap());
+        assert!(doc.paragraph_text().starts_with("ba"));
     }
 
     #[test]
     fn same_paragraph_commit_and_typing_still_edit() {
-        let mut doc = DocumentView::sample();
-        doc.nav("caret.docStart", false).unwrap();
+        let mut doc = doc_at_start();
         // Live composition commits over its base range.
         let mut preedit = composing_in(&doc);
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "かな").unwrap());
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "かな", 0).unwrap());
         assert!(doc.paragraph_text().starts_with("かな"));
         assert!(doc.dirty());
         // Plain typing with an explicit range replaces it.
         let mut none = Preedit::default();
-        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "AB").unwrap());
+        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "AB", 1).unwrap());
         assert!(doc.paragraph_text().starts_with("AB"));
         // Empty text over a range deletes the range.
-        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "").unwrap());
+        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "", 2).unwrap());
         assert!(!doc.paragraph_text().starts_with("AB"));
+    }
+
+    // Gemini Zero-Hold acceptance tests, deterministic clock.
+
+    #[test]
+    fn stale_commit_exact_1byte_within_window_dropped() {
+        let mut doc = doc_at_start();
+        let mut preedit = composing_text(&doc, "a");
+        preedit.cancel_at_boundary(0);
+        let before = doc.paragraph_text();
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a", 20).unwrap());
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+        assert!(preedit.suppressed.is_none());
+    }
+
+    #[test]
+    fn stale_commit_multibyte_within_window_dropped() {
+        let mut doc = doc_at_start();
+        let mut preedit = composing_text(&doc, "日本");
+        preedit.cancel_at_boundary(0);
+        let before = doc.paragraph_text();
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "日本", 15).unwrap());
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+    }
+
+    #[test]
+    fn fresh_typing_different_char_immediately_after_abort() {
+        let mut doc = doc_at_start();
+        let mut preedit = composing_text(&doc, "a");
+        preedit.cancel_at_boundary(0);
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 5).unwrap());
+        assert!(doc.paragraph_text().starts_with('b'));
+        assert!(preedit.suppressed.is_none());
+    }
+
+    #[test]
+    fn fresh_typing_same_char_after_window_commits() {
+        let mut doc = doc_at_start();
+        let mut preedit = composing_text(&doc, "a");
+        preedit.cancel_at_boundary(0);
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 81).unwrap());
+        assert!(doc.paragraph_text().starts_with('a'));
+        assert!(preedit.suppressed.is_none());
+    }
+
+    #[test]
+    fn bounded_loss_same_1byte_within_window_drops_only_once() {
+        let mut doc = doc_at_start();
+        let mut preedit = composing_text(&doc, "a");
+        preedit.cancel_at_boundary(0);
+        let before = doc.paragraph_text();
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a", 10).unwrap());
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 20).unwrap());
+        assert!(doc.paragraph_text().starts_with('a'));
+    }
+
+    #[test]
+    fn rollover_preserves_exact_order() {
+        // Down a, Down b, Up b, Up a: commits insert on arrival,
+        // KeyUp is ignored, so order is exactly "ab".
+        let mut doc = doc_at_start();
+        let mut preedit = Preedit::default();
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 0).unwrap());
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 1).unwrap());
+        assert!(doc.paragraph_text().starts_with("ab"));
+    }
+
+    #[test]
+    fn key_repeat_commits_every_event_without_keyup() {
+        let mut doc = doc_at_start();
+        let mut preedit = Preedit::default();
+        for t in 0..5 {
+            assert!(commit_replace_text(&mut preedit, &mut doc, None, "x", t).unwrap());
+        }
+        assert!(doc.paragraph_text().starts_with("xxxxx"));
+    }
+
+    #[test]
+    fn shift_released_before_key_does_not_discard() {
+        // Down Shift, Down "A", Up Shift, Up "a": the commit
+        // already landed on arrival; releases discard nothing.
+        let mut doc = doc_at_start();
+        let mut preedit = Preedit::default();
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "A", 0).unwrap());
+        assert!(doc.paragraph_text().starts_with('A'));
+    }
+
+    #[test]
+    fn missing_keyup_on_blur_leaves_clean_state() {
+        // Down "a", focus lost/gained with no KeyUp, Down "b".
+        let mut doc = doc_at_start();
+        let mut preedit = Preedit::default();
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "a", 0).unwrap());
+        preedit.disarm_suppressed();
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b", 1).unwrap());
+        assert!(doc.paragraph_text().starts_with("ab"));
+        assert!(preedit.text.is_empty() && preedit.suppressed.is_none());
     }
 
     #[test]
