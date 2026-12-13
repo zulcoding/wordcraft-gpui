@@ -15,7 +15,7 @@ use wordcraft_engine::render::{RenderOptions, render_page};
 use wordcraft_engine::{Selection, Session, io, sample};
 
 use crate::font_bridge::FontBridge;
-use crate::page_scene::{PageScene, Rect, SceneCache};
+use crate::page_scene::{PageScene, Rect, SceneCache, SlotKind};
 
 /// Toolbar format state from engine `format.state` (selection or
 /// pending format at a collapsed caret).
@@ -36,6 +36,7 @@ pub struct DocumentView {
     bridge: FontBridge,
     cache: SceneCache,
     revision: u64,
+    unsupported_cache: Option<(u64, Vec<(String, usize)>)>,
     pub name: String,
 }
 
@@ -63,6 +64,7 @@ impl DocumentView {
             bridge: FontBridge::new(),
             cache: SceneCache::new(),
             revision: 1,
+            unsupported_cache: None,
             name,
         }
     }
@@ -107,6 +109,41 @@ impl DocumentView {
             self.cache
                 .get_or_extract(page, self.revision, &draws, &mut self.bridge),
         )
+    }
+
+    /// Unsupported/hybrid elements across all pages (#13): raster
+    /// slot kinds GPUI cannot paint natively, counted. Cached per
+    /// revision; empty means fully native.
+    pub fn unsupported_elements(&mut self) -> Vec<(String, usize)> {
+        if let Some((rev, v)) = &self.unsupported_cache
+            && *rev == self.revision
+        {
+            return v.clone();
+        }
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for page in 0..self.page_count() {
+            if let Some(scene) = self.scene(page) {
+                for slot in scene.raster_slots() {
+                    let label = match slot.kind {
+                        SlotKind::FallbackRun => "fallback text runs",
+                        SlotKind::Rotated => "rotated content",
+                        SlotKind::Image => "images",
+                        SlotKind::Shape => "shapes",
+                        SlotKind::Ink => "ink",
+                        SlotKind::Path => "paths",
+                        SlotKind::Art => "art",
+                        SlotKind::Mark => "marks",
+                    };
+                    if let Some(e) = counts.iter_mut().find(|(l, _)| l == label) {
+                        e.1 += 1;
+                    } else {
+                        counts.push((label.into(), 1));
+                    }
+                }
+            }
+        }
+        self.unsupported_cache = Some((self.revision, counts.clone()));
+        counts
     }
 
     pub fn revision(&self) -> u64 {
@@ -611,6 +648,19 @@ mod tests {
         v.nav("caret.end", true).unwrap();
         v.toggle_bold().unwrap();
         assert!(v.format_state().bold);
+    }
+
+    #[test]
+    fn unsupported_detector_cached_per_revision() {
+        let mut v = DocumentView::sample();
+        let a = v.unsupported_elements();
+        assert_eq!(a, v.unsupported_elements());
+        for (_, n) in &a {
+            assert!(*n > 0);
+        }
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("x").unwrap();
+        let _ = v.unsupported_elements(); // recomputes after revision bump, no panic
     }
 
     #[test]

@@ -575,6 +575,19 @@ impl Render for Shell {
                 .child(label)
         };
 
+        let unsupported = self.doc.borrow_mut().unsupported_elements();
+        let banner = if unsupported.is_empty() {
+            "ALPHA — IME composition deferred (#11) · Save not yet available (#14) · all elements native".to_string()
+        } else {
+            let parts: Vec<String> = unsupported
+                .iter()
+                .map(|(l, n)| format!("{l} ×{n}"))
+                .collect();
+            format!(
+                "ALPHA — IME composition deferred (#11) · Save not yet available (#14) · hybrid raster: {}",
+                parts.join(", ")
+            )
+        };
         let toggle = |label: &'static str, active: bool, enabled: bool| {
             div()
                 .id(label)
@@ -649,6 +662,9 @@ impl Render for Shell {
                             .text_color(rgb(0xffaa00))
                             .child("ALPHA"),
                     ),
+            )
+            .child(
+                div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
             .child(
                 div()
