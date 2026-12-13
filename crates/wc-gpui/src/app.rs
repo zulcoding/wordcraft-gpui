@@ -12,9 +12,10 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    Font, FontStyle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, TextRun, UTF16Selection,
-    Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
+    Font, FontStyle, FontWeight, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, TextRun,
+    UTF16Selection, Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb,
+    rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::DocumentView;
@@ -93,9 +94,23 @@ pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
 ///   would swallow fresh composition forever.
 /// - Unmark does not clear the tombstone: a delayed commit arriving
 ///   after the unmark is still the dead generation and stays a
-///   no-op. Only swallowing that commit, a fresh mark, or a fresh
-///   user input gesture (`note_fresh_input`, e.g. a printable key
-///   press, which precedes plain-typing commits) retires it.
+///   no-op. Only swallowing that commit or a fresh mark retires it.
+/// - A printable key press must NOT retire it either. In pinned
+///   GPUI v0.3.0 on Wayland, a one-byte IME `CommitString` is
+///   delivered as a synthetic `KeyDown` (`modifiers` default,
+///   `key == key_char == commit text`, `is_held: false`) before
+///   the commit reaches the input handler — field-for-field
+///   identical to a physical plain-ASCII key press, so the two
+///   cannot be told apart at key-down time. The one signal that
+///   differs is the key release: a physical press produces a
+///   `KeyUp`, the synthetic commit never does. So a one-byte
+///   commit arriving while tombstoned is held
+///   (`swallowed_awaiting_key_up`) instead of inserted, and only
+///   lands if the matching physical `KeyUp` follows; a stale
+///   synthetic commit is dropped for good. Fresh multibyte
+///   typing needs no hold: the synthetic path is one-byte only,
+///   so a multibyte commit preceded by its matching key press is
+///   fresh by construction and applies immediately.
 #[derive(Default)]
 struct Preedit {
     text: String,
@@ -107,6 +122,14 @@ struct Preedit {
     /// Generation killed at a boundary, awaiting its delayed
     /// terminal commit (one-shot tombstone).
     dead_generation: Option<u64>,
+    /// `key_char` of the latest printable key press, consumed by
+    /// the commit it produces. Records the gesture only; it never
+    /// retires the tombstone (see above).
+    pending_key_char: Option<String>,
+    /// One-byte commit held while tombstoned, awaiting proof it
+    /// came from a physical key (matching `KeyUp`) rather than a
+    /// stale synthetic Wayland commit (no `KeyUp` ever).
+    swallowed_awaiting_key_up: Option<String>,
 }
 
 impl Preedit {
@@ -157,31 +180,57 @@ impl Preedit {
         }
     }
 
-    /// Fresh user input gesture after a boundary (printable key
-    /// press): retire the tombstone so the plain-typing commit it
-    /// produces lives, even if the killed composition's terminal
-    /// callback never arrived. Callbacks are serialized, so a
-    /// stale commit queued before the gesture is still swallowed
-    /// first; one generated after it belongs to the new epoch.
-    fn note_fresh_input(&mut self) {
-        self.dead_generation = None;
+    /// Printable key press: record its `key_char` for the commit
+    /// that follows, but do NOT retire the tombstone — a stale
+    /// one-byte Wayland IME commit arrives as exactly this event
+    /// (see the type docs). Whether the commit is fresh is decided
+    /// in `commit_replace_text` / `recover_swallowed_on_key_up`.
+    fn note_key_down(&mut self, key_char: Option<String>) {
+        self.pending_key_char = key_char;
+    }
+
+    /// Boundary gesture (mouse down, caret/edit key, Open): any
+    /// held commit or unconsumed key gesture belongs to the old
+    /// context and must not land at the new caret.
+    fn note_boundary_gesture(&mut self) {
+        self.pending_key_char = None;
+        self.swallowed_awaiting_key_up = None;
     }
 }
 
 /// IME commit / plain typing (`replace_text_in_range`). Returns
 /// `Ok(false)` for a stale or boundary-cancelled generation: a
 /// total no-op (range `None` or `Some`) that retires the one-shot
-/// tombstone, so typing recovers on the next input. Live
-/// compositions and fresh typing insert/replace exactly as before.
+/// tombstone, so typing recovers on the next input. The one
+/// exception is fresh multibyte typing while only a tombstone
+/// remains (cancel whose terminal callback never arrived): the
+/// synthetic Wayland commit path is one-byte only, so a
+/// multibyte commit preceded by its matching key press cannot be
+/// the dead generation and applies. A one-byte commit in that
+/// state is ambiguous (physical press vs stale synthetic commit
+/// are identical events), so it is held for
+/// `recover_swallowed_on_key_up` instead of inserted. Live
+/// compositions and ordinary fresh typing insert/replace exactly
+/// as before.
 fn commit_replace_text(
     preedit: &mut Preedit,
     doc: &mut DocumentView,
     range: Option<Range<usize>>,
     text: &str,
 ) -> Result<bool, String> {
+    let key_char = preedit.pending_key_char.take();
     if preedit.dead(doc.id(), &doc.paragraph_key()) {
-        preedit.cancel();
-        return Ok(false);
+        let tombstone_only = preedit.tombstoned() && !preedit.active();
+        let preceded_by_key = key_char.as_deref() == Some(text) && !text.is_empty();
+        if !(tombstone_only && preceded_by_key && text.len() > 1) {
+            let held = (preceded_by_key && text.len() == 1).then(|| text.to_string());
+            preedit.cancel();
+            preedit.swallowed_awaiting_key_up = held;
+            return Ok(false);
+        }
+        // Fresh multibyte typing: retire the tombstone, fall
+        // through and apply.
+        preedit.dead_generation = None;
     }
     let para = doc.paragraph_text();
     if let Some((start, end)) = preedit.base.take() {
@@ -203,6 +252,35 @@ fn commit_replace_text(
     Ok(true)
 }
 
+/// Physical key release: proof that a held one-byte commit came
+/// from a real key press, not a stale synthetic Wayland commit
+/// (which never produces a `KeyUp`). Insert the held text at the
+/// caret; anything else is a no-op. Returns whether text landed.
+/// A held commit whose key is released outside the window, or
+/// after a boundary gesture cleared it, is dropped — bounded to
+/// that one character, never inserted into the wrong context.
+fn recover_swallowed_on_key_up(
+    preedit: &mut Preedit,
+    doc: &mut DocumentView,
+    key: &str,
+    key_char: Option<&str>,
+) -> Result<bool, String> {
+    let Some(held) = preedit.swallowed_awaiting_key_up.take() else {
+        return Ok(false);
+    };
+    // Shift may be released before the key, so the release can
+    // report the unshifted character for a shifted commit.
+    let matches = key_char == Some(held.as_str())
+        || key == held
+        || key.eq_ignore_ascii_case(&held)
+        || key_char.is_some_and(|c| c.eq_ignore_ascii_case(&held));
+    if !matches {
+        return Ok(false);
+    }
+    doc.insert_text(&held)?;
+    Ok(true)
+}
+
 /// IME mark (`replace_and_mark_text_in_range`); returns whether
 /// the mark was applied. A mark on a stale active composition
 /// (owner moved, no boundary yet) tombstones it and is ignored.
@@ -220,8 +298,11 @@ fn mark_text(
         preedit.cancel_at_boundary();
         return false;
     }
-    // Fresh generation: retire any tombstone from a killed one.
+    // Fresh generation: retire any tombstone from a killed one,
+    // and drop any held commit / key gesture from before it.
     preedit.dead_generation = None;
+    preedit.pending_key_char = None;
+    preedit.swallowed_awaiting_key_up = None;
     if preedit.base.is_none() {
         preedit.owner = Some((doc.id(), doc.paragraph_key()));
         let para = doc.paragraph_text();
@@ -250,6 +331,7 @@ fn mark_text(
 /// tombstone armed — unmark must not open the gate for a delayed
 /// stale commit arriving after it. Returns whether text landed.
 fn unmark_text(preedit: &mut Preedit, doc: &mut DocumentView) -> Result<bool, String> {
+    preedit.pending_key_char = None;
     if preedit.dead(doc.id(), &doc.paragraph_key()) {
         // Tombstone a stale active composition; an existing
         // tombstone stays armed for the delayed commit.
@@ -333,6 +415,7 @@ impl Shell {
     /// the candidate window dismisses instead of following the
     /// caret into the new context.
     fn cancel_composition_at_boundary(&mut self, window: &Window) {
+        self.preedit.note_boundary_gesture();
         if self.preedit.active() {
             self.preedit.cancel_at_boundary();
             window.invalidate_character_coordinates();
@@ -427,10 +510,11 @@ impl Shell {
         if boundary_key {
             self.cancel_composition_at_boundary(window);
         } else if ks.key_char.is_some() && !cmd_mod {
-            // Printable key press: fresh input epoch. Retire any
-            // tombstone so its typing commit is not swallowed when
-            // the killed composition never sent a terminal callback.
-            self.preedit.note_fresh_input();
+            // Printable key press: record the gesture for its
+            // commit, but never retire the tombstone here — a
+            // stale one-byte Wayland IME commit arrives as this
+            // exact event (see `Preedit` docs).
+            self.preedit.note_key_down(ks.key_char.clone());
         }
         // Plain clipboard + select-all (#11). Printable text arrives
         // via EntityInputHandler, not key_down (no double insert).
@@ -531,6 +615,25 @@ impl Shell {
         }
     }
 
+    fn on_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        // A physical release proves a held one-byte commit was
+        // fresh typing, not a stale synthetic Wayland commit.
+        let ks = &ev.keystroke;
+        match recover_swallowed_on_key_up(
+            &mut self.preedit,
+            &mut self.doc.borrow_mut(),
+            &ks.key,
+            ks.key_char.as_deref(),
+        ) {
+            Ok(true) => {
+                self.caret_on.set(true);
+                cx.notify();
+            }
+            Ok(false) => {}
+            Err(e) => self.status = e,
+        }
+    }
+
     fn open_dialog(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -549,6 +652,7 @@ impl Shell {
                             // Composition belongs to the old document:
                             // tombstone it so its ending commit is a
                             // no-op in the new document, not an insert.
+                            shell.preedit.note_boundary_gesture();
                             shell.preedit.cancel_at_boundary();
                             shell.selecting = false;
                             shell.doc = Rc::new(RefCell::new(doc));
@@ -678,6 +782,7 @@ impl Render for Shell {
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                 s.on_key_down(ev, window, cx)
             }))
+            .on_key_up(cx.listener(|s, ev: &KeyUpEvent, _, cx| s.on_key_up(ev, cx)))
             .child(
                 div()
                     .flex()
@@ -1272,13 +1377,28 @@ mod tests {
         assert!(commit_replace_text(&mut preedit, &mut doc, None, "あ").unwrap());
         assert!(doc.paragraph_text().starts_with('あ'));
 
-        // Fresh plain typing: printable key gesture retires the
-        // tombstone, its commit lives.
+        // Fresh plain typing, one-byte: the key press must not
+        // retire the tombstone (a stale synthetic commit looks
+        // identical), so the commit is held — then the physical
+        // key release proves it fresh and it lands.
         let mut preedit = composing_in(&doc);
         preedit.cancel_at_boundary();
-        preedit.note_fresh_input();
-        assert!(commit_replace_text(&mut preedit, &mut doc, None, "X").unwrap());
+        preedit.note_key_down(Some("X".into()));
+        assert!(preedit.tombstoned());
+        let before = doc.paragraph_text();
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "X").unwrap());
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(recover_swallowed_on_key_up(&mut preedit, &mut doc, "X", Some("X")).unwrap());
         assert!(doc.paragraph_text().contains('X'));
+
+        // Fresh plain typing, multibyte: cannot be the synthetic
+        // one-byte commit path, applies immediately.
+        let mut preedit = composing_in(&doc);
+        preedit.cancel_at_boundary();
+        preedit.note_key_down(Some("é".into()));
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "é").unwrap());
+        assert!(doc.paragraph_text().contains('é'));
+        assert!(!preedit.tombstoned());
 
         // Even a bare commit with no gesture/mark is swallowed at
         // most once (the delayed stale commit); typing recovers.
@@ -1319,6 +1439,41 @@ mod tests {
         assert!(unmark_text(&mut preedit, &mut doc).unwrap());
         assert!(doc.paragraph_text().contains("かな"));
         assert!(!preedit.active() && !preedit.tombstoned());
+    }
+
+    #[test]
+    fn synthetic_one_byte_commit_after_unmark_is_noop() {
+        // Dot P2 (Wayland): pinned GPUI v0.3.0 delivers a
+        // one-byte IME CommitString as a synthetic KeyDown
+        // (key == key_char == text, no modifiers) before the
+        // commit. Sequence: boundary cancel, unmark, then the
+        // dead generation's synthetic key-down + commit. The key
+        // press must not retire the tombstone, the commit must
+        // not insert, and with no physical KeyUp ever following,
+        // the held text is dropped. Fresh typing then recovers.
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        let mut preedit = composing_in(&doc);
+        preedit.cancel_at_boundary();
+        assert!(!unmark_text(&mut preedit, &mut doc).unwrap());
+        assert!(preedit.tombstoned());
+        // Synthetic KeyDown for the stale one-byte commit "a".
+        preedit.note_key_down(Some("a".into()));
+        assert!(preedit.tombstoned());
+        let before = doc.paragraph_text();
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "a").unwrap());
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+        // No KeyUp follows a synthetic commit; a boundary
+        // gesture drops the held text for good.
+        preedit.note_boundary_gesture();
+        assert!(!recover_swallowed_on_key_up(&mut preedit, &mut doc, "a", Some("a")).unwrap());
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+        // Fresh physical typing lives: press, commit, release.
+        preedit.note_key_down(Some("b".into()));
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "b").unwrap());
+        assert!(doc.paragraph_text().starts_with('b'));
     }
 
     #[test]
