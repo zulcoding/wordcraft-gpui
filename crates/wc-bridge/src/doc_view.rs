@@ -488,6 +488,48 @@ impl DocumentView {
         Ok(target)
     }
 
+    /// Recovery file beside the document (never the document
+    /// itself): autosave must never silently overwrite the
+    /// user's file. Untitled/sample docs recover from temp dir.
+    pub fn recovery_path(&self) -> PathBuf {
+        recovery_path_for(self.path.as_deref())
+    }
+
+    /// Autosave (#15): atomic recovery write; dirty/path/edits
+    /// are untouched — only an explicit save clears them.
+    pub fn autosave_recovery(&self) -> Result<PathBuf, String> {
+        let target = self.recovery_path();
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let bytes = io::save_bytes(&name, &self.session.doc)?;
+        atomic_write_docx(&target, &bytes, false)?;
+        Ok(target)
+    }
+
+    pub fn clear_recovery(&self) {
+        let _ = std::fs::remove_file(self.recovery_path());
+    }
+
+    /// Load a recovery file as the document, keeping the
+    /// original path so explicit Save writes back there.
+    /// Dirty stays true: recovered content is unsaved by
+    /// definition until the user saves.
+    pub fn open_recovery(recovery: &Path, original: Option<&Path>) -> Result<Self, String> {
+        let mut view = Self::open_path(recovery)?;
+        view.path = original.map(|p| p.to_path_buf());
+        if let Some(orig) = original {
+            view.name = orig
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| orig.display().to_string());
+        }
+        view.session.dirty = true;
+        view.edits_since_save = 1;
+        Ok(view)
+    }
+
     /// Hybrid slot raster: engine page raster at `scale`, cropped to
     /// the slot rect, premultiplied BGRA8 for GPUI RenderImage.
     /// Returns (width, height, pixels).
@@ -520,6 +562,19 @@ impl DocumentView {
         }
         Some((w, h, out))
     }
+}
+
+pub fn recovery_path_for(path: Option<&Path>) -> PathBuf {
+    match path {
+        Some(p) => p.with_extension("wc-recovery.docx"),
+        None => std::env::temp_dir().join("wordcraft-gpui-untitled.wc-recovery.docx"),
+    }
+}
+
+/// Autosave policy (#15): dirty, idle at least 2s, and either
+/// 30s since the last autosave or 50 edits since save.
+pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u64) -> bool {
+    dirty && idle_ms >= 2_000 && (since_autosave_ms >= 30_000 || edits >= 50)
 }
 
 /// Write docx bytes atomically. `backup` copies an existing
@@ -980,5 +1035,43 @@ mod tests {
         assert!(v.save().is_err(), "sample has no path");
         assert!(v.save_to(Path::new("/tmp/x.txt")).is_err());
         assert!(atomic_write_docx(Path::new("/tmp/x.docx"), b"nope", false).is_err());
+    }
+    #[test]
+    fn autosave_policy_matrix() {
+        assert!(!autosave_due(false, 99_000, 99_000, 99));
+        assert!(!autosave_due(true, 1_999, 99_000, 99), "not idle yet");
+        assert!(!autosave_due(true, 2_000, 29_999, 49));
+        assert!(autosave_due(true, 2_000, 30_000, 0));
+        assert!(autosave_due(true, 2_000, 0, 50));
+    }
+
+    #[test]
+    fn recovery_round_trip_never_overwrites_original() {
+        let dir = std::env::temp_dir().join(format!("wc-recovery-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("doc.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&target).unwrap();
+        let original_bytes = std::fs::read(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("RecoveredText ").unwrap();
+        let recovery = v.autosave_recovery().unwrap();
+        assert!(recovery.exists() && recovery != target);
+        assert!(v.dirty(), "autosave does not clear dirty");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            original_bytes,
+            "original untouched"
+        );
+        // Simulate crash: drop v, reopen original + recovery offer.
+        let recovered = DocumentView::open_recovery(&recovery, Some(&target)).unwrap();
+        assert!(recovered.dirty());
+        assert_eq!(recovered.path(), Some(target.as_path()));
+        let mut check = recovered;
+        check.nav("caret.docStart", false).unwrap();
+        assert!(check.paragraph_text().contains("RecoveredText"));
+        check.clear_recovery();
+        assert!(!recovery.exists());
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

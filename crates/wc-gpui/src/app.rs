@@ -19,7 +19,7 @@ use gpui::{
     fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
-use wc_bridge::doc_view::DocumentView;
+use wc_bridge::doc_view::{DocumentView, autosave_due};
 
 use crate::painter::{PaintTarget, Painter, SlotRaster};
 
@@ -223,11 +223,24 @@ struct Shell {
     status: String,
     painted_once: bool,
     confirm_discard: Rc<Cell<bool>>,
+    recovery_offer: Option<PathBuf>,
+    last_revision: u64,
+    last_edit_at: std::time::Instant,
+    last_autosave_at: std::time::Instant,
 }
 
 impl Shell {
     fn new(doc: DocumentView, cx: &mut Context<Self>) -> Self {
+        // Crash recovery offer (#15): a leftover recovery file
+        // is offered, never silently applied or overwritten.
+        let recovery = doc.recovery_path();
+        let recovery_offer = recovery.exists().then_some(recovery);
+        let last_revision = doc.revision();
         Self {
+            recovery_offer,
+            last_revision,
+            last_edit_at: std::time::Instant::now(),
+            last_autosave_at: std::time::Instant::now(),
             doc: Rc::new(RefCell::new(doc)),
             focus: cx.focus_handle(),
             canvas_bounds: Rc::new(Cell::new(None)),
@@ -466,6 +479,8 @@ impl Shell {
         }
         match self.doc.borrow_mut().save() {
             Ok(path) => {
+                self.doc.borrow().clear_recovery();
+                self.recovery_offer = None;
                 self.confirm_discard.set(false);
                 self.status = format!("Saved {}", path.display());
             }
@@ -490,6 +505,8 @@ impl Shell {
                 let _ = this.update(cx, |shell, cx| {
                     match shell.doc.borrow_mut().save_to(&path) {
                         Ok(()) => {
+                            shell.doc.borrow().clear_recovery();
+                            shell.recovery_offer = None;
                             shell.confirm_discard.set(false);
                             shell.status = format!("Saved {}", path.display());
                         }
@@ -529,6 +546,9 @@ impl Shell {
                             // No composition state exists to carry
                             // into the new document (#11 deferred).
                             shell.selecting = false;
+                            let recovery = doc.recovery_path();
+                            shell.recovery_offer = recovery.exists().then_some(recovery);
+                            shell.last_revision = doc.revision();
                             shell.doc = Rc::new(RefCell::new(doc));
                             shell.scroll_y = 0.0;
                             shell.painter.borrow_mut().clear_slots(cx);
@@ -567,6 +587,40 @@ impl Render for Shell {
                         .await;
                     caret_on.set(!caret_on.get());
                     if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_secs(1))
+                        .await;
+                    let alive = this.update(cx, |shell, cx| {
+                        let now = std::time::Instant::now();
+                        let (dirty, revision, edits) = {
+                            let d = shell.doc.borrow();
+                            (d.dirty(), d.revision(), d.edits_since_save())
+                        };
+                        if revision != shell.last_revision {
+                            shell.last_revision = revision;
+                            shell.last_edit_at = now;
+                        }
+                        let idle = now.duration_since(shell.last_edit_at).as_millis() as u64;
+                        let since = now.duration_since(shell.last_autosave_at).as_millis() as u64;
+                        if autosave_due(dirty, idle, since, edits) {
+                            match shell.doc.borrow().autosave_recovery() {
+                                Ok(_) => {
+                                    shell.last_autosave_at = now;
+                                    shell.status = "Autosaved recovery copy".into();
+                                }
+                                Err(e) => shell.status = format!("Autosave failed: {e}"),
+                            }
+                            cx.notify();
+                        }
+                    });
+                    if alive.is_err() {
                         break;
                     }
                 }
@@ -663,14 +717,14 @@ impl Render for Shell {
 
         let unsupported = self.doc.borrow_mut().unsupported_elements();
         let banner = if unsupported.is_empty() {
-            "ALPHA — IME composition deferred (#11) · Save available (atomic .docx) · all elements native".to_string()
+            "ALPHA v0.1.0-alpha — IME composition deferred (#11) · Save available (atomic .docx) · all elements native".to_string()
         } else {
             let parts: Vec<String> = unsupported
                 .iter()
                 .map(|(l, n)| format!("{l} ×{n}"))
                 .collect();
             format!(
-                "ALPHA — IME composition deferred (#11) · Save available (atomic .docx) · hybrid raster: {}",
+                "ALPHA v0.1.0-alpha — IME composition deferred (#11) · Save available (atomic .docx) · hybrid raster: {}",
                 parts.join(", ")
             )
         };
@@ -765,6 +819,45 @@ impl Render for Shell {
             .child(
                 div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
+            .when_some(self.recovery_offer.clone(), |el, recovery| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .py_1()
+                        .bg(rgb(0x402020))
+                        .text_color(rgb(0xffbbbb))
+                        .child(format!(
+                            "Recovery copy found ({}) — recovered content is unsaved until you Save.",
+                            recovery.display()
+                        ))
+                        .child(button("Recover").on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(recovery) = s.recovery_offer.take() {
+                                let original = s.doc.borrow().path().map(|p| p.to_path_buf());
+                                match DocumentView::open_recovery(&recovery, original.as_deref()) {
+                                    Ok(doc) => {
+                                        s.last_revision = doc.revision();
+                                        s.doc = Rc::new(RefCell::new(doc));
+                                        s.status = "Recovered autosave — Ctrl+S to save".into();
+                                        s.painter.borrow_mut().clear_slots(cx);
+                                    }
+                                    Err(e) => s.status = format!("Recovery failed: {e}"),
+                                }
+                            }
+                            cx.notify();
+                        })))
+                        .child(button("Discard recovery").on_click(cx.listener(|s, _, _, cx| {
+                            if let Some(recovery) = s.recovery_offer.take() {
+                                let _ = std::fs::remove_file(recovery);
+                                s.status = "Recovery copy discarded".into();
+                            }
+                            cx.notify();
+                        }))),
+                )
+            })
             .child(
                 div()
                     .flex_1()
