@@ -73,6 +73,28 @@ pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
     utf16_len(&s[..byte.min(s.len())])
 }
 
+/// IME composition state, bound to the (document id, paragraph key)
+/// it started in. A stale owner means the document or paragraph
+/// changed under it: the composition must be cancelled, never
+/// committed or painted into the new context.
+#[derive(Default)]
+struct Preedit {
+    text: String,
+    base: Option<(usize, usize)>,
+    selected: Option<Range<usize>>,
+    owner: Option<(u64, String)>,
+}
+
+impl Preedit {
+    fn cancel(&mut self) {
+        *self = Self::default();
+    }
+
+    fn stale(&self, doc_id: u64, paragraph_key: &str) -> bool {
+        !self.text.is_empty() && self.owner.as_ref() != Some(&(doc_id, paragraph_key.to_string()))
+    }
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
@@ -80,9 +102,7 @@ struct Shell {
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
     /// IME preedit, kept out of the document until commit (#11).
-    preedit: String,
-    preedit_base: Option<(usize, usize)>,
-    preedit_selected: Option<Range<usize>>,
+    preedit: Preedit,
     zoom: f32,
     fit: bool,
     scroll_y: f32,
@@ -100,9 +120,7 @@ impl Shell {
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
-            preedit: String::new(),
-            preedit_base: None,
-            preedit_selected: None,
+            preedit: Preedit::default(),
             zoom: 1.0,
             fit: false,
             scroll_y: 0.0,
@@ -110,6 +128,18 @@ impl Shell {
             painter: Rc::new(RefCell::new(Painter::new())),
             status: "Alpha — editing shell".into(),
             painted_once: false,
+        }
+    }
+
+    fn preedit_stale(&self) -> bool {
+        let doc = self.doc.borrow();
+        self.preedit.stale(doc.id(), &doc.paragraph_key())
+    }
+
+    /// Cancel composition if its document/paragraph owner changed.
+    fn drop_stale_preedit(&mut self) {
+        if self.preedit_stale() {
+            self.preedit.cancel();
         }
     }
 
@@ -245,8 +275,7 @@ impl Shell {
                 return;
             }
             "escape" => {
-                self.preedit.clear();
-                self.preedit_base = None;
+                self.preedit.cancel();
                 cx.notify();
                 return;
             }
@@ -293,6 +322,9 @@ impl Shell {
                     match DocumentView::open_path(&path) {
                         Ok(doc) => {
                             shell.status = format!("Opened {}", doc.name);
+                            // Composition belongs to the old document.
+                            shell.preedit.cancel();
+                            shell.selecting = false;
                             shell.doc = Rc::new(RefCell::new(doc));
                             shell.scroll_y = 0.0;
                             shell.painter.borrow_mut().clear_slots(cx);
@@ -309,6 +341,7 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drop_stale_preedit();
         if !self.painted_once {
             self.painted_once = true;
             let caret_on = self.caret_on.clone();
@@ -332,8 +365,10 @@ impl Render for Shell {
                 let _ = doc.nav("caret.home", false);
                 let _ = doc.nav("caret.end", true);
                 drop(doc);
-                self.preedit = "preedit".into();
-                self.preedit_base = Some((0, 0));
+                self.preedit.text = "preedit".into();
+                self.preedit.base = Some((0, 0));
+                self.preedit.owner =
+                    Some((self.doc.borrow().id(), self.doc.borrow().paragraph_key()));
             }
             if std::env::var_os("WC_SHOT").is_some() {
                 cx.spawn(async move |_, cx| {
@@ -387,7 +422,7 @@ impl Render for Shell {
         let caret_rect = self.doc.borrow().caret_rect();
         let caret_visible = self.caret_on.get();
         let canvas_bounds = self.canvas_bounds.clone();
-        let preedit = self.preedit.clone();
+        let preedit = self.preedit.text.clone();
         let entity = cx.entity();
         let focus = self.focus.clone();
         let painter = self.painter.clone();
@@ -669,11 +704,11 @@ impl Shell {
     /// Virtual paragraph text: preedit spliced over its base range.
     fn virtual_text(&self) -> String {
         let para = self.doc.borrow().paragraph_text();
-        match self.preedit_base {
-            Some((start, end)) if !self.preedit.is_empty() => {
+        match self.preedit.base {
+            Some((start, end)) if !self.preedit.text.is_empty() && !self.preedit_stale() => {
                 let start = start.min(para.len());
                 let end = end.min(para.len()).max(start);
-                format!("{}{}{}", &para[..start], self.preedit, &para[end..])
+                format!("{}{}{}", &para[..start], self.preedit.text, &para[end..])
             }
             _ => para,
         }
@@ -712,14 +747,16 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        if !self.preedit.is_empty() {
-            let (base_start, _) = self.preedit_base.unwrap_or((0, 0));
+        self.drop_stale_preedit();
+        if !self.preedit.text.is_empty() {
+            let (base_start, _) = self.preedit.base.unwrap_or((0, 0));
             let para = self.doc.borrow().paragraph_text();
             let start = utf16_for_byte(&para, base_start.min(para.len()));
             let sel = self
-                .preedit_selected
+                .preedit
+                .selected
                 .clone()
-                .unwrap_or(0..utf16_len(&self.preedit));
+                .unwrap_or(0..utf16_len(&self.preedit.text));
             return Some(UTF16Selection {
                 range: start + sel.start..start + sel.end,
                 reversed: false,
@@ -742,23 +779,25 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        if self.preedit.is_empty() {
+        if self.preedit.text.is_empty() || self.preedit_stale() {
             return None;
         }
-        let (base_start, _) = self.preedit_base.unwrap_or((0, 0));
+        let (base_start, _) = self.preedit.base.unwrap_or((0, 0));
         let para = self.doc.borrow().paragraph_text();
         let start = utf16_for_byte(&para, base_start.min(para.len()));
-        Some(start..start + utf16_len(&self.preedit))
+        Some(start..start + utf16_len(&self.preedit.text))
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if !self.preedit.is_empty() {
-            let text = std::mem::take(&mut self.preedit);
-            if let Some((start, end)) = self.preedit_base.take() {
+        self.drop_stale_preedit();
+        if !self.preedit.text.is_empty() {
+            let text = std::mem::take(&mut self.preedit.text);
+            if let Some((start, end)) = self.preedit.base.take() {
                 self.doc
                     .borrow_mut()
                     .set_paragraph_selection_bytes(start, end);
             }
+            self.preedit.cancel();
             let _ = self.doc.borrow_mut().insert_text(&text);
             cx.notify();
         }
@@ -771,8 +810,9 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.drop_stale_preedit();
         let para = self.doc.borrow().paragraph_text();
-        if let Some((start, end)) = self.preedit_base.take() {
+        if let Some((start, end)) = self.preedit.base.take() {
             // Commit over the marked base range.
             self.doc
                 .borrow_mut()
@@ -784,8 +824,7 @@ impl EntityInputHandler for Shell {
                 .borrow_mut()
                 .set_paragraph_selection_bytes(start, end);
         }
-        self.preedit.clear();
-        self.preedit_selected = None;
+        self.preedit.cancel();
         let result = if text.is_empty() {
             if self.doc.borrow().has_selection() {
                 self.doc.borrow_mut().backspace()
@@ -810,9 +849,11 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.preedit_base.is_none() {
+        self.drop_stale_preedit();
+        if self.preedit.base.is_none() {
+            self.preedit.owner = Some((self.doc.borrow().id(), self.doc.borrow().paragraph_key()));
             let para = self.doc.borrow().paragraph_text();
-            self.preedit_base = Some(match range {
+            self.preedit.base = Some(match range {
                 Some(range) => {
                     let start = byte_for_utf16(&para, range.start);
                     let end = byte_for_utf16(&para, range.end).max(start);
@@ -824,10 +865,10 @@ impl EntityInputHandler for Shell {
                 }
             });
         }
-        self.preedit = new_text.to_string();
-        self.preedit_selected = new_selected_range;
-        if self.preedit.is_empty() {
-            self.preedit_base = None;
+        self.preedit.text = new_text.to_string();
+        self.preedit.selected = new_selected_range;
+        if self.preedit.text.is_empty() {
+            self.preedit.cancel();
         }
         cx.notify();
     }
@@ -839,11 +880,12 @@ impl EntityInputHandler for Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
+        self.drop_stale_preedit();
         // Accurate engine rect for document ranges; shaped preedit
         // width for ranges inside the marked text.
         let para = self.doc.borrow().paragraph_text();
         let zoom = self.effective_zoom();
-        if !self.preedit.is_empty()
+        if !self.preedit.text.is_empty()
             && let Some(marked) = self.marked_text_range(window, cx)
             && range_utf16.start >= marked.start
             && range_utf16.end <= marked.end
@@ -852,10 +894,10 @@ impl EntityInputHandler for Shell {
             let origin = self.page_origin(page)?;
             let font_size = px(r.h * zoom * 0.85);
             let line = window.text_system().shape_line(
-                self.preedit.clone().into(),
+                self.preedit.text.clone().into(),
                 font_size,
                 &[TextRun {
-                    len: self.preedit.len(),
+                    len: self.preedit.text.len(),
                     font: Font {
                         family: "sans-serif".into(),
                         features: Default::default(),
@@ -892,15 +934,9 @@ impl EntityInputHandler for Shell {
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
         let (page, x, y) = self.page_point(point)?;
-        let mut doc = self.doc.borrow_mut();
-        let (anchor, focus) = doc.paragraph_selection_bytes();
-        if !doc.hit(page, x, y, false) {
-            return None;
-        }
-        let para = doc.paragraph_text();
-        let (_, new_focus) = doc.paragraph_selection_bytes();
-        doc.set_paragraph_selection_bytes(anchor, focus);
-        Some(utf16_for_byte(&para, new_focus.min(para.len())))
+        // Read-only probe: selection and page hint must not move.
+        let (para, off) = self.doc.borrow().hit_probe(page, x, y)?;
+        Some(utf16_for_byte(&para, off.min(para.len())))
     }
 }
 
@@ -953,6 +989,23 @@ mod tests {
         assert_eq!(fit_width_zoom(200.0, 612.0), 0.5);
         assert_eq!(fit_width_zoom(5000.0, 612.0), 2.0);
     }
+    #[test]
+    fn preedit_bound_to_document_and_paragraph() {
+        let mut p = Preedit {
+            text: "かな".into(),
+            base: Some((3, 3)),
+            selected: Some(0..2),
+            owner: Some((7, "Body:0".into())),
+        };
+        assert!(!p.stale(7, "Body:0"));
+        // New document (Open) or caret paragraph change: stale.
+        assert!(p.stale(8, "Body:0"));
+        assert!(p.stale(7, "Body:1"));
+        p.cancel();
+        assert!(p.text.is_empty() && p.base.is_none() && p.owner.is_none());
+        assert!(!p.stale(8, "Body:1"));
+    }
+
     #[test]
     fn utf16_byte_roundtrip() {
         let s = "a\u{1f600}b\u{65e5}";

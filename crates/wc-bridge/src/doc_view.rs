@@ -6,6 +6,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use wordcraft_engine::doc::StoryRef;
 use wordcraft_engine::layout::DocLayout;
@@ -17,6 +18,9 @@ use crate::font_bridge::FontBridge;
 use crate::page_scene::{PageScene, Rect, SceneCache};
 
 pub struct DocumentView {
+    /// Process-unique identity; IME composition binds to it so a
+    /// preedit can never leak into a newly opened document.
+    id: u64,
     session: Session,
     layout: Arc<DocLayout>,
     bridge: FontBridge,
@@ -40,8 +44,10 @@ impl DocumentView {
     }
 
     fn from_session(mut session: Session, name: String) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let layout = session.layout();
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             session,
             layout,
             bridge: FontBridge::new(),
@@ -49,6 +55,20 @@ impl DocumentView {
             revision: 1,
             name,
         }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn page_hint(&self) -> usize {
+        self.session.page_hint
+    }
+
+    /// Opaque identity of the caret paragraph (story + path).
+    pub fn paragraph_key(&self) -> String {
+        let focus = &self.session.sel.focus;
+        format!("{:?}:{}", focus.story, focus.path)
     }
 
     pub fn page_count(&self) -> usize {
@@ -105,6 +125,20 @@ impl DocumentView {
             self.session.sel = Selection::caret(pos);
         }
         true
+    }
+
+    /// Read-only hit probe for IME `character_index_for_point`:
+    /// (paragraph plain text, byte offset) at the point. Takes
+    /// `&self` — selection and page hint cannot move.
+    pub fn hit_probe(&self, page: usize, x: f32, y: f32) -> Option<(String, usize)> {
+        let pos = self.layout.hit(page, x, y, StoryRef::Body)?;
+        let text = self
+            .session
+            .doc
+            .para_at(&pos)
+            .map(|p| p.plain_text())
+            .unwrap_or_default();
+        Some((text, pos.off))
     }
 
     /// Caret geometry (page, rect in page points); width may be 0 for
@@ -266,7 +300,19 @@ impl DocumentView {
     /// (engine selection rects; caret rect for an empty range).
     pub fn paragraph_range_rect(&self, start: usize, end: usize) -> Option<(usize, Rect)> {
         if start == end {
-            return self.caret_rect();
+            // Geometry at the requested offset, not the live caret.
+            let mut pos = self.session.sel.focus.clone();
+            pos.off = start;
+            let c = self.layout.caret_on(&pos, self.session.page_hint)?;
+            return Some((
+                c.page,
+                Rect {
+                    x: c.x,
+                    y: c.top,
+                    w: c.width,
+                    h: c.height,
+                },
+            ));
         }
         let mut a = self.session.sel.focus.clone();
         a.off = start.min(end);
@@ -451,5 +497,42 @@ mod tests {
         assert_eq!(page, 0);
         assert!(r.w > 0.0 && r.h > 0.0);
         assert!(v.paragraph_range_rect(2, 2).is_some());
+        // Empty range: geometry at the requested offset (caret is at
+        // 6 after insert + selection restore is not assumed).
+        let (_, r1) = v.paragraph_range_rect(1, 1).expect("empty rect 1");
+        let (_, r4) = v.paragraph_range_rect(4, 4).expect("empty rect 4");
+        assert!(r4.x > r1.x, "offset 4 right of offset 1: {r1:?} {r4:?}");
+        assert!(r1.h > 0.0);
+    }
+
+    #[test]
+    fn hit_probe_is_read_only() {
+        let mut v = DocumentView::sample();
+        let (pw, _) = v.page_size(0);
+        assert!(v.hit(0, pw / 2.0, 150.0, false));
+        assert!(v.hit(0, pw / 2.0 + 120.0, 220.0, true));
+        let sel_before = v.paragraph_selection_bytes();
+        let text_before = v.selected_text();
+        let hint_before = v.page_hint();
+        let caret_before = v.caret_rect();
+        // Probe elsewhere, including another page when present.
+        let (para, off) = v.hit_probe(0, pw / 2.0, 400.0).expect("probe");
+        assert!(off <= para.len());
+        if v.page_count() > 1 {
+            let _ = v.hit_probe(1, pw / 2.0, 150.0);
+        }
+        assert_eq!(v.paragraph_selection_bytes(), sel_before);
+        assert_eq!(v.selected_text(), text_before);
+        assert_eq!(v.page_hint(), hint_before);
+        assert_eq!(v.caret_rect(), caret_before);
+        assert!(v.hit_probe(9999, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn document_ids_unique_and_paragraph_key_stable() {
+        let a = DocumentView::sample();
+        let b = DocumentView::sample();
+        assert_ne!(a.id(), b.id());
+        assert_eq!(a.paragraph_key(), a.paragraph_key());
     }
 }
