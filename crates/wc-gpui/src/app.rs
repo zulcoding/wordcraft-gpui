@@ -1,15 +1,17 @@
-//! Window shell (issue #9): honest toolbar (Open / zoom only —
-//! every control works), status bar, virtual viewport painting
-//! visible pages ±1, discrete zoom 50–200% + fit width, read-only
-//! document render via the #8 painter. Editing/IME: #10–#11.
+//! Window shell (issue #9) + editing surface (#10): honest toolbar
+//! (Open / zoom only — every control works), status bar, virtual
+//! viewport painting visible pages ±1, discrete zoom 50–200% + fit
+//! width, click/drag hit-testing, keyboard navigation, blinking
+//! caret + selection overlay as native primitives. Typing/IME: #11.
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, PathPromptOptions, Render, ScrollEvent, Window, WindowBounds,
-    WindowOptions, div, fill, point, prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, Window, WindowBounds,
+    WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::DocumentView;
@@ -50,6 +52,10 @@ pub fn fit_width_zoom(viewport_w: f32, page_w: f32) -> f32 {
 
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
+    focus: FocusHandle,
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    selecting: bool,
+    caret_on: Rc<Cell<bool>>,
     zoom: f32,
     fit: bool,
     scroll_y: f32,
@@ -60,15 +66,19 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(doc: DocumentView) -> Self {
+    fn new(doc: DocumentView, cx: &mut Context<Self>) -> Self {
         Self {
             doc: Rc::new(RefCell::new(doc)),
+            focus: cx.focus_handle(),
+            canvas_bounds: Rc::new(Cell::new(None)),
+            selecting: false,
+            caret_on: Rc::new(Cell::new(true)),
             zoom: 1.0,
             fit: false,
             scroll_y: 0.0,
             viewport: Rc::new(Cell::new((900.0, 700.0))),
             painter: Rc::new(RefCell::new(Painter::new())),
-            status: "Alpha — read-only shell (editing #10)".into(),
+            status: "Alpha — editing shell".into(),
             painted_once: false,
         }
     }
@@ -93,6 +103,74 @@ impl Shell {
             y += h + PAGE_GAP;
         }
         (offsets, heights, y)
+    }
+
+    /// Window point -> (page, page-point x, y) using current layout.
+    fn page_point(&self, pos: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        let bounds = self.canvas_bounds.get()?;
+        let zoom = self.effective_zoom();
+        let (offsets, heights, _) = self.page_offsets(zoom);
+        let local_y = f32::from(pos.y - bounds.origin.y) + self.scroll_y;
+        let page = offsets.iter().zip(&heights).position(|(off, h)| {
+            local_y >= *off - PAGE_GAP / 2.0 && local_y <= off + h + PAGE_GAP / 2.0
+        })?;
+        let (pw, _) = self.doc.borrow().page_size(page);
+        let page_x =
+            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0));
+        Some((
+            page,
+            f32::from(pos.x - page_x) / zoom,
+            (local_y - offsets[page]) / zoom,
+        ))
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if let Some((page, x, y)) = self.page_point(ev.position) {
+            self.selecting = true;
+            self.caret_on.set(true);
+            self.doc.borrow_mut().hit(page, x, y, ev.modifiers.shift);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting
+            && ev.pressed_button == Some(MouseButton::Left)
+            && let Some((page, x, y)) = self.page_point(ev.position)
+        {
+            self.doc.borrow_mut().hit(page, x, y, true);
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd = match ks.key.as_str() {
+            "left" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordLeft"),
+            "right" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordRight"),
+            "left" => Some("caret.left"),
+            "right" => Some("caret.right"),
+            "up" if ks.modifiers.control => Some("caret.paraUp"),
+            "down" if ks.modifiers.control => Some("caret.paraDown"),
+            "up" => Some("caret.up"),
+            "down" => Some("caret.down"),
+            "home" if ks.modifiers.control => Some("caret.docStart"),
+            "end" if ks.modifiers.control => Some("caret.docEnd"),
+            "home" => Some("caret.home"),
+            "end" => Some("caret.end"),
+            "pageup" => Some("caret.pageUp"),
+            "pagedown" => Some("caret.pageDown"),
+            _ => None,
+        };
+        if let Some(cmd) = cmd {
+            self.caret_on.set(true);
+            if let Err(e) = self.doc.borrow_mut().nav(cmd, extend) {
+                self.status = e;
+            }
+            cx.notify();
+        }
     }
 
     fn open_dialog(&mut self, cx: &mut Context<Self>) {
@@ -128,6 +206,19 @@ impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.painted_once {
             self.painted_once = true;
+            let caret_on = self.caret_on.clone();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(530))
+                        .await;
+                    caret_on.set(!caret_on.get());
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
             if std::env::var_os("WC_SHOT").is_some() {
                 cx.spawn(async move |_, cx| {
                     cx.background_executor()
@@ -150,13 +241,14 @@ impl Render for Shell {
         } else {
             format!("{:.0}%", zoom * 100.0)
         };
-        let (doc_name, doc_pages, doc_words) = {
+        let (doc_name, doc_pages, doc_words, doc_dirty) = {
             let d = self.doc.borrow();
-            (d.name.clone(), d.page_count(), d.word_count())
+            (d.name.clone(), d.page_count(), d.word_count(), d.dirty())
         };
         let status = format!(
-            "{} · page {}/{} · {} words · {} · slot cache {} slots {:.1}MB",
+            "{}{} · page {}/{} · {} words · {} · slot cache {} slots {:.1}MB",
             doc_name,
+            if doc_dirty { " ●" } else { "" },
             (first_visible + 1).min(doc_pages),
             doc_pages,
             doc_words,
@@ -175,6 +267,10 @@ impl Render for Shell {
             let d = self.doc.borrow();
             (0..d.page_count()).map(|p| d.page_size(p)).collect()
         };
+        let selection_rects = self.doc.borrow().selection_rects();
+        let caret_rect = self.doc.borrow().caret_rect();
+        let caret_visible = self.caret_on.get();
+        let canvas_bounds = self.canvas_bounds.clone();
         let painter = self.painter.clone();
         let viewport = self.viewport.clone();
         let scroll_y = self.scroll_y;
@@ -198,6 +294,10 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .bg(rgb(0x1e1e1e))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                s.on_key_down(ev, window, cx)
+            }))
             .child(
                 div()
                     .flex()
@@ -239,13 +339,26 @@ impl Render for Shell {
                     .child(
                         div()
                             .text_color(rgb(0xffaa00))
-                            .child("ALPHA · read-only"),
+                            .child("ALPHA"),
                     ),
             )
             .child(
                 div()
                     .flex_1()
                     .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, ev: &MouseDownEvent, window, cx| {
+                            s.on_mouse_down(ev, window, cx)
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, window, cx| {
+                        s.on_mouse_move(ev, window, cx)
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _: &MouseUpEvent, _, _| s.selecting = false),
+                    )
                     .on_scroll(cx.listener(
                         move |s, ev: &ScrollEvent, _, cx| {
                             s.scroll_y -= f32::from(ev.delta.pixel_delta(px(20.0)).y);
@@ -260,6 +373,7 @@ impl Render for Shell {
                                     f32::from(bounds.size.width),
                                     f32::from(bounds.size.height),
                                 ));
+                                canvas_bounds.set(Some(bounds));
                                 let mut painter = painter.borrow_mut();
                                 painter.flush_drops(cx);
                                 for (page, off, scene) in &scenes {
@@ -285,6 +399,23 @@ impl Render for Shell {
                                         },
                                         rgb(0xffffff),
                                     ));
+                                    for (sel_page, r) in &selection_rects {
+                                        if sel_page == page {
+                                            window.paint_quad(fill(
+                                                Bounds {
+                                                    origin: point(
+                                                        x + px(r.x * zoom),
+                                                        y + px(r.y * zoom),
+                                                    ),
+                                                    size: size(
+                                                        px(r.w * zoom),
+                                                        px(r.h * zoom),
+                                                    ),
+                                                },
+                                                rgba(0x2f6fed55),
+                                            ));
+                                        }
+                                    }
                                     let page_no = *page;
                                     let doc = doc.clone();
                                     let mut slot_source =
@@ -311,6 +442,24 @@ impl Render for Shell {
                                         },
                                         &mut slot_source,
                                     );
+                                    if caret_visible
+                                        && let Some((caret_page, r)) = &caret_rect
+                                        && caret_page == page
+                                    {
+                                        window.paint_quad(fill(
+                                            Bounds {
+                                                origin: point(
+                                                    x + px(r.x * zoom),
+                                                    y + px(r.y * zoom),
+                                                ),
+                                                size: size(
+                                                    px((r.w * zoom).max(2.0)),
+                                                    px(r.h * zoom),
+                                                ),
+                                            },
+                                            rgb(0x1a73e8),
+                                        ));
+                                    }
                                     println!(
                                         "paint page={} glyphs={} errors={} fills={} lines={} slots={} placeholder={}",
                                         page,
@@ -359,7 +508,7 @@ pub fn run(path: Option<PathBuf>) {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|_| Shell::new(doc)),
+            move |_, cx| cx.new(|cx| Shell::new(doc, cx)),
         )
         .detach_and_log_err(cx);
     });

@@ -1,15 +1,17 @@
-//! Read-only document view (issue #9 shell backing): owns the engine
-//! Session on the main thread, layout, FontBridge, and scene cache.
-//! The GPUI shell never touches engine internals; it asks for page
-//! scenes and hybrid-slot rasters here. Editing lands in #10-#11.
+//! Document view (issue #9 shell backing, #10 editing): owns the
+//! engine Session on the main thread, layout, FontBridge, and scene
+//! cache. The GPUI shell never touches engine internals; it asks for
+//! page scenes, hybrid-slot rasters, caret/selection geometry, and
+//! runs engine commands through here.
 
 use std::path::Path;
 use std::sync::Arc;
 
+use wordcraft_engine::doc::StoryRef;
 use wordcraft_engine::layout::DocLayout;
 use wordcraft_engine::layout::display::{DisplayOptions, page_display};
 use wordcraft_engine::render::{RenderOptions, render_page};
-use wordcraft_engine::{Session, io, sample};
+use wordcraft_engine::{Selection, Session, io, sample};
 
 use crate::font_bridge::FontBridge;
 use crate::page_scene::{PageScene, Rect, SceneCache};
@@ -19,6 +21,7 @@ pub struct DocumentView {
     layout: Arc<DocLayout>,
     bridge: FontBridge,
     cache: SceneCache,
+    revision: u64,
     pub name: String,
 }
 
@@ -43,6 +46,7 @@ impl DocumentView {
             layout,
             bridge: FontBridge::new(),
             cache: SceneCache::new(),
+            revision: 1,
             name,
         }
     }
@@ -64,12 +68,113 @@ impl DocumentView {
         self.session.word_count()
     }
 
-    /// Extracted scene for a page (Arc-cached). Read-only shell:
-    /// revision is constant until editing (#10) bumps it per page.
+    /// Extracted scene for a page (Arc-cached per revision; every
+    /// mutating command bumps the revision, invalidating stale scenes).
     pub fn scene(&mut self, page: usize) -> Option<Arc<PageScene>> {
         let page_layout = self.layout.pages.get(page)?;
         let draws = page_display(&self.session.doc, page_layout, &DisplayOptions::default());
-        Some(self.cache.get_or_extract(page, 1, &draws, &mut self.bridge))
+        Some(
+            self.cache
+                .get_or_extract(page, self.revision, &draws, &mut self.bridge),
+        )
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.session.dirty
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.session.sel.is_collapsed()
+    }
+
+    /// Click/drag hit-test: page points -> engine position. Without
+    /// `extend` the selection collapses to the hit; with it the anchor
+    /// stays and only the focus moves (drag selection).
+    pub fn hit(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
+        let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
+            return false;
+        };
+        self.session.page_hint = page;
+        if extend {
+            self.session.sel.focus = pos;
+        } else {
+            self.session.sel = Selection::caret(pos);
+        }
+        true
+    }
+
+    /// Caret geometry (page, rect in page points); width may be 0 for
+    /// upright text — the shell paints a 2px bar.
+    pub fn caret_rect(&self) -> Option<(usize, Rect)> {
+        let c = self
+            .layout
+            .caret_on(&self.session.sel.focus, self.session.page_hint)?;
+        Some((
+            c.page,
+            Rect {
+                x: c.x,
+                y: c.top,
+                w: c.width,
+                h: c.height,
+            },
+        ))
+    }
+
+    /// Selection highlight rects (page, rect in page points).
+    pub fn selection_rects(&self) -> Vec<(usize, Rect)> {
+        if self.session.sel.is_collapsed() {
+            return Vec::new();
+        }
+        let (a, b) = self.session.sel.ordered();
+        self.layout
+            .selection_rects(&self.session.doc, &a, &b, self.session.page_hint)
+            .into_iter()
+            .map(|(page, r)| {
+                (
+                    page,
+                    Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Run an engine command. Mutating commands refresh layout and
+    /// bump the scene revision; pure navigation does neither.
+    pub fn run(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let mutates = self
+            .session
+            .registry
+            .get(id)
+            .map(|spec| spec.mutates)
+            .unwrap_or(true);
+        let out = self.session.run(id, &params).map_err(|e| e.to_string())?;
+        if mutates {
+            self.layout = self.session.layout();
+            self.revision += 1;
+        }
+        Ok(out)
+    }
+
+    /// Keyboard navigation via engine `caret.*` commands.
+    pub fn nav(&mut self, id: &str, extend: bool) -> Result<(), String> {
+        self.run(id, serde_json::json!({ "extend": extend }))?;
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(())
     }
 
     /// Hybrid slot raster: engine page raster at `scale`, cropped to
@@ -151,5 +256,37 @@ mod tests {
             )
             .is_none()
         );
+    }
+    #[test]
+    fn hit_click_sets_caret_and_drag_selects() {
+        let mut v = DocumentView::sample();
+        let (pw, _) = v.page_size(0);
+        assert!(v.hit(0, pw / 2.0, 150.0, false));
+        assert!(!v.has_selection());
+        let (page, caret) = v.caret_rect().expect("caret");
+        assert_eq!(page, 0);
+        assert!(caret.h > 0.0);
+        assert!(v.hit(0, pw / 2.0 + 120.0, 220.0, true));
+        assert!(v.has_selection());
+        assert!(!v.selection_rects().is_empty());
+        assert!(!v.hit(9999, 0.0, 0.0, false));
+    }
+
+    #[test]
+    fn nav_moves_caret_without_revision_bump() {
+        let mut v = DocumentView::sample();
+        let rev = v.revision();
+        v.nav("caret.docStart", false).unwrap();
+        let start = v.caret_rect().unwrap().1;
+        v.nav("caret.right", false).unwrap();
+        v.nav("caret.down", false).unwrap();
+        v.nav("caret.end", false).unwrap();
+        let end = v.caret_rect().unwrap().1;
+        assert!(end.x > start.x || end.y > start.y);
+        v.nav("caret.pageDown", true).unwrap();
+        assert!(v.has_selection());
+        v.nav("caret.home", false).unwrap();
+        assert_eq!(v.revision(), rev);
+        assert!(!v.dirty());
     }
 }

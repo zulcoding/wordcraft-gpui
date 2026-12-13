@@ -8,3 +8,4 @@ description = "Pure-Rust adapter between wordcraft-engine and the GPUI frontend 
 
 [dependencies]
 wordcraft-engine.workspace = true
+serde_json.workspace = true
