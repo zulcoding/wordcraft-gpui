@@ -168,6 +168,127 @@ impl DocumentView {
         Ok(out)
     }
 
+    // --- Editing (#11): every mutation is an engine command, so
+    // undo/dirty/layout stay engine-owned. `run` bumps revision.
+
+    pub fn insert_text(&mut self, text: &str) -> Result<(), String> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if text.contains('\n') || text.contains('\r') {
+            self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        } else {
+            self.run("text.insert", serde_json::json!({ "text": text }))?;
+        }
+        Ok(())
+    }
+
+    pub fn backspace(&mut self) -> Result<(), String> {
+        self.run("text.backspace", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn delete_forward(&mut self) -> Result<(), String> {
+        self.run("text.delete", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn new_paragraph(&mut self) -> Result<(), String> {
+        self.run("text.newParagraph", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn tab(&mut self) -> Result<(), String> {
+        self.run("text.tab", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn select_all(&mut self) -> Result<(), String> {
+        self.run("select.all", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Plain-text copy: returns text for the system clipboard.
+    pub fn copy_plain(&mut self) -> Result<String, String> {
+        self.run("edit.copy", serde_json::json!({}))?;
+        Ok(self.session.clipboard_text.clone())
+    }
+
+    pub fn cut_plain(&mut self) -> Result<String, String> {
+        self.run("edit.cut", serde_json::json!({}))?;
+        Ok(self.session.clipboard_text.clone())
+    }
+
+    pub fn paste_plain(&mut self, text: &str) -> Result<(), String> {
+        if text.is_empty() {
+            return Err("the clipboard is empty".into());
+        }
+        self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        Ok(())
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.session.selected_text()
+    }
+
+    // --- IME model (#11): ranges are UTF-16 offsets into the caret
+    // paragraph's plain text; preedit lives in the shell, spliced
+    // virtually at the caret, never in the document until commit.
+
+    pub fn paragraph_text(&self) -> String {
+        self.session
+            .doc
+            .para_at(&self.session.sel.focus)
+            .map(|p| p.plain_text())
+            .unwrap_or_default()
+    }
+
+    /// (anchor, focus) byte offsets in the caret paragraph; anchor
+    /// collapses to focus when the selection spans paragraphs.
+    pub fn paragraph_selection_bytes(&self) -> (usize, usize) {
+        let sel = &self.session.sel;
+        if sel.anchor.path == sel.focus.path && sel.anchor.story == sel.focus.story {
+            (sel.anchor.off, sel.focus.off)
+        } else {
+            (sel.focus.off, sel.focus.off)
+        }
+    }
+
+    pub fn set_paragraph_selection_bytes(&mut self, start: usize, end: usize) {
+        let mut anchor = self.session.sel.focus.clone();
+        anchor.off = start;
+        let mut focus = self.session.sel.focus.clone();
+        focus.off = end;
+        self.session.sel = Selection { anchor, focus };
+    }
+
+    /// Accurate page rect for a byte range in the caret paragraph
+    /// (engine selection rects; caret rect for an empty range).
+    pub fn paragraph_range_rect(&self, start: usize, end: usize) -> Option<(usize, Rect)> {
+        if start == end {
+            return self.caret_rect();
+        }
+        let mut a = self.session.sel.focus.clone();
+        a.off = start.min(end);
+        let mut b = self.session.sel.focus.clone();
+        b.off = start.max(end);
+        self.layout
+            .selection_rects(&self.session.doc, &a, &b, self.session.page_hint)
+            .into_iter()
+            .next()
+            .map(|(page, r)| {
+                (
+                    page,
+                    Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    },
+                )
+            })
+    }
+
     /// Keyboard navigation via engine `caret.*` commands.
     pub fn nav(&mut self, id: &str, extend: bool) -> Result<(), String> {
         self.run(id, serde_json::json!({ "extend": extend }))?;
@@ -288,5 +409,47 @@ mod tests {
         v.nav("caret.home", false).unwrap();
         assert_eq!(v.revision(), rev);
         assert!(!v.dirty());
+    }
+    #[test]
+    fn typing_loop_dirty_revision_and_clipboard() {
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        let rev = v.revision();
+        v.insert_text("Hello GPUI ").unwrap();
+        assert!(v.dirty());
+        assert!(v.revision() > rev);
+        assert!(v.paragraph_text().starts_with("Hello GPUI "));
+        v.backspace().unwrap();
+        assert!(v.paragraph_text().starts_with("Hello GPUI"));
+        v.new_paragraph().unwrap();
+        v.insert_text("second line").unwrap();
+        assert!(v.paragraph_text().starts_with("second line"));
+        v.delete_forward().unwrap(); // at paragraph end: joins next paragraph (engine behavior)
+        assert!(v.paragraph_text().starts_with("second line"));
+        // Plain clipboard round-trip.
+        v.nav("caret.home", false).unwrap();
+        v.nav("caret.end", true).unwrap();
+        let copied = v.copy_plain().unwrap();
+        assert!(!copied.is_empty());
+        assert!(v.selected_text().starts_with(&copied) || copied.starts_with(&v.selected_text()));
+        let cut = v.cut_plain().unwrap();
+        assert_eq!(cut, copied);
+        v.paste_plain(&cut).unwrap();
+        assert!(v.paragraph_text().starts_with(&cut));
+        assert!(v.paste_plain("").is_err());
+    }
+
+    #[test]
+    fn paragraph_range_rect_and_selection_bytes() {
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("abcdef").unwrap();
+        assert_eq!(v.paragraph_selection_bytes().1, 6);
+        v.set_paragraph_selection_bytes(1, 4);
+        assert_eq!(v.selected_text(), "bcd");
+        let (page, r) = v.paragraph_range_rect(1, 4).expect("rect");
+        assert_eq!(page, 0);
+        assert!(r.w > 0.0 && r.h > 0.0);
+        assert!(v.paragraph_range_rect(2, 2).is_some());
     }
 }

@@ -2,16 +2,19 @@
 //! (Open / zoom only — every control works), status bar, virtual
 //! viewport painting visible pages ±1, discrete zoom 50–200% + fit
 //! width, click/drag hit-testing, keyboard navigation, blinking
-//! caret + selection overlay as native primitives. Typing/IME: #11.
+//! caret + selection overlay, typing loop, plain clipboard, and
+//! EntityInputHandler IME with separate preedit (#11).
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, Window, WindowBounds,
-    WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    Font, FontStyle, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PathPromptOptions, Pixels, Point, Render, ScrollEvent, TextRun, UTF16Selection,
+    Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::DocumentView;
@@ -50,12 +53,36 @@ pub fn fit_width_zoom(viewport_w: f32, page_w: f32) -> f32 {
     ((viewport_w - 48.0) / page_w).clamp(0.5, 2.0)
 }
 
+pub fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// Byte offset for a UTF-16 offset, clamped to a char boundary.
+pub fn byte_for_utf16(s: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (byte, ch) in s.char_indices() {
+        if units >= utf16 {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    s.len()
+}
+
+pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
+    utf16_len(&s[..byte.min(s.len())])
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
+    /// IME preedit, kept out of the document until commit (#11).
+    preedit: String,
+    preedit_base: Option<(usize, usize)>,
+    preedit_selected: Option<Range<usize>>,
     zoom: f32,
     fit: bool,
     scroll_y: f32,
@@ -73,6 +100,9 @@ impl Shell {
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
+            preedit: String::new(),
+            preedit_base: None,
+            preedit_selected: None,
             zoom: 1.0,
             fit: false,
             scroll_y: 0.0,
@@ -147,6 +177,81 @@ impl Shell {
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // Plain clipboard + select-all (#11). Printable text arrives
+        // via EntityInputHandler, not key_down (no double insert).
+        if cmd_mod {
+            match ks.key.as_str() {
+                "a" => {
+                    let _ = self.doc.borrow_mut().select_all();
+                    cx.notify();
+                    return;
+                }
+                "c" => {
+                    if let Ok(text) = self.doc.borrow_mut().copy_plain() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    return;
+                }
+                "x" => {
+                    if let Ok(text) = self.doc.borrow_mut().cut_plain() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
+                "v" => {
+                    let text = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text().map(|t| t.to_string()));
+                    let result = match text {
+                        Some(t) => self.doc.borrow_mut().paste_plain(&t),
+                        None => Err("the clipboard is empty".into()),
+                    };
+                    if let Err(e) = result {
+                        self.status = e;
+                    }
+                    self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match ks.key.as_str() {
+            "backspace" => {
+                let _ = self.doc.borrow_mut().backspace();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "delete" => {
+                let _ = self.doc.borrow_mut().delete_forward();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "enter" => {
+                let _ = self.doc.borrow_mut().new_paragraph();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                let _ = self.doc.borrow_mut().tab();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "escape" => {
+                self.preedit.clear();
+                self.preedit_base = None;
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
         let cmd = match ks.key.as_str() {
             "left" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordLeft"),
             "right" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordRight"),
@@ -219,6 +324,17 @@ impl Render for Shell {
                 }
             })
             .detach();
+            if std::env::var_os("WC_DEMO_EDIT").is_some() {
+                // Scripted evidence: type, select, preedit (screenshot).
+                let mut doc = self.doc.borrow_mut();
+                let _ = doc.nav("caret.docStart", false);
+                let _ = doc.insert_text("Typed in GPUI: ");
+                let _ = doc.nav("caret.home", false);
+                let _ = doc.nav("caret.end", true);
+                drop(doc);
+                self.preedit = "preedit".into();
+                self.preedit_base = Some((0, 0));
+            }
             if std::env::var_os("WC_SHOT").is_some() {
                 cx.spawn(async move |_, cx| {
                     cx.background_executor()
@@ -271,6 +387,9 @@ impl Render for Shell {
         let caret_rect = self.doc.borrow().caret_rect();
         let caret_visible = self.caret_on.get();
         let canvas_bounds = self.canvas_bounds.clone();
+        let preedit = self.preedit.clone();
+        let entity = cx.entity();
+        let focus = self.focus.clone();
         let painter = self.painter.clone();
         let viewport = self.viewport.clone();
         let scroll_y = self.scroll_y;
@@ -374,6 +493,11 @@ impl Render for Shell {
                                     f32::from(bounds.size.height),
                                 ));
                                 canvas_bounds.set(Some(bounds));
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, entity.clone()),
+                                    cx,
+                                );
                                 let mut painter = painter.borrow_mut();
                                 painter.flush_drops(cx);
                                 for (page, off, scene) in &scenes {
@@ -460,6 +584,60 @@ impl Render for Shell {
                                             rgb(0x1a73e8),
                                         ));
                                     }
+                                    if !preedit.is_empty()
+                                        && let Some((caret_page, r)) = &caret_rect
+                                        && caret_page == page
+                                    {
+                                        let font_size = px(r.h * zoom * 0.85);
+                                        let line = window.text_system().shape_line(
+                                            preedit.clone().into(),
+                                            font_size,
+                                            &[TextRun {
+                                                len: preedit.len(),
+                                                font: Font {
+                                                    family: "sans-serif".into(),
+                                                    features: Default::default(),
+                                                    fallbacks: None,
+                                                    weight: FontWeight::NORMAL,
+                                                    style: FontStyle::Normal,
+                                                },
+                                                color: rgb(0x111111).into(),
+                                                background_color: None,
+                                                underline: None,
+                                                strikethrough: None,
+                                            }],
+                                            None,
+                                        );
+                                        let origin = point(
+                                            x + px(r.x * zoom),
+                                            y + px(r.y * zoom),
+                                        );
+                                        window.paint_quad(fill(
+                                            Bounds {
+                                                origin,
+                                                size: size(line.width, px(r.h * zoom)),
+                                            },
+                                            rgba(0xfff3b0ee),
+                                        ));
+                                        let _ = line.paint(
+                                            origin,
+                                            px(r.h * zoom),
+                                            gpui::TextAlign::Left,
+                                            None,
+                                            window,
+                                            cx,
+                                        );
+                                        window.paint_quad(fill(
+                                            Bounds {
+                                                origin: point(
+                                                    origin.x,
+                                                    origin.y + px(r.h * zoom - 2.0),
+                                                ),
+                                                size: size(line.width, px(2.0)),
+                                            },
+                                            rgb(0x1a73e8),
+                                        ));
+                                    }
                                     println!(
                                         "paint page={} glyphs={} errors={} fills={} lines={} slots={} placeholder={}",
                                         page,
@@ -484,6 +662,245 @@ impl Render for Shell {
                     .text_color(rgb(0xcccccc))
                     .child(status),
             )
+    }
+}
+
+impl Shell {
+    /// Virtual paragraph text: preedit spliced over its base range.
+    fn virtual_text(&self) -> String {
+        let para = self.doc.borrow().paragraph_text();
+        match self.preedit_base {
+            Some((start, end)) if !self.preedit.is_empty() => {
+                let start = start.min(para.len());
+                let end = end.min(para.len()).max(start);
+                format!("{}{}{}", &para[..start], self.preedit, &para[end..])
+            }
+            _ => para,
+        }
+    }
+
+    fn page_origin(&self, page: usize) -> Option<Point<Pixels>> {
+        let bounds = self.canvas_bounds.get()?;
+        let zoom = self.effective_zoom();
+        let (offsets, _, _) = self.page_offsets(zoom);
+        let (pw, _) = self.doc.borrow().page_size(page);
+        Some(point(
+            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0)),
+            bounds.origin.y + px(offsets.get(page)? - self.scroll_y),
+        ))
+    }
+}
+
+impl EntityInputHandler for Shell {
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.virtual_text();
+        let start = byte_for_utf16(&text, range.start);
+        let end = byte_for_utf16(&text, range.end).max(start);
+        *adjusted_range = Some(utf16_for_byte(&text, start)..utf16_for_byte(&text, end));
+        Some(text[start..end].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        if !self.preedit.is_empty() {
+            let (base_start, _) = self.preedit_base.unwrap_or((0, 0));
+            let para = self.doc.borrow().paragraph_text();
+            let start = utf16_for_byte(&para, base_start.min(para.len()));
+            let sel = self
+                .preedit_selected
+                .clone()
+                .unwrap_or(0..utf16_len(&self.preedit));
+            return Some(UTF16Selection {
+                range: start + sel.start..start + sel.end,
+                reversed: false,
+            });
+        }
+        let para = self.doc.borrow().paragraph_text();
+        let (anchor, focus) = self.doc.borrow().paragraph_selection_bytes();
+        let (a, f) = (
+            utf16_for_byte(&para, anchor.min(para.len())),
+            utf16_for_byte(&para, focus.min(para.len())),
+        );
+        Some(UTF16Selection {
+            range: a.min(f)..a.max(f),
+            reversed: anchor > focus,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        if self.preedit.is_empty() {
+            return None;
+        }
+        let (base_start, _) = self.preedit_base.unwrap_or((0, 0));
+        let para = self.doc.borrow().paragraph_text();
+        let start = utf16_for_byte(&para, base_start.min(para.len()));
+        Some(start..start + utf16_len(&self.preedit))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if !self.preedit.is_empty() {
+            let text = std::mem::take(&mut self.preedit);
+            if let Some((start, end)) = self.preedit_base.take() {
+                self.doc
+                    .borrow_mut()
+                    .set_paragraph_selection_bytes(start, end);
+            }
+            let _ = self.doc.borrow_mut().insert_text(&text);
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let para = self.doc.borrow().paragraph_text();
+        if let Some((start, end)) = self.preedit_base.take() {
+            // Commit over the marked base range.
+            self.doc
+                .borrow_mut()
+                .set_paragraph_selection_bytes(start, end);
+        } else if let Some(range) = range {
+            let start = byte_for_utf16(&para, range.start);
+            let end = byte_for_utf16(&para, range.end).max(start);
+            self.doc
+                .borrow_mut()
+                .set_paragraph_selection_bytes(start, end);
+        }
+        self.preedit.clear();
+        self.preedit_selected = None;
+        let result = if text.is_empty() {
+            if self.doc.borrow().has_selection() {
+                self.doc.borrow_mut().backspace()
+            } else {
+                Ok(())
+            }
+        } else {
+            self.doc.borrow_mut().insert_text(text)
+        };
+        if let Err(e) = result {
+            self.status = e;
+        }
+        self.caret_on.set(true);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.preedit_base.is_none() {
+            let para = self.doc.borrow().paragraph_text();
+            self.preedit_base = Some(match range {
+                Some(range) => {
+                    let start = byte_for_utf16(&para, range.start);
+                    let end = byte_for_utf16(&para, range.end).max(start);
+                    (start, end)
+                }
+                None => {
+                    let (anchor, focus) = self.doc.borrow().paragraph_selection_bytes();
+                    (anchor.min(focus), anchor.max(focus))
+                }
+            });
+        }
+        self.preedit = new_text.to_string();
+        self.preedit_selected = new_selected_range;
+        if self.preedit.is_empty() {
+            self.preedit_base = None;
+        }
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        // Accurate engine rect for document ranges; shaped preedit
+        // width for ranges inside the marked text.
+        let para = self.doc.borrow().paragraph_text();
+        let zoom = self.effective_zoom();
+        if !self.preedit.is_empty()
+            && let Some(marked) = self.marked_text_range(window, cx)
+            && range_utf16.start >= marked.start
+            && range_utf16.end <= marked.end
+        {
+            let (page, r) = self.doc.borrow().caret_rect()?;
+            let origin = self.page_origin(page)?;
+            let font_size = px(r.h * zoom * 0.85);
+            let line = window.text_system().shape_line(
+                self.preedit.clone().into(),
+                font_size,
+                &[TextRun {
+                    len: self.preedit.len(),
+                    font: Font {
+                        family: "sans-serif".into(),
+                        features: Default::default(),
+                        fallbacks: None,
+                        weight: FontWeight::NORMAL,
+                        style: FontStyle::Normal,
+                    },
+                    color: rgb(0x111111).into(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            );
+            return Some(Bounds {
+                origin: point(origin.x + px(r.x * zoom), origin.y + px(r.y * zoom)),
+                size: size(line.width.max(px(2.0)), px(r.h * zoom)),
+            });
+        }
+        let start = byte_for_utf16(&para, range_utf16.start);
+        let end = byte_for_utf16(&para, range_utf16.end).max(start);
+        let (page, r) = self.doc.borrow().paragraph_range_rect(start, end)?;
+        let origin = self.page_origin(page)?;
+        Some(Bounds {
+            origin: point(origin.x + px(r.x * zoom), origin.y + px(r.y * zoom)),
+            size: size(px((r.w * zoom).max(2.0)), px(r.h * zoom)),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (page, x, y) = self.page_point(point)?;
+        let mut doc = self.doc.borrow_mut();
+        let (anchor, focus) = doc.paragraph_selection_bytes();
+        if !doc.hit(page, x, y, false) {
+            return None;
+        }
+        let para = doc.paragraph_text();
+        let (_, new_focus) = doc.paragraph_selection_bytes();
+        doc.set_paragraph_selection_bytes(anchor, focus);
+        Some(utf16_for_byte(&para, new_focus.min(para.len())))
     }
 }
 
@@ -535,5 +952,15 @@ mod tests {
         assert!((fit_width_zoom(660.0, 612.0) - 1.0).abs() < 0.01);
         assert_eq!(fit_width_zoom(200.0, 612.0), 0.5);
         assert_eq!(fit_width_zoom(5000.0, 612.0), 2.0);
+    }
+    #[test]
+    fn utf16_byte_roundtrip() {
+        let s = "a\u{1f600}b\u{65e5}";
+        assert_eq!(utf16_len(s), 5);
+        assert_eq!(byte_for_utf16(s, 0), 0);
+        assert_eq!(byte_for_utf16(s, 1), 1);
+        assert_eq!(byte_for_utf16(s, 3), 5);
+        assert_eq!(byte_for_utf16(s, 99), s.len());
+        assert_eq!(utf16_for_byte(s, 5), 3);
     }
 }
