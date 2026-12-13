@@ -520,9 +520,15 @@ impl RecoveryState {
     fn refresh(&mut self, doc: &mut DocumentView) {
         // An offer that turns out to be a live instance's
         // locked slot is not ours to decide (round 7 P1).
+        // An offer whose file is gone is revoked outright
+        // (round 10 P1): retaining it with identity None let
+        // a stale Discard/Recover later delete or open a
+        // different instance's new autosave at the same path.
+        // If a file reappears there, discovery below offers
+        // it fresh, under its own identity, for a new call.
         let own = self.session.clone();
         self.offers
-            .retain(|o| !candidate_active_elsewhere(&o.path, own.as_deref()));
+            .retain(|o| o.path.exists() && !candidate_active_elsewhere(&o.path, own.as_deref()));
         let recovery = doc.recovery_path();
         let original = doc.path().map(|p| p.to_path_buf());
         for candidate in recovery_candidates(&recovery) {
@@ -633,6 +639,20 @@ impl RecoveryState {
     /// changed path that was not yet offered. While offers
     /// remain, a freed slot is reallocated for autosave.
     fn discard(&mut self, doc: &mut DocumentView, recovery: &Path) -> Result<(), String> {
+        // The version the user actually saw, captured BEFORE
+        // refresh: refresh revokes offers whose file vanished
+        // and discovers a reappeared file as a fresh offer,
+        // so validating against the post-refresh offer would
+        // let this same stale click delete that new copy
+        // (round 10 P1). No pre-refresh offer, an unknown
+        // (None) offered identity, or a missing/changed file
+        // all refuse below; the fresh offer then needs a
+        // fresh decision.
+        let pre_offered = self
+            .offers
+            .iter()
+            .find(|o| o.path == recovery)
+            .map(|o| o.identity);
         self.refresh(doc);
         // Re-validate identity at decision time (round 7
         // P1): a locked slot belongs to a live instance;
@@ -661,21 +681,41 @@ impl RecoveryState {
             None
         };
         // The file on disk must still be the exact version
-        // that was offered. A mismatch is a different copy
-        // (e.g. another instance's promotion): keep it,
-        // re-offer it under its new identity, and make the
-        // user decide again explicitly.
-        if let Some(offer) = self.offers.iter_mut().find(|o| o.path == recovery) {
-            let current = file_identity(recovery);
-            if offer.identity.is_some() && current != offer.identity {
-                offer.identity = current;
-                let paths = self.offer_paths();
-                doc.protect_recovery(&paths);
-                return Err(format!(
-                    "{} changed since it was offered — review the new copy before discarding",
-                    recovery.display()
-                ));
+        // that was offered: BOTH identities must be present
+        // and equal (round 10 P1 — an unknown offered
+        // identity used to skip this check entirely, so a
+        // stale Discard deleted a new instance's autosave
+        // that had reused the slot). A mismatch, a vanished
+        // file, or no/unknown offered version is a different
+        // copy: keep whatever is on disk, re-offer it under
+        // its current identity (or revoke the offer when the
+        // file is gone), and make the user decide again.
+        let current = file_identity(recovery);
+        let exact = matches!(
+            (pre_offered, current),
+            (Some(Some(offered)), Some(now)) if offered == now
+        );
+        if !exact {
+            match current {
+                None => self.offers.retain(|o| o.path != recovery),
+                Some(now) => {
+                    if let Some(offer) = self.offers.iter_mut().find(|o| o.path == recovery) {
+                        offer.identity = Some(now);
+                    } else {
+                        self.offers.push(RecoveryOffer {
+                            path: recovery.to_path_buf(),
+                            original: doc.path().map(|p| p.to_path_buf()),
+                            identity: Some(now),
+                        });
+                    }
+                }
             }
+            let paths = self.offer_paths();
+            doc.protect_recovery(&paths);
+            return Err(format!(
+                "{} changed since it was offered — review the new copy before discarding",
+                recovery.display()
+            ));
         }
         self.offers.retain(|o| o.path != recovery);
         let _ = std::fs::remove_file(recovery);
@@ -1126,11 +1166,29 @@ impl Shell {
         }
         // Serialize against another instance's Discard/
         // promotion on this candidate and require the exact
-        // offered version (round 8 P1, as in discard()).
+        // offered version (round 8 P1, as in discard()):
+        // BOTH identities present and equal (round 10 P1 —
+        // an unknown offered identity used to skip the
+        // check, so a stale Recover opened and then deleted
+        // a new instance's autosave reusing the slot). On
+        // refusal the file is kept and re-offered under its
+        // current identity, or the offer revoked when gone.
         let _candidate_lock = lock_recovery_operation(recovery)?;
-        if offered_identity.is_some() && file_identity(recovery) != offered_identity {
-            if let Some(offer) = self.recovery.offers.iter_mut().find(|o| o.path == recovery) {
-                offer.identity = file_identity(recovery);
+        let current = file_identity(recovery);
+        let exact = matches!(
+            (offered_identity, current),
+            (Some(offered), Some(now)) if offered == now
+        );
+        if !exact {
+            match current {
+                None => self.recovery.offers.retain(|o| o.path != recovery),
+                Some(now) => {
+                    if let Some(offer) =
+                        self.recovery.offers.iter_mut().find(|o| o.path == recovery)
+                    {
+                        offer.identity = Some(now);
+                    }
+                }
             }
             return Err(format!(
                 "{} changed since it was offered — review the new copy before recovering",
@@ -2890,6 +2948,70 @@ mod tests {
         assert_eq!(std::fs::read(&recovery).unwrap(), b"candidate bytes");
         assert!(state.offer_paths().contains(&recovery));
         drop(state);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn stale_offer_never_deletes_new_instances_autosave() {
+        // Dot PR #21 round 10 P1: A and B are both offered
+        // slot1; A discards it without promotion. B's stale
+        // Discard was refused but kept the offer with
+        // identity None; C then reused slot1, autosaved and
+        // crashed (lock released), and B's next Discard
+        // skipped the identity check (None) and deleted C's
+        // copy. Now: the vanished offer is revoked, a
+        // reappeared file is a fresh offer, and Discard
+        // requires both identities present and equal — B's
+        // stale click keeps C's bytes, only a fresh decision
+        // on the re-offered copy may delete it.
+        let dir = std::env::temp_dir().join(format!("wc-stale-slot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc_path = dir.join("doc.docx");
+        let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc1, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        let slot1 = session_recovery_path_n(&recovery, 1);
+        std::fs::write(&slot1, b"old slot1 candidate").unwrap();
+        let mut state1 = RecoveryState::new(&mut doc1.borrow_mut());
+        let doc2 = Rc::new(RefCell::new(DocumentView::open_path(&doc_path).unwrap()));
+        let mut state2 = RecoveryState::new(&mut doc2.borrow_mut());
+        assert!(state1.offer_paths().contains(&slot1));
+        assert!(state2.offer_paths().contains(&slot1));
+
+        // A discards slot1, no autosave to promote.
+        state1.discard(&mut doc1.borrow_mut(), &slot1).unwrap();
+        assert!(!slot1.exists());
+
+        // B's stale Discard refuses and the offer is revoked
+        // (file gone), not retained with identity None.
+        let err = state2.discard(&mut doc2.borrow_mut(), &slot1).unwrap_err();
+        assert!(err.contains("changed since it was offered"), "{err}");
+        assert!(!state2.offer_paths().contains(&slot1));
+
+        // C reuses slot1, autosaves, crashes: lock released,
+        // file remains as an undecided candidate.
+        let doc3 = Rc::new(RefCell::new(DocumentView::open_path(&doc_path).unwrap()));
+        let mut state3 = RecoveryState::new(&mut doc3.borrow_mut());
+        doc3.borrow_mut().insert_text("Cee ").unwrap();
+        let target3 = state3.autosave_target(&mut doc3.borrow_mut()).unwrap();
+        assert_eq!(target3, slot1);
+        doc3.borrow_mut().autosave_recovery_to(&target3).unwrap();
+        state3.note_autosave_written(&target3);
+        let bytes_c = std::fs::read(&slot1).unwrap();
+        drop(state3);
+
+        // B's stale Discard must not delete C's copy; it is
+        // re-offered fresh for a new decision.
+        let err = state2.discard(&mut doc2.borrow_mut(), &slot1).unwrap_err();
+        assert!(err.contains("changed since it was offered"), "{err}");
+        assert_eq!(std::fs::read(&slot1).unwrap(), bytes_c);
+        assert!(state2.offer_paths().contains(&slot1));
+
+        // Fresh decision on the re-offered copy works.
+        state2.discard(&mut doc2.borrow_mut(), &slot1).unwrap();
+        assert!(!slot1.exists());
+        drop(state1);
+        drop(state2);
         std::fs::remove_dir_all(&dir).ok();
     }
 
