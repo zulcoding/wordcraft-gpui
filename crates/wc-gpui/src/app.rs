@@ -298,11 +298,43 @@ fn recovery_candidates(doc_recovery: &Path) -> Vec<PathBuf> {
     }
     for n in 1..=MAX_SESSION_RECOVERY {
         let candidate = session_recovery_path_n(doc_recovery, n);
-        if candidate.exists() {
+        // A slot whose reservation lock is held is another
+        // live instance's active autosave, not an undecided
+        // crash candidate: offering it let Discard delete
+        // that instance's only copy (Dot PR #21 round 7 P1).
+        if candidate.exists() && !session_slot_locked(&candidate) {
             out.push(candidate);
         }
     }
     out
+}
+
+/// Whether a session slot's reservation lock is currently
+/// held (by this or another instance). Probing takes and
+/// immediately releases the lock when free; the marker file
+/// stays, as with reservation itself.
+fn session_slot_locked(session: &Path) -> bool {
+    let Ok(lock) = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(session_reserve_path(session))
+    else {
+        return false;
+    };
+    lock.try_lock().is_err()
+}
+
+/// Whether `path` is a session slot actively held by an
+/// instance other than the one owning `own_session`.
+/// Validated again at Discard/Recover time, not only when
+/// candidates are discovered.
+fn candidate_active_elsewhere(path: &Path, own_session: Option<&Path>) -> bool {
+    own_session != Some(path)
+        && path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().contains(".wc-session"))
+        && session_slot_locked(path)
 }
 
 /// First session path that does not exist yet: while offers
@@ -422,6 +454,11 @@ impl RecoveryState {
     /// current path and protect them. This session's own
     /// autosave (main or session slot) is never offered.
     fn refresh(&mut self, doc: &mut DocumentView) {
+        // An offer that turns out to be a live instance's
+        // locked slot is not ours to decide (round 7 P1).
+        let own = self.session.clone();
+        self.offers
+            .retain(|o| !candidate_active_elsewhere(&o.path, own.as_deref()));
         let recovery = doc.recovery_path();
         let original = doc.path().map(|p| p.to_path_buf());
         for candidate in recovery_candidates(&recovery) {
@@ -449,14 +486,14 @@ impl RecoveryState {
     /// but autosave stayed paused because nothing retried
     /// allocation), when it collides with an offer, or when
     /// the document path changed.
-    fn ensure_session(&mut self, doc: &DocumentView) {
+    fn ensure_session(&mut self, doc: &mut DocumentView) {
         let recovery = doc.recovery_path();
         let valid = self.session.as_ref().is_some_and(|s| {
             self.session_base.as_deref() == Some(recovery.as_path())
                 && !self.offers.iter().any(|o| &o.path == s)
         });
         if !valid {
-            self.release_session();
+            self.release_session(Some(doc));
             match reserve_fresh_session(&recovery) {
                 Some((path, lock)) => {
                     self.session = Some(path);
@@ -473,13 +510,18 @@ impl RecoveryState {
 
     /// Give up the session slot: release its reservation
     /// lock, and delete the slot file only if this session
-    /// wrote it (and it is not an undecided offer).
-    fn release_session(&mut self) {
-        if let Some(session) = self.session.take()
-            && self.session_written
-            && !self.offers.iter().any(|o| o.path == session)
-        {
-            let _ = std::fs::remove_file(&session);
+    /// wrote it (and it is not an undecided offer). Ownership
+    /// of the slot path is dropped before the lock goes, so
+    /// save cleanup can never delete the next instance's
+    /// autosave in this slot (round 7 P1).
+    fn release_session(&mut self, doc: Option<&mut DocumentView>) {
+        if let Some(session) = self.session.take() {
+            if let Some(doc) = doc {
+                doc.unmark_own_recovery(&session);
+            }
+            if self.session_written && !self.offers.iter().any(|o| o.path == session) {
+                let _ = std::fs::remove_file(&session);
+            }
         }
         // Dropping the handle releases the OS lock; the
         // marker file stays (see session_reserve_path).
@@ -501,7 +543,7 @@ impl RecoveryState {
     /// new) saved path are discovered and protected before
     /// the next autosave can touch them.
     fn after_save(&mut self, doc: &mut DocumentView) {
-        self.release_session();
+        self.release_session(Some(doc));
         self.refresh(doc);
     }
 
@@ -521,6 +563,18 @@ impl RecoveryState {
     /// remain, a freed slot is reallocated for autosave.
     fn discard(&mut self, doc: &mut DocumentView, recovery: &Path) -> Result<(), String> {
         self.refresh(doc);
+        // Re-validate identity at decision time (round 7
+        // P1): a locked slot belongs to a live instance;
+        // Discard must not delete its active autosave.
+        if candidate_active_elsewhere(recovery, self.session.as_deref()) {
+            self.offers.retain(|o| o.path != recovery);
+            let paths = self.offer_paths();
+            doc.protect_recovery(&paths);
+            return Err(format!(
+                "{} is another instance's active autosave — not discarded",
+                recovery.display()
+            ));
+        }
         self.offers.retain(|o| o.path != recovery);
         let _ = std::fs::remove_file(recovery);
         if self.offers.is_empty() {
@@ -532,7 +586,12 @@ impl RecoveryState {
                 let main = doc.recovery_path();
                 match std::fs::rename(&session, &main) {
                     Ok(()) => {
-                        doc.mark_own_recovery(&main);
+                        // Ownership moves slot -> main BEFORE
+                        // the lock is released below (round 7
+                        // P1): the slot path staying "ours"
+                        // let a later Save delete the next
+                        // instance's autosave in that slot.
+                        doc.transfer_own_recovery(&session, &main);
                         self.session_written = false;
                     }
                     Err(e) => {
@@ -550,7 +609,7 @@ impl RecoveryState {
                     }
                 }
             }
-            self.release_session();
+            self.release_session(Some(doc));
         } else {
             self.ensure_session(doc);
         }
@@ -905,14 +964,26 @@ impl Shell {
             .find(|o| o.path == recovery)
             .ok_or_else(|| "recovery candidate is no longer offered".to_string())?;
         let original = offer.original.clone();
+        // Identity re-validation (round 7 P1): never Recover
+        // (and then delete) a live instance's locked slot.
+        if candidate_active_elsewhere(recovery, self.recovery.session.as_deref()) {
+            self.recovery.offers.retain(|o| o.path != recovery);
+            return Err(format!(
+                "{} is another instance's active autosave — not recovered",
+                recovery.display()
+            ));
+        }
         let doc = DocumentView::open_recovery(recovery, original.as_deref())?;
-        self.recovery.release_session();
+        {
+            let mut old = self.doc.borrow_mut();
+            self.recovery.release_session(Some(&mut old));
+        }
         self.replace_doc(doc);
         // Reserved slot beside the recovered document, never
         // the shared main recovery path (round 6 P2); the
         // candidate file itself still exists, so allocation
         // can never pick it or another undecided copy.
-        self.recovery.ensure_session(&self.doc.borrow());
+        self.recovery.ensure_session(&mut self.doc.borrow_mut());
         let target = match self.recovery.session.clone() {
             Some(fresh) => fresh,
             // All slots full of undecided candidates: autosave
@@ -932,7 +1003,8 @@ impl Shell {
             Err(_) => {
                 // Keep the candidate offered: it is still the
                 // only durable copy of the recovered content.
-                self.recovery.release_session();
+                let mut d = self.doc.borrow_mut();
+                self.recovery.release_session(Some(&mut d));
             }
         }
         // Remaining offers stay protected on the new document;
@@ -2260,7 +2332,7 @@ mod tests {
         // Reservation lock released (marker file stays by
         // design): slot1's file exists so it is a candidate
         // now, but its lock no longer blocks allocation.
-        state2.release_session();
+        state2.release_session(Some(&mut doc2));
         drop(state1);
         drop(state2);
         std::fs::remove_dir_all(&dir).ok();
@@ -2387,6 +2459,89 @@ mod tests {
         save_active(&doc1, None).unwrap();
         state1.after_save(&mut doc1.borrow_mut());
         assert_eq!(std::fs::read(&target2).unwrap(), bytes2);
+        drop(state1);
+        drop(state2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn promotion_transfers_ownership_before_slot_reuse() {
+        // Dot PR #21 round 7 P1: A promotes slot1 -> main on
+        // Discard, lock released, B takes slot1 and writes;
+        // A's later Save used to delete B's autosave because
+        // slot1 stayed in A's own-recovery set.
+        let dir = std::env::temp_dir().join(format!("wc-promote-own-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc_path = dir.join("doc.docx");
+        let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc1, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        std::fs::write(&recovery, b"main candidate").unwrap();
+        let mut state1 = RecoveryState::new(&mut doc1.borrow_mut());
+        let slot = state1.session.clone().unwrap();
+        doc1.borrow_mut().insert_text("One ").unwrap();
+        let target = state1.autosave_target(&mut doc1.borrow_mut()).unwrap();
+        assert_eq!(target, slot);
+        doc1.borrow_mut().autosave_recovery_to(&target).unwrap();
+        state1.note_autosave_written(&target);
+
+        // Discard last offer: promotion slot -> main.
+        state1.discard(&mut doc1.borrow_mut(), &recovery).unwrap();
+        assert!(recovery.exists(), "promoted main copy exists");
+        assert!(!slot.exists(), "slot moved to main");
+        assert!(!doc1.borrow().is_own_recovery(&slot));
+        assert!(doc1.borrow().is_own_recovery(&recovery));
+
+        // B takes the freed slot1 and writes its autosave.
+        let doc2 = Rc::new(RefCell::new(DocumentView::open_path(&doc_path).unwrap()));
+        let mut state2 = RecoveryState::new(&mut doc2.borrow_mut());
+        assert_eq!(state2.session.as_deref(), Some(slot.as_path()));
+        doc2.borrow_mut().insert_text("Two ").unwrap();
+        let target2 = state2.autosave_target(&mut doc2.borrow_mut()).unwrap();
+        doc2.borrow_mut().autosave_recovery_to(&target2).unwrap();
+        state2.note_autosave_written(&target2);
+        let bytes2 = std::fs::read(&slot).unwrap();
+
+        // A saves explicitly: B's slot1 autosave byte-identical.
+        save_active(&doc1, None).unwrap();
+        state1.after_save(&mut doc1.borrow_mut());
+        assert_eq!(std::fs::read(&slot).unwrap(), bytes2);
+        drop(state1);
+        drop(state2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn locked_slot_is_not_offered_or_discarded() {
+        // Dot PR #21 round 7 P1: B opens after A autosaved
+        // into locked slot1; existence-only discovery offered
+        // it and B's Discard deleted A's active autosave.
+        let dir = std::env::temp_dir().join(format!("wc-locked-slot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc_path = dir.join("doc.docx");
+        let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc1, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        let mut state1 = RecoveryState::new(&mut doc1.borrow_mut());
+        let slot = state1.session.clone().unwrap();
+        doc1.borrow_mut().insert_text("One ").unwrap();
+        let target = state1.autosave_target(&mut doc1.borrow_mut()).unwrap();
+        doc1.borrow_mut().autosave_recovery_to(&target).unwrap();
+        state1.note_autosave_written(&target);
+        let bytes = std::fs::read(&slot).unwrap();
+
+        // B opens: A's locked slot is not a candidate.
+        assert!(!recovery_candidates(&recovery).contains(&slot));
+        let doc2 = Rc::new(RefCell::new(DocumentView::open_path(&doc_path).unwrap()));
+        let mut state2 = RecoveryState::new(&mut doc2.borrow_mut());
+        assert!(!state2.offer_paths().contains(&slot));
+        assert_ne!(state2.session.as_deref(), Some(slot.as_path()));
+
+        // Even a forced Discard/Recover validation refuses.
+        assert!(candidate_active_elsewhere(&slot, state2.session.as_deref()));
+        let err = state2.discard(&mut doc2.borrow_mut(), &slot).unwrap_err();
+        assert!(err.contains("active autosave"), "error surfaced: {err}");
+        assert_eq!(std::fs::read(&slot).unwrap(), bytes);
         drop(state1);
         drop(state2);
         std::fs::remove_dir_all(&dir).ok();

@@ -598,6 +598,24 @@ impl DocumentView {
         self.own_recovery.insert(path.to_path_buf());
     }
 
+    /// Move ownership from one recovery path to another
+    /// (shell promotes its session slot to the main copy):
+    /// the slot path must stop being "ours" before its lock
+    /// is released, or a later Save cleanup would delete the
+    /// next instance's autosave written into that same slot
+    /// (Dot PR #21 round 7 P1).
+    pub fn transfer_own_recovery(&mut self, from: &Path, to: &Path) {
+        self.own_recovery.remove(from);
+        self.own_recovery.insert(to.to_path_buf());
+    }
+
+    /// Drop ownership of a recovery path this session no
+    /// longer holds (slot released): save cleanup must never
+    /// delete whatever another instance writes there next.
+    pub fn unmark_own_recovery(&mut self, path: &Path) {
+        self.own_recovery.remove(path);
+    }
+
     /// Whether this session wrote (or explicitly recovered)
     /// the recovery copy at `path`: such copies are this
     /// session's autosave, never undecided candidates to offer.
