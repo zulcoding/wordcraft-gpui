@@ -1,0 +1,21 @@
+# Wordcraft GPUI v0.1.0-alpha — notes
+
+Native GPUI thin frontend for wordcraft-engine. Alpha: honest
+limits, no daily-driver claim.
+
+## Works
+- Open .docx, native-glyph rendering + hybrid raster slots
+- Click/drag selection, keyboard navigation, ordinary typing,
+  plain clipboard, B/I/U, undo/redo
+- Atomic .docx save (tmp + fsync + ZIP check + rename),
+  first-save `.bak`, Save As, unsaved guard on Open/close
+- Autosave recovery copy (30s / 50 edits, 2s idle) beside the
+  document; recovery is offered on open, never silently applied
+  or written over the original
+
+## Known limits
+- IME composition deferred (#11): ordinary typing only
+- Real-display GPU/VRAM + typing latency unverified (#6/#11)
+- Unsupported elements render as hybrid raster and are reported
+  in the alpha banner; editing them is not supported
+- Save format is .docx only

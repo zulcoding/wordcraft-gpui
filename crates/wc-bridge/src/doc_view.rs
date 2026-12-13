@@ -4,7 +4,9 @@
 //! page scenes, hybrid-slot rasters, caret/selection geometry, and
 //! runs engine commands through here.
 
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -26,6 +28,38 @@ pub struct FormatState {
     pub underline: bool,
 }
 
+/// Exact version of a recovery file (inode + length +
+/// timestamps): a rename promotion onto the same path
+/// changes it, so stale ownership can be told apart from
+/// the copy this session actually wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecoveryIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    modified: Option<std::time::SystemTime>,
+}
+
+fn recovery_identity(path: &Path) -> Option<RecoveryIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(RecoveryIdentity {
+        #[cfg(unix)]
+        dev: meta.dev(),
+        #[cfg(unix)]
+        ino: meta.ino(),
+        len: meta.len(),
+        #[cfg(unix)]
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        modified: meta.modified().ok(),
+    })
+}
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -38,6 +72,27 @@ pub struct DocumentView {
     revision: u64,
     unsupported_cache: Option<(u64, Vec<(String, usize)>)>,
     pub name: String,
+    path: Option<PathBuf>,
+    /// Targets already backed up this session: first overwrite
+    /// of EACH target gets a `.bak`, not just the first target.
+    backed_up: HashSet<PathBuf>,
+    /// Recovery copies offered to the user but not yet decided
+    /// (Dot PR #21 round 2): save cleanup must never delete
+    /// them, and they are never valid save targets.
+    protected_recovery: Vec<PathBuf>,
+    /// Recovery copies THIS session wrote (autosave) or the user
+    /// explicitly recovered from: the only ones save cleanup may
+    /// delete. A pre-existing recovery copy for a Save As target
+    /// (Dot PR #21 round 3 P1) is not ours and survives.
+    /// Identity of the exact file version this session owns
+    /// at each path (Dot PR #21 round 9 P1): ownership by path
+    /// alone let A's Save delete B's later promotion onto the
+    /// same main recovery path. Cleanup deletes only the
+    /// recorded version, under the operation lock.
+    own_recovery: HashMap<PathBuf, Option<RecoveryIdentity>>,
+    edits_since_save: u64,
+    edits_since_autosave: u64,
+    last_autosaved_revision: Option<u64>,
 }
 
 impl DocumentView {
@@ -51,7 +106,9 @@ impl DocumentView {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string());
-        Ok(Self::from_session(Session::new(doc), name))
+        let mut view = Self::from_session(Session::new(doc), name);
+        view.path = Some(path.to_path_buf());
+        Ok(view)
     }
 
     fn from_session(mut session: Session, name: String) -> Self {
@@ -66,6 +123,13 @@ impl DocumentView {
             revision: 1,
             unsupported_cache: None,
             name,
+            path: None,
+            backed_up: HashSet::new(),
+            protected_recovery: Vec::new(),
+            own_recovery: HashMap::new(),
+            edits_since_save: 0,
+            edits_since_autosave: 0,
+            last_autosaved_revision: None,
         }
     }
 
@@ -248,6 +312,8 @@ impl DocumentView {
         if mutates {
             self.layout = self.session.layout();
             self.revision += 1;
+            self.edits_since_save += 1;
+            self.edits_since_autosave += 1;
         }
         Ok(out)
     }
@@ -442,6 +508,216 @@ impl DocumentView {
         Ok(())
     }
 
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+    pub fn edits_since_save(&self) -> u64 {
+        self.edits_since_save
+    }
+    pub fn edits_since_autosave(&self) -> u64 {
+        self.edits_since_autosave
+    }
+    pub fn last_autosaved_revision(&self) -> Option<u64> {
+        self.last_autosaved_revision
+    }
+
+    /// Atomic save (#14): export bytes, validate ZIP magic, write
+    /// tmp in the same directory, fsync, first-save `.bak` copy of
+    /// the previous file, rename over target, fsync directory.
+    /// A crash leaves either the old file or the new file, never a
+    /// torn one. Alpha supports .docx only.
+    pub fn save_to(&mut self, target: &Path) -> Result<(), String> {
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("save target has no file name")?;
+        if !name.to_lowercase().ends_with(".docx") {
+            return Err("alpha save supports .docx only".into());
+        }
+        // Dot PR #21 round 2 P1: a recovery copy is never a
+        // save target. Saving A.docx onto A.wc-recovery.docx
+        // used to succeed, then cleanup deleted the just-saved
+        // file while reporting clean. Reject before any write:
+        // this document's recovery path, any protected (offered,
+        // undecided) copy, and any recovery-named file.
+        let previous_recovery = self.recovery_path();
+        if target == previous_recovery
+            || self.protected_recovery.iter().any(|p| p == target)
+            || is_recovery_file_name(&name)
+        {
+            return Err("cannot save onto a recovery copy — choose another name".into());
+        }
+        let bytes = io::save_bytes(&name, &self.session.doc)?;
+        let overwriting = target.exists();
+        atomic_write_docx(target, &bytes, !self.backed_up.contains(target))?;
+        if overwriting {
+            // Only an actual overwrite consumes the one backup;
+            // creating a new file leaves the first overwrite
+            // still to be backed up.
+            self.backed_up.insert(target.to_path_buf());
+        }
+        self.path = Some(target.to_path_buf());
+        self.name = name;
+        self.session.dirty = false;
+        self.edits_since_save = 0;
+        self.edits_since_autosave = 0;
+        // Explicit save supersedes only recovery copies this
+        // session itself wrote — never a protected offered copy
+        // (round 2 P1) and never a pre-existing recovery copy
+        // belonging to the Save As target (round 3 P1: A -> B
+        // deleted B's undecided crash recovery; B.docx.bak only
+        // held the last saved B, not the crashed edits).
+        self.clear_recovery();
+        Ok(())
+    }
+
+    pub fn save(&mut self) -> Result<PathBuf, String> {
+        let target = self.path.clone().ok_or("no file yet — use Save As")?;
+        self.save_to(&target)?;
+        Ok(target)
+    }
+
+    /// Recovery file beside the document (never the document
+    /// itself): autosave must never silently overwrite the
+    /// user's file. Untitled/sample docs recover from temp dir.
+    pub fn recovery_path(&self) -> PathBuf {
+        recovery_path_for(self.path.as_deref())
+    }
+
+    /// Autosave (#15): atomic recovery write; dirty/path/edits
+    /// are untouched — only an explicit save clears them.
+    pub fn autosave_recovery(&mut self) -> Result<PathBuf, String> {
+        let target = self.recovery_path();
+        self.autosave_recovery_to(&target)
+    }
+
+    /// Autosave to an explicit target (shell uses a separate
+    /// session path while an older recovery offer is pending,
+    /// so the offered copy is never overwritten before the user
+    /// chooses). Same-revision autosaves are skipped: the copy
+    /// already holds this exact state.
+    pub fn autosave_recovery_to(&mut self, target: &Path) -> Result<PathBuf, String> {
+        if self.last_autosaved_revision == Some(self.revision) && target.exists() {
+            self.own_recovery
+                .insert(target.to_path_buf(), recovery_identity(target));
+            return Ok(target.to_path_buf());
+        }
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let bytes = io::save_bytes(&name, &self.session.doc)?;
+        atomic_write_docx(target, &bytes, false)?;
+        self.own_recovery
+            .insert(target.to_path_buf(), recovery_identity(target));
+        self.edits_since_autosave = 0;
+        self.last_autosaved_revision = Some(self.revision);
+        Ok(target.to_path_buf())
+    }
+
+    /// Delete this session's own recovery copies, preserving
+    /// protected (offered, undecided) ones for a later decision.
+    pub fn clear_recovery(&mut self) {
+        let protected = &self.protected_recovery;
+        self.own_recovery.retain(|recovery, identity| {
+            if protected.contains(recovery) {
+                return true;
+            }
+            // Serialize against another instance's Discard /
+            // promotion on this path (round 9 P1): try_lock
+            // on the sibling .reserve marker — never blocking,
+            // because this session may itself hold the slot
+            // reservation lock on its own autosave slot.
+            // Lock unavailable: keep ownership, delete nothing;
+            // a later cleanup retries.
+            let Ok(lock) = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(recovery.with_extension("reserve"))
+            else {
+                return true;
+            };
+            if lock.try_lock().is_err() {
+                return true;
+            }
+            // Delete only the exact version this session owns.
+            // A different file at the path (another instance
+            // promoted its autosave there after ours) is not
+            // ours: drop ownership, keep the file.
+            if identity.is_some() && recovery_identity(recovery) == *identity {
+                let _ = std::fs::remove_file(recovery);
+            }
+            false
+        });
+    }
+
+    /// Claim a recovery file as this session's own (shell
+    /// promotes its session autosave to the main recovery copy
+    /// after the last offer is discarded; save cleanup may
+    /// then delete it like any autosave this session wrote).
+    pub fn mark_own_recovery(&mut self, path: &Path) {
+        self.own_recovery
+            .insert(path.to_path_buf(), recovery_identity(path));
+    }
+
+    /// Move ownership from one recovery path to another
+    /// (shell promotes its session slot to the main copy):
+    /// the slot path must stop being "ours" before its lock
+    /// is released, or a later Save cleanup would delete the
+    /// next instance's autosave written into that same slot
+    /// (Dot PR #21 round 7 P1).
+    pub fn transfer_own_recovery(&mut self, from: &Path, to: &Path) {
+        self.own_recovery.remove(from);
+        self.own_recovery
+            .insert(to.to_path_buf(), recovery_identity(to));
+    }
+
+    /// Drop ownership of a recovery path this session no
+    /// longer holds (slot released): save cleanup must never
+    /// delete whatever another instance writes there next.
+    pub fn unmark_own_recovery(&mut self, path: &Path) {
+        self.own_recovery.remove(path);
+    }
+
+    /// Whether this session wrote (or explicitly recovered)
+    /// the recovery copy at `path`: such copies are this
+    /// session's autosave, never undecided candidates to offer.
+    pub fn is_own_recovery(&self, path: &Path) -> bool {
+        self.own_recovery.contains_key(path)
+    }
+
+    /// Mark recovery copies as offered-but-undecided: save
+    /// cleanup preserves them and they cannot be save targets.
+    /// The shell sets this for every candidate it displays and
+    /// clears a path only after Recover/Discard decides it.
+    pub fn protect_recovery(&mut self, paths: &[PathBuf]) {
+        self.protected_recovery = paths.to_vec();
+    }
+
+    /// Load a recovery file as the document, keeping the
+    /// original path so explicit Save writes back there.
+    /// Dirty stays true: recovered content is unsaved by
+    /// definition until the user saves.
+    pub fn open_recovery(recovery: &Path, original: Option<&Path>) -> Result<Self, String> {
+        let mut view = Self::open_path(recovery)?;
+        view.path = original.map(|p| p.to_path_buf());
+        if let Some(orig) = original {
+            view.name = orig
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| orig.display().to_string());
+        }
+        // User explicitly chose this copy: it is ours to clean
+        // up after a successful save.
+        view.own_recovery
+            .insert(recovery.to_path_buf(), recovery_identity(recovery));
+        view.session.dirty = true;
+        view.edits_since_save = 1;
+        view.edits_since_autosave = 1;
+        Ok(view)
+    }
+
     /// Hybrid slot raster: engine page raster at `scale`, cropped to
     /// the slot rect, premultiplied BGRA8 for GPUI RenderImage.
     /// Returns (width, height, pixels).
@@ -474,6 +750,78 @@ impl DocumentView {
         }
         Some((w, h, out))
     }
+}
+
+/// Recovery-copy file names (`*.wc-recovery.docx`,
+/// `*.wc-session-recovery.docx`, `*.wc-session2-recovery.docx`,
+/// …) are reserved: never valid explicit save targets.
+pub fn is_recovery_file_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    let Some(stem) = lower.strip_suffix("-recovery.docx") else {
+        return false;
+    };
+    stem.ends_with(".wc")
+        || stem
+            .rsplit(".wc-session")
+            .next()
+            .is_some_and(|n| stem.contains(".wc-session") && n.chars().all(|c| c.is_ascii_digit()))
+}
+
+pub fn recovery_path_for(path: Option<&Path>) -> PathBuf {
+    match path {
+        Some(p) => p.with_extension("wc-recovery.docx"),
+        None => std::env::temp_dir().join("wordcraft-gpui-untitled.wc-recovery.docx"),
+    }
+}
+
+/// Autosave policy (#15): dirty, idle at least 2s, and either
+/// 30s since the last autosave or 50 edits since save.
+pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u64) -> bool {
+    dirty && idle_ms >= 2_000 && (since_autosave_ms >= 30_000 || edits >= 50)
+}
+
+/// Write docx bytes atomically. `backup` copies an existing
+/// target to `<target>.bak` before the rename (first save only,
+/// decided by the caller).
+pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<(), String> {
+    if bytes.len() < 4 || &bytes[..4] != b"PK\x03\x04" {
+        return Err("export is not a ZIP/docx package".into());
+    }
+    let dir = target
+        .parent()
+        .filter(|d| !d.as_os_str().is_empty())
+        .map(|d| d.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let tmp = dir.join(format!(
+        ".wc-tmp-{}-{}",
+        std::process::id(),
+        target.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    let write_tmp = || -> Result<(), String> {
+        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
+        f.write_all(bytes).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())
+    };
+    if let Err(e) = write_tmp() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if backup && target.exists() {
+        let bak = target.with_extension("docx.bak");
+        if let Err(e) = std::fs::copy(target, &bak) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("backup failed: {e}"));
+        }
+    }
+    std::fs::rename(&tmp, target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
+    #[cfg(unix)]
+    if let Ok(d) = std::fs::File::open(&dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -841,5 +1189,392 @@ mod tests {
         let b = DocumentView::sample();
         assert_ne!(a.id(), b.id());
         assert_eq!(a.paragraph_key(), a.paragraph_key());
+    }
+    #[test]
+    fn atomic_save_round_trip_and_first_save_backup() {
+        let dir = std::env::temp_dir().join(format!("wc-save-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("round.docx");
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("SavedOnce ").unwrap();
+        assert!(v.dirty() && v.edits_since_save() > 0);
+        v.save_to(&target).unwrap();
+        assert!(!v.dirty() && v.edits_since_save() == 0);
+        assert_eq!(v.path(), Some(target.as_path()));
+        let bytes = std::fs::read(&target).unwrap();
+        assert_eq!(&bytes[..4], b"PK\x03\x04", "ZIP magic");
+        // No tmp litter, no .bak on first create.
+        assert!(!dir.join("round.docx.bak").exists());
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("wc-tmp"))
+        );
+        // Reopen: round-trip text survives.
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        reopened.nav("caret.docStart", false).unwrap();
+        assert!(reopened.paragraph_text().contains("SavedOnce"));
+        // First overwrite in a session backs up previous bytes.
+        reopened.insert_text("Again ").unwrap();
+        reopened.save().unwrap();
+        let bak = std::fs::read(dir.join("round.docx.bak")).unwrap();
+        assert_eq!(bak, bytes, ".bak holds pre-overwrite file");
+        // Second save does not refresh .bak.
+        reopened.insert_text("Third ").unwrap();
+        reopened.save().unwrap();
+        assert_eq!(std::fs::read(dir.join("round.docx.bak")).unwrap(), bytes);
+        let mut again = DocumentView::open_path(&target).unwrap();
+        again.nav("caret.docStart", false).unwrap();
+        assert!(again.paragraph_text().contains("Third"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_rejects_non_docx_and_bad_magic() {
+        let mut v = DocumentView::sample();
+        assert!(v.save().is_err(), "sample has no path");
+        assert!(v.save_to(Path::new("/tmp/x.txt")).is_err());
+        assert!(atomic_write_docx(Path::new("/tmp/x.docx"), b"nope", false).is_err());
+    }
+    #[test]
+    fn autosave_policy_matrix() {
+        assert!(!autosave_due(false, 99_000, 99_000, 99));
+        assert!(!autosave_due(true, 1_999, 99_000, 99), "not idle yet");
+        assert!(!autosave_due(true, 2_000, 29_999, 49));
+        assert!(autosave_due(true, 2_000, 30_000, 0));
+        assert!(autosave_due(true, 2_000, 0, 50));
+    }
+
+    #[test]
+    fn recovery_round_trip_never_overwrites_original() {
+        let dir = std::env::temp_dir().join(format!("wc-recovery-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("doc.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&target).unwrap();
+        let original_bytes = std::fs::read(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("RecoveredText ").unwrap();
+        let recovery = v.autosave_recovery().unwrap();
+        assert!(recovery.exists() && recovery != target);
+        assert!(v.dirty(), "autosave does not clear dirty");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            original_bytes,
+            "original untouched"
+        );
+        // Simulate crash: drop v, reopen original + recovery offer.
+        let recovered = DocumentView::open_recovery(&recovery, Some(&target)).unwrap();
+        assert!(recovered.dirty());
+        assert_eq!(recovered.path(), Some(target.as_path()));
+        let mut check = recovered;
+        check.nav("caret.docStart", false).unwrap();
+        assert!(check.paragraph_text().contains("RecoveredText"));
+        check.clear_recovery();
+        assert!(!recovery.exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn acceptance_biu_formatting_survives_save_reopen() {
+        use wordcraft_engine::doc::Document;
+        let dir = std::env::temp_dir().join(format!("wc-biu-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("formatted.docx");
+        let doc = Document::from_text("alpha line\nbeta line");
+        let mut v = DocumentView::from_session(Session::new(doc), "biu".into());
+        v.select_all().unwrap();
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        v.save_to(&target).unwrap();
+
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        reopened.select_all().unwrap();
+        assert_eq!(
+            reopened.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            },
+            "#12 acceptance: B/I/U survive save/reopen"
+        );
+        assert!(reopened.selected_text().contains("alpha line"));
+        assert!(reopened.selected_text().contains("beta line"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn acceptance_unsupported_banner_consistent_save_reopen_no_data_loss() {
+        use wordcraft_engine::doc::para::{Float, InlineObject};
+        use wordcraft_engine::doc::{Document, Path, StoryRef};
+        let dir =
+            std::env::temp_dir().join(format!("wc-unsupported-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("with-image.docx");
+        let mut doc = Document::from_text("before the image\nafter the image");
+        // Real media bytes in the store: a dangling media key is
+        // dropped on export (verified), which would be data loss.
+        let media = doc.add_media(
+            vec![
+                0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D',
+                b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0a,
+                b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0d, 0x0a, 0x2d,
+                0xb4, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+            ],
+            "png",
+        );
+        let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+        let at = para.text.len();
+        para.insert_object(
+            at,
+            InlineObject::Image {
+                media,
+                w: 72.0,
+                h: 72.0,
+                alt: "fixture image".into(),
+                float: Float::default(),
+                crop: [0.0; 4],
+                fx: Default::default(),
+                ole: None,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let mut v = DocumentView::from_session(Session::new(doc), "unsupported".into());
+        let before = v.unsupported_elements();
+        assert!(before.iter().any(|(l, n)| l == "images" && *n >= 1));
+        v.save_to(&target).unwrap();
+
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        assert_eq!(
+            reopened.unsupported_elements(),
+            before,
+            "#13 acceptance: banner detector consistent after save/reopen"
+        );
+        reopened.select_all().unwrap();
+        let text = reopened.selected_text();
+        assert!(text.contains("before the image"), "no data loss: {text:?}");
+        assert!(text.contains("after the image"), "no data loss: {text:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn acceptance_atomic_save_failure_leaves_original_untouched() {
+        let dir = std::env::temp_dir().join(format!("wc-atomic-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("original.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&target).unwrap();
+        let original = std::fs::read(&target).unwrap();
+
+        // Force the backup step to fail: .bak path is a directory,
+        // so fs::copy errors before the rename can happen.
+        std::fs::create_dir(dir.join("original.docx.bak")).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("MustNotLand ").unwrap();
+        // Fresh session flag: pretend first save in this session.
+        v.backed_up.clear();
+        assert!(v.save().is_err(), "backup failure must fail the save");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            original,
+            "original file untouched on atomic-save failure"
+        );
+        assert!(v.dirty(), "failed save keeps dirty state");
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("wc-tmp")),
+            "no tmp litter after failure"
+        );
+        // Bad-magic export also never touches the target.
+        assert!(atomic_write_docx(&target, b"not a zip", false).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_backup_per_target_and_recovery_cleanup() {
+        // Dot PR #21 P2: backup is per target. Save A (backed
+        // up), then Save As onto existing B must still create
+        // B.bak, and A's recovery copy is cleaned up.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-bak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        let mut seed = DocumentView::sample();
+        seed.save_to(&b).unwrap();
+        let b_original = std::fs::read(&b).unwrap();
+
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("EditA ").unwrap();
+        v.save().unwrap(); // A backed up (first overwrite)
+        assert!(dir.join("a.docx.bak").exists());
+        v.insert_text("More ").unwrap();
+        let recovery_a = v.autosave_recovery().unwrap();
+        assert!(recovery_a.exists());
+
+        v.save_to(&b).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("b.docx.bak")).unwrap(),
+            b_original,
+            "Save As onto existing B creates B.bak despite A already backed up"
+        );
+        assert!(!recovery_a.exists(), "A recovery cleaned up on Save As");
+        assert_eq!(v.path(), Some(b.as_path()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn autosave_counter_resets_and_same_revision_skips() {
+        // Dot PR #21 P2: 50-edit trigger counts edits since the
+        // last successful autosave, and an unchanged revision is
+        // never rewritten.
+        let dir = std::env::temp_dir().join(format!("wc-autosave-ctr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("doc.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        for _ in 0..50 {
+            v.insert_text("x").unwrap();
+        }
+        assert_eq!(v.edits_since_autosave(), 50);
+        assert!(autosave_due(true, 2_000, 0, v.edits_since_autosave()));
+        let recovery = v.autosave_recovery().unwrap();
+        assert_eq!(v.edits_since_autosave(), 0, "counter resets on autosave");
+        assert!(
+            !autosave_due(true, 2_000, 0, v.edits_since_autosave()),
+            "no per-second rewrite after 50-edit autosave"
+        );
+        // Same revision: file untouched (sentinel survives).
+        std::fs::write(&recovery, b"sentinel").unwrap();
+        v.autosave_recovery().unwrap();
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"sentinel");
+        // New edit re-arms.
+        v.insert_text("y").unwrap();
+        assert_eq!(v.edits_since_autosave(), 1);
+        v.autosave_recovery().unwrap();
+        assert_ne!(std::fs::read(&recovery).unwrap(), b"sentinel");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_onto_recovery_copy_rejected_before_write() {
+        // Dot PR #21 round 2 P1: Save As onto A.wc-recovery.docx
+        // used to write, then cleanup deleted the just-saved
+        // file while dirty=false. Reject before any write; the
+        // recovery file stays byte-identical and reopenable.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("RecoverMe ").unwrap();
+        let recovery = v.autosave_recovery().unwrap();
+        let recovery_bytes = std::fs::read(&recovery).unwrap();
+
+        assert!(v.save_to(&recovery).is_err(), "recovery target rejected");
+        assert_eq!(std::fs::read(&recovery).unwrap(), recovery_bytes);
+        assert!(v.dirty(), "rejected save keeps dirty state");
+        assert_eq!(v.path(), Some(a.as_path()), "path unchanged");
+        // The recovery copy still opens with its content.
+        let reopened = DocumentView::open_recovery(&recovery, Some(&a)).unwrap();
+        assert!(reopened.dirty());
+        // Any recovery-named target is rejected, not just ours.
+        let other = dir.join("other.wc-session2-recovery.docx");
+        assert!(v.save_to(&other).is_err());
+        assert!(!other.exists(), "nothing written to rejected target");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_preserves_protected_pending_recovery_offer() {
+        // Dot PR #21 round 2 P1: opening A with a pending
+        // recovery offer, editing, then Save As B deleted the
+        // undecided offer for A. Protected copies survive save
+        // cleanup; only this session's copies are cleaned.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-offer-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("Offered ").unwrap();
+        let offer = v.autosave_recovery().unwrap();
+        let offer_bytes = std::fs::read(&offer).unwrap();
+        // Shell marks the displayed offer protected, user edits
+        // the opened A and saves as B without deciding.
+        v.protect_recovery(std::slice::from_ref(&offer));
+        v.insert_text("Newer ").unwrap();
+        v.save_to(&b).unwrap();
+        assert!(b.exists(), "Save As B written");
+        assert_eq!(
+            std::fs::read(&offer).unwrap(),
+            offer_bytes,
+            "pending offer for A survives Save As B"
+        );
+        // Plain save back on A also preserves the offer.
+        v.save_to(&a).unwrap();
+        assert_eq!(std::fs::read(&offer).unwrap(), offer_bytes);
+        // Once decided (protection cleared), cleanup resumes.
+        v.protect_recovery(&[]);
+        v.clear_recovery();
+        assert!(!offer.exists(), "decided recovery cleaned up");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_preserves_targets_preexisting_recovery() {
+        // Dot PR #21 round 3 P1: B already has an undecided
+        // crash recovery; Save As A -> B (and the following
+        // plain Save) must not delete it. Only recovery copies
+        // this session wrote are cleaned up.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-target-rec-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        // B exists with its own crashed-edit recovery copy.
+        let mut other = DocumentView::sample();
+        other.save_to(&b).unwrap();
+        let b_recovery = other.recovery_path();
+        std::fs::write(&b_recovery, b"B crashed edits").unwrap();
+
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("FromA ").unwrap();
+        let a_recovery = v.autosave_recovery().unwrap();
+        assert!(a_recovery.exists(), "this session's autosave exists");
+
+        v.save_to(&b).unwrap();
+        assert_eq!(
+            std::fs::read(&b_recovery).unwrap(),
+            b"B crashed edits",
+            "target's undecided recovery survives Save As"
+        );
+        assert!(
+            !a_recovery.exists(),
+            "this session's own autosave is cleaned up"
+        );
+        v.insert_text("More ").unwrap();
+        v.save().unwrap();
+        assert_eq!(
+            std::fs::read(&b_recovery).unwrap(),
+            b"B crashed edits",
+            "target's undecided recovery survives plain Save too"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
