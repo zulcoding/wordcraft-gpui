@@ -751,6 +751,57 @@ mod tests {
     }
 
     #[test]
+    fn unsupported_detector_true_for_real_image_fixture() {
+        use wordcraft_engine::doc::para::{Float, InlineObject};
+        use wordcraft_engine::doc::{Document, Path, StoryRef};
+        // A real inline image object in the document (the element
+        // GPUI cannot paint natively -> hybrid raster slot), not a
+        // mocked detector input.
+        let mut doc = Document::from_text("before the image\nafter the image");
+        let para = doc
+            .para_mut(StoryRef::Body, &Path::top(0))
+            .expect("first paragraph");
+        let at = para.text.len();
+        para.insert_object(
+            at,
+            InlineObject::Image {
+                media: "fixture.png".into(),
+                w: 72.0,
+                h: 72.0,
+                alt: "fixture image".into(),
+                float: Float::default(),
+                crop: [0.0; 4],
+                fx: Default::default(),
+                ole: None,
+            },
+            &Default::default(),
+        )
+        .expect("insert image object");
+        let mut v = DocumentView::from_session(Session::new(doc), "image-fixture".into());
+        let found = v.unsupported_elements();
+        assert!(
+            found.iter().any(|(label, n)| label == "images" && *n >= 1),
+            "detector must report the real image, got {found:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_detector_false_for_clean_text() {
+        use wordcraft_engine::doc::Document;
+        let doc = Document::from_text("plain clean text\nsecond clean line\nthird clean line");
+        let mut v = DocumentView::from_session(Session::new(doc), "clean".into());
+        assert_eq!(
+            v.unsupported_elements(),
+            Vec::<(String, usize)>::new(),
+            "fully native text document must report no unsupported elements"
+        );
+        // Still clean after an ordinary edit + revision bump.
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("still clean ").unwrap();
+        assert!(v.unsupported_elements().is_empty());
+    }
+
+    #[test]
     fn document_ids_unique_and_paragraph_key_stable() {
         let a = DocumentView::sample();
         let b = DocumentView::sample();
