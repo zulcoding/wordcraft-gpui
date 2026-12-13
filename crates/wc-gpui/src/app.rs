@@ -440,7 +440,7 @@ fn file_identity(path: &Path) -> Option<FileIdentity> {
     })
 }
 
-/// Blocking OS lock serializing a recovery operation
+/// Non-blocking OS lock serializing a recovery operation
 /// (Discard delete/promotion, Recover) on one candidate
 /// path, held on the sibling `.reserve` marker. Released
 /// by dropping the handle; never deletes data.
@@ -448,6 +448,12 @@ fn file_identity(path: &Path) -> Option<FileIdentity> {
 /// cannot be taken (e.g. the .reserve marker is a directory)
 /// Discard/Recover must stop before any mutation instead of
 /// proceeding unlocked against another instance.
+/// It must also never block (round 11 P2): a blocking lock
+/// on a marker this same session already holds as its slot
+/// reservation deadlocks the UI thread against itself
+/// (flock is per open-file-description), and waiting on
+/// another instance freezes the UI just the same. Contended
+/// means refuse with an error and let the user retry.
 fn lock_recovery_operation(path: &Path) -> Result<std::fs::File, String> {
     let lock = std::fs::OpenOptions::new()
         .write(true)
@@ -460,7 +466,7 @@ fn lock_recovery_operation(path: &Path) -> Result<std::fs::File, String> {
                 path.display()
             )
         })?;
-    lock.lock().map_err(|e| {
+    lock.try_lock().map_err(|e| {
         format!(
             "cannot lock recovery copy {} for a safe operation: {e}",
             path.display()
@@ -654,6 +660,24 @@ impl RecoveryState {
             .find(|o| o.path == recovery)
             .map(|o| o.identity);
         self.refresh(doc);
+        // The candidate may have become this session's own
+        // autosave slot during refresh (round 11 P2): all 64
+        // slots full, another instance deletes slot1, and
+        // this stale Discard's refresh reserves the freed
+        // slot1 for this session. Taking the operation lock
+        // on that same marker then deadlocked the UI against
+        // its own reservation lock. The offered copy is
+        // gone and the slot is ours now: revoke the offer
+        // and refuse before any second lock.
+        if self.session.as_deref() == Some(recovery) {
+            self.offers.retain(|o| o.path != recovery);
+            let paths = self.offer_paths();
+            doc.protect_recovery(&paths);
+            return Err(format!(
+                "{} is now this session's autosave slot — not discarded",
+                recovery.display()
+            ));
+        }
         // Re-validate identity at decision time (round 7
         // P1): a locked slot belongs to a live instance;
         // Discard must not delete its active autosave.
@@ -1155,6 +1179,17 @@ impl Shell {
             .ok_or_else(|| "recovery candidate is no longer offered".to_string())?;
         let original = offer.original.clone();
         let offered_identity = offer.identity;
+        // Never take the operation lock on this session's own
+        // slot marker (round 11 P2): that is the reservation
+        // lock this session already holds, and a second lock
+        // on it must refuse instead of deadlocking the UI.
+        if self.recovery.session.as_deref() == Some(recovery) {
+            self.recovery.offers.retain(|o| o.path != recovery);
+            return Err(format!(
+                "{} is now this session's autosave slot — not recovered",
+                recovery.display()
+            ));
+        }
         // Identity re-validation (round 7 P1): never Recover
         // (and then delete) a live instance's locked slot.
         if candidate_active_elsewhere(recovery, self.recovery.session.as_deref()) {
@@ -3012,6 +3047,61 @@ mod tests {
         assert!(!slot1.exists());
         drop(state1);
         drop(state2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn discard_of_own_newly_reserved_slot_refuses_without_deadlock() {
+        // Dot PR #21 round 11 P2: all 64 slots full, so B
+        // has no session slot. A deletes slot1; B's stale
+        // Discard of slot1 refreshes first, which reserves
+        // the freed slot1 for B itself, and the operation
+        // lock then blocked forever on the marker B already
+        // held as its reservation — UI deadlock. Discard must
+        // refuse the now-own slot with an error (this test
+        // completing at all is the no-deadlock proof), the
+        // stale offer revoked, other candidates intact, and
+        // B's autosave able to use the slot.
+        let dir = std::env::temp_dir().join(format!("wc-discard-own-slot-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc_path = dir.join("doc.docx");
+        let doc = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        std::fs::write(&recovery, b"main candidate").unwrap();
+        for n in 1..=MAX_SESSION_RECOVERY {
+            std::fs::write(session_recovery_path_n(&recovery, n), b"candidate").unwrap();
+        }
+        let mut state = RecoveryState::new(&mut doc.borrow_mut());
+        assert_eq!(state.session, None, "slots full: no session slot");
+        let slot1 = session_recovery_path_n(&recovery, 1);
+        assert!(state.offer_paths().contains(&slot1));
+
+        // A discards slot1 (no promotion): the file vanishes.
+        std::fs::remove_file(&slot1).unwrap();
+
+        // B's stale Discard: refresh reserves slot1 for B,
+        // then Discard must refuse its own slot, not hang.
+        let err = state.discard(&mut doc.borrow_mut(), &slot1).unwrap_err();
+        assert!(
+            err.contains("this session's autosave slot"),
+            "error surfaced: {err}"
+        );
+        assert_eq!(state.session.as_deref(), Some(slot1.as_path()));
+        assert!(!state.offer_paths().contains(&slot1));
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"main candidate");
+        assert_eq!(
+            std::fs::read(session_recovery_path_n(&recovery, 2)).unwrap(),
+            b"candidate"
+        );
+
+        // The slot is B's autosave target now and works.
+        doc.borrow_mut().insert_text("Edit ").unwrap();
+        let target = state.autosave_target(&mut doc.borrow_mut()).unwrap();
+        assert_eq!(target, slot1);
+        doc.borrow_mut().autosave_recovery_to(&target).unwrap();
+        assert!(slot1.exists());
+        drop(state);
         std::fs::remove_dir_all(&dir).ok();
     }
 
