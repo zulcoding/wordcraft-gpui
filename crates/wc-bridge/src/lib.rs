@@ -7,6 +7,7 @@
 //!
 //! FontBridge classifier is issue #5; PageScene extraction is issue #7.
 
+pub mod doc_view;
 pub mod font_bridge;
 pub mod page_scene;
 

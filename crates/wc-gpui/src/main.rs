@@ -1,12 +1,10 @@
-//! wc-gpui: native GPUI frontend shell.
-//!
-//! Step 0 scope: workspace wiring only. The window shell, virtual
-//! viewport, and painter land in issues #8-#9; editing/IME in #10-#11.
+//! wc-gpui: native GPUI frontend (experimental alpha).
+//! #8 painter + #9 read-only shell; editing/IME in #10-#11.
+//! Usage: wordcraft-gpui [document.docx] (default: sample document)
+
+mod app;
+mod painter;
 
 fn main() {
-    let _ = std::any::type_name::<gpui::App>();
-    println!(
-        "wordcraft-gpui pre-alpha (engine {}) — shell lands in Step 2",
-        wc_bridge::ENGINE_REV
-    );
+    app::run(std::env::args().nth(1).map(std::path::PathBuf::from));
 }

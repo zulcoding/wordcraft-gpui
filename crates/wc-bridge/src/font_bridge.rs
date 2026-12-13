@@ -159,7 +159,11 @@ pub struct Registration {
 #[derive(Clone, Debug)]
 pub struct SettledRegistration {
     pub registration: Registration,
-    pub rewritten_bytes: Option<Arc<Vec<u8>>>,
+    /// Exact bytes to pass to GPUI `add_fonts`: original face bytes,
+    /// or the SFNT-rewritten copy on twin-family collision. Cached
+    /// once per face identity, shared by every run of the face.
+    pub bytes: Arc<Vec<u8>>,
+    pub rewritten: bool,
 }
 
 #[derive(Default)]
@@ -219,10 +223,7 @@ impl FontBridge {
         data: &[u8],
     ) -> Option<(Registration, Vec<u8>)> {
         let settled = self.settle_registration(face, data)?;
-        let bytes = match &settled.rewritten_bytes {
-            Some(b) => (**b).clone(),
-            None => data.to_vec(),
-        };
+        let bytes = (*settled.bytes).clone();
         Some((settled.registration, bytes))
     }
 
@@ -245,12 +246,14 @@ impl FontBridge {
         let outcome = if reg.collision {
             rewrite_family_name(data, &reg.gpui_family).map(|b| SettledRegistration {
                 registration: reg,
-                rewritten_bytes: Some(Arc::new(b)),
+                bytes: Arc::new(b),
+                rewritten: true,
             })
         } else {
             Some(SettledRegistration {
                 registration: reg,
-                rewritten_bytes: None,
+                bytes: Arc::new(data.to_vec()),
+                rewritten: false,
             })
         };
         self.settled.insert(face.data_hash, outcome.clone());

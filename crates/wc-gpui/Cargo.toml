@@ -8,4 +8,7 @@ description = "Native GPUI frontend for wordcraft-engine (experimental alpha)"
 
 [dependencies]
 gpui.workspace = true
+gpui_platform.workspace = true
 wc-bridge = { path = "../wc-bridge" }
+image = { version = "0.25", default-features = false }
+smallvec = "1"
