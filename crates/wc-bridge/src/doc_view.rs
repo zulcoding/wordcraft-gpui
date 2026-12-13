@@ -4,7 +4,7 @@
 //! page scenes, hybrid-slot rasters, caret/selection geometry, and
 //! runs engine commands through here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -26,6 +26,38 @@ pub struct FormatState {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+}
+
+/// Exact version of a recovery file (inode + length +
+/// timestamps): a rename promotion onto the same path
+/// changes it, so stale ownership can be told apart from
+/// the copy this session actually wrote.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RecoveryIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    #[cfg(unix)]
+    ctime: (i64, i64),
+    modified: Option<std::time::SystemTime>,
+}
+
+fn recovery_identity(path: &Path) -> Option<RecoveryIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    Some(RecoveryIdentity {
+        #[cfg(unix)]
+        dev: meta.dev(),
+        #[cfg(unix)]
+        ino: meta.ino(),
+        len: meta.len(),
+        #[cfg(unix)]
+        ctime: (meta.ctime(), meta.ctime_nsec()),
+        modified: meta.modified().ok(),
+    })
 }
 
 pub struct DocumentView {
@@ -52,7 +84,12 @@ pub struct DocumentView {
     /// explicitly recovered from: the only ones save cleanup may
     /// delete. A pre-existing recovery copy for a Save As target
     /// (Dot PR #21 round 3 P1) is not ours and survives.
-    own_recovery: HashSet<PathBuf>,
+    /// Identity of the exact file version this session owns
+    /// at each path (Dot PR #21 round 9 P1): ownership by path
+    /// alone let A's Save delete B's later promotion onto the
+    /// same main recovery path. Cleanup deletes only the
+    /// recorded version, under the operation lock.
+    own_recovery: HashMap<PathBuf, Option<RecoveryIdentity>>,
     edits_since_save: u64,
     edits_since_autosave: u64,
     last_autosaved_revision: Option<u64>,
@@ -89,7 +126,7 @@ impl DocumentView {
             path: None,
             backed_up: HashSet::new(),
             protected_recovery: Vec::new(),
-            own_recovery: HashSet::new(),
+            own_recovery: HashMap::new(),
             edits_since_save: 0,
             edits_since_autosave: 0,
             last_autosaved_revision: None,
@@ -561,7 +598,8 @@ impl DocumentView {
     /// already holds this exact state.
     pub fn autosave_recovery_to(&mut self, target: &Path) -> Result<PathBuf, String> {
         if self.last_autosaved_revision == Some(self.revision) && target.exists() {
-            self.own_recovery.insert(target.to_path_buf());
+            self.own_recovery
+                .insert(target.to_path_buf(), recovery_identity(target));
             return Ok(target.to_path_buf());
         }
         let name = target
@@ -570,7 +608,8 @@ impl DocumentView {
             .unwrap_or_default();
         let bytes = io::save_bytes(&name, &self.session.doc)?;
         atomic_write_docx(target, &bytes, false)?;
-        self.own_recovery.insert(target.to_path_buf());
+        self.own_recovery
+            .insert(target.to_path_buf(), recovery_identity(target));
         self.edits_since_autosave = 0;
         self.last_autosaved_revision = Some(self.revision);
         Ok(target.to_path_buf())
@@ -580,13 +619,36 @@ impl DocumentView {
     /// protected (offered, undecided) ones for a later decision.
     pub fn clear_recovery(&mut self) {
         let protected = &self.protected_recovery;
-        self.own_recovery.retain(|recovery| {
+        self.own_recovery.retain(|recovery, identity| {
             if protected.contains(recovery) {
-                true
-            } else {
-                let _ = std::fs::remove_file(recovery);
-                false
+                return true;
             }
+            // Serialize against another instance's Discard /
+            // promotion on this path (round 9 P1): try_lock
+            // on the sibling .reserve marker — never blocking,
+            // because this session may itself hold the slot
+            // reservation lock on its own autosave slot.
+            // Lock unavailable: keep ownership, delete nothing;
+            // a later cleanup retries.
+            let Ok(lock) = std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(recovery.with_extension("reserve"))
+            else {
+                return true;
+            };
+            if lock.try_lock().is_err() {
+                return true;
+            }
+            // Delete only the exact version this session owns.
+            // A different file at the path (another instance
+            // promoted its autosave there after ours) is not
+            // ours: drop ownership, keep the file.
+            if identity.is_some() && recovery_identity(recovery) == *identity {
+                let _ = std::fs::remove_file(recovery);
+            }
+            false
         });
     }
 
@@ -595,7 +657,8 @@ impl DocumentView {
     /// after the last offer is discarded; save cleanup may
     /// then delete it like any autosave this session wrote).
     pub fn mark_own_recovery(&mut self, path: &Path) {
-        self.own_recovery.insert(path.to_path_buf());
+        self.own_recovery
+            .insert(path.to_path_buf(), recovery_identity(path));
     }
 
     /// Move ownership from one recovery path to another
@@ -606,7 +669,8 @@ impl DocumentView {
     /// (Dot PR #21 round 7 P1).
     pub fn transfer_own_recovery(&mut self, from: &Path, to: &Path) {
         self.own_recovery.remove(from);
-        self.own_recovery.insert(to.to_path_buf());
+        self.own_recovery
+            .insert(to.to_path_buf(), recovery_identity(to));
     }
 
     /// Drop ownership of a recovery path this session no
@@ -620,7 +684,7 @@ impl DocumentView {
     /// the recovery copy at `path`: such copies are this
     /// session's autosave, never undecided candidates to offer.
     pub fn is_own_recovery(&self, path: &Path) -> bool {
-        self.own_recovery.contains(path)
+        self.own_recovery.contains_key(path)
     }
 
     /// Mark recovery copies as offered-but-undecided: save
@@ -646,7 +710,8 @@ impl DocumentView {
         }
         // User explicitly chose this copy: it is ours to clean
         // up after a successful save.
-        view.own_recovery.insert(recovery.to_path_buf());
+        view.own_recovery
+            .insert(recovery.to_path_buf(), recovery_identity(recovery));
         view.session.dirty = true;
         view.edits_since_save = 1;
         view.edits_since_autosave = 1;

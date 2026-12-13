@@ -444,15 +444,29 @@ fn file_identity(path: &Path) -> Option<FileIdentity> {
 /// (Discard delete/promotion, Recover) on one candidate
 /// path, held on the sibling `.reserve` marker. Released
 /// by dropping the handle; never deletes data.
-fn lock_recovery_operation(path: &Path) -> Option<std::fs::File> {
+/// The lock is mandatory (Dot PR #21 round 9 P2): when it
+/// cannot be taken (e.g. the .reserve marker is a directory)
+/// Discard/Recover must stop before any mutation instead of
+/// proceeding unlocked against another instance.
+fn lock_recovery_operation(path: &Path) -> Result<std::fs::File, String> {
     let lock = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
         .open(session_reserve_path(path))
-        .ok()?;
-    lock.lock().ok()?;
-    Some(lock)
+        .map_err(|e| {
+            format!(
+                "cannot lock recovery copy {} for a safe operation: {e}",
+                path.display()
+            )
+        })?;
+    lock.lock().map_err(|e| {
+        format!(
+            "cannot lock recovery copy {} for a safe operation: {e}",
+            path.display()
+        )
+    })?;
+    Ok(lock)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -639,10 +653,10 @@ impl RecoveryState {
         // the path, then B's stale Discard deleted A's newly
         // promoted copy. Hold both locks across the identity
         // check, the delete, and any promotion rename.
-        let candidate_lock = lock_recovery_operation(recovery);
+        let candidate_lock = lock_recovery_operation(recovery)?;
         let main = doc.recovery_path();
         let main_lock = if main != recovery {
-            lock_recovery_operation(&main)
+            Some(lock_recovery_operation(&main)?)
         } else {
             None
         };
@@ -1113,7 +1127,7 @@ impl Shell {
         // Serialize against another instance's Discard/
         // promotion on this candidate and require the exact
         // offered version (round 8 P1, as in discard()).
-        let _candidate_lock = lock_recovery_operation(recovery);
+        let _candidate_lock = lock_recovery_operation(recovery)?;
         if offered_identity.is_some() && file_identity(recovery) != offered_identity {
             if let Some(offer) = self.recovery.offers.iter_mut().find(|o| o.path == recovery) {
                 offer.identity = file_identity(recovery);
@@ -2801,6 +2815,80 @@ mod tests {
         assert!(state.offer_paths().contains(&recovery));
         assert_eq!(std::fs::read(&recovery).unwrap(), candidate_bytes);
         assert!(!recovered.borrow().is_own_recovery(&recovery));
+        drop(state);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_cleanup_keeps_other_instances_promotion() {
+        // Dot PR #21 round 9 P1: A promotes its autosave to
+        // main; B is offered that main copy, edits, discards
+        // it (identity matches) and promotes its own autosave
+        // onto main. A's Save cleanup owned the main *path*
+        // and deleted B's promotion. Ownership is now the
+        // exact file version, checked under the lock.
+        let dir = std::env::temp_dir().join(format!("wc-save-prom-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc_path = dir.join("doc.docx");
+        let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc1, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        std::fs::write(&recovery, b"old main candidate").unwrap();
+        let mut state1 = RecoveryState::new(&mut doc1.borrow_mut());
+        doc1.borrow_mut().insert_text("One ").unwrap();
+        let target1 = state1.autosave_target(&mut doc1.borrow_mut()).unwrap();
+        doc1.borrow_mut().autosave_recovery_to(&target1).unwrap();
+        state1.note_autosave_written(&target1);
+        state1.discard(&mut doc1.borrow_mut(), &recovery).unwrap();
+        assert!(doc1.borrow().is_own_recovery(&recovery));
+
+        // B opens, is offered A's promotion, edits, discards
+        // it and promotes its own autosave onto main.
+        let doc2 = Rc::new(RefCell::new(DocumentView::open_path(&doc_path).unwrap()));
+        let mut state2 = RecoveryState::new(&mut doc2.borrow_mut());
+        assert!(state2.offer_paths().contains(&recovery));
+        doc2.borrow_mut().insert_text("Two ").unwrap();
+        let target2 = state2.autosave_target(&mut doc2.borrow_mut()).unwrap();
+        doc2.borrow_mut().autosave_recovery_to(&target2).unwrap();
+        state2.note_autosave_written(&target2);
+        state2.discard(&mut doc2.borrow_mut(), &recovery).unwrap();
+        let promoted_b = std::fs::read(&recovery).unwrap();
+
+        // A saves explicitly: B's promotion byte-identical,
+        // and A is offered it as a fresh candidate instead.
+        save_active(&doc1, None).unwrap();
+        state1.after_save(&mut doc1.borrow_mut());
+        assert_eq!(std::fs::read(&recovery).unwrap(), promoted_b);
+        assert!(state1.offer_paths().contains(&recovery));
+        drop(state1);
+        drop(state2);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn operation_lock_failure_stops_discard() {
+        // Dot PR #21 round 9 P2: lock_recovery_operation
+        // returned None on failure and Discard/Recover
+        // mutated unlocked. A .reserve marker that is a
+        // directory must stop the operation, candidate and
+        // offer intact.
+        let dir = std::env::temp_dir().join(format!("wc-lock-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let doc_path = dir.join("doc.docx");
+        let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc1, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        std::fs::write(&recovery, b"candidate bytes").unwrap();
+        std::fs::create_dir_all(session_reserve_path(&recovery)).unwrap();
+        assert!(lock_recovery_operation(&recovery).is_err());
+        let mut state = RecoveryState::new(&mut doc1.borrow_mut());
+        assert!(state.offer_paths().contains(&recovery));
+        let err = state
+            .discard(&mut doc1.borrow_mut(), &recovery)
+            .unwrap_err();
+        assert!(err.contains("cannot lock"), "{err}");
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"candidate bytes");
+        assert!(state.offer_paths().contains(&recovery));
         drop(state);
         std::fs::remove_dir_all(&dir).ok();
     }
