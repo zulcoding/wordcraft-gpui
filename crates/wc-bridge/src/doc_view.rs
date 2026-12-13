@@ -15,7 +15,16 @@ use wordcraft_engine::render::{RenderOptions, render_page};
 use wordcraft_engine::{Selection, Session, io, sample};
 
 use crate::font_bridge::FontBridge;
-use crate::page_scene::{PageScene, Rect, SceneCache};
+use crate::page_scene::{PageScene, Rect, SceneCache, SlotKind};
+
+/// Toolbar format state from engine `format.state` (selection or
+/// pending format at a collapsed caret).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatState {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
 
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
@@ -27,6 +36,7 @@ pub struct DocumentView {
     bridge: FontBridge,
     cache: SceneCache,
     revision: u64,
+    unsupported_cache: Option<(u64, Vec<(String, usize)>)>,
     pub name: String,
 }
 
@@ -54,6 +64,7 @@ impl DocumentView {
             bridge: FontBridge::new(),
             cache: SceneCache::new(),
             revision: 1,
+            unsupported_cache: None,
             name,
         }
     }
@@ -98,6 +109,41 @@ impl DocumentView {
             self.cache
                 .get_or_extract(page, self.revision, &draws, &mut self.bridge),
         )
+    }
+
+    /// Unsupported/hybrid elements across all pages (#13): raster
+    /// slot kinds GPUI cannot paint natively, counted. Cached per
+    /// revision; empty means fully native.
+    pub fn unsupported_elements(&mut self) -> Vec<(String, usize)> {
+        if let Some((rev, v)) = &self.unsupported_cache
+            && *rev == self.revision
+        {
+            return v.clone();
+        }
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for page in 0..self.page_count() {
+            if let Some(scene) = self.scene(page) {
+                for slot in scene.raster_slots() {
+                    let label = match slot.kind {
+                        SlotKind::FallbackRun => "fallback text runs",
+                        SlotKind::Rotated => "rotated content",
+                        SlotKind::Image => "images",
+                        SlotKind::Shape => "shapes",
+                        SlotKind::Ink => "ink",
+                        SlotKind::Path => "paths",
+                        SlotKind::Art => "art",
+                        SlotKind::Mark => "marks",
+                    };
+                    if let Some(e) = counts.iter_mut().find(|(l, _)| l == label) {
+                        e.1 += 1;
+                    } else {
+                        counts.push((label.into(), 1));
+                    }
+                }
+            }
+        }
+        self.unsupported_cache = Some((self.revision, counts.clone()));
+        counts
     }
 
     pub fn revision(&self) -> u64 {
@@ -262,6 +308,53 @@ impl DocumentView {
             return Err("the clipboard is empty".into());
         }
         self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        Ok(())
+    }
+
+    pub fn format_state(&mut self) -> FormatState {
+        let v = self
+            .run("format.state", serde_json::json!({}))
+            .unwrap_or_default();
+        let get = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        FormatState {
+            bold: get("bold"),
+            italic: get("italic"),
+            underline: get("underline"),
+        }
+    }
+    pub fn toggle_bold(&mut self) -> Result<(), String> {
+        self.run("format.bold", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn toggle_italic(&mut self) -> Result<(), String> {
+        self.run("format.italic", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn toggle_underline(&mut self) -> Result<(), String> {
+        self.run("format.underline", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn can_undo(&self) -> bool {
+        self.session.can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.session.can_redo()
+    }
+    pub fn undo(&mut self) -> Result<(), String> {
+        // Disabled undo is a total no-op: running the command would
+        // bump the scene revision and invalidate cached scenes for
+        // a click that cannot change anything (Dot PR #20 P2).
+        if !self.can_undo() {
+            return Ok(());
+        }
+        self.run("edit.undo", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn redo(&mut self) -> Result<(), String> {
+        if !self.can_redo() {
+            return Ok(());
+        }
+        self.run("edit.redo", serde_json::json!({}))?;
         Ok(())
     }
 
@@ -534,6 +627,212 @@ mod tests {
         assert_eq!(v.page_hint(), hint_before);
         assert_eq!(v.caret_rect(), caret_before);
         assert!(v.hit_probe(9999, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn disabled_undo_redo_are_total_noops() {
+        // Dot PR #20 P2: clicking disabled Undo/Redo must not run
+        // the engine command, bump revision, or dirty the document.
+        let mut v = DocumentView::sample();
+        assert!(!v.can_undo() && !v.can_redo() && !v.dirty());
+        let rev = v.revision();
+        v.undo().unwrap();
+        v.redo().unwrap();
+        assert_eq!(v.revision(), rev);
+        assert!(!v.dirty());
+
+        // Enabled path still works, and redo disables again after use.
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("x").unwrap();
+        assert!(v.can_undo() && !v.can_redo());
+        let rev = v.revision();
+        v.redo().unwrap();
+        assert_eq!(v.revision(), rev, "disabled redo stays a no-op");
+        v.undo().unwrap();
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert!(!v.can_redo());
+    }
+
+    #[test]
+    fn format_toggle_pending_and_undo_redo() {
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        assert!(!v.can_undo() && !v.can_redo());
+        // Pending format at collapsed caret, then typed text inherits.
+        v.toggle_bold().unwrap();
+        assert!(v.format_state().bold);
+        v.insert_text("B").unwrap();
+        assert!(v.format_state().bold);
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        let st = v.format_state();
+        assert!(st.italic && st.underline);
+        // Undo/redo round-trip.
+        assert!(v.can_undo());
+        v.undo().unwrap();
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert!(v.format_state().underline);
+        // Selection toggle on a fresh plain paragraph.
+        v.nav("caret.docEnd", false).unwrap();
+        v.new_paragraph().unwrap();
+        v.insert_text("plain").unwrap();
+        v.nav("caret.home", false).unwrap();
+        v.nav("caret.end", true).unwrap();
+        v.toggle_bold().unwrap();
+        assert!(v.format_state().bold);
+    }
+
+    #[test]
+    fn format_cross_line_toggle_undo_redo() {
+        use wordcraft_engine::doc::Document;
+        let doc = Document::from_text("alpha line\nbeta line\ngamma line");
+        let mut v = DocumentView::from_session(Session::new(doc), "cross-line".into());
+        v.select_all().unwrap();
+        let selected = v.selected_text();
+        assert!(selected.contains("alpha line") && selected.contains("gamma line"));
+        assert_eq!(v.format_state(), FormatState::default());
+
+        // B/I/U across every line; selection survives each toggle.
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            }
+        );
+        assert_eq!(v.selected_text(), selected);
+
+        // Toggle bold back off across the same cross-line selection,
+        // then undo/redo that exact step.
+        v.toggle_bold().unwrap();
+        assert!(!v.format_state().bold);
+        assert!(v.can_undo() && !v.can_redo());
+        v.undo().unwrap();
+        assert!(v.format_state().bold, "undo restores cross-line bold");
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert!(!v.format_state().bold, "redo removes cross-line bold");
+        // Italic/underline were separate steps and stay applied.
+        let st = v.format_state();
+        assert!(st.italic && st.underline);
+        assert_eq!(v.selected_text(), selected);
+    }
+
+    #[test]
+    fn format_pending_collapsed_caret_all_toggles() {
+        use wordcraft_engine::doc::Document;
+        let doc = Document::from_text("plain");
+        let mut v = DocumentView::from_session(Session::new(doc), "pending".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(!v.has_selection(), "collapsed caret");
+        assert_eq!(v.format_state(), FormatState::default());
+
+        // Pending B/I/U at a collapsed caret: no text changes yet,
+        // toolbar state reflects pending format.
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            }
+        );
+        assert_eq!(v.paragraph_text(), "plain");
+
+        // Typed text inherits pending format.
+        v.insert_text("X").unwrap();
+        assert_eq!(v.paragraph_text(), "Xplain");
+        assert_eq!(
+            v.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            }
+        );
+
+        // Toggling pending off at the collapsed caret applies to the
+        // next typed character only.
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        assert_eq!(v.format_state(), FormatState::default());
+        v.insert_text("Y").unwrap();
+        assert_eq!(v.paragraph_text(), "XYplain");
+        assert_eq!(v.format_state(), FormatState::default());
+    }
+
+    #[test]
+    fn unsupported_detector_cached_per_revision() {
+        let mut v = DocumentView::sample();
+        let a = v.unsupported_elements();
+        assert_eq!(a, v.unsupported_elements());
+        for (_, n) in &a {
+            assert!(*n > 0);
+        }
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("x").unwrap();
+        let _ = v.unsupported_elements(); // recomputes after revision bump, no panic
+    }
+
+    #[test]
+    fn unsupported_detector_true_for_real_image_fixture() {
+        use wordcraft_engine::doc::para::{Float, InlineObject};
+        use wordcraft_engine::doc::{Document, Path, StoryRef};
+        // A real inline image object in the document (the element
+        // GPUI cannot paint natively -> hybrid raster slot), not a
+        // mocked detector input.
+        let mut doc = Document::from_text("before the image\nafter the image");
+        let para = doc
+            .para_mut(StoryRef::Body, &Path::top(0))
+            .expect("first paragraph");
+        let at = para.text.len();
+        para.insert_object(
+            at,
+            InlineObject::Image {
+                media: "fixture.png".into(),
+                w: 72.0,
+                h: 72.0,
+                alt: "fixture image".into(),
+                float: Float::default(),
+                crop: [0.0; 4],
+                fx: Default::default(),
+                ole: None,
+            },
+            &Default::default(),
+        )
+        .expect("insert image object");
+        let mut v = DocumentView::from_session(Session::new(doc), "image-fixture".into());
+        let found = v.unsupported_elements();
+        assert!(
+            found.iter().any(|(label, n)| label == "images" && *n >= 1),
+            "detector must report the real image, got {found:?}"
+        );
+    }
+
+    #[test]
+    fn unsupported_detector_false_for_clean_text() {
+        use wordcraft_engine::doc::Document;
+        let doc = Document::from_text("plain clean text\nsecond clean line\nthird clean line");
+        let mut v = DocumentView::from_session(Session::new(doc), "clean".into());
+        assert_eq!(
+            v.unsupported_elements(),
+            Vec::<(String, usize)>::new(),
+            "fully native text document must report no unsupported elements"
+        );
+        // Still clean after an ordinary edit + revision bump.
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("still clean ").unwrap();
+        assert!(v.unsupported_elements().is_empty());
     }
 
     #[test]

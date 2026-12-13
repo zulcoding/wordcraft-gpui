@@ -185,6 +185,18 @@ fn deferred_composition_commit(
     false
 }
 
+/// Toolbar Undo/Redo click (Dot PR #20 P2): a disabled button is
+/// non-interactive — no command, no revision bump, no repaint.
+/// Returns whether the action ran. The bridge guards again, so
+/// keyboard shortcuts share the same no-op semantics.
+fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
+    if !(if redo { doc.can_redo() } else { doc.can_undo() }) {
+        return false;
+    }
+    let _ = if redo { doc.redo() } else { doc.undo() };
+    true
+}
+
 /// UTF-16 character index at a page point, in the caret
 /// paragraph's coordinates. Points in another paragraph return
 /// `None`: their offset is meaningless in this model. Read-only:
@@ -330,6 +342,36 @@ impl Shell {
                         self.status = e;
                     }
                     self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
+                "b" => {
+                    let _ = self.doc.borrow_mut().toggle_bold();
+                    cx.notify();
+                    return;
+                }
+                "i" => {
+                    let _ = self.doc.borrow_mut().toggle_italic();
+                    cx.notify();
+                    return;
+                }
+                "u" => {
+                    let _ = self.doc.borrow_mut().toggle_underline();
+                    cx.notify();
+                    return;
+                }
+                "z" if extend => {
+                    let _ = self.doc.borrow_mut().redo();
+                    cx.notify();
+                    return;
+                }
+                "z" => {
+                    let _ = self.doc.borrow_mut().undo();
+                    cx.notify();
+                    return;
+                }
+                "y" => {
+                    let _ = self.doc.borrow_mut().redo();
                     cx.notify();
                     return;
                 }
@@ -487,9 +529,17 @@ impl Render for Shell {
         } else {
             format!("{:.0}%", zoom * 100.0)
         };
-        let (doc_name, doc_pages, doc_words, doc_dirty) = {
-            let d = self.doc.borrow();
-            (d.name.clone(), d.page_count(), d.word_count(), d.dirty())
+        let (doc_name, doc_pages, doc_words, doc_dirty, fmt, can_undo, can_redo) = {
+            let mut d = self.doc.borrow_mut();
+            (
+                d.name.clone(),
+                d.page_count(),
+                d.word_count(),
+                d.dirty(),
+                d.format_state(),
+                d.can_undo(),
+                d.can_redo(),
+            )
         };
         let status = format!(
             "{}{} · page {}/{} · {} words · {} · slot cache {} slots {:.1}MB",
@@ -537,6 +587,39 @@ impl Render for Shell {
                 .child(label)
         };
 
+        let unsupported = self.doc.borrow_mut().unsupported_elements();
+        let banner = if unsupported.is_empty() {
+            "ALPHA — IME composition deferred (#11) · Save not yet available (#14) · all elements native".to_string()
+        } else {
+            let parts: Vec<String> = unsupported
+                .iter()
+                .map(|(l, n)| format!("{l} ×{n}"))
+                .collect();
+            format!(
+                "ALPHA — IME composition deferred (#11) · Save not yet available (#14) · hybrid raster: {}",
+                parts.join(", ")
+            )
+        };
+        let toggle = |label: &'static str, active: bool, enabled: bool| {
+            div()
+                .id(label)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                .text_color(if enabled {
+                    rgb(0xeeeeee)
+                } else {
+                    rgb(0x777777)
+                })
+                // Disabled (Undo/Redo with empty history) is truly
+                // non-interactive: default cursor, no hover affordance.
+                .when(enabled, |s| {
+                    s.cursor_pointer().hover(|s| s.bg(rgb(0x3d3d3d)))
+                })
+                .child(label)
+        };
+
         div()
             .size_full()
             .flex()
@@ -556,6 +639,19 @@ impl Render for Shell {
                     .py_2()
                     .bg(rgb(0x252526))
                     .child(button("Open").on_click(cx.listener(|s, _, _, cx| s.open_dialog(cx))))
+                    .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
+                    .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
+                    .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
+                    .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
+                        if undo_redo_click(&mut s.doc.borrow_mut(), false) {
+                            cx.notify();
+                        }
+                    })))
+                    .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, _, _, cx| {
+                        if undo_redo_click(&mut s.doc.borrow_mut(), true) {
+                            cx.notify();
+                        }
+                    })))
                     .child(button("−").on_click(cx.listener(|s, _, _, cx| {
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
@@ -589,6 +685,9 @@ impl Render for Shell {
                             .text_color(rgb(0xffaa00))
                             .child("ALPHA"),
                     ),
+            )
+            .child(
+                div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
             .child(
                 div()
@@ -1099,6 +1198,30 @@ mod tests {
         assert_eq!(doc.paragraph_selection_bytes(), selection);
         assert_eq!(doc.caret_rect().map(|(p, r)| (p, r.x, r.y)), caret);
         assert_eq!(doc.page_hint(), hint);
+    }
+
+    #[test]
+    fn disabled_undo_redo_click_is_noninteractive() {
+        // Dot PR #20 P2 regression: disabled toolbar Undo/Redo
+        // clicks run nothing and leave revision/dirty untouched;
+        // enabled clicks act exactly once.
+        let mut doc = doc_at_start();
+        assert!(!doc.can_undo() && !doc.can_redo() && !doc.dirty());
+        let rev = doc.revision();
+        assert!(!undo_redo_click(&mut doc, false));
+        assert!(!undo_redo_click(&mut doc, true));
+        assert_eq!(doc.revision(), rev);
+        assert!(!doc.dirty());
+
+        type_key(&mut doc, "x", Some("x"));
+        assert!(doc.can_undo() && !doc.can_redo());
+        let rev = doc.revision();
+        assert!(!undo_redo_click(&mut doc, true));
+        assert_eq!(doc.revision(), rev);
+        assert!(undo_redo_click(&mut doc, false));
+        assert!(doc.can_redo());
+        assert!(undo_redo_click(&mut doc, true));
+        assert!(!doc.can_redo());
     }
 
     #[test]
