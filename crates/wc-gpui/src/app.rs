@@ -1,15 +1,22 @@
-//! Window shell (issue #9): honest toolbar (Open / zoom only —
-//! every control works), status bar, virtual viewport painting
-//! visible pages ±1, discrete zoom 50–200% + fit width, read-only
-//! document render via the #8 painter. Editing/IME: #10–#11.
+//! Window shell (issue #9) + editing surface (#10): honest toolbar
+//! (Open / zoom only — every control works), status bar, virtual
+//! viewport painting visible pages ±1, discrete zoom 50–200% + fit
+//! width, click/drag hit-testing, keyboard navigation, blinking
+//! caret + selection overlay, ordinary typing loop, and plain
+//! clipboard. IME composition is deferred to #11: it is disabled
+//! at the platform input boundary (see `IME_COMPOSITION_SUPPORTED`),
+//! so no marked text can mutate the document.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, Context, PathPromptOptions, Render, ScrollEvent, Window, WindowBounds,
-    WindowOptions, div, fill, point, prelude::*, px, rgb, size,
+    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
+    Pixels, Point, Render, ScrollEvent, UTF16Selection, Window, WindowBounds, WindowOptions, div,
+    fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::DocumentView;
@@ -48,8 +55,154 @@ pub fn fit_width_zoom(viewport_w: f32, page_w: f32) -> f32 {
     ((viewport_w - 48.0) / page_w).clamp(0.5, 2.0)
 }
 
+pub fn utf16_len(s: &str) -> usize {
+    s.encode_utf16().count()
+}
+
+/// Byte offset for a UTF-16 offset, clamped to a char boundary.
+pub fn byte_for_utf16(s: &str, utf16: usize) -> usize {
+    let mut units = 0;
+    for (byte, ch) in s.char_indices() {
+        if units >= utf16 {
+            return byte;
+        }
+        units += ch.len_utf16();
+    }
+    s.len()
+}
+
+pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
+    utf16_len(&s[..byte.min(s.len())])
+}
+
+/// IME composition is deferred to #11 (ChatGPT High decision,
+/// PR #19). GPUI callbacks carry no composition provenance token,
+/// and on Wayland a one-byte IME commit arrives as a synthetic
+/// `KeyDown` identical to a physical press, so no app-level
+/// heuristic (timing window, text match, held commit) can tell a
+/// stale commit from fresh typing. Composition is therefore
+/// disabled at the input boundary instead of guessed at:
+///
+/// * `accepts_text_input` returns this flag, which makes GPUI
+///   disable platform IME (Wayland `text_input.disable`), so the
+///   platform never starts a composition or synthesizes commits.
+/// * Mark/unmark/commit callbacks are total no-ops as defense in
+///   depth: marked text is never stored, painted, or inserted,
+///   even if a platform delivers one anyway.
+/// * Ordinary typing is the supported path: physical `key_char`
+///   from `on_key_down`, inserted exactly once in arrival order.
+const IME_COMPOSITION_SUPPORTED: bool = false;
+
+/// Supported ordinary-input path: insert `text` at the caret /
+/// selection, or over an explicit UTF-16 replacement range in
+/// the caret paragraph. Empty text over a range/selection
+/// deletes it. Unicode text inserts verbatim.
+fn insert_plain_text(
+    doc: &mut DocumentView,
+    range: Option<Range<usize>>,
+    text: &str,
+) -> Result<bool, String> {
+    if let Some(range) = range {
+        let para = doc.paragraph_text();
+        let start = byte_for_utf16(&para, range.start);
+        let end = byte_for_utf16(&para, range.end).max(start);
+        doc.set_paragraph_selection_bytes(start, end);
+    }
+    if text.is_empty() {
+        if doc.has_selection() {
+            doc.backspace()?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    doc.insert_text(text)?;
+    Ok(true)
+}
+
+/// Text a physical key press contributes on the supported path,
+/// or `None` for command/navigation/modifier keys. Shift is
+/// already reflected in `key_char`; AltGr character input
+/// (`prefer_character_input`) counts as ordinary typing, plain
+/// Alt/Ctrl/platform chords do not.
+fn ordinary_key_text(
+    key: &str,
+    key_char: Option<&str>,
+    control: bool,
+    platform: bool,
+    alt: bool,
+    prefer_character_input: bool,
+) -> Option<String> {
+    if control || platform || (alt && !prefer_character_input) {
+        return None;
+    }
+    if matches!(
+        key,
+        "backspace"
+            | "delete"
+            | "enter"
+            | "tab"
+            | "escape"
+            | "left"
+            | "right"
+            | "up"
+            | "down"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+    ) {
+        return None;
+    }
+    let text = key_char?;
+    if text.is_empty() || text.chars().any(|c| c.is_control()) {
+        return None;
+    }
+    Some(text.to_string())
+}
+
+/// Deferred composition callbacks (#11): total no-ops. Marked
+/// text never enters the document, whatever the range or text,
+/// and no composition state exists to go stale across document
+/// switches, focus loss, or caret moves.
+fn deferred_mark_text(
+    _doc: &mut DocumentView,
+    _range: Option<Range<usize>>,
+    _text: &str,
+    _selected: Option<Range<usize>>,
+) -> bool {
+    false
+}
+
+fn deferred_unmark_text(_doc: &mut DocumentView) -> bool {
+    false
+}
+
+fn deferred_composition_commit(
+    _doc: &mut DocumentView,
+    _range: Option<Range<usize>>,
+    _text: &str,
+) -> bool {
+    false
+}
+
+/// UTF-16 character index at a page point, in the caret
+/// paragraph's coordinates. Points in another paragraph return
+/// `None`: their offset is meaningless in this model. Read-only:
+/// selection, caret, and page hint never move.
+fn character_index_at(doc: &DocumentView, page: usize, x: f32, y: f32) -> Option<usize> {
+    let (key, para, off) = doc.hit_probe(page, x, y)?;
+    if key != doc.paragraph_key() {
+        return None;
+    }
+    Some(utf16_for_byte(&para, off.min(para.len())))
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
+    focus: FocusHandle,
+    canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    selecting: bool,
+    caret_on: Rc<Cell<bool>>,
     zoom: f32,
     fit: bool,
     scroll_y: f32,
@@ -60,15 +213,19 @@ struct Shell {
 }
 
 impl Shell {
-    fn new(doc: DocumentView) -> Self {
+    fn new(doc: DocumentView, cx: &mut Context<Self>) -> Self {
         Self {
             doc: Rc::new(RefCell::new(doc)),
+            focus: cx.focus_handle(),
+            canvas_bounds: Rc::new(Cell::new(None)),
+            selecting: false,
+            caret_on: Rc::new(Cell::new(true)),
             zoom: 1.0,
             fit: false,
             scroll_y: 0.0,
             viewport: Rc::new(Cell::new((900.0, 700.0))),
             painter: Rc::new(RefCell::new(Painter::new())),
-            status: "Alpha — read-only shell (editing #10)".into(),
+            status: "Alpha — editing shell".into(),
             painted_once: false,
         }
     }
@@ -95,6 +252,161 @@ impl Shell {
         (offsets, heights, y)
     }
 
+    /// Window point -> (page, page-point x, y) using current layout.
+    fn page_point(&self, pos: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        let bounds = self.canvas_bounds.get()?;
+        let zoom = self.effective_zoom();
+        let (offsets, heights, _) = self.page_offsets(zoom);
+        let local_y = f32::from(pos.y - bounds.origin.y) + self.scroll_y;
+        let page = offsets.iter().zip(&heights).position(|(off, h)| {
+            local_y >= *off - PAGE_GAP / 2.0 && local_y <= off + h + PAGE_GAP / 2.0
+        })?;
+        let (pw, _) = self.doc.borrow().page_size(page);
+        let page_x =
+            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0));
+        Some((
+            page,
+            f32::from(pos.x - page_x) / zoom,
+            (local_y - offsets[page]) / zoom,
+        ))
+    }
+
+    fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        if let Some((page, x, y)) = self.page_point(ev.position) {
+            self.selecting = true;
+            self.caret_on.set(true);
+            self.doc.borrow_mut().hit(page, x, y, ev.modifiers.shift);
+            cx.notify();
+        }
+    }
+
+    fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.selecting
+            && ev.pressed_button == Some(MouseButton::Left)
+            && let Some((page, x, y)) = self.page_point(ev.position)
+        {
+            self.doc.borrow_mut().hit(page, x, y, true);
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // Ordinary typing inserts from the physical key_char
+        // below; composition is disabled at the boundary (#11).
+        if cmd_mod {
+            match ks.key.as_str() {
+                "a" => {
+                    let _ = self.doc.borrow_mut().select_all();
+                    cx.notify();
+                    return;
+                }
+                "c" => {
+                    if let Ok(text) = self.doc.borrow_mut().copy_plain() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    return;
+                }
+                "x" => {
+                    if let Ok(text) = self.doc.borrow_mut().cut_plain() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
+                "v" => {
+                    let text = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text().map(|t| t.to_string()));
+                    let result = match text {
+                        Some(t) => self.doc.borrow_mut().paste_plain(&t),
+                        None => Err("the clipboard is empty".into()),
+                    };
+                    if let Err(e) = result {
+                        self.status = e;
+                    }
+                    self.caret_on.set(true);
+                    cx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        match ks.key.as_str() {
+            "backspace" => {
+                let _ = self.doc.borrow_mut().backspace();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "delete" => {
+                let _ = self.doc.borrow_mut().delete_forward();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "enter" => {
+                let _ = self.doc.borrow_mut().new_paragraph();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                let _ = self.doc.borrow_mut().tab();
+                self.caret_on.set(true);
+                cx.notify();
+                return;
+            }
+            "escape" => {
+                return;
+            }
+            _ => {}
+        }
+        if let Some(text) = ordinary_key_text(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.platform,
+            ks.modifiers.alt,
+            ev.prefer_character_input,
+        ) {
+            if let Err(e) = insert_plain_text(&mut self.doc.borrow_mut(), None, &text) {
+                self.status = e;
+            }
+            self.caret_on.set(true);
+            cx.notify();
+            return;
+        }
+        let cmd = match ks.key.as_str() {
+            "left" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordLeft"),
+            "right" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordRight"),
+            "left" => Some("caret.left"),
+            "right" => Some("caret.right"),
+            "up" if ks.modifiers.control => Some("caret.paraUp"),
+            "down" if ks.modifiers.control => Some("caret.paraDown"),
+            "up" => Some("caret.up"),
+            "down" => Some("caret.down"),
+            "home" if ks.modifiers.control => Some("caret.docStart"),
+            "end" if ks.modifiers.control => Some("caret.docEnd"),
+            "home" => Some("caret.home"),
+            "end" => Some("caret.end"),
+            "pageup" => Some("caret.pageUp"),
+            "pagedown" => Some("caret.pageDown"),
+            _ => None,
+        };
+        if let Some(cmd) = cmd {
+            self.caret_on.set(true);
+            if let Err(e) = self.doc.borrow_mut().nav(cmd, extend) {
+                self.status = e;
+            }
+            cx.notify();
+        }
+    }
+
     fn open_dialog(&mut self, cx: &mut Context<Self>) {
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -110,6 +422,9 @@ impl Shell {
                     match DocumentView::open_path(&path) {
                         Ok(doc) => {
                             shell.status = format!("Opened {}", doc.name);
+                            // No composition state exists to carry
+                            // into the new document (#11 deferred).
+                            shell.selecting = false;
                             shell.doc = Rc::new(RefCell::new(doc));
                             shell.scroll_y = 0.0;
                             shell.painter.borrow_mut().clear_slots(cx);
@@ -128,6 +443,28 @@ impl Render for Shell {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.painted_once {
             self.painted_once = true;
+            let caret_on = self.caret_on.clone();
+            cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(530))
+                        .await;
+                    caret_on.set(!caret_on.get());
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            if std::env::var_os("WC_DEMO_EDIT").is_some() {
+                // Scripted evidence: type + select (screenshot).
+                let mut doc = self.doc.borrow_mut();
+                let _ = doc.nav("caret.docStart", false);
+                let _ = doc.insert_text("Typed in GPUI: ");
+                let _ = doc.nav("caret.home", false);
+                let _ = doc.nav("caret.end", true);
+                drop(doc);
+            }
             if std::env::var_os("WC_SHOT").is_some() {
                 cx.spawn(async move |_, cx| {
                     cx.background_executor()
@@ -150,13 +487,14 @@ impl Render for Shell {
         } else {
             format!("{:.0}%", zoom * 100.0)
         };
-        let (doc_name, doc_pages, doc_words) = {
+        let (doc_name, doc_pages, doc_words, doc_dirty) = {
             let d = self.doc.borrow();
-            (d.name.clone(), d.page_count(), d.word_count())
+            (d.name.clone(), d.page_count(), d.word_count(), d.dirty())
         };
         let status = format!(
-            "{} · page {}/{} · {} words · {} · slot cache {} slots {:.1}MB",
+            "{}{} · page {}/{} · {} words · {} · slot cache {} slots {:.1}MB",
             doc_name,
+            if doc_dirty { " ●" } else { "" },
             (first_visible + 1).min(doc_pages),
             doc_pages,
             doc_words,
@@ -175,6 +513,12 @@ impl Render for Shell {
             let d = self.doc.borrow();
             (0..d.page_count()).map(|p| d.page_size(p)).collect()
         };
+        let selection_rects = self.doc.borrow().selection_rects();
+        let caret_rect = self.doc.borrow().caret_rect();
+        let caret_visible = self.caret_on.get();
+        let canvas_bounds = self.canvas_bounds.clone();
+        let entity = cx.entity();
+        let focus = self.focus.clone();
         let painter = self.painter.clone();
         let viewport = self.viewport.clone();
         let scroll_y = self.scroll_y;
@@ -198,6 +542,10 @@ impl Render for Shell {
             .flex()
             .flex_col()
             .bg(rgb(0x1e1e1e))
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                s.on_key_down(ev, window, cx)
+            }))
             .child(
                 div()
                     .flex()
@@ -239,13 +587,26 @@ impl Render for Shell {
                     .child(
                         div()
                             .text_color(rgb(0xffaa00))
-                            .child("ALPHA · read-only"),
+                            .child("ALPHA"),
                     ),
             )
             .child(
                 div()
                     .flex_1()
                     .overflow_hidden()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|s, ev: &MouseDownEvent, window, cx| {
+                            s.on_mouse_down(ev, window, cx)
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(|s, ev: &MouseMoveEvent, window, cx| {
+                        s.on_mouse_move(ev, window, cx)
+                    }))
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _: &MouseUpEvent, _, _| s.selecting = false),
+                    )
                     .on_scroll(cx.listener(
                         move |s, ev: &ScrollEvent, _, cx| {
                             s.scroll_y -= f32::from(ev.delta.pixel_delta(px(20.0)).y);
@@ -260,6 +621,12 @@ impl Render for Shell {
                                     f32::from(bounds.size.width),
                                     f32::from(bounds.size.height),
                                 ));
+                                canvas_bounds.set(Some(bounds));
+                                window.handle_input(
+                                    &focus,
+                                    ElementInputHandler::new(bounds, entity.clone()),
+                                    cx,
+                                );
                                 let mut painter = painter.borrow_mut();
                                 painter.flush_drops(cx);
                                 for (page, off, scene) in &scenes {
@@ -285,6 +652,23 @@ impl Render for Shell {
                                         },
                                         rgb(0xffffff),
                                     ));
+                                    for (sel_page, r) in &selection_rects {
+                                        if sel_page == page {
+                                            window.paint_quad(fill(
+                                                Bounds {
+                                                    origin: point(
+                                                        x + px(r.x * zoom),
+                                                        y + px(r.y * zoom),
+                                                    ),
+                                                    size: size(
+                                                        px(r.w * zoom),
+                                                        px(r.h * zoom),
+                                                    ),
+                                                },
+                                                rgba(0x2f6fed55),
+                                            ));
+                                        }
+                                    }
                                     let page_no = *page;
                                     let doc = doc.clone();
                                     let mut slot_source =
@@ -311,6 +695,24 @@ impl Render for Shell {
                                         },
                                         &mut slot_source,
                                     );
+                                    if caret_visible
+                                        && let Some((caret_page, r)) = &caret_rect
+                                        && caret_page == page
+                                    {
+                                        window.paint_quad(fill(
+                                            Bounds {
+                                                origin: point(
+                                                    x + px(r.x * zoom),
+                                                    y + px(r.y * zoom),
+                                                ),
+                                                size: size(
+                                                    px((r.w * zoom).max(2.0)),
+                                                    px(r.h * zoom),
+                                                ),
+                                            },
+                                            rgb(0x1a73e8),
+                                        ));
+                                    }
                                     println!(
                                         "paint page={} glyphs={} errors={} fills={} lines={} slots={} placeholder={}",
                                         page,
@@ -338,6 +740,134 @@ impl Render for Shell {
     }
 }
 
+impl Shell {
+    fn page_origin(&self, page: usize) -> Option<Point<Pixels>> {
+        let bounds = self.canvas_bounds.get()?;
+        let zoom = self.effective_zoom();
+        let (offsets, _, _) = self.page_offsets(zoom);
+        let (pw, _) = self.doc.borrow().page_size(page);
+        Some(point(
+            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0)),
+            bounds.origin.y + px(offsets.get(page)? - self.scroll_y),
+        ))
+    }
+}
+
+impl EntityInputHandler for Shell {
+    /// Composition deferred (#11): returning false disables
+    /// platform IME, so no composition ever starts and no
+    /// synthetic commit is generated. Ordinary typing arrives
+    /// as physical `key_char` in `on_key_down`.
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        IME_COMPOSITION_SUPPORTED
+    }
+
+    fn text_for_range(
+        &mut self,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = self.doc.borrow().paragraph_text();
+        let start = byte_for_utf16(&text, range.start);
+        let end = byte_for_utf16(&text, range.end).max(start);
+        *adjusted_range = Some(utf16_for_byte(&text, start)..utf16_for_byte(&text, end));
+        Some(text[start..end].to_string())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let para = self.doc.borrow().paragraph_text();
+        let (anchor, focus) = self.doc.borrow().paragraph_selection_bytes();
+        let (a, f) = (
+            utf16_for_byte(&para, anchor.min(para.len())),
+            utf16_for_byte(&para, focus.min(para.len())),
+        );
+        Some(UTF16Selection {
+            range: a.min(f)..a.max(f),
+            reversed: anchor > focus,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        // No composition state exists (#11 deferred).
+        None
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {
+        deferred_unmark_text(&mut self.doc.borrow_mut());
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        // Composition commit entry point: deferred (#11), total
+        // no-op even if a platform delivers one despite IME
+        // being disabled. Ordinary typing uses `on_key_down`.
+        deferred_composition_commit(&mut self.doc.borrow_mut(), range, text);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        // Marked text is never stored or painted (#11 deferred).
+        deferred_mark_text(
+            &mut self.doc.borrow_mut(),
+            range,
+            new_text,
+            new_selected_range,
+        );
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        let para = self.doc.borrow().paragraph_text();
+        let zoom = self.effective_zoom();
+        let start = byte_for_utf16(&para, range_utf16.start);
+        let end = byte_for_utf16(&para, range_utf16.end).max(start);
+        let (page, r) = self.doc.borrow().paragraph_range_rect(start, end)?;
+        let origin = self.page_origin(page)?;
+        Some(Bounds {
+            origin: point(origin.x + px(r.x * zoom), origin.y + px(r.y * zoom)),
+            size: size(px((r.w * zoom).max(2.0)), px(r.h * zoom)),
+        })
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (page, x, y) = self.page_point(point)?;
+        // Read-only probe: selection and page hint must not move.
+        character_index_at(&self.doc.borrow(), page, x, y)
+    }
+}
+
 pub fn run(path: Option<PathBuf>) {
     let doc = match &path {
         Some(p) => DocumentView::open_path(p).unwrap_or_else(|e| {
@@ -359,7 +889,7 @@ pub fn run(path: Option<PathBuf>) {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|_| Shell::new(doc)),
+            move |_, cx| cx.new(|cx| Shell::new(doc, cx)),
         )
         .detach_and_log_err(cx);
     });
@@ -386,5 +916,199 @@ mod tests {
         assert!((fit_width_zoom(660.0, 612.0) - 1.0).abs() < 0.01);
         assert_eq!(fit_width_zoom(200.0, 612.0), 0.5);
         assert_eq!(fit_width_zoom(5000.0, 612.0), 2.0);
+    }
+    fn doc_at_start() -> DocumentView {
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        doc
+    }
+
+    fn type_key(doc: &mut DocumentView, key: &str, key_char: Option<&str>) {
+        if let Some(text) = ordinary_key_text(key, key_char, false, false, false, false) {
+            insert_plain_text(doc, None, &text).unwrap();
+        }
+    }
+
+    // ChatGPT High acceptance checklist (PR #19, option B):
+    // no timing/text-match/held heuristic remains (composition
+    // is disabled at the boundary); the tests below cover the
+    // behavioral items.
+
+    #[test]
+    fn composition_disabled_at_input_boundary() {
+        const { assert!(!IME_COMPOSITION_SUPPORTED) };
+    }
+
+    #[test]
+    fn ordinary_typing_inserts_each_character_exactly_once() {
+        let mut doc = doc_at_start();
+        for ch in ["h", "i", " ", "a"] {
+            type_key(&mut doc, ch, Some(ch));
+        }
+        // Engine autocapitalizes the first letter.
+        assert!(doc.paragraph_text().starts_with("Hi a"));
+        assert!(doc.dirty());
+    }
+
+    #[test]
+    fn rapid_repeat_rollover_and_modifier_releases() {
+        let mut doc = doc_at_start();
+        // Rollover: Down a, Down b (releases in any order are
+        // not input events here) inserts in arrival order.
+        type_key(&mut doc, "a", Some("a"));
+        type_key(&mut doc, "b", Some("b"));
+        // Key repeat: every event inserts, no KeyUp needed.
+        for _ in 0..5 {
+            type_key(&mut doc, "x", Some("x"));
+        }
+        // Shift reflected in key_char; releasing Shift first
+        // discards nothing.
+        type_key(&mut doc, "a", Some("A"));
+        assert!(doc.paragraph_text().starts_with("abxxxxxA"));
+        // Command chords and navigation keys insert nothing.
+        assert_eq!(
+            ordinary_key_text("a", Some("a"), true, false, false, false),
+            None
+        );
+        assert_eq!(
+            ordinary_key_text("a", Some("a"), false, true, false, false),
+            None
+        );
+        assert_eq!(
+            ordinary_key_text("a", Some("a"), false, false, true, false),
+            None
+        );
+        // AltGr character input is ordinary typing.
+        assert_eq!(
+            ordinary_key_text("e", Some("é"), false, false, true, true),
+            Some("é".to_string())
+        );
+        for key in ["left", "enter", "tab", "backspace", "escape"] {
+            assert_eq!(
+                ordinary_key_text(key, Some("x"), false, false, false, false),
+                None
+            );
+        }
+        assert_eq!(
+            ordinary_key_text("f1", None, false, false, false, false),
+            None
+        );
+    }
+
+    #[test]
+    fn unicode_direct_input_and_explicit_range() {
+        let mut doc = doc_at_start();
+        assert!(insert_plain_text(&mut doc, None, "日本😀é").unwrap());
+        assert!(doc.paragraph_text().starts_with("日本😀é"));
+        // Explicit UTF-16 range replaces exactly that span
+        // (日=1, 本=1, 😀=2 units).
+        assert!(insert_plain_text(&mut doc, Some(0..4), "AB").unwrap());
+        assert!(doc.paragraph_text().starts_with("ABé"));
+        // Empty text over a range deletes it; empty at a caret
+        // with no selection is a no-op.
+        assert!(insert_plain_text(&mut doc, Some(0..2), "").unwrap());
+        assert!(doc.paragraph_text().starts_with('é'));
+        doc.nav("caret.home", false).unwrap();
+        assert!(!insert_plain_text(&mut doc, None, "").unwrap());
+    }
+
+    #[test]
+    fn composition_callbacks_cannot_mutate_document() {
+        let mut doc = doc_at_start();
+        let before = doc.paragraph_text();
+        // Mark (any text/range), unmark, and commit (any
+        // text/range, including empty-range delete) are no-ops.
+        assert!(!deferred_mark_text(&mut doc, None, "かな", Some(0..2)));
+        assert!(!deferred_mark_text(&mut doc, Some(0..3), "a", None));
+        assert!(!deferred_unmark_text(&mut doc));
+        assert!(!deferred_composition_commit(&mut doc, None, "かな"));
+        assert!(!deferred_composition_commit(&mut doc, Some(0..3), "x"));
+        assert!(!deferred_composition_commit(&mut doc, Some(0..3), ""));
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+        // Ordinary typing still works immediately after.
+        type_key(&mut doc, "z", Some("z"));
+        assert!(doc.paragraph_text().starts_with('z'));
+    }
+
+    #[test]
+    fn doc_switch_focus_and_caret_move_stale_composition_noop() {
+        // Composition attempted in A, document switches to B:
+        // every later composition callback is a no-op in B, and
+        // ordinary typing in B is unaffected.
+        let mut doc_a = doc_at_start();
+        assert!(!deferred_mark_text(&mut doc_a, None, "かな", Some(0..2)));
+        let mut doc_b = doc_at_start();
+        let before_b = doc_b.paragraph_text();
+        assert!(!deferred_composition_commit(&mut doc_b, None, "かな"));
+        assert!(!deferred_composition_commit(&mut doc_b, Some(0..2), ""));
+        assert!(!deferred_unmark_text(&mut doc_b));
+        assert_eq!(doc_b.paragraph_text(), before_b);
+        assert!(!doc_b.dirty());
+        type_key(&mut doc_b, "q", Some("q"));
+        assert!(doc_b.paragraph_text().starts_with('q'));
+
+        // Caret/paragraph move and focus loss/gain (no state to
+        // lose) likewise leave composition callbacks inert.
+        let mut doc = doc_at_start();
+        assert!(!deferred_mark_text(&mut doc, None, "a", Some(0..1)));
+        doc.nav("caret.paraDown", false).unwrap();
+        doc.nav("caret.paraDown", false).unwrap();
+        let before = doc.paragraph_text();
+        assert!(!deferred_composition_commit(&mut doc, None, "a"));
+        assert!(!deferred_unmark_text(&mut doc));
+        assert_eq!(doc.paragraph_text(), before);
+        assert!(!doc.dirty());
+        type_key(&mut doc, "b", Some("b"));
+        assert!(doc.paragraph_text().contains('b'));
+    }
+
+    #[test]
+    fn plain_clipboard_preserved() {
+        let mut doc = doc_at_start();
+        doc.nav("caret.end", true).unwrap();
+        let copied = doc.copy_plain().unwrap();
+        assert!(!copied.is_empty());
+        doc.nav("caret.home", false).unwrap();
+        doc.paste_plain("Pasted: ").unwrap();
+        assert!(doc.paragraph_text().starts_with("Pasted: "));
+    }
+
+    fn caret_rect_x(doc: &DocumentView) -> f32 {
+        doc.caret_rect().map(|(_, r)| r.x + 1.0).unwrap_or(0.0)
+    }
+
+    #[test]
+    fn character_index_rejects_other_paragraph() {
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        let (page, caret) = doc.caret_rect().unwrap();
+        // Point at the caret: index in the caret paragraph.
+        let idx = character_index_at(&doc, page, caret.x + 1.0, caret.y + caret.h / 2.0);
+        assert_eq!(idx, Some(0));
+        // Point far below (another paragraph): no index.
+        let (pw, _) = doc.page_size(0);
+        assert_eq!(character_index_at(&doc, 0, pw / 2.0, 400.0), None);
+        // Probing preserves selection, caret, and page hint.
+        doc.nav("caret.end", true).unwrap();
+        let selection = doc.paragraph_selection_bytes();
+        let caret = doc.caret_rect().map(|(p, r)| (p, r.x, r.y));
+        let hint = doc.page_hint();
+        let _ = character_index_at(&doc, 0, pw / 2.0, 400.0);
+        let _ = character_index_at(&doc, page, caret_rect_x(&doc), 10.0);
+        assert_eq!(doc.paragraph_selection_bytes(), selection);
+        assert_eq!(doc.caret_rect().map(|(p, r)| (p, r.x, r.y)), caret);
+        assert_eq!(doc.page_hint(), hint);
+    }
+
+    #[test]
+    fn utf16_byte_roundtrip() {
+        let s = "a\u{1f600}b\u{65e5}";
+        assert_eq!(utf16_len(s), 5);
+        assert_eq!(byte_for_utf16(s, 0), 0);
+        assert_eq!(byte_for_utf16(s, 1), 1);
+        assert_eq!(byte_for_utf16(s, 3), 5);
+        assert_eq!(byte_for_utf16(s, 99), s.len());
+        assert_eq!(utf16_for_byte(s, 5), 3);
     }
 }

@@ -1,24 +1,32 @@
-//! Read-only document view (issue #9 shell backing): owns the engine
-//! Session on the main thread, layout, FontBridge, and scene cache.
-//! The GPUI shell never touches engine internals; it asks for page
-//! scenes and hybrid-slot rasters here. Editing lands in #10-#11.
+//! Document view (issue #9 shell backing, #10 editing): owns the
+//! engine Session on the main thread, layout, FontBridge, and scene
+//! cache. The GPUI shell never touches engine internals; it asks for
+//! page scenes, hybrid-slot rasters, caret/selection geometry, and
+//! runs engine commands through here.
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
+use wordcraft_engine::doc::StoryRef;
 use wordcraft_engine::layout::DocLayout;
 use wordcraft_engine::layout::display::{DisplayOptions, page_display};
 use wordcraft_engine::render::{RenderOptions, render_page};
-use wordcraft_engine::{Session, io, sample};
+use wordcraft_engine::{Selection, Session, io, sample};
 
 use crate::font_bridge::FontBridge;
 use crate::page_scene::{PageScene, Rect, SceneCache};
 
 pub struct DocumentView {
+    /// Process-unique identity, kept for #11: future IME
+    /// composition binds to it so it can never leak into a
+    /// newly opened document. Composition is currently deferred.
+    id: u64,
     session: Session,
     layout: Arc<DocLayout>,
     bridge: FontBridge,
     cache: SceneCache,
+    revision: u64,
     pub name: String,
 }
 
@@ -37,14 +45,31 @@ impl DocumentView {
     }
 
     fn from_session(mut session: Session, name: String) -> Self {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         let layout = session.layout();
         Self {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             session,
             layout,
             bridge: FontBridge::new(),
             cache: SceneCache::new(),
+            revision: 1,
             name,
         }
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn page_hint(&self) -> usize {
+        self.session.page_hint
+    }
+
+    /// Opaque identity of the caret paragraph (story + path).
+    pub fn paragraph_key(&self) -> String {
+        let focus = &self.session.sel.focus;
+        format!("{:?}:{}", focus.story, focus.path)
     }
 
     pub fn page_count(&self) -> usize {
@@ -64,12 +89,264 @@ impl DocumentView {
         self.session.word_count()
     }
 
-    /// Extracted scene for a page (Arc-cached). Read-only shell:
-    /// revision is constant until editing (#10) bumps it per page.
+    /// Extracted scene for a page (Arc-cached per revision; every
+    /// mutating command bumps the revision, invalidating stale scenes).
     pub fn scene(&mut self, page: usize) -> Option<Arc<PageScene>> {
         let page_layout = self.layout.pages.get(page)?;
         let draws = page_display(&self.session.doc, page_layout, &DisplayOptions::default());
-        Some(self.cache.get_or_extract(page, 1, &draws, &mut self.bridge))
+        Some(
+            self.cache
+                .get_or_extract(page, self.revision, &draws, &mut self.bridge),
+        )
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn dirty(&self) -> bool {
+        self.session.dirty
+    }
+
+    pub fn has_selection(&self) -> bool {
+        !self.session.sel.is_collapsed()
+    }
+
+    /// Click/drag hit-test: page points -> engine position. Without
+    /// `extend` the selection collapses to the hit; with it the anchor
+    /// stays and only the focus moves (drag selection).
+    pub fn hit(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
+        let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
+            return false;
+        };
+        self.session.page_hint = page;
+        if extend {
+            self.session.sel.focus = pos;
+        } else {
+            self.session.sel = Selection::caret(pos);
+        }
+        true
+    }
+
+    /// Read-only hit probe for `character_index_for_point`:
+    /// (paragraph key, paragraph plain text, byte offset) at the
+    /// point. The key lets the shell reject offsets into a paragraph
+    /// other than the caret paragraph (the input model is caret-
+    /// paragraph-relative). Takes `&self` — selection and page hint
+    /// cannot move.
+    pub fn hit_probe(&self, page: usize, x: f32, y: f32) -> Option<(String, String, usize)> {
+        let pos = self.layout.hit(page, x, y, StoryRef::Body)?;
+        let text = self
+            .session
+            .doc
+            .para_at(&pos)
+            .map(|p| p.plain_text())
+            .unwrap_or_default();
+        Some((format!("{:?}:{}", pos.story, pos.path), text, pos.off))
+    }
+
+    /// Caret geometry (page, rect in page points); width may be 0 for
+    /// upright text — the shell paints a 2px bar.
+    pub fn caret_rect(&self) -> Option<(usize, Rect)> {
+        let c = self
+            .layout
+            .caret_on(&self.session.sel.focus, self.session.page_hint)?;
+        Some((
+            c.page,
+            Rect {
+                x: c.x,
+                y: c.top,
+                w: c.width,
+                h: c.height,
+            },
+        ))
+    }
+
+    /// Selection highlight rects (page, rect in page points).
+    pub fn selection_rects(&self) -> Vec<(usize, Rect)> {
+        if self.session.sel.is_collapsed() {
+            return Vec::new();
+        }
+        let (a, b) = self.session.sel.ordered();
+        self.layout
+            .selection_rects(&self.session.doc, &a, &b, self.session.page_hint)
+            .into_iter()
+            .map(|(page, r)| {
+                (
+                    page,
+                    Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    },
+                )
+            })
+            .collect()
+    }
+
+    /// Run an engine command. Mutating commands refresh layout and
+    /// bump the scene revision; pure navigation does neither.
+    pub fn run(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let mutates = self
+            .session
+            .registry
+            .get(id)
+            .map(|spec| spec.mutates)
+            .unwrap_or(true);
+        let out = self.session.run(id, &params).map_err(|e| e.to_string())?;
+        if mutates {
+            self.layout = self.session.layout();
+            self.revision += 1;
+        }
+        Ok(out)
+    }
+
+    // --- Editing (#11): every mutation is an engine command, so
+    // undo/dirty/layout stay engine-owned. `run` bumps revision.
+
+    pub fn insert_text(&mut self, text: &str) -> Result<(), String> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if text.contains('\n') || text.contains('\r') {
+            self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        } else {
+            self.run("text.insert", serde_json::json!({ "text": text }))?;
+        }
+        Ok(())
+    }
+
+    pub fn backspace(&mut self) -> Result<(), String> {
+        self.run("text.backspace", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn delete_forward(&mut self) -> Result<(), String> {
+        self.run("text.delete", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn new_paragraph(&mut self) -> Result<(), String> {
+        self.run("text.newParagraph", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn tab(&mut self) -> Result<(), String> {
+        self.run("text.tab", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    pub fn select_all(&mut self) -> Result<(), String> {
+        self.run("select.all", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Plain-text copy: returns text for the system clipboard.
+    pub fn copy_plain(&mut self) -> Result<String, String> {
+        self.run("edit.copy", serde_json::json!({}))?;
+        Ok(self.session.clipboard_text.clone())
+    }
+
+    pub fn cut_plain(&mut self) -> Result<String, String> {
+        self.run("edit.cut", serde_json::json!({}))?;
+        Ok(self.session.clipboard_text.clone())
+    }
+
+    pub fn paste_plain(&mut self, text: &str) -> Result<(), String> {
+        if text.is_empty() {
+            return Err("the clipboard is empty".into());
+        }
+        self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        Ok(())
+    }
+
+    pub fn selected_text(&self) -> String {
+        self.session.selected_text()
+    }
+
+    // --- Input model: ranges are UTF-16 offsets into the caret
+    // paragraph's plain text. IME composition is deferred (#11)
+    // and disabled at the shell input boundary; these accessors
+    // serve ordinary typing, selection, and clipboard.
+
+    pub fn paragraph_text(&self) -> String {
+        self.session
+            .doc
+            .para_at(&self.session.sel.focus)
+            .map(|p| p.plain_text())
+            .unwrap_or_default()
+    }
+
+    /// (anchor, focus) byte offsets in the caret paragraph; anchor
+    /// collapses to focus when the selection spans paragraphs.
+    pub fn paragraph_selection_bytes(&self) -> (usize, usize) {
+        let sel = &self.session.sel;
+        if sel.anchor.path == sel.focus.path && sel.anchor.story == sel.focus.story {
+            (sel.anchor.off, sel.focus.off)
+        } else {
+            (sel.focus.off, sel.focus.off)
+        }
+    }
+
+    pub fn set_paragraph_selection_bytes(&mut self, start: usize, end: usize) {
+        let mut anchor = self.session.sel.focus.clone();
+        anchor.off = start;
+        let mut focus = self.session.sel.focus.clone();
+        focus.off = end;
+        self.session.sel = Selection { anchor, focus };
+    }
+
+    /// Accurate page rect for a byte range in the caret paragraph
+    /// (engine selection rects; caret rect for an empty range).
+    pub fn paragraph_range_rect(&self, start: usize, end: usize) -> Option<(usize, Rect)> {
+        if start == end {
+            // Geometry at the requested offset, not the live caret.
+            let mut pos = self.session.sel.focus.clone();
+            pos.off = start;
+            let c = self.layout.caret_on(&pos, self.session.page_hint)?;
+            return Some((
+                c.page,
+                Rect {
+                    x: c.x,
+                    y: c.top,
+                    w: c.width,
+                    h: c.height,
+                },
+            ));
+        }
+        let mut a = self.session.sel.focus.clone();
+        a.off = start.min(end);
+        let mut b = self.session.sel.focus.clone();
+        b.off = start.max(end);
+        self.layout
+            .selection_rects(&self.session.doc, &a, &b, self.session.page_hint)
+            .into_iter()
+            .next()
+            .map(|(page, r)| {
+                (
+                    page,
+                    Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    },
+                )
+            })
+    }
+
+    /// Keyboard navigation via engine `caret.*` commands.
+    pub fn nav(&mut self, id: &str, extend: bool) -> Result<(), String> {
+        self.run(id, serde_json::json!({ "extend": extend }))?;
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(())
     }
 
     /// Hybrid slot raster: engine page raster at `scale`, cropped to
@@ -151,5 +428,119 @@ mod tests {
             )
             .is_none()
         );
+    }
+    #[test]
+    fn hit_click_sets_caret_and_drag_selects() {
+        let mut v = DocumentView::sample();
+        let (pw, _) = v.page_size(0);
+        assert!(v.hit(0, pw / 2.0, 150.0, false));
+        assert!(!v.has_selection());
+        let (page, caret) = v.caret_rect().expect("caret");
+        assert_eq!(page, 0);
+        assert!(caret.h > 0.0);
+        assert!(v.hit(0, pw / 2.0 + 120.0, 220.0, true));
+        assert!(v.has_selection());
+        assert!(!v.selection_rects().is_empty());
+        assert!(!v.hit(9999, 0.0, 0.0, false));
+    }
+
+    #[test]
+    fn nav_moves_caret_without_revision_bump() {
+        let mut v = DocumentView::sample();
+        let rev = v.revision();
+        v.nav("caret.docStart", false).unwrap();
+        let start = v.caret_rect().unwrap().1;
+        v.nav("caret.right", false).unwrap();
+        v.nav("caret.down", false).unwrap();
+        v.nav("caret.end", false).unwrap();
+        let end = v.caret_rect().unwrap().1;
+        assert!(end.x > start.x || end.y > start.y);
+        v.nav("caret.pageDown", true).unwrap();
+        assert!(v.has_selection());
+        v.nav("caret.home", false).unwrap();
+        assert_eq!(v.revision(), rev);
+        assert!(!v.dirty());
+    }
+    #[test]
+    fn typing_loop_dirty_revision_and_clipboard() {
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        let rev = v.revision();
+        v.insert_text("Hello GPUI ").unwrap();
+        assert!(v.dirty());
+        assert!(v.revision() > rev);
+        assert!(v.paragraph_text().starts_with("Hello GPUI "));
+        v.backspace().unwrap();
+        assert!(v.paragraph_text().starts_with("Hello GPUI"));
+        v.new_paragraph().unwrap();
+        v.insert_text("second line").unwrap();
+        assert!(v.paragraph_text().starts_with("second line"));
+        v.delete_forward().unwrap(); // at paragraph end: joins next paragraph (engine behavior)
+        assert!(v.paragraph_text().starts_with("second line"));
+        // Plain clipboard round-trip.
+        v.nav("caret.home", false).unwrap();
+        v.nav("caret.end", true).unwrap();
+        let copied = v.copy_plain().unwrap();
+        assert!(!copied.is_empty());
+        assert!(v.selected_text().starts_with(&copied) || copied.starts_with(&v.selected_text()));
+        let cut = v.cut_plain().unwrap();
+        assert_eq!(cut, copied);
+        v.paste_plain(&cut).unwrap();
+        assert!(v.paragraph_text().starts_with(&cut));
+        assert!(v.paste_plain("").is_err());
+    }
+
+    #[test]
+    fn paragraph_range_rect_and_selection_bytes() {
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("abcdef").unwrap();
+        assert_eq!(v.paragraph_selection_bytes().1, 6);
+        v.set_paragraph_selection_bytes(1, 4);
+        assert_eq!(v.selected_text(), "bcd");
+        let (page, r) = v.paragraph_range_rect(1, 4).expect("rect");
+        assert_eq!(page, 0);
+        assert!(r.w > 0.0 && r.h > 0.0);
+        assert!(v.paragraph_range_rect(2, 2).is_some());
+        // Empty range: geometry at the requested offset (caret is at
+        // 6 after insert + selection restore is not assumed).
+        let (_, r1) = v.paragraph_range_rect(1, 1).expect("empty rect 1");
+        let (_, r4) = v.paragraph_range_rect(4, 4).expect("empty rect 4");
+        assert!(r4.x > r1.x, "offset 4 right of offset 1: {r1:?} {r4:?}");
+        assert!(r1.h > 0.0);
+    }
+
+    #[test]
+    fn hit_probe_is_read_only() {
+        let mut v = DocumentView::sample();
+        let (pw, _) = v.page_size(0);
+        assert!(v.hit(0, pw / 2.0, 150.0, false));
+        assert!(v.hit(0, pw / 2.0 + 120.0, 220.0, true));
+        let sel_before = v.paragraph_selection_bytes();
+        let text_before = v.selected_text();
+        let hint_before = v.page_hint();
+        let caret_before = v.caret_rect();
+        // Probe elsewhere, including another page when present.
+        let (key, para, off) = v.hit_probe(0, pw / 2.0, 400.0).expect("probe");
+        assert!(off <= para.len());
+        // The probe identifies its paragraph so the shell can reject
+        // offsets outside the caret paragraph.
+        assert_ne!(key, v.paragraph_key());
+        if v.page_count() > 1 {
+            let _ = v.hit_probe(1, pw / 2.0, 150.0);
+        }
+        assert_eq!(v.paragraph_selection_bytes(), sel_before);
+        assert_eq!(v.selected_text(), text_before);
+        assert_eq!(v.page_hint(), hint_before);
+        assert_eq!(v.caret_rect(), caret_before);
+        assert!(v.hit_probe(9999, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn document_ids_unique_and_paragraph_key_stable() {
+        let a = DocumentView::sample();
+        let b = DocumentView::sample();
+        assert_ne!(a.id(), b.id());
+        assert_eq!(a.paragraph_key(), a.paragraph_key());
     }
 }
