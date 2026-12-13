@@ -17,6 +17,15 @@ use wordcraft_engine::{Selection, Session, io, sample};
 use crate::font_bridge::FontBridge;
 use crate::page_scene::{PageScene, Rect, SceneCache};
 
+/// Toolbar format state from engine `format.state` (selection or
+/// pending format at a collapsed caret).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FormatState {
+    pub bold: bool,
+    pub italic: bool,
+    pub underline: bool,
+}
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -262,6 +271,44 @@ impl DocumentView {
             return Err("the clipboard is empty".into());
         }
         self.run("edit.pasteText", serde_json::json!({ "text": text }))?;
+        Ok(())
+    }
+
+    pub fn format_state(&mut self) -> FormatState {
+        let v = self
+            .run("format.state", serde_json::json!({}))
+            .unwrap_or_default();
+        let get = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
+        FormatState {
+            bold: get("bold"),
+            italic: get("italic"),
+            underline: get("underline"),
+        }
+    }
+    pub fn toggle_bold(&mut self) -> Result<(), String> {
+        self.run("format.bold", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn toggle_italic(&mut self) -> Result<(), String> {
+        self.run("format.italic", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn toggle_underline(&mut self) -> Result<(), String> {
+        self.run("format.underline", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn can_undo(&self) -> bool {
+        self.session.can_undo()
+    }
+    pub fn can_redo(&self) -> bool {
+        self.session.can_redo()
+    }
+    pub fn undo(&mut self) -> Result<(), String> {
+        self.run("edit.undo", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn redo(&mut self) -> Result<(), String> {
+        self.run("edit.redo", serde_json::json!({}))?;
         Ok(())
     }
 
@@ -534,6 +581,36 @@ mod tests {
         assert_eq!(v.page_hint(), hint_before);
         assert_eq!(v.caret_rect(), caret_before);
         assert!(v.hit_probe(9999, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn format_toggle_pending_and_undo_redo() {
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        assert!(!v.can_undo() && !v.can_redo());
+        // Pending format at collapsed caret, then typed text inherits.
+        v.toggle_bold().unwrap();
+        assert!(v.format_state().bold);
+        v.insert_text("B").unwrap();
+        assert!(v.format_state().bold);
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        let st = v.format_state();
+        assert!(st.italic && st.underline);
+        // Undo/redo round-trip.
+        assert!(v.can_undo());
+        v.undo().unwrap();
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert!(v.format_state().underline);
+        // Selection toggle on a fresh plain paragraph.
+        v.nav("caret.docEnd", false).unwrap();
+        v.new_paragraph().unwrap();
+        v.insert_text("plain").unwrap();
+        v.nav("caret.home", false).unwrap();
+        v.nav("caret.end", true).unwrap();
+        v.toggle_bold().unwrap();
+        assert!(v.format_state().bold);
     }
 
     #[test]

@@ -333,6 +333,36 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                "b" => {
+                    let _ = self.doc.borrow_mut().toggle_bold();
+                    cx.notify();
+                    return;
+                }
+                "i" => {
+                    let _ = self.doc.borrow_mut().toggle_italic();
+                    cx.notify();
+                    return;
+                }
+                "u" => {
+                    let _ = self.doc.borrow_mut().toggle_underline();
+                    cx.notify();
+                    return;
+                }
+                "z" if extend => {
+                    let _ = self.doc.borrow_mut().redo();
+                    cx.notify();
+                    return;
+                }
+                "z" => {
+                    let _ = self.doc.borrow_mut().undo();
+                    cx.notify();
+                    return;
+                }
+                "y" => {
+                    let _ = self.doc.borrow_mut().redo();
+                    cx.notify();
+                    return;
+                }
                 _ => {}
             }
         }
@@ -487,9 +517,17 @@ impl Render for Shell {
         } else {
             format!("{:.0}%", zoom * 100.0)
         };
-        let (doc_name, doc_pages, doc_words, doc_dirty) = {
-            let d = self.doc.borrow();
-            (d.name.clone(), d.page_count(), d.word_count(), d.dirty())
+        let (doc_name, doc_pages, doc_words, doc_dirty, fmt, can_undo, can_redo) = {
+            let mut d = self.doc.borrow_mut();
+            (
+                d.name.clone(),
+                d.page_count(),
+                d.word_count(),
+                d.dirty(),
+                d.format_state(),
+                d.can_undo(),
+                d.can_redo(),
+            )
         };
         let status = format!(
             "{}{} · page {}/{} · {} words · {} · slot cache {} slots {:.1}MB",
@@ -537,6 +575,23 @@ impl Render for Shell {
                 .child(label)
         };
 
+        let toggle = |label: &'static str, active: bool, enabled: bool| {
+            div()
+                .id(label)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                .text_color(if enabled {
+                    rgb(0xeeeeee)
+                } else {
+                    rgb(0x777777)
+                })
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x3d3d3d)))
+                .child(label)
+        };
+
         div()
             .size_full()
             .flex()
@@ -556,6 +611,11 @@ impl Render for Shell {
                     .py_2()
                     .bg(rgb(0x252526))
                     .child(button("Open").on_click(cx.listener(|s, _, _, cx| s.open_dialog(cx))))
+                    .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
+                    .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
+                    .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
+                    .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().undo(); cx.notify(); })))
+                    .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().redo(); cx.notify(); })))
                     .child(button("−").on_click(cx.listener(|s, _, _, cx| {
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
