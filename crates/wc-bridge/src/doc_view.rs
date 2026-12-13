@@ -1074,4 +1074,126 @@ mod tests {
         assert!(!recovery.exists());
         std::fs::remove_dir_all(&dir).ok();
     }
+
+    #[test]
+    fn acceptance_biu_formatting_survives_save_reopen() {
+        use wordcraft_engine::doc::Document;
+        let dir = std::env::temp_dir().join(format!("wc-biu-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("formatted.docx");
+        let doc = Document::from_text("alpha line\nbeta line");
+        let mut v = DocumentView::from_session(Session::new(doc), "biu".into());
+        v.select_all().unwrap();
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        v.save_to(&target).unwrap();
+
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        reopened.select_all().unwrap();
+        assert_eq!(
+            reopened.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            },
+            "#12 acceptance: B/I/U survive save/reopen"
+        );
+        assert!(reopened.selected_text().contains("alpha line"));
+        assert!(reopened.selected_text().contains("beta line"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn acceptance_unsupported_banner_consistent_save_reopen_no_data_loss() {
+        use wordcraft_engine::doc::para::{Float, InlineObject};
+        use wordcraft_engine::doc::{Document, Path, StoryRef};
+        let dir =
+            std::env::temp_dir().join(format!("wc-unsupported-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("with-image.docx");
+        let mut doc = Document::from_text("before the image\nafter the image");
+        // Real media bytes in the store: a dangling media key is
+        // dropped on export (verified), which would be data loss.
+        let media = doc.add_media(
+            vec![
+                0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, b'I', b'H', b'D',
+                b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 0x0a,
+                b'I', b'D', b'A', b'T', 0x78, 0x9c, 0x63, 0, 1, 0, 0, 5, 0, 1, 0x0d, 0x0a, 0x2d,
+                0xb4, 0, 0, 0, 0, b'I', b'E', b'N', b'D', 0xae, 0x42, 0x60, 0x82,
+            ],
+            "png",
+        );
+        let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+        let at = para.text.len();
+        para.insert_object(
+            at,
+            InlineObject::Image {
+                media,
+                w: 72.0,
+                h: 72.0,
+                alt: "fixture image".into(),
+                float: Float::default(),
+                crop: [0.0; 4],
+                fx: Default::default(),
+                ole: None,
+            },
+            &Default::default(),
+        )
+        .unwrap();
+        let mut v = DocumentView::from_session(Session::new(doc), "unsupported".into());
+        let before = v.unsupported_elements();
+        assert!(before.iter().any(|(l, n)| l == "images" && *n >= 1));
+        v.save_to(&target).unwrap();
+
+        let mut reopened = DocumentView::open_path(&target).unwrap();
+        assert_eq!(
+            reopened.unsupported_elements(),
+            before,
+            "#13 acceptance: banner detector consistent after save/reopen"
+        );
+        reopened.select_all().unwrap();
+        let text = reopened.selected_text();
+        assert!(text.contains("before the image"), "no data loss: {text:?}");
+        assert!(text.contains("after the image"), "no data loss: {text:?}");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn acceptance_atomic_save_failure_leaves_original_untouched() {
+        let dir = std::env::temp_dir().join(format!("wc-atomic-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("original.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&target).unwrap();
+        let original = std::fs::read(&target).unwrap();
+
+        // Force the backup step to fail: .bak path is a directory,
+        // so fs::copy errors before the rename can happen.
+        std::fs::create_dir(dir.join("original.docx.bak")).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("MustNotLand ").unwrap();
+        // Fresh session flag: pretend first save in this session.
+        v.backed_up = false;
+        assert!(v.save().is_err(), "backup failure must fail the save");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            original,
+            "original file untouched on atomic-save failure"
+        );
+        assert!(v.dirty(), "failed save keeps dirty state");
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("wc-tmp")),
+            "no tmp litter after failure"
+        );
+        // Bad-magic export also never touches the target.
+        assert!(atomic_write_docx(&target, b"not a zip", false).is_err());
+        assert_eq!(std::fs::read(&target).unwrap(), original);
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
