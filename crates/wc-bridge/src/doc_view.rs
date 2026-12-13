@@ -598,6 +598,13 @@ impl DocumentView {
         self.own_recovery.insert(path.to_path_buf());
     }
 
+    /// Whether this session wrote (or explicitly recovered)
+    /// the recovery copy at `path`: such copies are this
+    /// session's autosave, never undecided candidates to offer.
+    pub fn is_own_recovery(&self, path: &Path) -> bool {
+        self.own_recovery.contains(path)
+    }
+
     /// Mark recovery copies as offered-but-undecided: save
     /// cleanup preserves them and they cannot be save targets.
     /// The shell sets this for every candidate it displays and
