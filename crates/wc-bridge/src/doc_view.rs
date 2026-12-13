@@ -651,6 +651,93 @@ mod tests {
     }
 
     #[test]
+    fn format_cross_line_toggle_undo_redo() {
+        use wordcraft_engine::doc::Document;
+        let doc = Document::from_text("alpha line\nbeta line\ngamma line");
+        let mut v = DocumentView::from_session(Session::new(doc), "cross-line".into());
+        v.select_all().unwrap();
+        let selected = v.selected_text();
+        assert!(selected.contains("alpha line") && selected.contains("gamma line"));
+        assert_eq!(v.format_state(), FormatState::default());
+
+        // B/I/U across every line; selection survives each toggle.
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            }
+        );
+        assert_eq!(v.selected_text(), selected);
+
+        // Toggle bold back off across the same cross-line selection,
+        // then undo/redo that exact step.
+        v.toggle_bold().unwrap();
+        assert!(!v.format_state().bold);
+        assert!(v.can_undo() && !v.can_redo());
+        v.undo().unwrap();
+        assert!(v.format_state().bold, "undo restores cross-line bold");
+        assert!(v.can_redo());
+        v.redo().unwrap();
+        assert!(!v.format_state().bold, "redo removes cross-line bold");
+        // Italic/underline were separate steps and stay applied.
+        let st = v.format_state();
+        assert!(st.italic && st.underline);
+        assert_eq!(v.selected_text(), selected);
+    }
+
+    #[test]
+    fn format_pending_collapsed_caret_all_toggles() {
+        use wordcraft_engine::doc::Document;
+        let doc = Document::from_text("plain");
+        let mut v = DocumentView::from_session(Session::new(doc), "pending".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(!v.has_selection(), "collapsed caret");
+        assert_eq!(v.format_state(), FormatState::default());
+
+        // Pending B/I/U at a collapsed caret: no text changes yet,
+        // toolbar state reflects pending format.
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        assert_eq!(
+            v.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            }
+        );
+        assert_eq!(v.paragraph_text(), "plain");
+
+        // Typed text inherits pending format.
+        v.insert_text("X").unwrap();
+        assert_eq!(v.paragraph_text(), "Xplain");
+        assert_eq!(
+            v.format_state(),
+            FormatState {
+                bold: true,
+                italic: true,
+                underline: true
+            }
+        );
+
+        // Toggling pending off at the collapsed caret applies to the
+        // next typed character only.
+        v.toggle_bold().unwrap();
+        v.toggle_italic().unwrap();
+        v.toggle_underline().unwrap();
+        assert_eq!(v.format_state(), FormatState::default());
+        v.insert_text("Y").unwrap();
+        assert_eq!(v.paragraph_text(), "XYplain");
+        assert_eq!(v.format_state(), FormatState::default());
+    }
+
+    #[test]
     fn unsupported_detector_cached_per_revision() {
         let mut v = DocumentView::sample();
         let a = v.unsupported_elements();
