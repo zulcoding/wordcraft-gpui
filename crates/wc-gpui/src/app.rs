@@ -77,12 +77,21 @@ pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
 /// it started in. A stale owner means the document or paragraph
 /// changed under it: the composition must be cancelled, never
 /// committed or painted into the new context.
+///
+/// GPUI has no discard-marked-text platform API, so a composition
+/// cancelled at a boundary (Open, caret leaving the paragraph)
+/// becomes a tombstone (`cancelled`): its remaining platform
+/// callbacks (mark/commit) are total no-ops, and only the
+/// composition-ending callback (commit/unmark) clears it. Without
+/// the tombstone, clearing stale state would make the stale commit
+/// indistinguishable from fresh typing in the new context.
 #[derive(Default)]
 struct Preedit {
     text: String,
     base: Option<(usize, usize)>,
     selected: Option<Range<usize>>,
     owner: Option<(u64, String)>,
+    cancelled: bool,
 }
 
 impl Preedit {
@@ -90,9 +99,115 @@ impl Preedit {
         *self = Self::default();
     }
 
-    fn stale(&self, doc_id: u64, paragraph_key: &str) -> bool {
-        !self.text.is_empty() && self.owner.as_ref() != Some(&(doc_id, paragraph_key.to_string()))
+    fn active(&self) -> bool {
+        !self.text.is_empty() || self.base.is_some()
     }
+
+    fn stale(&self, doc_id: u64, paragraph_key: &str) -> bool {
+        self.active() && self.owner.as_ref() != Some(&(doc_id, paragraph_key.to_string()))
+    }
+
+    /// Dead composition: tombstoned at a boundary, or owner moved.
+    /// Its callbacks must not touch the document.
+    fn dead(&self, doc_id: u64, paragraph_key: &str) -> bool {
+        self.cancelled || self.stale(doc_id, paragraph_key)
+    }
+
+    /// Boundary cancel: drop the marked text but keep a tombstone
+    /// so the platform's ending commit is swallowed, not inserted
+    /// into the new document/paragraph.
+    fn cancel_at_boundary(&mut self) {
+        if self.active() {
+            self.text.clear();
+            self.base = None;
+            self.selected = None;
+            self.cancelled = true;
+        }
+    }
+}
+
+/// IME commit / plain typing (`replace_text_in_range`). Returns
+/// `Ok(false)` for a stale or boundary-cancelled composition: a
+/// total no-op (range `None` or `Some`) that only clears the
+/// tombstone. Live compositions and fresh typing insert/replace
+/// exactly as before.
+fn commit_replace_text(
+    preedit: &mut Preedit,
+    doc: &mut DocumentView,
+    range: Option<Range<usize>>,
+    text: &str,
+) -> Result<bool, String> {
+    if preedit.dead(doc.id(), &doc.paragraph_key()) {
+        preedit.cancel();
+        return Ok(false);
+    }
+    let para = doc.paragraph_text();
+    if let Some((start, end)) = preedit.base.take() {
+        // Commit over the marked base range.
+        doc.set_paragraph_selection_bytes(start, end);
+    } else if let Some(range) = range {
+        let start = byte_for_utf16(&para, range.start);
+        let end = byte_for_utf16(&para, range.end).max(start);
+        doc.set_paragraph_selection_bytes(start, end);
+    }
+    preedit.cancel();
+    if text.is_empty() {
+        if doc.has_selection() {
+            doc.backspace()?;
+        }
+    } else {
+        doc.insert_text(text)?;
+    }
+    Ok(true)
+}
+
+/// IME mark (`replace_and_mark_text_in_range`). A dead composition
+/// stays tombstoned and ignores further marks; returns whether the
+/// mark was applied.
+fn mark_text(
+    preedit: &mut Preedit,
+    doc: &DocumentView,
+    range: Option<Range<usize>>,
+    new_text: &str,
+    new_selected_range: Option<Range<usize>>,
+) -> bool {
+    if preedit.dead(doc.id(), &doc.paragraph_key()) {
+        preedit.cancel_at_boundary();
+        preedit.cancelled = true;
+        return false;
+    }
+    if preedit.base.is_none() {
+        preedit.owner = Some((doc.id(), doc.paragraph_key()));
+        let para = doc.paragraph_text();
+        preedit.base = Some(match range {
+            Some(range) => {
+                let start = byte_for_utf16(&para, range.start);
+                let end = byte_for_utf16(&para, range.end).max(start);
+                (start, end)
+            }
+            None => {
+                let (anchor, focus) = doc.paragraph_selection_bytes();
+                (anchor.min(focus), anchor.max(focus))
+            }
+        });
+    }
+    preedit.text = new_text.to_string();
+    preedit.selected = new_selected_range;
+    if preedit.text.is_empty() {
+        preedit.cancel();
+    }
+    true
+}
+
+/// UTF-16 character index at a page point, in the caret
+/// paragraph's coordinates. Points in another paragraph return
+/// `None`: their offset is meaningless in the IME model.
+fn character_index_at(doc: &DocumentView, page: usize, x: f32, y: f32) -> Option<usize> {
+    let (key, para, off) = doc.hit_probe(page, x, y)?;
+    if key != doc.paragraph_key() {
+        return None;
+    }
+    Some(utf16_for_byte(&para, off.min(para.len())))
 }
 
 struct Shell {
@@ -136,10 +251,22 @@ impl Shell {
         self.preedit.stale(doc.id(), &doc.paragraph_key())
     }
 
-    /// Cancel composition if its document/paragraph owner changed.
+    /// Tombstone the composition if its document/paragraph owner
+    /// changed, so its ending commit is swallowed (see `Preedit`).
     fn drop_stale_preedit(&mut self) {
         if self.preedit_stale() {
-            self.preedit.cancel();
+            self.preedit.cancel_at_boundary();
+        }
+    }
+
+    /// Boundary cancel with platform notification: marked range
+    /// becomes `None` and the IME panel position is invalidated so
+    /// the candidate window dismisses instead of following the
+    /// caret into the new context.
+    fn cancel_composition_at_boundary(&mut self, window: &Window) {
+        if self.preedit.active() {
+            self.preedit.cancel_at_boundary();
+            window.invalidate_character_coordinates();
         }
     }
 
@@ -185,6 +312,9 @@ impl Shell {
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Clicking away ends any composition; its commit must not
+        // land at the new caret.
+        self.cancel_composition_at_boundary(window);
         window.focus(&self.focus, cx);
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.selecting = true;
@@ -204,10 +334,30 @@ impl Shell {
         }
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // Keys that move the caret or edit the document end any
+        // composition first (copy/escape leave it to the platform).
+        let boundary_key = matches!(
+            ks.key.as_str(),
+            "backspace"
+                | "delete"
+                | "enter"
+                | "tab"
+                | "left"
+                | "right"
+                | "up"
+                | "down"
+                | "home"
+                | "end"
+                | "pageup"
+                | "pagedown"
+        ) || (cmd_mod && matches!(ks.key.as_str(), "a" | "x" | "v"));
+        if boundary_key {
+            self.cancel_composition_at_boundary(window);
+        }
         // Plain clipboard + select-all (#11). Printable text arrives
         // via EntityInputHandler, not key_down (no double insert).
         if cmd_mod {
@@ -275,7 +425,7 @@ impl Shell {
                 return;
             }
             "escape" => {
-                self.preedit.cancel();
+                self.cancel_composition_at_boundary(window);
                 cx.notify();
                 return;
             }
@@ -322,8 +472,10 @@ impl Shell {
                     match DocumentView::open_path(&path) {
                         Ok(doc) => {
                             shell.status = format!("Opened {}", doc.name);
-                            // Composition belongs to the old document.
-                            shell.preedit.cancel();
+                            // Composition belongs to the old document:
+                            // tombstone it so its ending commit is a
+                            // no-op in the new document, not an insert.
+                            shell.preedit.cancel_at_boundary();
                             shell.selecting = false;
                             shell.doc = Rc::new(RefCell::new(doc));
                             shell.scroll_y = 0.0;
@@ -705,7 +857,12 @@ impl Shell {
     fn virtual_text(&self) -> String {
         let para = self.doc.borrow().paragraph_text();
         match self.preedit.base {
-            Some((start, end)) if !self.preedit.text.is_empty() && !self.preedit_stale() => {
+            Some((start, end))
+                if !self.preedit.text.is_empty()
+                    && !self
+                        .preedit
+                        .dead(self.doc.borrow().id(), &self.doc.borrow().paragraph_key()) =>
+            {
                 let start = start.min(para.len());
                 let end = end.min(para.len()).max(start);
                 format!("{}{}{}", &para[..start], self.preedit.text, &para[end..])
@@ -779,7 +936,11 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        if self.preedit.text.is_empty() || self.preedit_stale() {
+        if self.preedit.text.is_empty()
+            || self
+                .preedit
+                .dead(self.doc.borrow().id(), &self.doc.borrow().paragraph_key())
+        {
             return None;
         }
         let (base_start, _) = self.preedit.base.unwrap_or((0, 0));
@@ -789,7 +950,15 @@ impl EntityInputHandler for Shell {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        self.drop_stale_preedit();
+        if self
+            .preedit
+            .dead(self.doc.borrow().id(), &self.doc.borrow().paragraph_key())
+        {
+            // Stale/cancelled composition ends here, inserting nothing.
+            self.preedit.cancel();
+            cx.notify();
+            return;
+        }
         if !self.preedit.text.is_empty() {
             let text = std::mem::take(&mut self.preedit.text);
             if let Some((start, end)) = self.preedit.base.take() {
@@ -810,34 +979,15 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drop_stale_preedit();
-        let para = self.doc.borrow().paragraph_text();
-        if let Some((start, end)) = self.preedit.base.take() {
-            // Commit over the marked base range.
-            self.doc
-                .borrow_mut()
-                .set_paragraph_selection_bytes(start, end);
-        } else if let Some(range) = range {
-            let start = byte_for_utf16(&para, range.start);
-            let end = byte_for_utf16(&para, range.end).max(start);
-            self.doc
-                .borrow_mut()
-                .set_paragraph_selection_bytes(start, end);
+        // A stale/cancelled composition commit is a total no-op;
+        // it must never insert into the new document/paragraph.
+        let result =
+            commit_replace_text(&mut self.preedit, &mut self.doc.borrow_mut(), range, text);
+        match result {
+            Ok(true) => self.caret_on.set(true),
+            Ok(false) => {}
+            Err(e) => self.status = e,
         }
-        self.preedit.cancel();
-        let result = if text.is_empty() {
-            if self.doc.borrow().has_selection() {
-                self.doc.borrow_mut().backspace()
-            } else {
-                Ok(())
-            }
-        } else {
-            self.doc.borrow_mut().insert_text(text)
-        };
-        if let Err(e) = result {
-            self.status = e;
-        }
-        self.caret_on.set(true);
         cx.notify();
     }
 
@@ -849,27 +999,13 @@ impl EntityInputHandler for Shell {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.drop_stale_preedit();
-        if self.preedit.base.is_none() {
-            self.preedit.owner = Some((self.doc.borrow().id(), self.doc.borrow().paragraph_key()));
-            let para = self.doc.borrow().paragraph_text();
-            self.preedit.base = Some(match range {
-                Some(range) => {
-                    let start = byte_for_utf16(&para, range.start);
-                    let end = byte_for_utf16(&para, range.end).max(start);
-                    (start, end)
-                }
-                None => {
-                    let (anchor, focus) = self.doc.borrow().paragraph_selection_bytes();
-                    (anchor.min(focus), anchor.max(focus))
-                }
-            });
-        }
-        self.preedit.text = new_text.to_string();
-        self.preedit.selected = new_selected_range;
-        if self.preedit.text.is_empty() {
-            self.preedit.cancel();
-        }
+        mark_text(
+            &mut self.preedit,
+            &self.doc.borrow(),
+            range,
+            new_text,
+            new_selected_range,
+        );
         cx.notify();
     }
 
@@ -935,8 +1071,7 @@ impl EntityInputHandler for Shell {
     ) -> Option<usize> {
         let (page, x, y) = self.page_point(point)?;
         // Read-only probe: selection and page hint must not move.
-        let (para, off) = self.doc.borrow().hit_probe(page, x, y)?;
-        Some(utf16_for_byte(&para, off.min(para.len())))
+        character_index_at(&self.doc.borrow(), page, x, y)
     }
 }
 
@@ -996,6 +1131,7 @@ mod tests {
             base: Some((3, 3)),
             selected: Some(0..2),
             owner: Some((7, "Body:0".into())),
+            cancelled: false,
         };
         assert!(!p.stale(7, "Body:0"));
         // New document (Open) or caret paragraph change: stale.
@@ -1004,6 +1140,105 @@ mod tests {
         p.cancel();
         assert!(p.text.is_empty() && p.base.is_none() && p.owner.is_none());
         assert!(!p.stale(8, "Body:1"));
+    }
+
+    fn composing_in(doc: &DocumentView) -> Preedit {
+        let mut p = Preedit::default();
+        assert!(mark_text(&mut p, doc, None, "かな", Some(0..2)));
+        p
+    }
+
+    #[test]
+    fn stale_commit_after_open_is_total_noop() {
+        // Composition starts in document A, Open swaps in B, then
+        // the platform commits: nothing may land in B, with or
+        // without an explicit replacement range.
+        for range in [None, Some(0..3)] {
+            let doc_a = DocumentView::sample();
+            let mut preedit = composing_in(&doc_a);
+            preedit.cancel_at_boundary(); // Open boundary
+            let mut doc_b = DocumentView::sample();
+            let before = doc_b.paragraph_text();
+            let applied = commit_replace_text(&mut preedit, &mut doc_b, range, "かな").unwrap();
+            assert!(!applied);
+            assert_eq!(doc_b.paragraph_text(), before);
+            assert!(!doc_b.dirty());
+            assert!(!preedit.active() && !preedit.cancelled);
+        }
+        // Even without the boundary tombstone (owner mismatch
+        // detected at commit time) the commit is a no-op.
+        let doc_a = DocumentView::sample();
+        let mut preedit = composing_in(&doc_a);
+        let mut doc_b = DocumentView::sample();
+        let before = doc_b.paragraph_text();
+        assert!(!commit_replace_text(&mut preedit, &mut doc_b, Some(0..3), "かな").unwrap());
+        assert_eq!(doc_b.paragraph_text(), before);
+        assert!(!doc_b.dirty());
+    }
+
+    #[test]
+    fn stale_commit_after_paragraph_change_is_total_noop() {
+        for range in [None, Some(0..3)] {
+            let mut doc = DocumentView::sample();
+            doc.nav("caret.docStart", false).unwrap();
+            let mut preedit = composing_in(&doc);
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.nav("caret.paraDown", false).unwrap();
+            assert!(preedit.stale(doc.id(), &doc.paragraph_key()));
+            let before = doc.paragraph_text();
+            let applied = commit_replace_text(&mut preedit, &mut doc, range, "かな").unwrap();
+            assert!(!applied);
+            assert_eq!(doc.paragraph_text(), before);
+            assert!(!doc.dirty());
+        }
+    }
+
+    #[test]
+    fn tombstoned_composition_ignores_marks_until_commit() {
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        let mut preedit = composing_in(&doc);
+        preedit.cancel_at_boundary();
+        // Continuation marks do not resurrect the composition.
+        assert!(!mark_text(&mut preedit, &doc, None, "かなか", None));
+        assert!(preedit.cancelled && preedit.text.is_empty());
+        let before = doc.paragraph_text();
+        assert!(!commit_replace_text(&mut preedit, &mut doc, None, "かなか").unwrap());
+        assert_eq!(doc.paragraph_text(), before);
+        // After the ending commit, fresh typing works again.
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "X").unwrap());
+        assert!(doc.paragraph_text().starts_with('X'));
+    }
+
+    #[test]
+    fn same_paragraph_commit_and_typing_still_edit() {
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        // Live composition commits over its base range.
+        let mut preedit = composing_in(&doc);
+        assert!(commit_replace_text(&mut preedit, &mut doc, None, "かな").unwrap());
+        assert!(doc.paragraph_text().starts_with("かな"));
+        assert!(doc.dirty());
+        // Plain typing with an explicit range replaces it.
+        let mut none = Preedit::default();
+        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "AB").unwrap());
+        assert!(doc.paragraph_text().starts_with("AB"));
+        // Empty text over a range deletes the range.
+        assert!(commit_replace_text(&mut none, &mut doc, Some(0..2), "").unwrap());
+        assert!(!doc.paragraph_text().starts_with("AB"));
+    }
+
+    #[test]
+    fn character_index_rejects_other_paragraph() {
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        let (page, caret) = doc.caret_rect().unwrap();
+        // Point at the caret: index in the caret paragraph.
+        let idx = character_index_at(&doc, page, caret.x + 1.0, caret.y + caret.h / 2.0);
+        assert_eq!(idx, Some(0));
+        // Point far below (another paragraph): no index.
+        let (pw, _) = doc.page_size(0);
+        assert_eq!(character_index_at(&doc, 0, pw / 2.0, 400.0), None);
     }
 
     #[test]

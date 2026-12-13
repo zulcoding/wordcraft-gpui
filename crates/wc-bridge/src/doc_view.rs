@@ -128,9 +128,12 @@ impl DocumentView {
     }
 
     /// Read-only hit probe for IME `character_index_for_point`:
-    /// (paragraph plain text, byte offset) at the point. Takes
-    /// `&self` — selection and page hint cannot move.
-    pub fn hit_probe(&self, page: usize, x: f32, y: f32) -> Option<(String, usize)> {
+    /// (paragraph key, paragraph plain text, byte offset) at the
+    /// point. The key lets the shell reject offsets into a paragraph
+    /// other than the caret paragraph (the IME model is caret-
+    /// paragraph-relative). Takes `&self` — selection and page hint
+    /// cannot move.
+    pub fn hit_probe(&self, page: usize, x: f32, y: f32) -> Option<(String, String, usize)> {
         let pos = self.layout.hit(page, x, y, StoryRef::Body)?;
         let text = self
             .session
@@ -138,7 +141,7 @@ impl DocumentView {
             .para_at(&pos)
             .map(|p| p.plain_text())
             .unwrap_or_default();
-        Some((text, pos.off))
+        Some((format!("{:?}:{}", pos.story, pos.path), text, pos.off))
     }
 
     /// Caret geometry (page, rect in page points); width may be 0 for
@@ -516,8 +519,11 @@ mod tests {
         let hint_before = v.page_hint();
         let caret_before = v.caret_rect();
         // Probe elsewhere, including another page when present.
-        let (para, off) = v.hit_probe(0, pw / 2.0, 400.0).expect("probe");
+        let (key, para, off) = v.hit_probe(0, pw / 2.0, 400.0).expect("probe");
         assert!(off <= para.len());
+        // The probe identifies its paragraph so the shell can reject
+        // offsets outside the caret paragraph.
+        assert_ne!(key, v.paragraph_key());
         if v.page_count() > 1 {
             let _ = v.hit_probe(1, pw / 2.0, 150.0);
         }
