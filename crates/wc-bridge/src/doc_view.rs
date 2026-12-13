@@ -4,6 +4,7 @@
 //! page scenes, hybrid-slot rasters, caret/selection geometry, and
 //! runs engine commands through here.
 
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -40,8 +41,12 @@ pub struct DocumentView {
     unsupported_cache: Option<(u64, Vec<(String, usize)>)>,
     pub name: String,
     path: Option<PathBuf>,
-    backed_up: bool,
+    /// Targets already backed up this session: first overwrite
+    /// of EACH target gets a `.bak`, not just the first target.
+    backed_up: HashSet<PathBuf>,
     edits_since_save: u64,
+    edits_since_autosave: u64,
+    last_autosaved_revision: Option<u64>,
 }
 
 impl DocumentView {
@@ -73,8 +78,10 @@ impl DocumentView {
             unsupported_cache: None,
             name,
             path: None,
-            backed_up: false,
+            backed_up: HashSet::new(),
             edits_since_save: 0,
+            edits_since_autosave: 0,
+            last_autosaved_revision: None,
         }
     }
 
@@ -258,6 +265,7 @@ impl DocumentView {
             self.layout = self.session.layout();
             self.revision += 1;
             self.edits_since_save += 1;
+            self.edits_since_autosave += 1;
         }
         Ok(out)
     }
@@ -458,6 +466,12 @@ impl DocumentView {
     pub fn edits_since_save(&self) -> u64 {
         self.edits_since_save
     }
+    pub fn edits_since_autosave(&self) -> u64 {
+        self.edits_since_autosave
+    }
+    pub fn last_autosaved_revision(&self) -> Option<u64> {
+        self.last_autosaved_revision
+    }
 
     /// Atomic save (#14): export bytes, validate ZIP magic, write
     /// tmp in the same directory, fsync, first-save `.bak` copy of
@@ -473,12 +487,24 @@ impl DocumentView {
             return Err("alpha save supports .docx only".into());
         }
         let bytes = io::save_bytes(&name, &self.session.doc)?;
-        atomic_write_docx(target, &bytes, !self.backed_up)?;
-        self.backed_up = true;
+        let previous_recovery = self.recovery_path();
+        let overwriting = target.exists();
+        atomic_write_docx(target, &bytes, !self.backed_up.contains(target))?;
+        if overwriting {
+            // Only an actual overwrite consumes the one backup;
+            // creating a new file leaves the first overwrite
+            // still to be backed up.
+            self.backed_up.insert(target.to_path_buf());
+        }
         self.path = Some(target.to_path_buf());
         self.name = name;
         self.session.dirty = false;
         self.edits_since_save = 0;
+        self.edits_since_autosave = 0;
+        // Explicit save supersedes recovery copies for both the
+        // previous path (Save As) and the new target.
+        let _ = std::fs::remove_file(&previous_recovery);
+        let _ = std::fs::remove_file(self.recovery_path());
         Ok(())
     }
 
@@ -497,15 +523,29 @@ impl DocumentView {
 
     /// Autosave (#15): atomic recovery write; dirty/path/edits
     /// are untouched — only an explicit save clears them.
-    pub fn autosave_recovery(&self) -> Result<PathBuf, String> {
+    pub fn autosave_recovery(&mut self) -> Result<PathBuf, String> {
         let target = self.recovery_path();
+        self.autosave_recovery_to(&target)
+    }
+
+    /// Autosave to an explicit target (shell uses a separate
+    /// session path while an older recovery offer is pending,
+    /// so the offered copy is never overwritten before the user
+    /// chooses). Same-revision autosaves are skipped: the copy
+    /// already holds this exact state.
+    pub fn autosave_recovery_to(&mut self, target: &Path) -> Result<PathBuf, String> {
+        if self.last_autosaved_revision == Some(self.revision) && target.exists() {
+            return Ok(target.to_path_buf());
+        }
         let name = target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let bytes = io::save_bytes(&name, &self.session.doc)?;
-        atomic_write_docx(&target, &bytes, false)?;
-        Ok(target)
+        atomic_write_docx(target, &bytes, false)?;
+        self.edits_since_autosave = 0;
+        self.last_autosaved_revision = Some(self.revision);
+        Ok(target.to_path_buf())
     }
 
     pub fn clear_recovery(&self) {
@@ -527,6 +567,7 @@ impl DocumentView {
         }
         view.session.dirty = true;
         view.edits_since_save = 1;
+        view.edits_since_autosave = 1;
         Ok(view)
     }
 
@@ -1175,7 +1216,7 @@ mod tests {
         v.nav("caret.docStart", false).unwrap();
         v.insert_text("MustNotLand ").unwrap();
         // Fresh session flag: pretend first save in this session.
-        v.backed_up = false;
+        v.backed_up.clear();
         assert!(v.save().is_err(), "backup failure must fail the save");
         assert_eq!(
             std::fs::read(&target).unwrap(),
@@ -1194,6 +1235,74 @@ mod tests {
         // Bad-magic export also never touches the target.
         assert!(atomic_write_docx(&target, b"not a zip", false).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), original);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_as_backup_per_target_and_recovery_cleanup() {
+        // Dot PR #21 P2: backup is per target. Save A (backed
+        // up), then Save As onto existing B must still create
+        // B.bak, and A's recovery copy is cleaned up.
+        let dir = std::env::temp_dir().join(format!("wc-saveas-bak-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        let mut seed = DocumentView::sample();
+        seed.save_to(&b).unwrap();
+        let b_original = std::fs::read(&b).unwrap();
+
+        let mut v = DocumentView::sample();
+        v.save_to(&a).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("EditA ").unwrap();
+        v.save().unwrap(); // A backed up (first overwrite)
+        assert!(dir.join("a.docx.bak").exists());
+        v.insert_text("More ").unwrap();
+        let recovery_a = v.autosave_recovery().unwrap();
+        assert!(recovery_a.exists());
+
+        v.save_to(&b).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("b.docx.bak")).unwrap(),
+            b_original,
+            "Save As onto existing B creates B.bak despite A already backed up"
+        );
+        assert!(!recovery_a.exists(), "A recovery cleaned up on Save As");
+        assert_eq!(v.path(), Some(b.as_path()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn autosave_counter_resets_and_same_revision_skips() {
+        // Dot PR #21 P2: 50-edit trigger counts edits since the
+        // last successful autosave, and an unchanged revision is
+        // never rewritten.
+        let dir = std::env::temp_dir().join(format!("wc-autosave-ctr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("doc.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        for _ in 0..50 {
+            v.insert_text("x").unwrap();
+        }
+        assert_eq!(v.edits_since_autosave(), 50);
+        assert!(autosave_due(true, 2_000, 0, v.edits_since_autosave()));
+        let recovery = v.autosave_recovery().unwrap();
+        assert_eq!(v.edits_since_autosave(), 0, "counter resets on autosave");
+        assert!(
+            !autosave_due(true, 2_000, 0, v.edits_since_autosave()),
+            "no per-second rewrite after 50-edit autosave"
+        );
+        // Same revision: file untouched (sentinel survives).
+        std::fs::write(&recovery, b"sentinel").unwrap();
+        v.autosave_recovery().unwrap();
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"sentinel");
+        // New edit re-arms.
+        v.insert_text("y").unwrap();
+        assert_eq!(v.edits_since_autosave(), 1);
+        v.autosave_recovery().unwrap();
+        assert_ne!(std::fs::read(&recovery).unwrap(), b"sentinel");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

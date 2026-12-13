@@ -9,7 +9,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
@@ -197,6 +197,71 @@ fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
     true
 }
 
+/// Discard confirmation bound to one document at one revision
+/// (Dot PR #21 P1): arming it for document A (or an older
+/// revision of B) never authorizes discarding B's newer edits.
+type DiscardConfirm = Rc<Cell<Option<(u64, u64)>>>;
+
+fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm) -> bool {
+    confirm.get() == Some((doc.id(), doc.revision()))
+}
+
+/// Close guard reads the ACTIVE document slot, which is updated
+/// on every Open/Recover — never a document captured when the
+/// callback was installed. First dirty close arms confirmation
+/// for that exact (document, revision) and refuses; a second
+/// attempt at the same state discards.
+fn close_allowed(
+    active: &Rc<RefCell<Rc<RefCell<DocumentView>>>>,
+    confirm: &DiscardConfirm,
+) -> bool {
+    let doc = active.borrow().clone();
+    let doc = doc.borrow();
+    if doc.dirty() && !discard_armed(&doc, confirm) {
+        confirm.set(Some((doc.id(), doc.revision())));
+        return false;
+    }
+    true
+}
+
+/// Save / Save As without holding a `RefMut` across the result
+/// match (Dot PR #21 P1: the old match borrowed the same
+/// RefCell in the Ok arm and panicked after the file was
+/// already written). Result is bound first; recovery cleanup
+/// borrows only after the mutable borrow is dropped.
+fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result<PathBuf, String> {
+    let result = {
+        let mut d = doc.borrow_mut();
+        match target {
+            Some(path) => d.save_to(path).map(|()| path.to_path_buf()),
+            None => d.save(),
+        }
+    };
+    if result.is_ok() {
+        doc.borrow().clear_recovery();
+    }
+    result
+}
+
+/// Where autosave writes (Dot PR #21 P1): while an older
+/// recovery copy is on offer, autosave must never overwrite it
+/// before the user chooses Recover/Discard — current edits go
+/// to a separate session recovery path beside it.
+fn session_recovery_path(offered: &Path) -> PathBuf {
+    offered.with_extension("wc-session-recovery.docx")
+}
+
+fn autosave_target(
+    offered: Option<&Path>,
+    session: Option<&Path>,
+    doc_recovery: PathBuf,
+) -> PathBuf {
+    match (offered, session) {
+        (Some(_), Some(session)) => session.to_path_buf(),
+        _ => doc_recovery,
+    }
+}
+
 /// UTF-16 character index at a page point, in the caret
 /// paragraph's coordinates. Points in another paragraph return
 /// `None`: their offset is meaningless in this model. Read-only:
@@ -222,8 +287,13 @@ struct Shell {
     painter: Rc<RefCell<Painter>>,
     status: String,
     painted_once: bool,
-    confirm_discard: Rc<Cell<bool>>,
+    confirm_discard: DiscardConfirm,
+    /// Mirror of `doc` for the close callback, updated on every
+    /// document replacement so the guard reads the active doc.
+    active_doc: Rc<RefCell<Rc<RefCell<DocumentView>>>>,
     recovery_offer: Option<PathBuf>,
+    /// Separate autosave target while a recovery offer pends.
+    session_recovery: Option<PathBuf>,
     last_revision: u64,
     last_edit_at: std::time::Instant,
     last_autosave_at: std::time::Instant,
@@ -236,12 +306,16 @@ impl Shell {
         let recovery = doc.recovery_path();
         let recovery_offer = recovery.exists().then_some(recovery);
         let last_revision = doc.revision();
+        let session_recovery = recovery_offer.as_deref().map(session_recovery_path);
+        let doc = Rc::new(RefCell::new(doc));
         Self {
+            active_doc: Rc::new(RefCell::new(doc.clone())),
+            session_recovery,
             recovery_offer,
             last_revision,
             last_edit_at: std::time::Instant::now(),
             last_autosave_at: std::time::Instant::now(),
-            doc: Rc::new(RefCell::new(doc)),
+            doc,
             focus: cx.focus_handle(),
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
@@ -253,7 +327,7 @@ impl Shell {
             painter: Rc::new(RefCell::new(Painter::new())),
             status: "Alpha — editing shell".into(),
             painted_once: false,
-            confirm_discard: Rc::new(Cell::new(false)),
+            confirm_discard: Rc::new(Cell::new(None)),
         }
     }
 
@@ -472,18 +546,36 @@ impl Shell {
         }
     }
 
+    /// Swap in a newly opened/recovered document: active-doc
+    /// slot, revision tracking, and discard confirmation all
+    /// follow the new document, never the previous one.
+    fn replace_doc(&mut self, doc: DocumentView) {
+        self.last_revision = doc.revision();
+        self.last_edit_at = std::time::Instant::now();
+        self.last_autosave_at = std::time::Instant::now();
+        self.confirm_discard.set(None);
+        self.doc = Rc::new(RefCell::new(doc));
+        *self.active_doc.borrow_mut() = self.doc.clone();
+        self.selecting = false;
+        self.scroll_y = 0.0;
+    }
+
+    fn after_save(&mut self, path: &Path) {
+        if let Some(session) = self.session_recovery.take() {
+            let _ = std::fs::remove_file(session);
+        }
+        self.recovery_offer = None;
+        self.confirm_discard.set(None);
+        self.status = format!("Saved {}", path.display());
+    }
+
     fn save(&mut self, cx: &mut Context<Self>) {
         if self.doc.borrow().path().is_none() {
             self.save_as_dialog(cx);
             return;
         }
-        match self.doc.borrow_mut().save() {
-            Ok(path) => {
-                self.doc.borrow().clear_recovery();
-                self.recovery_offer = None;
-                self.confirm_discard.set(false);
-                self.status = format!("Saved {}", path.display());
-            }
+        match save_active(&self.doc, None) {
+            Ok(path) => self.after_save(&path),
             Err(e) => self.status = format!("Save failed: {e}"),
         }
         cx.notify();
@@ -503,13 +595,8 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |shell, cx| {
-                    match shell.doc.borrow_mut().save_to(&path) {
-                        Ok(()) => {
-                            shell.doc.borrow().clear_recovery();
-                            shell.recovery_offer = None;
-                            shell.confirm_discard.set(false);
-                            shell.status = format!("Saved {}", path.display());
-                        }
+                    match save_active(&shell.doc, Some(&path)) {
+                        Ok(saved) => shell.after_save(&saved),
                         Err(e) => shell.status = format!("Save failed: {e}"),
                     }
                     cx.notify();
@@ -522,13 +609,17 @@ impl Shell {
     fn open_dialog(&mut self, cx: &mut Context<Self>) {
         // Unsaved guard: first Open with dirty doc arms discard
         // confirmation instead of silently dropping edits.
-        if self.doc.borrow().dirty() && !self.confirm_discard.get() {
-            self.confirm_discard.set(true);
-            self.status = "Unsaved changes — Ctrl+S to save, or click Open again to discard".into();
-            cx.notify();
-            return;
+        {
+            let doc = self.doc.borrow();
+            if doc.dirty() && !discard_armed(&doc, &self.confirm_discard) {
+                self.confirm_discard.set(Some((doc.id(), doc.revision())));
+                self.status =
+                    "Unsaved changes — Ctrl+S to save, or click Open again to discard".into();
+                cx.notify();
+                return;
+            }
         }
-        self.confirm_discard.set(false);
+        self.confirm_discard.set(None);
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -545,12 +636,11 @@ impl Shell {
                             shell.status = format!("Opened {}", doc.name);
                             // No composition state exists to carry
                             // into the new document (#11 deferred).
-                            shell.selecting = false;
                             let recovery = doc.recovery_path();
                             shell.recovery_offer = recovery.exists().then_some(recovery);
-                            shell.last_revision = doc.revision();
-                            shell.doc = Rc::new(RefCell::new(doc));
-                            shell.scroll_y = 0.0;
+                            shell.session_recovery =
+                                shell.recovery_offer.as_deref().map(session_recovery_path);
+                            shell.replace_doc(doc);
                             shell.painter.borrow_mut().clear_slots(cx);
                         }
                         Err(e) => shell.status = format!("Open failed: {e}"),
@@ -570,15 +660,9 @@ impl Render for Shell {
             // Unsaved close guard: first close attempt with a
             // dirty doc is refused and arms confirmation; a
             // second attempt discards. Never silent data loss.
-            let doc = self.doc.clone();
+            let active = self.active_doc.clone();
             let confirm = self.confirm_discard.clone();
-            window.on_window_should_close(cx, move |_, _| {
-                if doc.borrow().dirty() && !confirm.get() {
-                    confirm.set(true);
-                    return false;
-                }
-                true
-            });
+            window.on_window_should_close(cx, move |_, _| close_allowed(&active, &confirm));
             let caret_on = self.caret_on.clone();
             cx.spawn(async move |this, cx| {
                 loop {
@@ -599,9 +683,14 @@ impl Render for Shell {
                         .await;
                     let alive = this.update(cx, |shell, cx| {
                         let now = std::time::Instant::now();
-                        let (dirty, revision, edits) = {
+                        let (dirty, revision, edits, autosaved_revision) = {
                             let d = shell.doc.borrow();
-                            (d.dirty(), d.revision(), d.edits_since_save())
+                            (
+                                d.dirty(),
+                                d.revision(),
+                                d.edits_since_autosave(),
+                                d.last_autosaved_revision(),
+                            )
                         };
                         if revision != shell.last_revision {
                             shell.last_revision = revision;
@@ -609,8 +698,15 @@ impl Render for Shell {
                         }
                         let idle = now.duration_since(shell.last_edit_at).as_millis() as u64;
                         let since = now.duration_since(shell.last_autosave_at).as_millis() as u64;
-                        if autosave_due(dirty, idle, since, edits) {
-                            match shell.doc.borrow().autosave_recovery() {
+                        if autosave_due(dirty, idle, since, edits)
+                            && autosaved_revision != Some(revision)
+                        {
+                            let target = autosave_target(
+                                shell.recovery_offer.as_deref(),
+                                shell.session_recovery.as_deref(),
+                                shell.doc.borrow().recovery_path(),
+                            );
+                            match shell.doc.borrow_mut().autosave_recovery_to(&target) {
                                 Ok(_) => {
                                     shell.last_autosave_at = now;
                                     shell.status = "Autosaved recovery copy".into();
@@ -835,23 +931,52 @@ impl Render for Shell {
                             recovery.display()
                         ))
                         .child(button("Recover").on_click(cx.listener(|s, _, _, cx| {
+                            // Recover replaces the active document:
+                            // with unsaved edits present, first
+                            // click arms confirmation for this exact
+                            // (document, revision); second proceeds.
+                            let armed = {
+                                let doc = s.doc.borrow();
+                                !doc.dirty() || discard_armed(&doc, &s.confirm_discard)
+                            };
+                            if !armed {
+                                let doc = s.doc.borrow();
+                                s.confirm_discard
+                                    .set(Some((doc.id(), doc.revision())));
+                                s.status = "Unsaved edits — click Recover again to replace them with the recovery copy".into();
+                                cx.notify();
+                                return;
+                            }
                             if let Some(recovery) = s.recovery_offer.take() {
                                 let original = s.doc.borrow().path().map(|p| p.to_path_buf());
                                 match DocumentView::open_recovery(&recovery, original.as_deref()) {
                                     Ok(doc) => {
-                                        s.last_revision = doc.revision();
-                                        s.doc = Rc::new(RefCell::new(doc));
+                                        if let Some(session) = s.session_recovery.take() {
+                                            let _ = std::fs::remove_file(session);
+                                        }
+                                        s.replace_doc(doc);
                                         s.status = "Recovered autosave — Ctrl+S to save".into();
                                         s.painter.borrow_mut().clear_slots(cx);
                                     }
-                                    Err(e) => s.status = format!("Recovery failed: {e}"),
+                                    Err(e) => {
+                                        s.recovery_offer = Some(recovery);
+                                        s.status = format!("Recovery failed: {e}");
+                                    }
                                 }
                             }
                             cx.notify();
                         })))
                         .child(button("Discard recovery").on_click(cx.listener(|s, _, _, cx| {
                             if let Some(recovery) = s.recovery_offer.take() {
-                                let _ = std::fs::remove_file(recovery);
+                                let _ = std::fs::remove_file(&recovery);
+                                // Session autosave (current edits)
+                                // becomes the recovery copy now that
+                                // the offered one is discarded.
+                                if let Some(session) = s.session_recovery.take()
+                                    && session.exists()
+                                {
+                                    let _ = std::fs::rename(&session, &recovery);
+                                }
                                 s.status = "Recovery copy discarded".into();
                             }
                             cx.notify();
@@ -1402,5 +1527,87 @@ mod tests {
         assert_eq!(byte_for_utf16(s, 3), 5);
         assert_eq!(byte_for_utf16(s, 99), s.len());
         assert_eq!(utf16_for_byte(s, 5), 3);
+    }
+
+    #[test]
+    fn save_and_save_as_do_not_panic_and_clear_recovery() {
+        // Dot PR #21 P1: Ok arm must not borrow the RefCell
+        // while the RefMut from save() is still alive.
+        let dir = std::env::temp_dir().join(format!("wc-shell-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a.docx");
+        let b = dir.join("b.docx");
+        let doc = Rc::new(RefCell::new(DocumentView::sample()));
+        // Save As path.
+        let saved = save_active(&doc, Some(&a)).unwrap();
+        assert_eq!(saved, a);
+        assert!(!doc.borrow().dirty());
+        // Edit + recovery copy present, then plain Save.
+        {
+            let mut d = doc.borrow_mut();
+            d.nav("caret.docStart", false).unwrap();
+            d.insert_text("Edit ").unwrap();
+            d.autosave_recovery().unwrap();
+        }
+        assert!(doc.borrow().recovery_path().exists());
+        let saved = save_active(&doc, None).unwrap();
+        assert_eq!(saved, a);
+        assert!(!doc.borrow().dirty(), "status Saved state: clean");
+        assert!(
+            !doc.borrow().recovery_path().exists(),
+            "recovery cleaned after save"
+        );
+        // Save As again to a new target.
+        doc.borrow_mut().insert_text("More ").unwrap();
+        assert_eq!(save_active(&doc, Some(&b)).unwrap(), b);
+        assert!(!doc.borrow().dirty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn close_guard_reads_active_document() {
+        // Dot PR #21 P1: open B from clean A, edit B, close must
+        // be refused even though A (captured at install) is clean.
+        let confirm: DiscardConfirm = Rc::new(Cell::new(None));
+        let a = Rc::new(RefCell::new(DocumentView::sample()));
+        let active = Rc::new(RefCell::new(a.clone()));
+        assert!(close_allowed(&active, &confirm), "clean A closes");
+
+        let mut b_doc = DocumentView::sample();
+        b_doc.nav("caret.docStart", false).unwrap();
+        b_doc.insert_text("Unsaved B ").unwrap();
+        let b = Rc::new(RefCell::new(b_doc));
+        *active.borrow_mut() = b.clone();
+        assert!(!close_allowed(&active, &confirm), "dirty B refused");
+        assert!(close_allowed(&active, &confirm), "second attempt discards");
+
+        // Confirmation is bound to (document, revision): a new
+        // edit after arming re-arms the guard.
+        b.borrow_mut().insert_text("newer ").unwrap();
+        assert!(!close_allowed(&active, &confirm), "new revision refused");
+        // Arming for B never authorizes discarding dirty C.
+        let mut c_doc = DocumentView::sample();
+        c_doc.nav("caret.docStart", false).unwrap();
+        c_doc.insert_text("Unsaved C ").unwrap();
+        *active.borrow_mut() = Rc::new(RefCell::new(c_doc));
+        assert!(!close_allowed(&active, &confirm), "dirty C refused");
+    }
+
+    #[test]
+    fn autosave_never_overwrites_pending_recovery_offer() {
+        // Dot PR #21 P1: while an offer pends, autosave writes
+        // the session path; the offered copy stays untouched.
+        let offered = PathBuf::from("/tmp/doc.wc-recovery.docx");
+        let session = session_recovery_path(&offered);
+        assert_ne!(session, offered);
+        assert_eq!(
+            autosave_target(Some(&offered), Some(&session), offered.clone()),
+            session
+        );
+        assert_eq!(
+            autosave_target(None, None, offered.clone()),
+            offered,
+            "no offer: normal recovery path"
+        );
     }
 }
