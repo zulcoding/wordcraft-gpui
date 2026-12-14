@@ -723,6 +723,45 @@ fn gate6_summary_lines(
     lines
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Gate6Final {
+    /// Last frame's paint callback has not landed yet.
+    Waiting,
+    Done,
+    Invalid,
+}
+
+/// Finalize only after the last frame's paint callback: DONE requires
+/// one paint sample per target frame and zero glyph errors, so an
+/// error on the final frame can never slip past as DONE. An invalid
+/// run likewise waits for its last produced frame to paint.
+fn gate6_final(
+    frames: usize,
+    target: usize,
+    paint_samples: usize,
+    errors: usize,
+    invalid: bool,
+) -> Gate6Final {
+    if paint_samples < frames {
+        return Gate6Final::Waiting;
+    }
+    if invalid || errors > 0 {
+        return Gate6Final::Invalid;
+    }
+    if frames >= target && paint_samples >= target {
+        Gate6Final::Done
+    } else {
+        Gate6Final::Waiting
+    }
+}
+
+fn gate6_exit_code(final_state: &Gate6Final) -> i32 {
+    match final_state {
+        Gate6Final::Done => 0,
+        Gate6Final::Invalid | Gate6Final::Waiting => 1,
+    }
+}
+
 struct RealDisplay {
     session: Session,
     caret_page: usize,
@@ -765,7 +804,9 @@ impl Render for RealDisplay {
                 "glyph_errors={errors}; text/caret restored, run INVALID"
             ));
         }
+        let mut produced_frame = false;
         if self.invalid.is_none() && self.frames < self.target {
+            produced_frame = true;
             let now = Instant::now();
             if let Some(last) = self.last {
                 self.frame_ms
@@ -809,7 +850,21 @@ impl Render for RealDisplay {
             })
             .detach();
         }
-        if (self.invalid.is_some() || self.frames >= self.target) && !self.reported {
+        // Finalize only once the last produced frame's paint callback
+        // has landed (paint_samples == frames, == target for DONE):
+        // reporting in the render that produced the final frame would
+        // miss its sample and any glyph error it hits.
+        let final_state = {
+            let sink = self.sink.borrow();
+            gate6_final(
+                self.frames,
+                self.target,
+                sink.paint_ms.len(),
+                sink.errors,
+                self.invalid.is_some(),
+            )
+        };
+        if final_state != Gate6Final::Waiting && !self.reported {
             self.reported = true;
             self.rss.push(rss_kb());
             let sink = self.sink.borrow();
@@ -824,7 +879,9 @@ impl Render for RealDisplay {
             ) {
                 println!("{line}");
             }
-            if self.invalid.is_some() {
+            drop(sink);
+            let exit_code = gate6_exit_code(&final_state);
+            if final_state == Gate6Final::Invalid {
                 println!("gate6 ABORTED invalid run; numbers above are not evidence");
             } else {
                 println!(
@@ -835,9 +892,29 @@ impl Render for RealDisplay {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(200))
                     .await;
-                cx.update(|cx| cx.quit());
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                std::process::exit(exit_code);
             })
             .detach();
+            // No canvas: an extra paint after the summary would be an
+            // uncounted sample whose errors nobody sees.
+            return div().size_full().bg(rgb(0x3a3a3a));
+        }
+        if !produced_frame
+            && (self.invalid.is_some() || self.frames >= self.target)
+            && !self.reported
+        {
+            // Waiting for the last paint callback; poll again shortly
+            // without painting an extra, uncounted frame.
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+            return div().size_full().bg(rgb(0x3a3a3a));
         }
         let items = self.items.clone();
         let font_ids = self.font_ids.clone();
@@ -1163,8 +1240,8 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        bench_csv_lines, font_registration_check, gate6_run_step, gate6_summary_lines,
-        glyph_outcome,
+        Gate6Final, bench_csv_lines, font_registration_check, gate6_exit_code, gate6_final,
+        gate6_run_step, gate6_summary_lines, glyph_outcome,
     };
     use wordcraft_engine::doc::Pos;
     use wordcraft_engine::{Selection, Session, sample};
@@ -1268,6 +1345,71 @@ mod tests {
         assert_eq!(glyph_outcome(Some(Ok(()))), (1, 0));
         assert_eq!(glyph_outcome(Some(Err(()))), (0, 1));
         assert_eq!(glyph_outcome(None), (0, 1));
+    }
+
+    #[test]
+    fn gate6_done_waits_for_last_paint_callback() {
+        // Target 1: the render that produced the only frame must not
+        // finalize before its paint callback lands a sample.
+        assert_eq!(gate6_final(1, 1, 0, 0, false), Gate6Final::Waiting);
+        assert_eq!(gate6_final(1, 1, 1, 0, false), Gate6Final::Done);
+        // Error on the final (only) frame prevents DONE.
+        assert_eq!(gate6_final(1, 1, 1, 1, false), Gate6Final::Invalid);
+        assert_eq!(gate6_final(1, 1, 1, 0, true), Gate6Final::Invalid);
+        // Target N: samples must reach N; last-frame error invalidates.
+        assert_eq!(gate6_final(300, 300, 299, 0, false), Gate6Final::Waiting);
+        assert_eq!(gate6_final(300, 300, 300, 0, false), Gate6Final::Done);
+        assert_eq!(gate6_final(300, 300, 300, 2, false), Gate6Final::Invalid);
+        // Mid-run invalid also waits for its last produced frame.
+        assert_eq!(gate6_final(5, 300, 4, 0, true), Gate6Final::Waiting);
+        assert_eq!(gate6_final(5, 300, 5, 0, true), Gate6Final::Invalid);
+        // Exit codes: valid 0, invalid nonzero.
+        assert_eq!(gate6_exit_code(&Gate6Final::Done), 0);
+        assert_ne!(gate6_exit_code(&Gate6Final::Invalid), 0);
+    }
+
+    #[test]
+    fn gate6_sh_propagates_real_display_exit_status() {
+        // Fake cargo: bench-native passes, real-display exits with the
+        // status under test. gate6.sh must forward it verbatim so an
+        // INVALID run fails the script and a valid run passes.
+        let dir = std::env::temp_dir().join(format!("wc-gate6-sh-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("cargo");
+        std::fs::write(
+            &fake,
+            "#!/usr/bin/env bash\ncase \"$*\" in *bench-native*) exit 0;; *real-display*) exit \"${FAKE_REAL_STATUS:-0}\";; *) exit 0;; esac\n",
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/gate6.sh");
+        let path = format!(
+            "{}:{}",
+            dir.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        for (fake_status, want_success) in [("0", true), ("1", false), ("7", false)] {
+            let out = std::process::Command::new("bash")
+                .arg(script)
+                .env("PATH", &path)
+                .env("FAKE_REAL_STATUS", fake_status)
+                .output()
+                .unwrap();
+            assert_eq!(
+                out.status.success(),
+                want_success,
+                "fake real-display status {fake_status}: script status {:?}",
+                out.status.code()
+            );
+            if !want_success {
+                assert_eq!(out.status.code(), fake_status.parse::<i32>().ok());
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
