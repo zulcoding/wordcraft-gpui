@@ -260,18 +260,23 @@ impl Render for Native {
                                 size: fs,
                                 color,
                             } => {
-                                if let Some(fid) = font_ids.get(face_id) {
-                                    match window.paint_glyph(
-                                        point(ox + px(*x), oy + px(*y)),
-                                        *fid,
-                                        GlyphId(*gid),
-                                        px(*fs),
-                                        *color,
-                                    ) {
-                                        Ok(()) => glyphs_painted += 1,
-                                        Err(_) => glyph_errors += 1,
-                                    }
-                                }
+                                // A glyph with no registered font is an
+                                // error, never a silent skip: otherwise a
+                                // broken registration reports errors=0.
+                                let painted = font_ids.get(face_id).map(|fid| {
+                                    window
+                                        .paint_glyph(
+                                            point(ox + px(*x), oy + px(*y)),
+                                            *fid,
+                                            GlyphId(*gid),
+                                            px(*fs),
+                                            *color,
+                                        )
+                                        .map_err(|_| ())
+                                });
+                                let (p, e) = glyph_outcome(painted);
+                                glyphs_painted += p;
+                                glyph_errors += e;
                             }
                         }
                     }
@@ -386,6 +391,52 @@ fn fixture(target_pages: usize, with_table: bool) -> Document {
     d
 }
 
+/// (painted, errors) for one glyph: missing font registration and
+/// paint failure both count as errors, never silent skips.
+fn glyph_outcome(painted: Option<Result<(), ()>>) -> (usize, usize) {
+    match painted {
+        Some(Ok(())) => (1, 0),
+        Some(Err(())) | None => (0, 1),
+    }
+}
+
+/// Font registration gate: add_fonts failure or a resolve that fell
+/// back to a different family invalidates the run — painting with a
+/// substitute font would report glyph_errors=0 for wrong glyphs.
+fn font_registration_check(
+    family: &str,
+    add_fonts: Result<(), String>,
+    resolved_family: Option<&str>,
+) -> Result<(), String> {
+    add_fonts.map_err(|e| format!("add_fonts failed for {family}: {e}"))?;
+    match resolved_family {
+        Some(r) if r.eq_ignore_ascii_case(family) => Ok(()),
+        Some(r) => Err(format!(
+            "resolve_font({family}) fell back to {r}; registration did not take"
+        )),
+        None => Err(format!("resolve_font({family}) returned no font")),
+    }
+}
+
+/// One scripted typing command. On failure the run is INVALID and the
+/// document text + caret are restored to the pre-run snapshot, so a
+/// failed insert is never followed by a backspace deleting original
+/// text (or vice versa) while the harness reports success.
+fn gate6_run_step(
+    session: &mut Session,
+    cmd: &str,
+    params: &serde_json::Value,
+    original_doc: &Document,
+    original_sel: &Selection,
+) -> Result<(), String> {
+    session.run(cmd, params).map(|_| ()).map_err(|e| {
+        session.doc = original_doc.clone();
+        session.sel = original_sel.clone();
+        session.dirty = false;
+        format!("{cmd} failed: {e}; text/caret restored, run INVALID")
+    })
+}
+
 fn pct(v: &[f64], p: f64) -> f64 {
     let mut v = v.to_vec();
     v.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -410,11 +461,17 @@ fn bench(mode: &str) {
     );
     let opts = RenderOptions::default();
     let dopts = DisplayOptions::default();
+    let original_doc = s.doc.clone();
+    let original_sel = s.sel.clone();
+    let step = |s: &mut Session, cmd: &str, params: &serde_json::Value| {
+        gate6_run_step(s, cmd, params, &original_doc, &original_sel)
+            .unwrap_or_else(|e| panic!("bench {e}"))
+    };
     for _ in 0..5 {
-        let _ = s.run("text.insert", &serde_json::json!({"text": "x"}));
+        step(&mut s, "text.insert", &serde_json::json!({"text": "x"}));
         let l = s.layout();
         let _ = page_display(&s.doc, &l.pages[caret_page], &dopts);
-        let _ = s.run("text.backspace", &serde_json::json!({}));
+        step(&mut s, "text.backspace", &serde_json::json!({}));
         let _ = s.layout();
     }
     let n = 60;
@@ -424,7 +481,7 @@ fn bench(mode: &str) {
         let _ = iter;
         // native path
         let t0 = Instant::now();
-        let _ = s.run("text.insert", &serde_json::json!({"text": "x"}));
+        step(&mut s, "text.insert", &serde_json::json!({"text": "x"}));
         let t1 = Instant::now();
         let l = s.layout();
         let t2 = Instant::now();
@@ -454,7 +511,7 @@ fn bench(mode: &str) {
             raster_ms = tr.elapsed().as_secs_f64() * 1e3;
         }
         ras.push(raster_ms + t2.duration_since(t0).as_secs_f64() * 1e3);
-        let _ = s.run("text.backspace", &serde_json::json!({}));
+        step(&mut s, "text.backspace", &serde_json::json!({}));
         let _ = s.layout();
     }
     for line in bench_csv_lines(mode, pages, &nat, &ras, &disp, &lay_t) {
@@ -635,10 +692,14 @@ fn gate6_summary_lines(
     rss: &[u64],
     glyphs: usize,
     errors: usize,
+    invalid: Option<&str>,
 ) -> Vec<String> {
     let mut lines = vec![format!(
         "gate6 frames={frames} glyphs={glyphs} glyph_errors={errors}"
     )];
+    if let Some(reason) = invalid {
+        lines.push(format!("gate6 INVALID {reason}"));
+    }
     if !paint_ms.is_empty() {
         lines.push(format!(
             "CSV,real_display_paint_ms,{frames},1,p50_p95,{:.3},{:.3}",
@@ -674,6 +735,9 @@ struct RealDisplay {
     rss: Vec<u64>,
     last: Option<Instant>,
     reported: bool,
+    original_doc: Document,
+    original_sel: Selection,
+    invalid: Option<String>,
 }
 
 impl Render for RealDisplay {
@@ -689,7 +753,19 @@ impl Render for RealDisplay {
             );
             self.rss.push(rss_kb());
         }
-        if self.frames < self.target {
+        // Glyph errors from the previous paint (missing font or paint
+        // failure) abort the run: numbers from a broken paint are not
+        // real-display evidence.
+        if self.invalid.is_none() && self.sink.borrow().errors > 0 {
+            let errors = self.sink.borrow().errors;
+            self.session.doc = self.original_doc.clone();
+            self.session.sel = self.original_sel.clone();
+            self.session.dirty = false;
+            self.invalid = Some(format!(
+                "glyph_errors={errors}; text/caret restored, run INVALID"
+            ));
+        }
+        if self.invalid.is_none() && self.frames < self.target {
             let now = Instant::now();
             if let Some(last) = self.last {
                 self.frame_ms
@@ -698,12 +774,19 @@ impl Render for RealDisplay {
             self.last = Some(now);
             // One typing step per frame, alternating insert/backspace so
             // the document (and layout cost) stays at fixture size.
-            if self.frames.is_multiple_of(2) {
-                let _ = self
-                    .session
-                    .run("text.insert", &serde_json::json!({"text": "x"}));
+            let (cmd, params) = if self.frames.is_multiple_of(2) {
+                ("text.insert", serde_json::json!({"text": "x"}))
             } else {
-                let _ = self.session.run("text.backspace", &serde_json::json!({}));
+                ("text.backspace", serde_json::json!({}))
+            };
+            if let Err(e) = gate6_run_step(
+                &mut self.session,
+                cmd,
+                &params,
+                &self.original_doc,
+                &self.original_sel,
+            ) {
+                self.invalid = Some(e);
             }
             let lay = self.session.layout();
             let draws = page_display(
@@ -725,7 +808,8 @@ impl Render for RealDisplay {
                 let _ = this.update(cx, |_, cx| cx.notify());
             })
             .detach();
-        } else if !self.reported {
+        }
+        if (self.invalid.is_some() || self.frames >= self.target) && !self.reported {
             self.reported = true;
             self.rss.push(rss_kb());
             let sink = self.sink.borrow();
@@ -736,12 +820,17 @@ impl Render for RealDisplay {
                 &self.rss,
                 sink.glyphs,
                 sink.errors,
+                self.invalid.as_deref(),
             ) {
                 println!("{line}");
             }
-            println!(
-                "gate6 DONE (display proof depends on where this ran; see docs/GATE6-REAL-DISPLAY.md)"
-            );
+            if self.invalid.is_some() {
+                println!("gate6 ABORTED invalid run; numbers above are not evidence");
+            } else {
+                println!(
+                    "gate6 DONE (display proof depends on where this ran; see docs/GATE6-REAL-DISPLAY.md)"
+                );
+            }
             cx.spawn(async move |_this, cx| {
                 cx.background_executor()
                     .timer(std::time::Duration::from_millis(200))
@@ -807,18 +896,20 @@ impl Render for RealDisplay {
                                 size: fs,
                                 color,
                             } => {
-                                if let Some(fid) = font_ids.get(face_id) {
-                                    match window.paint_glyph(
-                                        point(ox + px(*x), oy + px(*y)),
-                                        *fid,
-                                        GlyphId(*gid),
-                                        px(*fs),
-                                        *color,
-                                    ) {
-                                        Ok(()) => glyphs += 1,
-                                        Err(_) => errors += 1,
-                                    }
-                                }
+                                let painted = font_ids.get(face_id).map(|fid| {
+                                    window
+                                        .paint_glyph(
+                                            point(ox + px(*x), oy + px(*y)),
+                                            *fid,
+                                            GlyphId(*gid),
+                                            px(*fs),
+                                            *color,
+                                        )
+                                        .map_err(|_| ())
+                                });
+                                let (p, e) = glyph_outcome(painted);
+                                glyphs += p;
+                                errors += e;
                             }
                         }
                     }
@@ -886,10 +977,15 @@ fn real_display() {
             .iter()
             .map(|(_, _, _, _, b)| Cow::Owned(b.clone()))
             .collect();
-        match cx.text_system().add_fonts(fonts) {
-            Ok(()) => println!("gate6 add_fonts=OK faces={}", face_bytes.len()),
-            Err(e) => println!("gate6 add_fonts=ERR {e:?}"),
+        let added = cx
+            .text_system()
+            .add_fonts(fonts)
+            .map_err(|e| format!("{e:?}"));
+        if let Err(e) = &added {
+            println!("gate6 INVALID add_fonts failed: {e}");
+            std::process::exit(1);
         }
+        println!("gate6 add_fonts=OK faces={}", face_bytes.len());
         let mut font_ids = HashMap::new();
         for (id, family, weight, italic, _) in &face_bytes {
             let font = Font {
@@ -903,7 +999,17 @@ fn real_display() {
                     FontStyle::Normal
                 },
             };
-            font_ids.insert(*id, cx.text_system().resolve_font(&font));
+            let fid = cx.text_system().resolve_font(&font);
+            let resolved = cx.text_system().get_font_for_id(fid);
+            if let Err(e) = font_registration_check(
+                family,
+                Ok(()),
+                resolved.as_ref().map(|f| f.family.as_ref()),
+            ) {
+                println!("gate6 INVALID {e}");
+                std::process::exit(1);
+            }
+            font_ids.insert(*id, fid);
         }
         let bounds = Bounds::centered(None, size(px(680.0), px(860.0)), cx);
         cx.open_window(
@@ -912,8 +1018,13 @@ fn real_display() {
                 ..Default::default()
             },
             move |_, cx| {
+                let original_doc = session.doc.clone();
+                let original_sel = session.sel.clone();
                 cx.new(|_| RealDisplay {
                     session,
+                    original_doc,
+                    original_sel,
+                    invalid: None,
                     caret_page,
                     font_ids,
                     items: std::sync::Arc::new(Vec::new()),
@@ -1051,7 +1162,12 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::{bench_csv_lines, gate6_summary_lines};
+    use super::{
+        bench_csv_lines, font_registration_check, gate6_run_step, gate6_summary_lines,
+        glyph_outcome,
+    };
+    use wordcraft_engine::doc::Pos;
+    use wordcraft_engine::{Selection, Session, sample};
 
     fn names(lines: &[String]) -> Vec<&str> {
         lines.iter().map(|l| l.split(',').nth(1).unwrap()).collect()
@@ -1082,16 +1198,84 @@ mod tests {
             &[100, 120, 110],
             42,
             0,
+            None,
         );
         assert_eq!(g.len(), 4);
         assert!(g[0].contains("frames=300"));
         assert!(g[1].starts_with("CSV,real_display_paint_ms,300"));
         assert!(g[3].contains("start=100 end=110 max=120"));
-        assert_eq!(gate6_summary_lines(0, &[], &[], &[], 0, 0).len(), 1);
+        assert_eq!(gate6_summary_lines(0, &[], &[], &[], 0, 0, None).len(), 1);
+        let inv = gate6_summary_lines(3, &[], &[], &[], 0, 2, Some("glyph_errors=2"));
+        assert!(inv.iter().any(|l| l.contains("INVALID")));
         // bench-raster never extracts: no native/extract rows.
         assert_eq!(
             names(&bench_csv_lines("raster", 46, &v, &v, &v, &v)),
             ["raster_loop_cpu", "layout"]
         );
+    }
+
+    #[test]
+    fn failed_typing_step_restores_text_and_caret() {
+        let mut s = Session::new(sample::sample_document());
+        s.sel = Selection::caret(Pos::body(2, 10));
+        let original_doc = s.doc.clone();
+        let original_sel = s.sel.clone();
+        let original_text = s.doc.para_at(&original_sel.focus).unwrap().plain_text();
+        // Successful insert mutates text + caret.
+        gate6_run_step(
+            &mut s,
+            "text.insert",
+            &serde_json::json!({"text": "x"}),
+            &original_doc,
+            &original_sel,
+        )
+        .unwrap();
+        assert_ne!(s.sel, original_sel);
+        // Failed backspace (unknown command) invalidates and restores.
+        let err = gate6_run_step(
+            &mut s,
+            "text.no_such_command",
+            &serde_json::json!({}),
+            &original_doc,
+            &original_sel,
+        )
+        .unwrap_err();
+        assert!(err.contains("INVALID"), "{err}");
+        assert_eq!(s.doc, original_doc);
+        assert_eq!(s.sel, original_sel);
+        assert_eq!(
+            s.doc.para_at(&s.sel.focus).unwrap().plain_text(),
+            original_text
+        );
+        assert!(!s.dirty);
+        // Failed insert from the restored state also restores.
+        assert!(
+            gate6_run_step(
+                &mut s,
+                "text.no_such_command",
+                &serde_json::json!({"text": "x"}),
+                &original_doc,
+                &original_sel,
+            )
+            .is_err()
+        );
+        assert_eq!(s.doc, original_doc);
+        assert_eq!(s.sel, original_sel);
+    }
+
+    #[test]
+    fn glyph_without_font_or_failed_paint_counts_error() {
+        assert_eq!(glyph_outcome(Some(Ok(()))), (1, 0));
+        assert_eq!(glyph_outcome(Some(Err(()))), (0, 1));
+        assert_eq!(glyph_outcome(None), (0, 1));
+    }
+
+    #[test]
+    fn font_registration_failure_invalidates() {
+        assert!(font_registration_check("Inter", Ok(()), Some("Inter")).is_ok());
+        assert!(font_registration_check("Inter", Ok(()), Some("inter")).is_ok());
+        assert!(font_registration_check("Inter", Err("bad bytes".into()), Some("Inter")).is_err());
+        assert!(font_registration_check("Inter", Ok(()), Some("Fallback")).is_err());
+        assert!(font_registration_check("Inter", Ok(()), None).is_err());
     }
 }
