@@ -601,6 +601,336 @@ fn font_smoke() {
     });
 }
 
+// --- Gate #6: real-display harness (issue #6) ---
+// Scripted typing loop in a real GPUI window: insert/backspace on the
+// 46-page fixture, native glyph paint of the caret page every frame.
+// Records paint_ms (canvas closure), frame interval, glyph errors and
+// process RSS. This measures whatever display it runs on: under
+// Xvfb/SwiftShader the numbers are a headless baseline only and do NOT
+// prove real-display GPU paint, VRAM plateau, or input latency — see
+// docs/GATE6-REAL-DISPLAY.md for the checklist that closes #6.
+#[derive(Default)]
+struct PaintSink {
+    paint_ms: Vec<f64>,
+    glyphs: usize,
+    errors: usize,
+}
+
+fn rss_kb() -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find(|l| l.starts_with("VmRSS:"))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|v| v.parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+fn gate6_summary_lines(
+    frames: usize,
+    paint_ms: &[f64],
+    frame_ms: &[f64],
+    rss: &[u64],
+    glyphs: usize,
+    errors: usize,
+) -> Vec<String> {
+    let mut lines = vec![format!(
+        "gate6 frames={frames} glyphs={glyphs} glyph_errors={errors}"
+    )];
+    if !paint_ms.is_empty() {
+        lines.push(format!(
+            "CSV,real_display_paint_ms,{frames},1,p50_p95,{:.3},{:.3}",
+            pct(paint_ms, 0.5),
+            pct(paint_ms, 0.95)
+        ));
+    }
+    if !frame_ms.is_empty() {
+        lines.push(format!(
+            "CSV,real_display_frame_ms,{frames},1,p50_p95,{:.3},{:.3}",
+            pct(frame_ms, 0.5),
+            pct(frame_ms, 0.95)
+        ));
+    }
+    if let (Some(first), Some(last)) = (rss.first(), rss.last()) {
+        lines.push(format!(
+            "gate6 rss_kb start={first} end={last} max={}",
+            rss.iter().max().copied().unwrap_or(0)
+        ));
+    }
+    lines
+}
+
+struct RealDisplay {
+    session: Session,
+    caret_page: usize,
+    font_ids: HashMap<u32, gpui::FontId>,
+    items: std::sync::Arc<Vec<Item>>,
+    sink: std::rc::Rc<std::cell::RefCell<PaintSink>>,
+    frames: usize,
+    target: usize,
+    frame_ms: Vec<f64>,
+    rss: Vec<u64>,
+    last: Option<Instant>,
+    reported: bool,
+}
+
+impl Render for RealDisplay {
+    fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+        if self.frames == 0 {
+            println!(
+                "gate6 env DISPLAY={:?} WAYLAND_DISPLAY={:?} XDG_SESSION_TYPE={:?} scale_factor={} bounds={:?}",
+                std::env::var("DISPLAY").ok(),
+                std::env::var("WAYLAND_DISPLAY").ok(),
+                std::env::var("XDG_SESSION_TYPE").ok(),
+                window.scale_factor(),
+                window.bounds()
+            );
+            self.rss.push(rss_kb());
+        }
+        if self.frames < self.target {
+            let now = Instant::now();
+            if let Some(last) = self.last {
+                self.frame_ms
+                    .push(now.duration_since(last).as_secs_f64() * 1e3);
+            }
+            self.last = Some(now);
+            // One typing step per frame, alternating insert/backspace so
+            // the document (and layout cost) stays at fixture size.
+            if self.frames.is_multiple_of(2) {
+                let _ = self
+                    .session
+                    .run("text.insert", &serde_json::json!({"text": "x"}));
+            } else {
+                let _ = self.session.run("text.backspace", &serde_json::json!({}));
+            }
+            let lay = self.session.layout();
+            let draws = page_display(
+                &self.session.doc,
+                &lay.pages[self.caret_page],
+                &DisplayOptions::default(),
+            );
+            let mut items = Vec::new();
+            extract(&draws, &mut items);
+            self.items = std::sync::Arc::new(items);
+            self.frames += 1;
+            if self.frames.is_multiple_of(50) {
+                self.rss.push(rss_kb());
+            }
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(1))
+                    .await;
+                let _ = this.update(cx, |_, cx| cx.notify());
+            })
+            .detach();
+        } else if !self.reported {
+            self.reported = true;
+            self.rss.push(rss_kb());
+            let sink = self.sink.borrow();
+            for line in gate6_summary_lines(
+                self.frames,
+                &sink.paint_ms,
+                &self.frame_ms,
+                &self.rss,
+                sink.glyphs,
+                sink.errors,
+            ) {
+                println!("{line}");
+            }
+            println!(
+                "gate6 DONE (display proof depends on where this ran; see docs/GATE6-REAL-DISPLAY.md)"
+            );
+            cx.spawn(async move |_this, cx| {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_millis(200))
+                    .await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+        let items = self.items.clone();
+        let font_ids = self.font_ids.clone();
+        let sink = self.sink.clone();
+        div().size_full().bg(rgb(0x3a3a3a)).child(
+            gpui::canvas(
+                move |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let t0 = Instant::now();
+                    let ox = bounds.origin.x + px(20.0);
+                    let oy = bounds.origin.y + px(20.0);
+                    window.paint_quad(fill(
+                        Bounds {
+                            origin: point(ox, oy),
+                            size: size(px(612.0), px(792.0)),
+                        },
+                        rgb(0xffffff),
+                    ));
+                    let mut glyphs = 0usize;
+                    let mut errors = 0usize;
+                    for it in items.iter() {
+                        match it {
+                            Item::Fill { x, y, w, h, color } => window.paint_quad(fill(
+                                Bounds {
+                                    origin: point(ox + px(*x), oy + px(*y)),
+                                    size: size(px(*w), px(*h)),
+                                },
+                                *color,
+                            )),
+                            Item::Line {
+                                x0,
+                                y0,
+                                x1,
+                                y1,
+                                width,
+                                color,
+                            } => {
+                                let (x, y, w, h) = if (y1 - y0).abs() < (x1 - x0).abs() {
+                                    (x0.min(*x1), *y0, (x1 - x0).abs(), width.max(0.75))
+                                } else {
+                                    (*x0, y0.min(*y1), width.max(0.75), (y1 - y0).abs())
+                                };
+                                window.paint_quad(fill(
+                                    Bounds {
+                                        origin: point(ox + px(x), oy + px(y)),
+                                        size: size(px(w), px(h)),
+                                    },
+                                    *color,
+                                ));
+                            }
+                            Item::Glyph {
+                                face_id,
+                                gid,
+                                x,
+                                y,
+                                size: fs,
+                                color,
+                            } => {
+                                if let Some(fid) = font_ids.get(face_id) {
+                                    match window.paint_glyph(
+                                        point(ox + px(*x), oy + px(*y)),
+                                        *fid,
+                                        GlyphId(*gid),
+                                        px(*fs),
+                                        *color,
+                                    ) {
+                                        Ok(()) => glyphs += 1,
+                                        Err(_) => errors += 1,
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let mut sink = sink.borrow_mut();
+                    sink.paint_ms.push(t0.elapsed().as_secs_f64() * 1e3);
+                    sink.glyphs += glyphs;
+                    sink.errors += errors;
+                },
+            )
+            .size_full(),
+        )
+    }
+}
+
+fn real_display() {
+    let target: usize = std::env::var("WC_GATE6_FRAMES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(300);
+    let mut session = Session::new(fixture(25, true));
+    let lay = session.layout();
+    let pages = lay.pages.len();
+    session.sel = Selection::caret(Pos::body(1 + 25 * 7 / 2, 100));
+    let lay = session.layout();
+    let caret_page = lay
+        .caret_on(&session.sel.focus, 0)
+        .map(|c| c.page)
+        .unwrap_or(0);
+    println!(
+        "gate6 fixture pages={pages} words={} caret_page={caret_page} target_frames={target}",
+        session.word_count()
+    );
+    // Faces on the caret page for GPUI registration.
+    let draws = page_display(
+        &session.doc,
+        &lay.pages[caret_page],
+        &DisplayOptions::default(),
+    );
+    let mut face_bytes: Vec<(u32, String, f32, bool, Vec<u8>)> = Vec::new();
+    fn collect(draws: &[Draw], out: &mut Vec<(u32, String, f32, bool, Vec<u8>)>) {
+        for d in draws {
+            match d {
+                Draw::Glyphs { face, .. } => {
+                    if !out.iter().any(|(id, ..)| *id == face.id()) {
+                        out.push((
+                            face.id(),
+                            face.family.clone(),
+                            face.weight,
+                            face.italic,
+                            face.data().to_vec(),
+                        ));
+                    }
+                }
+                Draw::Figure { draws, .. }
+                | Draw::Turned { items: draws, .. }
+                | Draw::Rotated { items: draws, .. }
+                | Draw::Clip { items: draws, .. } => collect(draws, out),
+                _ => {}
+            }
+        }
+    }
+    collect(&draws, &mut face_bytes);
+    application().run(move |cx: &mut App| {
+        let fonts: Vec<Cow<'static, [u8]>> = face_bytes
+            .iter()
+            .map(|(_, _, _, _, b)| Cow::Owned(b.clone()))
+            .collect();
+        match cx.text_system().add_fonts(fonts) {
+            Ok(()) => println!("gate6 add_fonts=OK faces={}", face_bytes.len()),
+            Err(e) => println!("gate6 add_fonts=ERR {e:?}"),
+        }
+        let mut font_ids = HashMap::new();
+        for (id, family, weight, italic, _) in &face_bytes {
+            let font = Font {
+                family: family.clone().into(),
+                features: Default::default(),
+                fallbacks: None,
+                weight: FontWeight(*weight),
+                style: if *italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+            };
+            font_ids.insert(*id, cx.text_system().resolve_font(&font));
+        }
+        let bounds = Bounds::centered(None, size(px(680.0), px(860.0)), cx);
+        cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                ..Default::default()
+            },
+            move |_, cx| {
+                cx.new(|_| RealDisplay {
+                    session,
+                    caret_page,
+                    font_ids,
+                    items: std::sync::Arc::new(Vec::new()),
+                    sink: Default::default(),
+                    frames: 0,
+                    target,
+                    frame_ms: Vec::new(),
+                    rss: Vec::new(),
+                    last: None,
+                    reported: false,
+                })
+            },
+        )
+        .detach_and_log_err(cx);
+    });
+}
+
 fn main() {
     match std::env::args().nth(1).as_deref() {
         Some("font-smoke") => {
@@ -617,6 +947,10 @@ fn main() {
         }
         Some("bench-raster") => {
             bench("raster");
+            return;
+        }
+        Some("real-display") => {
+            real_display();
             return;
         }
         _ => {}
@@ -717,7 +1051,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::bench_csv_lines;
+    use super::{bench_csv_lines, gate6_summary_lines};
 
     fn names(lines: &[String]) -> Vec<&str> {
         lines.iter().map(|l| l.split(',').nth(1).unwrap()).collect()
@@ -740,6 +1074,20 @@ mod tests {
             names(&bench_csv_lines("native", 46, &v, &v, &v, &v)),
             ["native_loop_cpu", "page_display_extract", "layout"]
         );
+        // gate6 summary: rows only for measured series, rss line present.
+        let g = gate6_summary_lines(
+            300,
+            &[1.0, 2.0, 3.0],
+            &[16.0, 17.0],
+            &[100, 120, 110],
+            42,
+            0,
+        );
+        assert_eq!(g.len(), 4);
+        assert!(g[0].contains("frames=300"));
+        assert!(g[1].starts_with("CSV,real_display_paint_ms,300"));
+        assert!(g[3].contains("start=100 end=110 max=120"));
+        assert_eq!(gate6_summary_lines(0, &[], &[], &[], 0, 0).len(), 1);
         // bench-raster never extracts: no native/extract rows.
         assert_eq!(
             names(&bench_csv_lines("raster", 46, &v, &v, &v, &v)),
