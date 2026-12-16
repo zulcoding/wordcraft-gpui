@@ -944,7 +944,12 @@ fn update_fields_property_setter_one_pass_semantics() {
     v.set_para_style(ParaStyle::Heading1).unwrap();
     assert!(!v.insert_toc(1).unwrap());
     v.update_fields().unwrap();
-    assert!(body_text(&v).contains("Reader Lama"), "{:?}", body_text(&v));
+    let text = body_text(&v);
+    assert!(
+        text.lines().any(|l| l.starts_with("Reader Lama\t")),
+        "TOC entry: {text:?}"
+    );
+    assert!(!text.contains("Reader Baru"), "{text:?}");
     assert_eq!(v.session.doc.core.title, "Baru");
 }
 

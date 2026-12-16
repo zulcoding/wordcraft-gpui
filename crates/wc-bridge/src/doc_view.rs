@@ -4116,6 +4116,16 @@ impl DocumentView {
                     .map_err(|e| e.to_string())?;
                 if pass > 0 {
                     Self::restore_non_pageref_results(&before, &mut self.session.doc);
+                    // TOC entries copied from temporary
+                    // extra-pass field results must be
+                    // rebuilt from restored results.
+                    if self.has_toc() {
+                        self.session.join_next_undo();
+                        self.session.touch();
+                        self.session
+                            .run("references.updateToc", &serde_json::json!({}))
+                            .map_err(|e| e.to_string())?;
+                    }
                 }
                 if pass > 0 && self.session.doc == before {
                     return Ok(());
