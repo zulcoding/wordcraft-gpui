@@ -20,14 +20,95 @@ use wordcraft_engine::{Selection, Session, io, sample};
 use crate::font_bridge::FontBridge;
 use crate::page_scene::{PageScene, Rect, SceneCache, SlotKind};
 
-/// Toolbar format state from engine `format.state` (selection or
-/// pending format at a collapsed caret).
+/// Toolbar format state from engine `format.state`
+/// (selection, the word at a caret inside one, or the
+/// pending format at a caret between words).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FormatState {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
 }
+
+/// Font color on the toolbar (batch 12): `Auto` is the
+/// document's automatic text color, `Rgb` an explicit
+/// `0xRRGGBB` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontColor {
+    Auto,
+    Rgb(u32),
+}
+
+/// Rich font state from engine `format.state` (batch 12):
+/// the selection's families / size (points) / color. At a
+/// collapsed caret this is the word the caret is inside, or
+/// — between words, or in an empty paragraph — the pending
+/// format the next typed text inherits; the two are not the
+/// same claim (see [`DocumentView::set_font_family`]).
+/// `family` is the Latin (and complex-script) slot
+/// (`w:rFonts/@w:ascii`/`@w:hAnsi`/`@w:cs`), never the East
+/// Asian slot: a mixed-script selection can have a uniform
+/// Latin family and a different East Asian family at once,
+/// and each is reported on its own. `family` / `size` /
+/// `color` are `None` exactly when the selection is mixed
+/// for them — the toolbar shows "Mixed" and no active
+/// entry, never the first run's value dressed up as the
+/// whole selection's.
+///
+/// `east_asian_family` is the East Asian slot
+/// (`w:rFonts/@w:eastAsia`, engine `fontEastAsia`).
+/// `east_asian_named` distinguishes a uniform named (or
+/// theme-resolved) East Asian face from the engine's
+/// fallback report: `Some(f)` with `east_asian_named ==
+/// false` is an unresolved East Asian theme slot drawn in
+/// the run's Latin family `f`, not a named East Asian
+/// choice. `None` is the engine's null: the East Asian
+/// slot is mixed across the selection *or* unset on it —
+/// the engine does not distinguish those, so neither does
+/// this state; the toolbar must not label it plain "Mixed".
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FontState {
+    pub family: Option<String>,
+    pub east_asian_family: Option<String>,
+    pub east_asian_named: bool,
+    pub size: Option<f32>,
+    pub color: Option<FontColor>,
+}
+
+/// Font families for the toolbar dropdowns (batch 12),
+/// per menu: `document` is every Latin/complex-script
+/// family the shown stories' text actually resolves to
+/// and `document_east_asian` every named/theme-resolved
+/// East Asian family (body, headers/footers, notes, text
+/// boxes — first-seen order each); `available` /
+/// `available_east_asian` are every family the engine can
+/// draw with (`font.list` with `all`) for the Latin /
+/// East Asian menu. Deduplication is per menu, separately:
+/// each available list drops only its own slot's document
+/// families, so an installed family the document uses in
+/// one slot only is still offered — exactly once, under
+/// "All fonts" — in the other slot's menu, and a family
+/// used in both slots appears in both document sections
+/// and in neither available list. A family the document
+/// asks for but that is not installed still appears under
+/// its slot's document list, so re-applying it is never
+/// impossible.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontFamilies {
+    pub document: Vec<String>,
+    pub document_east_asian: Vec<String>,
+    pub available: Vec<String>,
+    pub available_east_asian: Vec<String>,
+}
+
+/// Word's font size list, as the engine steps through it
+/// (`format.growFont` / `format.shrinkFont`): the size
+/// dropdown offers exactly these, so a picked size and a
+/// stepped size always land on the same values.
+pub const FONT_SIZES: [f32; 17] = [
+    8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0,
+    72.0,
+];
 
 /// Paragraph alignment as seen on the page (toolbar active
 /// state). Engine `Distribute` has no toolbar button and
@@ -710,6 +791,204 @@ impl DocumentView {
     pub fn toggle_underline(&mut self) -> Result<(), String> {
         self.run("format.underline", serde_json::json!({}))?;
         Ok(())
+    }
+
+    /// Rich font state (batch 12) from the same engine
+    /// `format.state` the B/I/U toggles read: mixed values
+    /// come back `null` and stay `None` here, the East
+    /// Asian slot (`fontEastAsia` / `namedEastAsianFont`)
+    /// reported separately from the Latin family. At a
+    /// collapsed caret this is the format of the word the
+    /// caret is inside, or — between words / in an empty
+    /// paragraph — the pending format the next typed text
+    /// inherits, exactly as the toolbar must show it.
+    pub fn font_state(&mut self) -> FontState {
+        let v = self
+            .run("format.state", serde_json::json!({}))
+            .unwrap_or_default();
+        FontState {
+            family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
+            east_asian_family: v
+                .get("fontEastAsia")
+                .and_then(|x| x.as_str())
+                .map(str::to_string),
+            east_asian_named: v
+                .get("namedEastAsianFont")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            size: v.get("size").and_then(|x| x.as_f64()).map(|x| x as f32),
+            color: match v.get("color").and_then(|x| x.as_str()) {
+                Some("auto") => Some(FontColor::Auto),
+                Some(hex) => u32::from_str_radix(hex, 16).ok().map(FontColor::Rgb),
+                None => None,
+            },
+        }
+    }
+
+    fn checked_family(family: &str) -> Result<&str, String> {
+        let family = family.trim();
+        if family.is_empty() || family.len() > 128 {
+            return Err("font family must be a non-empty name of at most 128 bytes".into());
+        }
+        Ok(family)
+    }
+
+    /// Set the Latin (and complex-script) font family
+    /// (engine `format.font` `name`) on the selection; at a
+    /// collapsed caret inside a word it formats that whole
+    /// word, and only between words (or in an empty
+    /// paragraph, whose mark also takes it) does it set
+    /// the pending format typed text inherits. The East
+    /// Asian slot is left as it was — except that picking
+    /// an installed East Asian face as the Latin family
+    /// also sets the East Asian slot to it, as Word does
+    /// (engine rule). Undoable; a protected document
+    /// refuses through the engine guard with no mutation.
+    /// An empty/overlong name is refused here, before any
+    /// command runs, so it cannot dirty or checkpoint.
+    pub fn set_font_family(&mut self, family: &str) -> Result<(), String> {
+        let family = Self::checked_family(family)?;
+        self.run("format.font", serde_json::json!({ "name": family }))?;
+        Ok(())
+    }
+
+    /// Set only the East Asian font family (engine
+    /// `format.font` `eastAsia`, `w:rFonts/@w:eastAsia`):
+    /// the Latin/complex-script family is untouched, so a
+    /// mixed-script selection keeps each script's family.
+    /// Targeting matches [`Self::set_font_family`]:
+    /// selection, whole word at a caret inside one, or
+    /// pending format between words / in an empty
+    /// paragraph. Undoable, protected guard applies, and
+    /// an empty/overlong name is refused before any
+    /// command runs.
+    pub fn set_east_asian_font_family(&mut self, family: &str) -> Result<(), String> {
+        let family = Self::checked_family(family)?;
+        self.run("format.font", serde_json::json!({ "eastAsia": family }))?;
+        Ok(())
+    }
+
+    /// Set the font size in points (engine `format.size`,
+    /// which rounds to half points) on the selection, the
+    /// whole word at a caret inside one, or the pending
+    /// format between words / in an empty paragraph.
+    /// Undoable, protected guard applies. Non-finite or
+    /// out-of-range sizes are refused before any command
+    /// runs.
+    pub fn set_font_size(&mut self, size: f32) -> Result<(), String> {
+        if !size.is_finite() || !(1.0..=1638.0).contains(&size) {
+            return Err("font size must be between 1 and 1638 points".into());
+        }
+        self.run("format.size", serde_json::json!({ "size": size }))?;
+        Ok(())
+    }
+
+    /// Step the font size to the next value in
+    /// [`FONT_SIZES`] (engine `format.growFont`): each run
+    /// steps from its own size, so a mixed selection keeps
+    /// its relative sizes instead of flattening to one.
+    pub fn grow_font(&mut self) -> Result<(), String> {
+        self.run("format.growFont", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Step the font size down [`FONT_SIZES`] (engine
+    /// `format.shrinkFont`), per run like [`Self::grow_font`].
+    pub fn shrink_font(&mut self) -> Result<(), String> {
+        self.run("format.shrinkFont", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Set the font color (engine `format.color`): `Auto`
+    /// restores the automatic color, `Rgb` is `0xRRGGBB`.
+    /// Undoable, protected guard applies. A value wider
+    /// than 24 bits is refused before any command runs.
+    pub fn set_font_color(&mut self, color: FontColor) -> Result<(), String> {
+        let value = match color {
+            FontColor::Auto => "auto".to_string(),
+            FontColor::Rgb(rgb) if rgb <= 0xFF_FFFF => format!("{rgb:06X}"),
+            FontColor::Rgb(_) => {
+                return Err("font color must be a 0xRRGGBB value".into());
+            }
+        };
+        self.run("format.color", serde_json::json!({ "color": value }))?;
+        Ok(())
+    }
+
+    /// Families for the font dropdowns: the document's own
+    /// first, per slot (style-resolved, so a heading's
+    /// family counts even with no direct run formatting;
+    /// the East Asian list is the named/theme-resolved
+    /// `w:eastAsia` face, never the Latin family standing
+    /// in for an unset slot), then every available family
+    /// the engine lists, deduped per menu against that
+    /// menu's document list only (see [`FontFamilies`]).
+    /// Read-only: no mutation, dirty
+    /// flag, undo step, or revision bump — `font.list` is
+    /// a pure engine command and the document scan only
+    /// reads.
+    pub fn font_families(&mut self) -> FontFamilies {
+        let mut document: Vec<String> = Vec::new();
+        let mut document_east_asian: Vec<String> = Vec::new();
+        let push = |family: &str, list: &mut Vec<String>| {
+            let family = family.trim();
+            if !family.is_empty() && !list.iter().any(|f| f.eq_ignore_ascii_case(family)) {
+                list.push(family.to_string());
+            }
+        };
+        for story in self.session.doc.shown_stories() {
+            for path in self.session.doc.para_paths(story) {
+                let Some(para) = self.session.doc.para(story, &path) else {
+                    continue;
+                };
+                let style = para.props.style.as_deref();
+                // The paragraph mark too: an empty paragraph's
+                // families are what its caret shows.
+                let mark = self.session.doc.styles.resolve_char(style, &para.mark);
+                let runs = para
+                    .run_ranges()
+                    .map(|(_, props)| self.session.doc.styles.resolve_char(style, props));
+                for resolved in std::iter::once(mark).chain(runs) {
+                    push(&resolved.font, &mut document);
+                    if let Some(east_asian) = wordcraft_engine::layout::para::east_asian_font(
+                        &self.session.doc,
+                        &resolved,
+                    ) {
+                        push(east_asian, &mut document_east_asian);
+                    }
+                }
+            }
+        }
+        let listed = self
+            .run("font.list", serde_json::json!({ "all": true }))
+            .unwrap_or_default();
+        // Dedupe per menu, separately: each available list
+        // drops only its own slot's document families. A
+        // shared list deduped against both slots would make
+        // an installed family used in one slot unselectable
+        // in the other slot's menu.
+        let mut available: Vec<String> = Vec::new();
+        let mut available_east_asian: Vec<String> = Vec::new();
+        if let Some(families) = listed.get("families").and_then(|x| x.as_array()) {
+            for family in families.iter().filter_map(|x| x.as_str()) {
+                let family = family.trim();
+                if !document.iter().any(|f| f.eq_ignore_ascii_case(family)) {
+                    push(family, &mut available);
+                }
+                if !document_east_asian
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(family))
+                {
+                    push(family, &mut available_east_asian);
+                }
+            }
+        }
+        FontFamilies {
+            document,
+            document_east_asian,
+            available,
+            available_east_asian,
+        }
     }
 
     /// Style-resolved paragraph formatting of the caret
@@ -2001,6 +2280,13 @@ mod style_list_tests;
 /// snapshot, save/reopen.
 #[cfg(test)]
 mod find_replace_tests;
+
+/// Batch 12 rich font tests: family/size/color apply,
+/// mixed state, per-run stepper, pending caret format,
+/// invalid-input refusal, document/available family list,
+/// protected guard, save/reopen.
+#[cfg(test)]
+mod font_tests;
 
 #[cfg(test)]
 mod tests {

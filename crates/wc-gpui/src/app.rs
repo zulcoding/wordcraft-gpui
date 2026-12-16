@@ -20,13 +20,92 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    Alignment, DocumentView, FindStatus, ListKind, ParaStyle, SavedSelection, autosave_due,
+    Alignment, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState, ListKind,
+    ParaStyle, SavedSelection, autosave_due,
 };
 
 use crate::painter::{PaintTarget, Painter, SlotRaster};
 
 pub const ZOOM_STEPS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
 const PAGE_GAP: f32 = 24.0;
+
+/// Toolbar color palette (batch 12): Auto plus the standard
+/// colors, named so the palette chips and the active state
+/// never rely on the swatch alone.
+const FONT_COLORS: [(&str, FontColor); 16] = [
+    ("Auto", FontColor::Auto),
+    ("Black", FontColor::Rgb(0x000000)),
+    ("Dark gray", FontColor::Rgb(0x595959)),
+    ("Gray", FontColor::Rgb(0x808080)),
+    ("Light gray", FontColor::Rgb(0xD9D9D9)),
+    ("White", FontColor::Rgb(0xFFFFFF)),
+    ("Dark red", FontColor::Rgb(0xC00000)),
+    ("Red", FontColor::Rgb(0xFF0000)),
+    ("Orange", FontColor::Rgb(0xED7D31)),
+    ("Gold", FontColor::Rgb(0xFFC000)),
+    ("Green", FontColor::Rgb(0x70AD47)),
+    ("Dark green", FontColor::Rgb(0x548235)),
+    ("Blue", FontColor::Rgb(0x0070C0)),
+    ("Dark blue", FontColor::Rgb(0x002060)),
+    ("Purple", FontColor::Rgb(0x7030A0)),
+    ("Pink", FontColor::Rgb(0xFF66CC)),
+];
+
+/// Which font dropdown/palette is open under the toolbar
+/// (batch 12). One at a time, like the find bar row. The
+/// Latin and East Asian families are separate menus
+/// because they target separate script slots: picking in
+/// one never silently rewrites the other (Dot PR #29 P2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FontMenu {
+    Family,
+    EastAsianFamily,
+    Size,
+    Color,
+}
+
+/// Size as the toolbar shows it: `12`, `10.5` — no trailing
+/// `.0`, half points kept.
+fn font_size_label(size: f32) -> String {
+    if size.fract() == 0.0 {
+        format!("{}", size as i64)
+    } else {
+        format!("{size}")
+    }
+}
+
+/// Latin family button label: the uniform Latin (and
+/// complex-script) family, or "Mixed" — never the first
+/// run's family for a mixed selection, and never the East
+/// Asian family dressed up as the Latin one.
+fn font_family_label(state: &FontState) -> String {
+    match &state.family {
+        Some(family) => format!("Latin: {family}"),
+        None => "Latin: Mixed".into(),
+    }
+}
+
+/// East Asian family button label. A named/theme-resolved
+/// face shows plainly; the engine's fallback report (an
+/// unresolved East Asian theme slot drawn in the Latin
+/// family) is marked `(fallback)` so it is not claimed as
+/// a named East Asian choice; the engine's null is mixed
+/// *or* unset, and the label says exactly that.
+fn east_asian_family_label(state: &FontState) -> String {
+    match (&state.east_asian_family, state.east_asian_named) {
+        (Some(family), true) => format!("EA: {family}"),
+        (Some(family), false) => format!("EA: {family} (fallback)"),
+        (None, _) => "EA: Mixed/unset".into(),
+    }
+}
+
+/// Size button label, mixed-honest like the family label.
+fn font_size_button_label(state: &FontState) -> String {
+    state
+        .size
+        .map(font_size_label)
+        .unwrap_or_else(|| "Mixed".into())
+}
 
 /// Pages intersecting [scroll_y, scroll_y+viewport_h], expanded ±1.
 pub fn visible_pages(
@@ -238,6 +317,7 @@ struct DemoFixture {
     batch9: bool,
     batch10: bool,
     batch11: bool,
+    batch12: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -253,8 +333,12 @@ fn demo_fixture(
     demo_batch9: bool,
     demo_batch10: bool,
     demo_batch11: bool,
+    demo_batch12: bool,
 ) -> Option<DemoFixture> {
-    if supplied_document || !shot || !(demo_edit || demo_batch9 || demo_batch10 || demo_batch11) {
+    if supplied_document
+        || !shot
+        || !(demo_edit || demo_batch9 || demo_batch10 || demo_batch11 || demo_batch12)
+    {
         return None;
     }
     Some(DemoFixture {
@@ -262,6 +346,7 @@ fn demo_fixture(
         batch9: demo_batch9,
         batch10: demo_batch10,
         batch11: demo_batch11,
+        batch12: demo_batch12,
     })
 }
 
@@ -307,6 +392,22 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.paraDown", false);
         let _ = doc.toggle_list(ListKind::Numbered);
         let _ = doc.indent();
+    }
+    if fixture.batch12 {
+        // Scripted evidence (screenshot): the intro paragraph
+        // selected in Georgia 16 dark red with SimSun as its
+        // East Asian family — toolbar Latin / EA / size /
+        // color bar show the uniform per-slot state, and the
+        // East Asian dropdown opens over it in `Shell::new`
+        // with SimSun checked under its own document list.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.select_paragraph();
+        let _ = doc.set_font_family("Georgia");
+        let _ = doc.set_east_asian_font_family("SimSun");
+        let _ = doc.set_font_size(16.0);
+        let _ = doc.set_font_color(FontColor::Rgb(0xC00000));
     }
 }
 
@@ -1174,6 +1275,12 @@ struct Shell {
     /// Last query / replacement / match-case, kept across
     /// opens like Word's dialog.
     last_find: (String, String, bool),
+    /// Open font dropdown/palette (batch 12), if any, and
+    /// the family list as of its last open (document fonts
+    /// change as formatting is applied, so it is refreshed
+    /// on every family-menu open, never cached across edits).
+    font_menu: Option<FontMenu>,
+    font_families: FontFamilies,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
@@ -1233,6 +1340,14 @@ impl Shell {
         } else {
             None
         };
+        // Batch 12 screenshot fixture: East Asian family
+        // dropdown open over the scripted Georgia/SimSun
+        // selection, its document fonts first.
+        let (font_menu, font_families) = if fixture.is_some_and(|f| f.batch12) {
+            (Some(FontMenu::EastAsianFamily), doc.font_families())
+        } else {
+            (None, FontFamilies::default())
+        };
         let last_revision = doc.revision();
         let doc = Rc::new(RefCell::new(doc));
         Self {
@@ -1247,6 +1362,8 @@ impl Shell {
             find_bar,
             find_focus: cx.focus_handle(),
             last_find: (String::new(), String::new(), false),
+            font_menu,
+            font_families,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
@@ -1302,8 +1419,46 @@ impl Shell {
         ))
     }
 
+    // --- Font dropdowns/palette (batch 12) ---
+
+    /// Open/close a font menu from its toolbar button.
+    /// Opening the family menu refreshes the list first:
+    /// document fonts follow the current formatting, so a
+    /// list cached across an edit would lie. Focus returns
+    /// to the document so Esc and typing keep working.
+    fn toggle_font_menu(&mut self, menu: FontMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if self.font_menu == Some(menu) {
+            self.font_menu = None;
+        } else {
+            if matches!(menu, FontMenu::Family | FontMenu::EastAsianFamily) {
+                self.font_families = self.doc.borrow_mut().font_families();
+            }
+            self.font_menu = Some(menu);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Bookkeep one font action: success closes the menu
+    /// (stepper passes `close_menu: false`), refusal — a
+    /// protected document — keeps it open and puts the
+    /// engine's reason in the status bar instead of
+    /// silently doing nothing.
+    fn apply_font(&mut self, result: Result<(), String>, close_menu: bool) {
+        match result {
+            Ok(()) => {
+                if close_menu {
+                    self.font_menu = None;
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
+        // Clicking into the page dismisses an open font menu.
+        self.font_menu = None;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -1369,6 +1524,7 @@ impl Shell {
     /// replaces it. The pre-open selection is saved for Esc.
     fn open_find_bar(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_gesture();
+        self.font_menu = None;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -1808,6 +1964,20 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Font size stepper (Word: Ctrl+Shift+> / <,
+                // the engine's grow/shrink list step).
+                "." | ">" if extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().grow_font();
+                    self.apply_font(result, false);
+                    cx.notify();
+                    return;
+                }
+                "," | "<" if extend && !ks.modifiers.alt => {
+                    let result = self.doc.borrow_mut().shrink_font();
+                    self.apply_font(result, false);
+                    cx.notify();
+                    return;
+                }
                 // Headings (Word: Ctrl+Alt+1/2/3) and Normal
                 // (Ctrl+Shift+N). Plain Ctrl+1/2/3 stay unbound.
                 "1" if ks.modifiers.alt && !extend => {
@@ -1930,9 +2100,13 @@ impl Shell {
                 return;
             }
             "escape" => {
-                // Bar open but document focused (clicked into
-                // the page): Esc still closes it.
-                if self.find_bar.is_some() {
+                // An open font menu closes first; then the
+                // find bar (open but document focused after a
+                // page click: Esc still closes it).
+                if self.font_menu.is_some() {
+                    self.font_menu = None;
+                    cx.notify();
+                } else if self.find_bar.is_some() {
                     self.close_find_bar(window, cx);
                 }
                 return;
@@ -1997,6 +2171,10 @@ impl Shell {
         if let Some(bar) = self.find_bar.take() {
             self.last_find = (bar.query.text, bar.replacement.text, bar.match_case);
         }
+        // Same for the font menu and its family list: both
+        // describe the old document.
+        self.font_menu = None;
+        self.font_families = FontFamilies::default();
     }
 
     fn after_save(&mut self, path: &Path) {
@@ -2334,6 +2512,7 @@ impl Render for Shell {
             doc_words,
             doc_dirty,
             fmt,
+            font,
             align,
             para_style,
             list_kind,
@@ -2347,6 +2526,7 @@ impl Render for Shell {
                 d.word_count(),
                 d.dirty(),
                 d.format_state(),
+                d.font_state(),
                 d.alignment(),
                 d.para_style(),
                 d.list_kind(),
@@ -2453,6 +2633,177 @@ impl Render for Shell {
                 })
                 .child(label)
         };
+
+        // Font menu row (batch 12), built only when a menu is
+        // open: a family dropdown per script slot (that
+        // slot's document fonts first, then that menu's
+        // available families — deduped per menu, so a family
+        // used only in the other slot stays selectable here —
+        // scrollable), size dropdown (Word's list),
+        // or color palette. The active entry is highlighted
+        // per slot — a named East Asian face only in the EA
+        // menu, never the Latin family standing in for it;
+        // a mixed selection highlights none.
+        let font_menu_row = self.font_menu.map(|menu| {
+            let panel = div()
+                .flex()
+                .px_3()
+                .py_2()
+                .bg(rgb(0x2a2d2e))
+                .text_color(rgb(0xeeeeee));
+            match menu {
+                FontMenu::Family | FontMenu::EastAsianFamily => {
+                    let east_asian = menu == FontMenu::EastAsianFamily;
+                    let row = |family: &String, section: &'static str| {
+                        let active = if east_asian {
+                            font.east_asian_named
+                                && font
+                                    .east_asian_family
+                                    .as_deref()
+                                    .is_some_and(|f| f.eq_ignore_ascii_case(family))
+                        } else {
+                            font.family
+                                .as_deref()
+                                .is_some_and(|f| f.eq_ignore_ascii_case(family))
+                        };
+                        let name = family.clone();
+                        let selector = if east_asian {
+                            format!("font-east-asian-family-{family}")
+                        } else {
+                            format!("font-family-{family}")
+                        };
+                        div()
+                            .id(format!(
+                                "{}-{section}-{family}",
+                                if east_asian { "ea" } else { "latin" }
+                            ))
+                            .debug_selector(move || selector.clone())
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child(if active {
+                                format!("✓ {family}")
+                            } else {
+                                family.clone()
+                            })
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                let result = if east_asian {
+                                    s.doc.borrow_mut().set_east_asian_font_family(&name)
+                                } else {
+                                    s.doc.borrow_mut().set_font_family(&name)
+                                };
+                                s.apply_font(result, true);
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            }))
+                    };
+                    let (list_id, heading, document, available) = if east_asian {
+                        (
+                            "font-east-asian-family-list",
+                            "East Asian — in document",
+                            &self.font_families.document_east_asian,
+                            &self.font_families.available_east_asian,
+                        )
+                    } else {
+                        (
+                            "font-family-list",
+                            "Latin / complex script — in document",
+                            &self.font_families.document,
+                            &self.font_families.available,
+                        )
+                    };
+                    let mut list = div()
+                        .id(list_id)
+                        .debug_selector(move || list_id.to_string())
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .w_72()
+                        .max_h(px(260.0))
+                        .overflow_y_scroll()
+                        .child(div().text_color(rgb(0x999999)).child(heading));
+                    for family in document {
+                        list = list.child(row(family, "doc"));
+                    }
+                    list = list.child(div().text_color(rgb(0x999999)).child("All fonts"));
+                    for family in available {
+                        list = list.child(row(family, "all"));
+                    }
+                    panel.child(list)
+                }
+                FontMenu::Size => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for size in FONT_SIZES {
+                        let active = font.size.is_some_and(|s| (s - size).abs() < 0.01);
+                        let label = font_size_label(size);
+                        let selector = format!("font-size-{label}");
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .px_3()
+                                .py_1()
+                                .rounded_md()
+                                .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(0x3d3d3d)))
+                                .child(label)
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    let result = s.doc.borrow_mut().set_font_size(size);
+                                    s.apply_font(result, true);
+                                    window.focus(&s.focus, cx);
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
+                FontMenu::Color => {
+                    let mut row = panel.flex_row().flex_wrap().items_center().gap_2();
+                    for (name, color) in FONT_COLORS {
+                        let active = font.color == Some(color);
+                        let selector = format!("font-color-{name}");
+                        let swatch = match color {
+                            FontColor::Auto => rgb(0xffffff),
+                            FontColor::Rgb(value) => rgb(value),
+                        };
+                        row = row.child(
+                            div()
+                                .id(selector.clone())
+                                .debug_selector(move || selector.clone())
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .px_2()
+                                .py_1()
+                                .rounded_md()
+                                .border_2()
+                                .border_color(if active { rgb(0xffffff) } else { rgb(0x555555) })
+                                .bg(rgb(0x2d2d2d))
+                                .cursor_pointer()
+                                .hover(|s| s.bg(rgb(0x3d3d3d)))
+                                .child(div().w_4().h_4().rounded_sm().bg(swatch))
+                                .child(if active {
+                                    format!("✓ {name}")
+                                } else {
+                                    name.to_string()
+                                })
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    let result = s.doc.borrow_mut().set_font_color(color);
+                                    s.apply_font(result, true);
+                                    window.focus(&s.focus, cx);
+                                    cx.notify();
+                                })),
+                        );
+                    }
+                    row
+                }
+            }
+        });
 
         // Find bar row (batch 11), built only when open.
         let find_button = |label: &'static str, active: bool| {
@@ -2662,6 +3013,133 @@ impl Render for Shell {
                     .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
                     .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
+                    .child(
+                        div()
+                            .id("FontFamily")
+                            .debug_selector(|| "toolbar-FontFamily".to_string())
+                            .w(px(176.0))
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(if self.font_menu == Some(FontMenu::Family) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                            .text_color(rgb(0xeeeeee))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child(format!("{} ▾", font_family_label(&font)))
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.toggle_font_menu(FontMenu::Family, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("EastAsianFontFamily")
+                            .debug_selector(|| "toolbar-EastAsianFontFamily".to_string())
+                            .w(px(176.0))
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(if self.font_menu == Some(FontMenu::EastAsianFamily) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                            .text_color(rgb(0xeeeeee))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child(format!("{} ▾", east_asian_family_label(&font)))
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.toggle_font_menu(FontMenu::EastAsianFamily, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("FontSize")
+                            .debug_selector(|| "toolbar-FontSize".to_string())
+                            .w_20()
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(if self.font_menu == Some(FontMenu::Size) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                            .text_color(rgb(0xeeeeee))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child(format!("{} ▾", font_size_button_label(&font)))
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.toggle_font_menu(FontMenu::Size, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("FontShrink")
+                            .debug_selector(|| "toolbar-FontShrink".to_string())
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(0x2d2d2d))
+                            .text_color(rgb(0xeeeeee))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child("A−")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                let result = s.doc.borrow_mut().shrink_font();
+                                s.apply_font(result, false);
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("FontGrow")
+                            .debug_selector(|| "toolbar-FontGrow".to_string())
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(rgb(0x2d2d2d))
+                            .text_color(rgb(0xeeeeee))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child("A+")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                let result = s.doc.borrow_mut().grow_font();
+                                s.apply_font(result, false);
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("FontColor")
+                            .debug_selector(|| "toolbar-FontColor".to_string())
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.font_menu == Some(FontMenu::Color) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                            .text_color(rgb(0xeeeeee))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .items_center()
+                                    .child("A")
+                                    .child(
+                                        div().w_4().h_1().bg(match font.color {
+                                            Some(FontColor::Rgb(value)) => rgb(value),
+                                            Some(FontColor::Auto) => rgb(0xffffff),
+                                            // Mixed: no color to claim.
+                                            None => rgb(0x777777),
+                                        }),
+                                    ),
+                            )
+                            .child("▾")
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.toggle_font_menu(FontMenu::Color, window, cx);
+                            })),
+                    )
                     .child(toggle("Left", align == Alignment::Left, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Left); cx.notify(); })))
                     .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Center); cx.notify(); })))
                     .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Right); cx.notify(); })))
@@ -2728,6 +3206,7 @@ impl Render for Shell {
             .child(
                 div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
+            .children(font_menu_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -3095,12 +3574,14 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH9"),
         env_flag_named("WC_DEMO_BATCH10"),
         env_flag_named("WC_DEMO_BATCH11"),
+        env_flag_named("WC_DEMO_BATCH12"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
             || env_flag_named("WC_DEMO_BATCH9")
             || env_flag_named("WC_DEMO_BATCH10")
-            || env_flag_named("WC_DEMO_BATCH11"))
+            || env_flag_named("WC_DEMO_BATCH11")
+            || env_flag_named("WC_DEMO_BATCH12"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -4296,46 +4777,56 @@ mod tests {
     #[test]
     fn demo_fixture_requires_shot_and_no_supplied_document() {
         // Supplied document: never, whatever the flags say.
-        assert_eq!(demo_fixture(true, true, true, true, true, true), None);
+        assert_eq!(demo_fixture(true, true, true, true, true, true, true), None);
         // No screenshot mode: demo flags alone do nothing.
-        assert_eq!(demo_fixture(false, false, true, true, true, true), None);
+        assert_eq!(
+            demo_fixture(false, false, true, true, true, true, true),
+            None
+        );
         // Screenshot mode without a demo flag: no scripted edit.
-        assert_eq!(demo_fixture(false, true, false, false, false, false), None);
+        assert_eq!(
+            demo_fixture(false, true, false, false, false, false, false),
+            None
+        );
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
-            demo_fixture(false, true, false, true, false, false),
+            demo_fixture(false, true, false, true, false, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
                 batch10: false,
-                batch11: false
+                batch11: false,
+                batch12: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, true, false, false, false),
+            demo_fixture(false, true, true, false, false, false, false),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
                 batch10: false,
-                batch11: false
+                batch11: false,
+                batch12: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, true, false),
+            demo_fixture(false, true, false, false, true, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
                 batch10: true,
-                batch11: false
+                batch11: false,
+                batch12: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, false, true),
+            demo_fixture(false, true, false, false, false, true, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
                 batch10: false,
-                batch11: true
+                batch11: true,
+                batch12: false
             })
         );
     }
@@ -4411,6 +4902,7 @@ mod tests {
                 batch9: true,
                 batch10: false,
                 batch11: false,
+                batch12: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -4433,6 +4925,7 @@ mod tests {
                 batch9: false,
                 batch10: true,
                 batch11: false,
+                batch12: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -4448,6 +4941,220 @@ mod tests {
         doc.nav("caret.paraDown", false).unwrap();
         assert_eq!(doc.list_kind(), Some(ListKind::Bullet));
         assert_eq!(doc.list_level(), Some(0));
+    }
+
+    #[test]
+    fn font_toolbar_labels_mixed_honest() {
+        assert_eq!(font_size_label(12.0), "12");
+        assert_eq!(font_size_label(10.5), "10.5");
+        let uniform = FontState {
+            family: Some("Georgia".into()),
+            east_asian_family: Some("SimSun".into()),
+            east_asian_named: true,
+            size: Some(16.0),
+            color: Some(FontColor::Rgb(0xC00000)),
+        };
+        assert_eq!(font_family_label(&uniform), "Latin: Georgia");
+        assert_eq!(east_asian_family_label(&uniform), "EA: SimSun");
+        assert_eq!(font_size_button_label(&uniform), "16");
+        // Mixed (None) never borrows the first run's value,
+        // and the East Asian null is mixed-or-unset, not
+        // plain "Mixed".
+        assert_eq!(font_family_label(&FontState::default()), "Latin: Mixed");
+        assert_eq!(
+            east_asian_family_label(&FontState::default()),
+            "EA: Mixed/unset"
+        );
+        assert_eq!(font_size_button_label(&FontState::default()), "Mixed");
+        // An unresolved East Asian theme slot drawn in the
+        // Latin family is a fallback, not a named EA choice.
+        let fallback = FontState {
+            east_asian_family: Some("Georgia".into()),
+            east_asian_named: false,
+            ..uniform.clone()
+        };
+        assert_eq!(east_asian_family_label(&fallback), "EA: Georgia (fallback)");
+    }
+
+    #[test]
+    fn apply_demo_fixture_batch12_font_selection() {
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(
+            &mut doc,
+            DemoFixture {
+                edit: false,
+                batch9: false,
+                batch10: false,
+                batch11: false,
+                batch12: true,
+            },
+        );
+        assert!(doc.has_selection(), "intro selected for screenshot");
+        assert_eq!(
+            doc.font_state(),
+            FontState {
+                family: Some("Georgia".into()),
+                east_asian_family: Some("SimSun".into()),
+                east_asian_named: true,
+                size: Some(16.0),
+                color: Some(FontColor::Rgb(0xC00000)),
+            }
+        );
+        let families = doc.font_families();
+        assert!(
+            families.document.iter().any(|f| f == "Georgia"),
+            "Georgia is a Latin document font after the fixture"
+        );
+        assert!(
+            families.document_east_asian.iter().any(|f| f == "SimSun"),
+            "SimSun is an East Asian document font after the fixture"
+        );
+        assert!(
+            !families.document.iter().any(|f| f == "SimSun"),
+            "SimSun is not presented as a Latin document font"
+        );
+    }
+
+    /// Batch 12: font dropdowns/palette/stepper through real
+    /// GPUI dispatch — toolbar clicks open each menu, menu
+    /// clicks apply through the bridge and close, Esc closes
+    /// without applying, Ctrl+Shift+. steps the size.
+    #[gpui::test]
+    fn gpui_dispatch_font_menus(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Focus the document and select all, as a user would.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_keystrokes("ctrl-a");
+
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let font_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().font_state())
+        };
+        let menu =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.font_menu);
+
+        // Latin family dropdown (Dot PR #29 P3): pick a
+        // *different* family than the sample's own, assert
+        // the change actually lands, then undo it — picking
+        // the already-active family would prove nothing.
+        let before = font_state(cx);
+        let family = before.family.clone().expect("uniform sample family");
+        click(cx, "toolbar-FontFamily");
+        assert_eq!(menu(cx), Some(FontMenu::Family));
+        let other = view.read_with(cx, |shell, _| {
+            shell
+                .font_families
+                .available
+                .first()
+                .expect("available families listed")
+                .clone()
+        });
+        assert_ne!(other, family, "available list excludes document fonts");
+        let other_row: &'static str = Box::leak(format!("font-family-{other}").into_boxed_str());
+        click(cx, other_row);
+        assert_eq!(menu(cx), None, "applying a family closes the menu");
+        assert_eq!(
+            font_state(cx).family.as_deref(),
+            Some(other.as_str()),
+            "Latin family changed to the picked family"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(
+            font_state(cx).family.as_deref(),
+            Some(family.as_str()),
+            "undo restores the sample family"
+        );
+        assert_eq!(
+            font_state(cx).east_asian_family,
+            before.east_asian_family,
+            "undo also restores the East Asian slot"
+        );
+
+        // East Asian dropdown: picking there sets only the
+        // East Asian slot; the Latin family is untouched,
+        // and undo restores the previous East Asian state.
+        click(cx, "toolbar-EastAsianFontFamily");
+        assert_eq!(menu(cx), Some(FontMenu::EastAsianFamily));
+        let ea_other = view.read_with(cx, |shell, _| {
+            shell
+                .font_families
+                .available_east_asian
+                .first()
+                .expect("East Asian available families listed")
+                .clone()
+        });
+        let ea_row: &'static str =
+            Box::leak(format!("font-east-asian-family-{ea_other}").into_boxed_str());
+        click(cx, ea_row);
+        assert_eq!(menu(cx), None, "applying an EA family closes the menu");
+        let st = font_state(cx);
+        assert_eq!(
+            st.east_asian_family.as_deref(),
+            Some(ea_other.as_str()),
+            "East Asian family changed to the picked family"
+        );
+        assert!(st.east_asian_named);
+        assert_eq!(
+            st.family.as_deref(),
+            Some(family.as_str()),
+            "Latin family untouched by the EA pick"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        let st = font_state(cx);
+        assert_eq!(
+            st.east_asian_family, before.east_asian_family,
+            "undo restores the previous East Asian state"
+        );
+        assert_eq!(st.family.as_deref(), Some(family.as_str()));
+
+        // Size dropdown: pick 18.
+        click(cx, "toolbar-FontSize");
+        assert_eq!(menu(cx), Some(FontMenu::Size));
+        click(cx, "font-size-18");
+        assert_eq!(menu(cx), None);
+        assert_eq!(font_state(cx).size, Some(18.0));
+
+        // Stepper buttons: A+ steps 18 -> 20, A− back to 18.
+        click(cx, "toolbar-FontGrow");
+        assert_eq!(font_state(cx).size, Some(20.0), "A+ stepper");
+        click(cx, "toolbar-FontShrink");
+        assert_eq!(font_state(cx).size, Some(18.0), "A− stepper");
+
+        // Color palette: Dark red, then Auto back.
+        click(cx, "toolbar-FontColor");
+        assert_eq!(menu(cx), Some(FontMenu::Color));
+        click(cx, "font-color-Dark red");
+        assert_eq!(menu(cx), None);
+        assert_eq!(font_state(cx).color, Some(FontColor::Rgb(0xC00000)));
+        click(cx, "toolbar-FontColor");
+        click(cx, "font-color-Auto");
+        assert_eq!(font_state(cx).color, Some(FontColor::Auto));
+
+        // Esc closes an open menu without applying anything.
+        click(cx, "toolbar-FontSize");
+        assert_eq!(menu(cx), Some(FontMenu::Size));
+        cx.simulate_keystrokes("escape");
+        assert_eq!(menu(cx), None, "Esc closes the font menu");
+        assert_eq!(font_state(cx).size, Some(18.0), "Esc applied nothing");
+
+        // Keyboard stepper: Ctrl+Shift+. grows 18 -> 20.
+        cx.simulate_keystrokes("ctrl-shift-.");
+        assert_eq!(font_state(cx).size, Some(20.0), "ctrl-shift-. grows");
+        cx.simulate_keystrokes("ctrl-shift-,");
+        assert_eq!(font_state(cx).size, Some(18.0), "ctrl-shift-, shrinks");
     }
 
     /// Dot PR #26 P3: binding-level smoke through real GPUI
