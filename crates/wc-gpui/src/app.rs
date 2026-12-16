@@ -21,8 +21,9 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState,
-    ListKind, PROOFING_LANGUAGES, ParaStyle, ProofingIssue, ProofingIssueKind, ProofingState,
-    SavedSelection, TableState, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    HeaderFooterKind, ListKind, PROOFING_LANGUAGES, ParaStyle, PictureState, ProofingIssue,
+    ProofingIssueKind, ProofingState, SavedSelection, TableState, UNSUPPORTED_SCAN_BUDGET,
+    autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -211,6 +212,26 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Insert picture from a file (PNG, JPEG, GIF, WebP, BMP, TIFF)",
             None,
         ),
+        "Picture" => (
+            "Picture panel",
+            "Resize the selected picture and edit its alt text",
+            None,
+        ),
+        "Header" => (
+            "Edit header",
+            "Edit the header this page shows (created if none)",
+            None,
+        ),
+        "Footer" => (
+            "Edit footer",
+            "Edit the footer this page shows (created if none)",
+            None,
+        ),
+        "Close H/F" => (
+            "Close header and footer",
+            "Close header and footer, back to the body (Esc)",
+            Some("Esc"),
+        ),
         "Undo" => ("Undo", "Undo", Some("Ctrl+Z")),
         "Redo" => ("Redo", "Redo", Some("Ctrl+Y")),
         "Find" => ("Find and replace", "Find and replace", Some("Ctrl+F")),
@@ -391,6 +412,28 @@ fn suggestions_heading(issue: Option<&ProofingIssue>) -> String {
             format!("Grammar: {:?} — {}", issue.text, issue.message)
         }
         Some(issue) => format!("Spelling: {:?} ({})", issue.text, issue.language),
+    }
+}
+
+/// Picture panel heading (batch 19): the targeted
+/// picture's displayed size and alt text, or honestly
+/// that no single picture is targeted and the controls
+/// are disabled. A stale panel (document, revision, or
+/// selection moved since it opened) says so instead of
+/// describing a picture its buttons would refuse.
+fn picture_heading(state: Option<&PictureState>, stale: bool) -> String {
+    match state {
+        None => {
+            "No single picture selected — click after a picture, or select it, then reopen".into()
+        }
+        Some(state) if stale => format!(
+            "Picture {:.0} × {:.0} pt — changed since the panel opened; close and reopen",
+            state.width_pt, state.height_pt
+        ),
+        Some(state) => format!(
+            "Picture {:.0} × {:.0} pt · alt: {:?}",
+            state.width_pt, state.height_pt, state.alt
+        ),
     }
 }
 
@@ -633,6 +676,7 @@ struct DemoFixture {
     batch15: bool,
     batch17: bool,
     batch18: bool,
+    batch19: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -655,6 +699,7 @@ fn demo_fixture(
     demo_batch15: bool,
     demo_batch17: bool,
     demo_batch18: bool,
+    demo_batch19: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -667,7 +712,8 @@ fn demo_fixture(
             || demo_batch14
             || demo_batch15
             || demo_batch17
-            || demo_batch18)
+            || demo_batch18
+            || demo_batch19)
     {
         return None;
     }
@@ -682,6 +728,7 @@ fn demo_fixture(
         batch15: demo_batch15,
         batch17: demo_batch17,
         batch18: demo_batch18,
+        batch19: demo_batch19,
     })
 }
 
@@ -821,6 +868,25 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         }
         // Caret inside "quik" (bytes 4..8).
         doc.set_paragraph_selection_bytes(5, 5);
+    }
+    if fixture.batch19 {
+        // Scripted evidence (screenshot): a header typed
+        // through header editing and closed back to the
+        // body, then a picture inserted, resized to
+        // 150%, and given alt text — caret after it, the
+        // picture panel open over it in `Shell::new`.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.edit_header_footer(HeaderFooterKind::Header);
+        let _ = doc.insert_text(" \u{00b7} Wordcraft GPUI batch 19");
+        let _ = doc.close_header_footer();
+        let _ = doc.nav("caret.docStart", false);
+        let sentence = "Picture resize and alt text, header above. ";
+        let _ = doc.insert_text(sentence);
+        if let Some(image) = fixture_image_path() {
+            let _ = doc.insert_image(&image);
+        }
+        let _ = doc.resize_picture_percent(150.0);
+        let _ = doc.set_picture_alt("Teal to orange gradient");
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -1801,6 +1867,80 @@ impl ImagePickerPin {
     }
 }
 
+/// Which picture-panel field holds keyboard focus
+/// (batch 19): Tab switches, Enter applies the active
+/// one, Esc closes — the find bar's model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PictureField {
+    Width,
+    Alt,
+}
+
+/// Picture panel state (batch 19): the targeted
+/// picture as of open / last successful apply, pinned
+/// to the exact document, content revision, and
+/// selection like the image picker (Dot PR #35 P3).
+/// The width / alt fields are snapshots of that
+/// picture; if the document, revision, or selection
+/// moves while the panel is open, applies refuse
+/// instead of resizing or re-describing whatever
+/// picture happens to be targeted then.
+struct PicturePanel {
+    pin: ImagePickerPin,
+    state: Option<PictureState>,
+    width: TextField,
+    alt: TextField,
+    field: PictureField,
+}
+
+impl PicturePanel {
+    fn capture(doc: &DocumentView) -> Self {
+        let state = doc.picture_state();
+        let (width, alt) = match &state {
+            Some(state) => (format!("{}", state.width_pt), state.alt.clone()),
+            None => (String::new(), String::new()),
+        };
+        Self {
+            pin: ImagePickerPin::capture(doc),
+            state,
+            width: TextField::new(width),
+            alt: TextField::new(alt),
+            field: PictureField::Alt,
+        }
+    }
+
+    /// Re-pin and re-snapshot after a successful apply,
+    /// so the next click acts on the picture as it now
+    /// is, never on the pre-apply revision. Field text
+    /// the user typed but has not applied yet survives
+    /// the refresh (`preserve_*`): clicking 50% must
+    /// not erase a half-typed alt description.
+    fn refresh(&mut self, doc: &DocumentView, preserve_width: bool, preserve_alt: bool) {
+        let field = self.field;
+        let width = preserve_width.then(|| self.width.clone());
+        let alt = preserve_alt.then(|| self.alt.clone());
+        *self = Self::capture(doc);
+        self.field = field;
+        if let Some(width) = width {
+            self.width = width;
+        }
+        if let Some(alt) = alt {
+            self.alt = alt;
+        }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.pin.is_current(doc)
+    }
+
+    fn active_field(&mut self) -> &mut TextField {
+        match self.field {
+            PictureField::Width => &mut self.width,
+            PictureField::Alt => &mut self.alt,
+        }
+    }
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
@@ -1841,6 +1981,13 @@ struct Shell {
     /// flagged word before acting on a click.
     suggestions_menu: bool,
     suggestions_cache: Option<SuggestionsCache>,
+    /// Picture panel (batch 19): resize + alt text for
+    /// the one targeted picture, open under the toolbar
+    /// like a font menu (one panel at a time). `None`
+    /// when closed; its fields have their own focus
+    /// handle so typing never leaks into the document.
+    picture_panel: Option<PicturePanel>,
+    picture_focus: FocusHandle,
     /// Custom dictionary file for Add to Dictionary
     /// (batch 18), wired into every document this shell
     /// shows. `None` in tests and when no config folder
@@ -1981,6 +2128,13 @@ impl Shell {
         // Batch 18 screenshot fixture: suggestions panel
         // open over the scripted misspelling + picture.
         let suggestions_menu = fixture.is_some_and(|f| f.batch18);
+        // Batch 19 screenshot fixture: picture panel open
+        // over the scripted resized picture + header.
+        let picture_panel = if fixture.is_some_and(|f| f.batch19) {
+            Some(PicturePanel::capture(&doc))
+        } else {
+            None
+        };
         // Batch 14 screenshot fixture: the lossy Markdown
         // confirmation row armed over the sample (nothing
         // written — the row is the evidence), Export PDF in
@@ -2018,6 +2172,8 @@ impl Shell {
             proofing_menu,
             suggestions_menu,
             suggestions_cache: None,
+            picture_panel,
+            picture_focus: cx.focus_handle(),
             dictionary_path,
             pending_lossy,
             markdown_confirmed: None,
@@ -2097,6 +2253,7 @@ impl Shell {
         self.table_menu = false;
         self.proofing_menu = false;
         self.suggestions_menu = false;
+        self.picture_panel = None;
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
@@ -2135,6 +2292,7 @@ impl Shell {
             self.font_menu = None;
             self.proofing_menu = false;
             self.suggestions_menu = false;
+            self.picture_panel = None;
             self.table_hover = None;
         }
         window.focus(&self.focus, cx);
@@ -2178,6 +2336,7 @@ impl Shell {
             self.table_menu = false;
             self.table_hover = None;
             self.suggestions_menu = false;
+            self.picture_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2206,6 +2365,7 @@ impl Shell {
             self.table_hover = None;
             self.proofing_menu = false;
             self.suggestions_cache = None;
+            self.picture_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2250,6 +2410,7 @@ impl Shell {
         match result {
             Ok(status) => {
                 self.suggestions_menu = false;
+                self.picture_panel = None;
                 self.suggestions_cache = None;
                 self.status = status;
             }
@@ -2314,11 +2475,13 @@ impl Shell {
                 self.proofing_menu = false;
                 self.suggestions_menu = true;
                 self.suggestions_cache = None;
+                self.picture_panel = None;
                 self.scroll_to_caret();
                 self.status = suggestions_heading(Some(&issue));
             }
             Ok(None) => {
                 self.suggestions_menu = false;
+                self.picture_panel = None;
                 self.status = "Spelling and grammar check complete".into();
             }
             Err(e) => self.status = e,
@@ -2383,6 +2546,309 @@ impl Shell {
         .detach();
     }
 
+    // --- Picture panel (batch 19) ---
+
+    /// Open/close the picture panel from its toolbar
+    /// button. Opening snapshots the targeted picture
+    /// and pins it (see `PicturePanel`), closes every
+    /// other panel, and focuses the alt field so typing
+    /// edits the description, never the document.
+    fn toggle_picture_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picture_panel.is_some() {
+            self.picture_panel = None;
+            window.focus(&self.focus, cx);
+        } else {
+            self.font_menu = None;
+            self.table_menu = false;
+            self.table_hover = None;
+            self.proofing_menu = false;
+            self.suggestions_menu = false;
+            self.picture_panel = Some(PicturePanel::capture(&self.doc.borrow()));
+            window.focus(&self.picture_focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_picture_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picture_panel = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the open panel still describes the exact
+    /// document / revision / selection it snapshot. A
+    /// stale apply refuses with the reason in the status
+    /// bar and changes nothing.
+    fn picture_pin_current(&mut self) -> bool {
+        let current = self
+            .picture_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_current(&self.doc.borrow()));
+        if !current && self.picture_panel.is_some() {
+            self.status =
+                "Picture changed since the panel opened — close and reopen the Picture panel"
+                    .into();
+        }
+        current
+    }
+
+    /// Bookkeep one picture apply: success re-pins the
+    /// panel to the new revision/size/alt and says what
+    /// happened; a refusal (protected document, invalid
+    /// width) keeps the panel open with the reason.
+    fn apply_picture(
+        &mut self,
+        result: Result<String, String>,
+        preserve_width: bool,
+        preserve_alt: bool,
+    ) {
+        match result {
+            Ok(status) => {
+                self.status = status;
+                if let Some(panel) = &mut self.picture_panel {
+                    panel.refresh(&self.doc.borrow(), preserve_width, preserve_alt);
+                }
+                self.scroll_to_caret();
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn picture_scale_click(&mut self, percent: f32) {
+        if !self.picture_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .resize_picture_percent(percent)
+            .map(|()| format!("Picture resized to {percent:.0}%"));
+        self.apply_picture(result, false, true);
+    }
+
+    fn picture_original_click(&mut self) {
+        if !self.picture_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .reset_picture_size()
+            .map(|()| "Picture restored to its original size".to_string());
+        self.apply_picture(result, false, true);
+    }
+
+    fn picture_width_apply(&mut self) {
+        if !self.picture_pin_current() {
+            return;
+        }
+        let text = self
+            .picture_panel
+            .as_ref()
+            .map(|panel| panel.width.text.trim().to_string())
+            .unwrap_or_default();
+        let Ok(width) = text.parse::<f32>() else {
+            self.status = "Picture width must be a number of points, 1–4000".into();
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .resize_picture_width(width)
+            .map(|()| format!("Picture width set to {width:.0} pt"));
+        self.apply_picture(result, false, true);
+    }
+
+    fn picture_alt_apply(&mut self) {
+        if !self.picture_pin_current() {
+            return;
+        }
+        let text = self
+            .picture_panel
+            .as_ref()
+            .map(|panel| panel.alt.text.clone())
+            .unwrap_or_default();
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_picture_alt(&text)
+            .map(|()| "Picture alt text updated".to_string());
+        self.apply_picture(result, true, false);
+    }
+
+    /// Keys while a picture-panel field holds focus.
+    /// Everything is consumed here (the caller stops
+    /// propagation) so typing can never leak into the
+    /// document; Enter applies the active field, Tab
+    /// switches fields, Esc closes back to the page.
+    fn picture_panel_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        if cmd_mod {
+            match ks.key.as_str() {
+                "s" if extend => self.save_as_dialog(cx),
+                "s" => self.save(cx),
+                "z" | "y" => {
+                    let redo = ks.key == "y" || extend;
+                    let _ = if redo {
+                        self.doc.borrow_mut().redo()
+                    } else {
+                        self.doc.borrow_mut().undo()
+                    };
+                    self.scroll_to_caret();
+                }
+                "a" => {
+                    if let Some(panel) = &mut self.picture_panel {
+                        panel.active_field().select_all();
+                    }
+                }
+                "c" | "x" => {
+                    let text = self
+                        .picture_panel
+                        .as_mut()
+                        .map(|panel| panel.active_field().selected_text())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    if ks.key == "x"
+                        && let Some(panel) = &mut self.picture_panel
+                    {
+                        panel.active_field().backspace();
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text().map(|t| t.to_string()))
+                        && let Some(panel) = &mut self.picture_panel
+                    {
+                        panel.active_field().insert(&text);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.close_picture_panel(window, cx);
+                return;
+            }
+            "enter" => {
+                match self.picture_panel.as_ref().map(|panel| panel.field) {
+                    Some(PictureField::Width) => self.picture_width_apply(),
+                    Some(PictureField::Alt) => self.picture_alt_apply(),
+                    None => {}
+                }
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                if let Some(panel) = &mut self.picture_panel {
+                    panel.field = match panel.field {
+                        PictureField::Width => PictureField::Alt,
+                        PictureField::Alt => PictureField::Width,
+                    };
+                    panel.active_field().select_all();
+                }
+                cx.notify();
+                return;
+            }
+            "backspace" | "delete" | "left" | "right" | "home" | "end" => {
+                if let Some(panel) = &mut self.picture_panel {
+                    let field = panel.active_field();
+                    match ks.key.as_str() {
+                        "backspace" => field.backspace(),
+                        "delete" => field.delete(),
+                        "left" => field.move_left(extend),
+                        "right" => field.move_right(extend),
+                        "home" => field.move_cursor(0, extend),
+                        "end" => {
+                            let len = field.text.len();
+                            field.move_cursor(len, extend);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(text) = ordinary_key_text(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.platform,
+            ks.modifiers.alt,
+            ev.prefer_character_input,
+        ) && let Some(panel) = &mut self.picture_panel
+        {
+            panel.active_field().insert(&text);
+            cx.notify();
+        }
+    }
+
+    // --- Header/footer editing (batch 19) ---
+
+    /// Toolbar Header/Footer: move the caret into the
+    /// story this page shows (created empty when none),
+    /// close panels, and say how to get back. Typing
+    /// then edits the story like body text; clicks
+    /// reposition inside it (bridge hit story).
+    fn edit_header_footer_click(
+        &mut self,
+        kind: HeaderFooterKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.font_menu = None;
+        self.table_menu = false;
+        self.table_hover = None;
+        self.proofing_menu = false;
+        self.suggestions_menu = false;
+        self.picture_panel = None;
+        let result = self.doc.borrow_mut().edit_header_footer(kind);
+        match result {
+            Ok(()) => {
+                self.status = format!(
+                    "Editing {} — type to edit, Close H/F or Esc returns to the body",
+                    kind.label()
+                );
+                self.scroll_to_caret();
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Toolbar Close H/F / Esc: back to the body
+    /// selection the user left; a still-empty created
+    /// header/footer is removed by the engine.
+    fn close_header_footer_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let result = self.doc.borrow_mut().close_header_footer();
+        match result {
+            Ok(()) => {
+                self.status = "Header and footer closed".into();
+                self.scroll_to_caret();
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
@@ -2391,6 +2857,7 @@ impl Shell {
         self.table_menu = false;
         self.proofing_menu = false;
         self.suggestions_menu = false;
+        self.picture_panel = None;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -2460,6 +2927,7 @@ impl Shell {
         self.table_menu = false;
         self.proofing_menu = false;
         self.suggestions_menu = false;
+        self.picture_panel = None;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -2824,6 +3292,7 @@ impl Shell {
         // keys above and global shortcuts below the gate act.
         let doc_focused = self.focus.is_focused(window);
         let find_focused = self.find_focus.is_focused(window);
+        let picture_focused = self.picture_focus.is_focused(window);
         if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
@@ -2833,7 +3302,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if !doc_focused && !find_focused {
+        if !doc_focused && !find_focused && !picture_focused {
             match ks.key.as_str() {
                 "tab" if ks.modifiers.shift => {
                     window.focus_prev(cx);
@@ -2857,6 +3326,9 @@ impl Shell {
                         window.focus(&self.focus, cx);
                     } else if self.proofing_menu {
                         self.proofing_menu = false;
+                        window.focus(&self.focus, cx);
+                    } else if self.picture_panel.is_some() {
+                        self.picture_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.suggestions_menu {
                         self.suggestions_menu = false;
@@ -3199,11 +3671,16 @@ impl Shell {
                 } else if self.proofing_menu {
                     self.proofing_menu = false;
                     cx.notify();
+                } else if self.picture_panel.is_some() {
+                    self.picture_panel = None;
+                    cx.notify();
                 } else if self.suggestions_menu {
                     self.suggestions_menu = false;
                     cx.notify();
                 } else if self.find_bar.is_some() {
                     self.close_find_bar(window, cx);
+                } else if self.doc.borrow().header_footer_kind().is_some() {
+                    self.close_header_footer_click(window, cx);
                 }
                 return;
             }
@@ -3286,6 +3763,7 @@ impl Shell {
         self.table_hover = None;
         self.proofing_menu = false;
         self.suggestions_menu = false;
+        self.picture_panel = None;
         // A pending lossy confirmation described the old
         // document; it never carries across a switch. Same
         // for recorded Markdown consent.
@@ -4037,7 +4515,9 @@ impl Render for Shell {
             // controls are toggles, Table/Find open a panel
             // (expanded), Undo/Redo are plain buttons.
             el = match label {
-                "Table" | "Find" | "Language" | "Suggestions" => el.aria_expanded(active),
+                "Table" | "Find" | "Language" | "Suggestions" | "Picture" => {
+                    el.aria_expanded(active)
+                }
                 "Undo" | "Redo" => el,
                 _ => el.aria_toggled(if active {
                     Toggled::True
@@ -4047,6 +4527,8 @@ impl Render for Shell {
             };
             el
         };
+
+        let hf_kind = self.doc.borrow().header_footer_kind();
 
         // Font menu row (batch 12), built only when a menu is
         // open: a family dropdown per script slot (that
@@ -4928,6 +5410,161 @@ impl Render for Shell {
             )
         });
 
+        // Picture panel row (batch 19), built only when
+        // open: targeted size/alt heading, percent and
+        // original-size resize, exact width field, alt
+        // text field. No single targeted picture (or a
+        // stale pin) disables every control honestly —
+        // the heading says why, clicks change nothing.
+        let picture_panel_row = self.picture_panel.as_ref().map(|panel| {
+            let stale = !panel.is_current(&self.doc.borrow());
+            let enabled = panel.state.is_some() && !stale;
+            let entry =
+                |selector: String, label: String, aria: String| -> gpui::Stateful<gpui::Div> {
+                    div()
+                        .id(selector.clone())
+                        .debug_selector(move || selector.clone())
+                        .role(Role::Button)
+                        .aria_label(if enabled {
+                            aria
+                        } else {
+                            format!("{aria} (unavailable)")
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .border_2()
+                        .border_color(gpui::transparent_black())
+                        .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                        .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                        .bg(rgb(palette::CONTROL_BG))
+                        .text_color(if enabled {
+                            rgb(palette::TEXT)
+                        } else {
+                            rgb(palette::TEXT_DISABLED)
+                        })
+                        .when(enabled, |s| {
+                            s.cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                        })
+                        .child(label)
+                };
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(palette::PANEL_BG))
+                .text_color(rgb(palette::TEXT))
+                .track_focus(&self.picture_focus)
+                .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                    // Panel keys never reach the document handler.
+                    cx.stop_propagation();
+                    s.picture_panel_key(ev, window, cx);
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "picture-heading".to_string())
+                        .text_color(rgb(palette::TEXT_HEADING))
+                        .child(picture_heading(panel.state.as_ref(), stale)),
+                );
+            for percent in [50.0_f32, 75.0, 125.0, 150.0] {
+                row = row.child(
+                    entry(
+                        format!("picture-scale-{percent:.0}"),
+                        format!("{percent:.0}%"),
+                        format!("Resize picture to {percent:.0}% of its current size"),
+                    )
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
+                            s.picture_scale_click(percent);
+                        }
+                        window.focus(&s.picture_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            row = row
+                .child(
+                    entry(
+                        "picture-original".to_string(),
+                        "Original size".to_string(),
+                        "Restore the picture to its original size".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
+                            s.picture_original_click();
+                        }
+                        window.focus(&s.picture_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    field_el(
+                        &panel.width,
+                        "Width (pt)",
+                        panel.field == PictureField::Width,
+                        "picture-width-field",
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if let Some(panel) = &mut s.picture_panel {
+                            panel.field = PictureField::Width;
+                        }
+                        window.focus(&s.picture_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "picture-width-apply".to_string(),
+                        "Set width".to_string(),
+                        "Set the picture width in points, proportions kept".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
+                            s.picture_width_apply();
+                        }
+                        window.focus(&s.picture_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    field_el(
+                        &panel.alt,
+                        "Alt text",
+                        panel.field == PictureField::Alt,
+                        "picture-alt-field",
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if let Some(panel) = &mut s.picture_panel {
+                            panel.field = PictureField::Alt;
+                        }
+                        window.focus(&s.picture_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "picture-alt-apply".to_string(),
+                        "Set alt text".to_string(),
+                        "Set the picture alt text".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
+                            s.picture_alt_apply();
+                        }
+                        window.focus(&s.picture_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            row
+        });
+
         div()
             .id("wordcraft-root")
             .role(Role::Application)
@@ -5196,6 +5833,20 @@ impl Render for Shell {
                     .child(button("Image").on_click(cx.listener(|s, _, _, cx| {
                         s.insert_image_dialog(cx);
                     })))
+                    .child(toggle("Picture", self.picture_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_picture_panel(window, cx);
+                    })))
+                    .child(toggle("Header", hf_kind == Some(HeaderFooterKind::Header), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.edit_header_footer_click(HeaderFooterKind::Header, window, cx);
+                    })))
+                    .child(toggle("Footer", hf_kind == Some(HeaderFooterKind::Footer), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.edit_header_footer_click(HeaderFooterKind::Footer, window, cx);
+                    })))
+                    .child(toggle("Close H/F", false, hf_kind.is_some()).on_click(cx.listener(|s, _, window, cx| {
+                        if s.doc.borrow().header_footer_kind().is_some() {
+                            s.close_header_footer_click(window, cx);
+                        }
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -5341,6 +5992,7 @@ impl Render for Shell {
             .children(table_menu_row)
             .children(proofing_menu_row)
             .children(suggestions_menu_row)
+            .children(picture_panel_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -5730,6 +6382,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH15"),
         env_flag_named("WC_DEMO_BATCH17"),
         env_flag_named("WC_DEMO_BATCH18"),
+        env_flag_named("WC_DEMO_BATCH19"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -5741,7 +6394,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH14")
             || env_flag_named("WC_DEMO_BATCH15")
             || env_flag_named("WC_DEMO_BATCH17")
-            || env_flag_named("WC_DEMO_BATCH18"))
+            || env_flag_named("WC_DEMO_BATCH18")
+            || env_flag_named("WC_DEMO_BATCH19"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -6982,28 +7636,30 @@ mod tests {
         // Supplied document: never, whatever the flags say.
         assert_eq!(
             demo_fixture(
-                true, true, true, true, true, true, true, true, true, false, false, false
+                true, true, true, true, true, true, true, true, true, false, false, false, false
             ),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
         assert_eq!(
             demo_fixture(
-                false, false, true, true, true, true, true, true, true, false, false, false
+                false, false, true, true, true, true, true, true, true, false, false, false, false
             ),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, false, false, false, false, false, false, false
+                false, true, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
             demo_fixture(
-                false, true, false, true, false, false, false, false, false, false, false, false
+                false, true, false, true, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7016,11 +7672,13 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, true, false, false, false, false, false, false, false, false, false
+                false, true, true, false, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -7033,11 +7691,13 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, false, false, true, false, false, false, false, false, false, false
+                false, true, false, false, true, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7050,11 +7710,13 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, true, false, false, false, false, false, false
+                false, true, false, false, false, true, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7067,11 +7729,13 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, false, false, true, false, false, false, false
+                false, true, false, false, false, false, false, true, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7084,6 +7748,7 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             })
         );
     }
@@ -7165,6 +7830,7 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -7193,6 +7859,7 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -7259,6 +7926,7 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -7649,6 +8317,7 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             },
         );
         assert_eq!(
@@ -8581,7 +9250,8 @@ mod tests {
     fn batch14_fixture_arms_lossy_confirmation() {
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, false, false, false, true, false, false, false
+                false, true, false, false, false, false, false, false, true, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -8594,6 +9264,7 @@ mod tests {
                 batch15: false,
                 batch17: false,
                 batch18: false,
+                batch19: false,
             })
         );
     }
@@ -9043,7 +9714,7 @@ mod tests {
     #[test]
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, true, false, false,
+            false, true, false, false, false, false, false, false, false, true, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -9077,7 +9748,7 @@ mod tests {
     #[test]
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, false, true, false,
+            false, true, false, false, false, false, false, false, false, false, true, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -9453,7 +10124,7 @@ mod tests {
     #[test]
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, false, false, true,
+            false, true, false, false, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -9879,5 +10550,281 @@ mod tests {
             "next revision needs fresh consent"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn batch19_fixture_arms_picture_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch19 fixture");
+        assert!(fixture.batch19);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.picture_state().expect("fixture picture targeted");
+        assert!(
+            (state.width_pt - 135.0).abs() < 0.6,
+            "resized to 150%: {state:?}"
+        );
+        assert_eq!(state.alt, "Teal to orange gradient");
+        assert!(picture_heading(Some(&state), false).contains("135"));
+        assert_eq!(control_spec("Picture").0, "Picture panel");
+        assert_eq!(control_spec("Header").0, "Edit header");
+        assert_eq!(control_spec("Close H/F").2, Some("Esc"));
+        doc.edit_header_footer(HeaderFooterKind::Header).unwrap();
+        assert!(
+            doc.paragraph_text().contains("batch 19"),
+            "fixture header: {:?}",
+            doc.paragraph_text()
+        );
+        doc.close_header_footer().unwrap();
+        assert_eq!(doc.header_footer_kind(), None);
+    }
+
+    /// Batch 19 picture panel through real GPUI
+    /// dispatch: percent resize, alt typing that never
+    /// leaks into the document, exact width, and a
+    /// stale pin refusing after the caret moves.
+    #[gpui::test]
+    fn gpui_dispatch_picture_resize_alt_and_stale_pin(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        assert!(cx.debug_bounds("picture-heading").is_some(), "panel open");
+        click(cx, "picture-scale-50");
+        let width = view.read_with(cx, |shell, _| {
+            shell.doc.borrow().picture_state().unwrap().width_pt
+        });
+        assert!((width - 45.0).abs() < 0.6, "50% resize: {width}");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("50%"),
+            "status reports resize"
+        );
+
+        // Alt field: select all, type, Enter applies.
+        // Typing must not leak into the document.
+        click(cx, "picture-alt-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("gradient");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (alt, para) = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().picture_state().unwrap().alt,
+                shell.doc.borrow().paragraph_text(),
+            )
+        });
+        assert_eq!(alt, "gradient");
+        assert!(
+            !para.contains("gradient"),
+            "alt typing stayed in the field: {para:?}"
+        );
+
+        // Exact width field.
+        click(cx, "picture-width-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("180");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let width = view.read_with(cx, |shell, _| {
+            shell.doc.borrow().picture_state().unwrap().width_pt
+        });
+        assert!((width - 180.0).abs() < 0.6, "exact width: {width}");
+
+        // Impossible exact width (Dot PR #36 P2): 1 pt
+        // wide would make the 180×120 picture 0.67 pt
+        // tall, under the frame floor. The refusal is
+        // the status, and geometry / revision / undo
+        // are exactly as before the apply.
+        let (content, can_undo) = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().content_revision(),
+                shell.doc.borrow().can_undo(),
+            )
+        });
+        click(cx, "picture-width-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (state, status) = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().picture_state().unwrap(),
+                shell.status.clone(),
+            )
+        });
+        assert!(
+            (state.width_pt - 180.0).abs() < 0.6 && (state.height_pt - 120.0).abs() < 0.6,
+            "refused width changes no geometry: {state:?}"
+        );
+        assert!(
+            status.contains("height") && status.contains("4000"),
+            "refusal reason is the status: {status}"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "refusal bumps no revision"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().can_undo()),
+            can_undo,
+            "refusal adds no undo step"
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, the next apply refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "picture-scale-50");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel apply changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Picture");
+        assert!(
+            view.read_with(cx, |shell, _| shell.picture_panel.is_none()),
+            "toolbar toggles the panel closed"
+        );
+    }
+
+    /// Batch 19 header/footer through real GPUI
+    /// dispatch: toolbar entry, typing into each story,
+    /// Close H/F back to the body, Esc closes too.
+    #[gpui::test]
+    fn gpui_dispatch_header_footer_edit_type_close(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let kind = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().header_footer_kind())
+        };
+
+        click(cx, "toolbar-Header");
+        assert_eq!(kind(cx), Some(HeaderFooterKind::Header));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Editing header"),
+            "status says how to get back"
+        );
+        cx.simulate_keystrokes("headertext");
+        cx.run_until_parked();
+        // The sample already has a header; the caret
+        // lands at its end and typing appends there.
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+                .ends_with("headertext"),
+            "typed into the header story"
+        );
+
+        click(cx, "toolbar-Footer");
+        assert_eq!(kind(cx), Some(HeaderFooterKind::Footer));
+        cx.simulate_keystrokes("footertext");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+                .ends_with("footertext"),
+            "typed into the footer story"
+        );
+
+        click(cx, "toolbar-Close H/F");
+        assert_eq!(kind(cx), None, "close returns to the body");
+
+        // Reopen the header: text kept, Esc closes.
+        click(cx, "toolbar-Header");
+        // The sample already has a header; the caret
+        // lands at its end and typing appends there.
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+                .ends_with("headertext"),
+            "typed into the header story"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(kind(cx), None, "Esc closes header/footer editing");
+    }
+
+    /// Dot PR #35 P3 follow-up: the picker pin is bound
+    /// to content, not paint. A paint-only spellcheck
+    /// toggle while the picker is open must not stale
+    /// it — the callback still inserts at the pinned
+    /// selection.
+    #[gpui::test]
+    fn gpui_dispatch_image_picker_pin_survives_paint_only(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let image = fixture_image_path().expect("fixture bmp");
+        let (pin, content, paint) = view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            cx.notify();
+            (
+                pin,
+                shell.doc.borrow().content_revision(),
+                shell.doc.borrow().paint_generation(),
+            )
+        });
+        cx.run_until_parked();
+        // Paint-only change while the picker is "open".
+        let bounds = cx
+            .debug_bounds("toolbar-Spellcheck")
+            .expect("spellcheck painted");
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let (content_after, paint_after) = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().content_revision(),
+                shell.doc.borrow().paint_generation(),
+            )
+        });
+        assert_eq!(content_after, content, "toggle is paint-only");
+        assert!(paint_after > paint, "toggle repainted");
+        view.update(cx, |shell, cx| {
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .starts_with("Inserted picture"),
+            "pin stayed valid across the paint-only toggle"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().picture_state().is_some()),
+            "picture inserted at the pinned caret"
+        );
     }
 }

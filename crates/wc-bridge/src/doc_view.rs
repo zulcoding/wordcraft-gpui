@@ -299,6 +299,45 @@ pub struct TableState {
 pub const MAX_TABLE_ROWS: usize = 1000;
 pub const MAX_TABLE_COLS: usize = 63;
 
+/// The one picture the picture panel may act on (batch
+/// 19): the single drawing object in the selection, or
+/// the one at / just before a collapsed caret (where
+/// `insert_image` leaves the caret), when that object
+/// is a picture. `None` when there is no such object,
+/// when it is not a picture, or when the selection
+/// holds more than one drawing — engine `picture.size`
+/// would resize every targeted drawing while
+/// `picture.altText` edits only the first, so the panel
+/// never offers either for a multi-object selection it
+/// cannot describe honestly. Size is the displayed
+/// frame in points; `alt` is the current alt text
+/// (empty when none was set).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PictureState {
+    pub width_pt: f32,
+    pub height_pt: f32,
+    pub alt: String,
+}
+
+/// Which header/footer story the caret is editing
+/// (batch 19), or `None` from
+/// [`DocumentView::header_footer_kind`] when the caret
+/// is in the body (or another story).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderFooterKind {
+    Header,
+    Footer,
+}
+
+impl HeaderFooterKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            HeaderFooterKind::Header => "header",
+            HeaderFooterKind::Footer => "footer",
+        }
+    }
+}
+
 /// Interop format of a file name (batch 14). `.docx` stays
 /// the primary, lossless working format: it is the Save As
 /// default, the autosave/recovery format, and the only
@@ -860,8 +899,22 @@ impl DocumentView {
         self.drag.is_some()
     }
 
+    /// Story mouse hit-testing targets (batch 19): the
+    /// header/footer story while the caret is editing
+    /// one, so clicks and drags reposition inside it
+    /// instead of jumping back to the body; the body
+    /// otherwise (entering a header/footer is the
+    /// toolbar's job, leaving it Close / Esc).
+    fn hit_story(&self) -> StoryRef {
+        if self.header_footer_kind().is_some() {
+            self.session.sel.focus.story
+        } else {
+            StoryRef::Body
+        }
+    }
+
     fn hit_inner(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
-        let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
+        let Some(pos) = self.layout.hit(page, x, y, self.hit_story()) else {
             return false;
         };
         self.session.page_hint = page;
@@ -948,7 +1001,7 @@ impl DocumentView {
             self.drag = None;
             return false;
         }
-        let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
+        let Some(pos) = self.layout.hit(page, x, y, self.hit_story()) else {
             // Pointer outside the text area: gesture stays
             // armed and resumes when it re-enters, unlike a
             // fence refusal above which disarms for good.
@@ -979,7 +1032,7 @@ impl DocumentView {
     /// paragraph-relative). Takes `&self` — selection and page hint
     /// cannot move.
     pub fn hit_probe(&self, page: usize, x: f32, y: f32) -> Option<(String, String, usize)> {
-        let pos = self.layout.hit(page, x, y, StoryRef::Body)?;
+        let pos = self.layout.hit(page, x, y, self.hit_story())?;
         let text = self
             .session
             .doc
@@ -1306,6 +1359,310 @@ impl DocumentView {
             "insert.picture",
             serde_json::json!({ "path": path_str, "alt": alt }),
         )?;
+        Ok(())
+    }
+
+    /// The picture the panel may resize / re-describe
+    /// (batch 19, see [`PictureState`]). Read-only: the
+    /// scan mirrors engine `selected()` targeting — the
+    /// drawings in the selection range, or at / just
+    /// before a collapsed caret — and reports a state
+    /// only for exactly one targeted drawing that is a
+    /// picture, so what the panel shows is exactly what
+    /// `picture.size` / `picture.altText` would change.
+    pub fn picture_state(&self) -> Option<PictureState> {
+        use wordcraft_engine::doc::InlineObject;
+        let (a, b) = self.session.sel.ordered();
+        let story = a.story;
+        let paths = if a == b {
+            vec![a.path.clone()]
+        } else {
+            self.session.doc.paths_between(&a, &b)
+        };
+        let mut found: Option<PictureState> = None;
+        for path in paths {
+            let Some(para) = self.session.doc.para(story, &path) else {
+                continue;
+            };
+            for off in para.object_offsets() {
+                let inside = if a == b {
+                    // Just before the caret wins over at the
+                    // caret, as in the engine: offsets ascend,
+                    // so the earlier object is seen first and
+                    // a second one means "not exactly one".
+                    off + wordcraft_engine::doc::para::OBJ.len_utf8() == a.off || off == a.off
+                } else {
+                    (path != a.path || off >= a.off) && (path != b.path || off < b.off)
+                };
+                if !inside {
+                    continue;
+                }
+                let Some(object) = para.object_at(off).filter(|o| o.is_drawing()) else {
+                    continue;
+                };
+                if found.is_some() {
+                    // A collapsed caret between two pictures
+                    // targets the one before it, as in the
+                    // engine; a range over two drawings
+                    // targets both and reports neither.
+                    return if a == b { found } else { None };
+                }
+                match object {
+                    InlineObject::Image {
+                        w, h, alt, float, ..
+                    } => {
+                        // Effective frame (Dot PR #36 P2): a
+                        // picture sized as a share of the page
+                        // or a margin (`rel_w` / `rel_h`) is
+                        // drawn — and resized by the engine,
+                        // which plans from the drawn frame —
+                        // at the layout size, not its stored
+                        // `w` / `h`. Report what is shown, so
+                        // the panel heading and the exact-width
+                        // preflight use the same geometry the
+                        // engine will. No layout occurrence
+                        // (hidden / unplaced) falls back to the
+                        // stored frame, as the engine does.
+                        let (width_pt, height_pt) =
+                            if float.rel_w.is_some() || float.rel_h.is_some() {
+                                let pos = Pos {
+                                    story,
+                                    path: path.clone(),
+                                    off,
+                                };
+                                self.layout
+                                    .object(&pos, self.session.page_hint)
+                                    .map_or((*w, *h), |hit| (hit.rect.w, hit.rect.h))
+                            } else {
+                                (*w, *h)
+                            };
+                        found = Some(PictureState {
+                            width_pt,
+                            height_pt,
+                            alt: alt.clone(),
+                        });
+                    }
+                    // The one targeted drawing is not a
+                    // picture: the panel has nothing to do.
+                    _ => return None,
+                }
+            }
+        }
+        found
+    }
+
+    /// Resize the panel picture to `percent` of its
+    /// current size (engine `picture.size` `scale`,
+    /// batch 19), proportions kept. Refused before any
+    /// command runs — no dirty flag, revision bump, or
+    /// undo step — when no picture is targeted, the
+    /// percent is not finite or outside 1–1000, or it
+    /// is exactly 100 (a no-op must not checkpoint).
+    /// The engine still fits the result into its
+    /// 1–4000 pt frame limits, proportions kept.
+    /// Undoable; protected guard applies.
+    pub fn resize_picture_percent(&mut self, percent: f32) -> Result<(), String> {
+        if self.picture_state().is_none() {
+            return Err("select a picture first".into());
+        }
+        if !percent.is_finite() || !(1.0..=1000.0).contains(&percent) {
+            return Err("picture scale must be 1–1000%".into());
+        }
+        if percent == 100.0 {
+            return Ok(());
+        }
+        self.run("picture.size", serde_json::json!({ "scale": percent }))?;
+        Ok(())
+    }
+
+    /// Resize the panel picture to `width_pt` points
+    /// wide (engine `picture.size` `width`, batch 19),
+    /// height following the proportions. Refused
+    /// before any command runs — geometry, revision,
+    /// dirty flag, and undo history all untouched, the
+    /// reason returned for the status bar — when no
+    /// picture is targeted, the width is not finite or
+    /// outside the engine's 1–4000 pt frame limits, or
+    /// the height the proportions imply is outside
+    /// those limits (Dot PR #36 P2): the engine fits an
+    /// out-of-range frame by scaling both sides, so it
+    /// would silently deliver a different width than
+    /// typed. The preflight uses the effective frame
+    /// [`Self::picture_state`] reports (a page/margin
+    /// share sizes the picture, not its stored frame),
+    /// exactly as the engine plans the resize. Already
+    /// being that width is a no-op with no checkpoint.
+    /// Undoable; protected guard applies.
+    pub fn resize_picture_width(&mut self, width_pt: f32) -> Result<(), String> {
+        let Some(state) = self.picture_state() else {
+            return Err("select a picture first".into());
+        };
+        if !width_pt.is_finite() || !(1.0..=4000.0).contains(&width_pt) {
+            return Err("picture width must be 1–4000 pt".into());
+        }
+        if (width_pt - state.width_pt).abs() < 0.01 {
+            return Ok(());
+        }
+        let height_pt = state.height_pt * width_pt / state.width_pt;
+        if !height_pt.is_finite() || !(1.0..=4000.0).contains(&height_pt) {
+            return Err(format!(
+                "picture width {width_pt:.1} pt would make its height {height_pt:.1} pt, outside 1–4000 pt"
+            ));
+        }
+        self.run("picture.size", serde_json::json!({ "width": width_pt }))?;
+        Ok(())
+    }
+
+    /// Restore the panel picture to its original size
+    /// (engine `picture.size` `original`, batch 19):
+    /// its pixels at 96 ppi less what is cropped.
+    /// Refused before any command runs when no picture
+    /// is targeted; a picture whose image cannot be
+    /// read is refused by the engine. Undoable;
+    /// protected guard applies.
+    pub fn reset_picture_size(&mut self) -> Result<(), String> {
+        if self.picture_state().is_none() {
+            return Err("select a picture first".into());
+        }
+        self.run("picture.size", serde_json::json!({ "original": true }))?;
+        Ok(())
+    }
+
+    /// Set the panel picture's alt text (engine
+    /// `picture.altText`, batch 19). The text is stored
+    /// verbatim except the engine's own 10,000-character
+    /// cap; longer text is refused here instead of
+    /// being silently truncated to a description the
+    /// user did not write. Setting the text it already
+    /// has is a no-op with no checkpoint. Refused
+    /// before any command runs when no picture is
+    /// targeted. Undoable; protected guard applies;
+    /// round-trips in .docx (`wp:docPr/@descr`).
+    pub fn set_picture_alt(&mut self, text: &str) -> Result<(), String> {
+        let Some(state) = self.picture_state() else {
+            return Err("select a picture first".into());
+        };
+        if text.chars().count() > 10_000 {
+            return Err("alt text is longer than 10,000 characters".into());
+        }
+        if text == state.alt {
+            return Ok(());
+        }
+        self.run("picture.altText", serde_json::json!({ "text": text }))?;
+        Ok(())
+    }
+
+    /// Which header/footer story the caret is in
+    /// (batch 19), if any. Read-only.
+    pub fn header_footer_kind(&self) -> Option<HeaderFooterKind> {
+        use wordcraft_engine::doc::PartKind;
+        let StoryRef::Part(id) = self.session.sel.focus.story else {
+            return None;
+        };
+        match self.session.doc.parts.get(&id).map(|part| part.kind) {
+            Some(PartKind::Header) => Some(HeaderFooterKind::Header),
+            Some(PartKind::Footer) => Some(HeaderFooterKind::Footer),
+            _ => None,
+        }
+    }
+
+    /// Edit the header or footer the caret's page shows
+    /// (engine `insert.editHeader` / `insert.editFooter`,
+    /// batch 19): the caret moves into that story —
+    /// created empty first when the page shows none —
+    /// and typing then edits it like body text. Close
+    /// with [`Self::close_header_footer`] to return to
+    /// the body selection the user left.
+    ///
+    /// Entering an existing header/footer is pure
+    /// navigation: no dirty flag, no content-revision
+    /// bump, no undo step (the engine command touches
+    /// its dirty flag on entry; that is restored here
+    /// when nothing was created). Creating one is a
+    /// real, undoable edit and bumps like any other —
+    /// detected by the undo mark, because the engine
+    /// marks the edit command pure and creates the
+    /// part in a nested mutating command.
+    ///
+    /// Switching straight from one story to the other
+    /// (Header while editing the footer, or the reverse)
+    /// preserves the page being edited (Dot PR #36 P2):
+    /// without an explicit page the engine falls back to
+    /// the *default* slot when the caret is not in the
+    /// body, so a first-page header would switch to the
+    /// default footer — creating it if absent — instead
+    /// of the first-page footer that page shows. The
+    /// page hint names the page whose story is open; it
+    /// is clamped in case the document shrank under it.
+    /// From the body no page is passed: the engine uses
+    /// the caret's own page. Either way the saved body
+    /// selection is untouched, so Close still returns
+    /// to exactly where the user left the body.
+    pub fn edit_header_footer(&mut self, kind: HeaderFooterKind) -> Result<(), String> {
+        let command = match kind {
+            HeaderFooterKind::Header => "insert.editHeader",
+            HeaderFooterKind::Footer => "insert.editFooter",
+        };
+        let params = if self.header_footer_kind().is_some() {
+            let page = self
+                .session
+                .page_hint
+                .min(self.layout.pages.len().saturating_sub(1));
+            serde_json::json!({ "page": page })
+        } else {
+            serde_json::json!({})
+        };
+        self.run_header_footer(command, params)
+    }
+
+    /// Close header/footer editing (engine
+    /// `insert.closeHeader`, batch 19): back to the
+    /// body selection the user left. A header/footer
+    /// created by [`Self::edit_header_footer`] and left
+    /// empty is removed again (the engine's own undo
+    /// step, so the content revision bumps); one with
+    /// text stays. Outside a header/footer this is a
+    /// total no-op — no command, no bump.
+    pub fn close_header_footer(&mut self) -> Result<(), String> {
+        if self.header_footer_kind().is_none() {
+            return Ok(());
+        }
+        self.run_header_footer("insert.closeHeader", serde_json::json!({}))
+    }
+
+    /// Run one header/footer command and bookkeep what
+    /// it actually did: the engine marks these commands
+    /// pure, yet creating a part (edit with none shown)
+    /// and removing a still-empty created part (close)
+    /// are nested mutating commands with undo steps.
+    /// An undo-mark move is therefore a content
+    /// mutation and finishes like one; without it the
+    /// command only moved the caret, so the dirty flag
+    /// the engine touches on entry is restored and
+    /// neither revision moves.
+    fn run_header_footer(
+        &mut self,
+        command: &str,
+        params: serde_json::Value,
+    ) -> Result<(), String> {
+        let dirty_before = self.session.dirty;
+        let undo_mark_before = self.session.undo_mark();
+        self.run(command, params)?;
+        if self.session.undo_mark() != undo_mark_before {
+            self.finish_mutation();
+        } else {
+            self.session.dirty = dirty_before;
+            self.drag = None;
+        }
+        // The hint must keep naming the page whose story
+        // is open (or the body page Close returned to),
+        // creation included: a header/footer switch
+        // preserves exactly this page. `caret_rect`
+        // prefers the hinted occurrence, so a story shown
+        // on many pages keeps the page being edited.
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
         Ok(())
     }
 
@@ -3455,6 +3812,12 @@ mod spellcheck_tests;
 /// slot, undo, .docx round-trip, refusal honesty.
 #[cfg(test)]
 mod image_tests;
+
+/// Batch 19 tests: picture resize/alt and header/footer
+/// create/edit/close, refusal and no-op honesty,
+/// .docx round-trips.
+#[cfg(test)]
+mod picture_header_tests;
 
 #[cfg(test)]
 mod tests {
