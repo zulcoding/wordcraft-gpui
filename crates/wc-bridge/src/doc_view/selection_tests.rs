@@ -296,3 +296,288 @@ fn selection_rect_width_grows_with_selection() {
         "wider selection, wider rects: {small} -> {big}"
     );
 }
+
+// --- Keyboard extension (shift+nav) ---
+
+#[test]
+fn shift_right_extends_char_by_char() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.right", true);
+    assert_eq!(v.selected_text(), "a");
+    nav(&mut v, "caret.right", true);
+    nav(&mut v, "caret.right", true);
+    assert_eq!(v.selected_text(), "alp");
+    assert_eq!(bytes(&v), (0, 3), "anchor fixed at start");
+}
+
+#[test]
+fn shift_left_shrinks_then_crosses_anchor() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..5 {
+        nav(&mut v, "caret.right", false);
+    }
+    nav(&mut v, "caret.right", true);
+    nav(&mut v, "caret.right", true);
+    assert_eq!(bytes(&v), (5, 7));
+    nav(&mut v, "caret.left", true);
+    assert_eq!(bytes(&v), (5, 6));
+    nav(&mut v, "caret.left", true);
+    assert!(!v.has_selection(), "back at anchor collapses");
+    nav(&mut v, "caret.left", true);
+    assert_eq!(bytes(&v), (5, 4), "crossing anchor selects leftwards");
+    assert_eq!(v.selected_text(), "a");
+}
+
+#[test]
+fn plain_right_collapses_to_selection_end() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", true);
+    nav(&mut v, "caret.right", false);
+    assert!(!v.has_selection());
+    assert_eq!(
+        bytes(&v).1,
+        "alpha beta gamma".len(),
+        "collapse to end, no extra step"
+    );
+}
+
+#[test]
+fn plain_left_collapses_to_selection_start() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", true);
+    nav(&mut v, "caret.left", false);
+    assert!(!v.has_selection());
+    assert_eq!(bytes(&v), (0, 0), "collapse to start, no extra step");
+}
+
+#[test]
+fn shift_end_and_shift_home() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..6 {
+        nav(&mut v, "caret.right", false);
+    }
+    nav(&mut v, "caret.end", true);
+    assert_eq!(v.selected_text(), "beta gamma");
+    nav(&mut v, "caret.home", true);
+    assert_eq!(bytes(&v), (6, 0));
+    assert_eq!(v.selected_text(), "alpha ");
+}
+
+#[test]
+fn shift_down_extends_shift_up_shrinks() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.down", true);
+    let sel = v.selected_text();
+    assert!(sel.contains("alpha beta gamma"), "sel: {sel:?}");
+    assert!(v.has_selection());
+    nav(&mut v, "caret.up", true);
+    assert!(!v.has_selection(), "shift+up returns to anchor line start");
+}
+
+#[test]
+fn shift_word_right_selects_first_word() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.wordRight", true);
+    let sel = v.selected_text();
+    assert!(sel.starts_with("alpha"), "sel: {sel:?}");
+    assert!(!sel.contains("gamma"), "one word step only: {sel:?}");
+    nav(&mut v, "caret.wordRight", true);
+    assert!(v.selected_text().contains("beta"));
+}
+
+#[test]
+fn word_right_left_round_trip() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.wordRight", false);
+    let after_first = bytes(&v).1;
+    assert!(
+        after_first >= 5 && after_first <= 6,
+        "past alpha: {after_first}"
+    );
+    nav(&mut v, "caret.wordRight", false);
+    assert!(bytes(&v).1 > after_first);
+    nav(&mut v, "caret.wordLeft", false);
+    nav(&mut v, "caret.wordLeft", false);
+    assert_eq!(bytes(&v).1, 0, "word-left twice returns to start");
+}
+
+#[test]
+fn home_end_offsets() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.paraDown", false);
+    nav(&mut v, "caret.end", false);
+    assert_eq!(v.paragraph_text(), "delta epsilon zeta");
+    assert_eq!(bytes(&v).1, "delta epsilon zeta".len());
+    nav(&mut v, "caret.home", false);
+    assert_eq!(bytes(&v), (0, 0));
+}
+
+#[test]
+fn doc_start_end_offsets() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docEnd", false);
+    assert_eq!(v.paragraph_text(), "eta theta iota");
+    assert_eq!(bytes(&v).1, "eta theta iota".len());
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    assert_eq!(bytes(&v), (0, 0));
+}
+
+#[test]
+fn para_down_up_round_trip() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.paragraph_text(), "delta epsilon zeta");
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.paragraph_text(), "eta theta iota");
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.paragraph_text(), "delta epsilon zeta");
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+}
+
+#[test]
+fn page_down_up_moves_across_pages() {
+    let text = (0..80)
+        .map(|i| format!("paragraph number {i} with some words"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut v = view(&text);
+    assert!(v.page_count() > 1);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.pageDown", false);
+    assert_ne!(v.paragraph_text(), "paragraph number 0 with some words");
+    assert!(v.page_hint() >= 1 || v.caret_rect().unwrap().0 >= 1);
+    nav(&mut v, "caret.pageUp", false);
+    assert_eq!(v.paragraph_text(), "paragraph number 0 with some words");
+}
+
+#[test]
+fn shift_page_down_selects_across_pages() {
+    let text = (0..80)
+        .map(|i| format!("paragraph number {i} with some words"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut v = view(&text);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.pageDown", true);
+    assert!(v.has_selection());
+    assert!(v.selected_text().contains("paragraph number 0"));
+    assert!(v.selection_rects().iter().any(|(p, _)| *p >= 1));
+}
+
+#[test]
+fn nav_at_boundaries_is_noop() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.left", false);
+    nav(&mut v, "caret.up", false);
+    nav(&mut v, "caret.wordLeft", false);
+    assert_eq!(bytes(&v), (0, 0));
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    nav(&mut v, "caret.docEnd", false);
+    nav(&mut v, "caret.right", false);
+    nav(&mut v, "caret.down", false);
+    nav(&mut v, "caret.wordRight", false);
+    assert_eq!(v.paragraph_text(), "eta theta iota");
+    assert_eq!(bytes(&v).1, "eta theta iota".len());
+    assert!(!v.dirty());
+}
+
+#[test]
+fn shift_doc_end_and_shift_doc_start_select_all() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.docEnd", true);
+    let all = v.selected_text();
+    assert!(all.contains("alpha") && all.contains("iota"));
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.docEnd", false);
+    nav(&mut v, "caret.docStart", true);
+    assert_eq!(v.selected_text(), all, "backwards select-all, same text");
+}
+
+#[test]
+fn select_collapse_to_start_and_end() {
+    let mut v = view(THREE);
+    v.select_all().unwrap();
+    v.run("select.collapse", serde_json::json!({ "end": false }))
+        .unwrap();
+    assert!(!v.has_selection());
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    assert_eq!(bytes(&v), (0, 0));
+    v.select_all().unwrap();
+    v.run("select.collapse", serde_json::json!({ "end": true }))
+        .unwrap();
+    assert!(!v.has_selection());
+    assert_eq!(v.paragraph_text(), "eta theta iota");
+    assert_eq!(bytes(&v).1, "eta theta iota".len());
+}
+
+#[test]
+fn extend_nav_never_dirties_or_bumps_revision() {
+    let mut v = view(THREE);
+    let rev = v.revision();
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", true);
+    nav(&mut v, "caret.down", true);
+    nav(&mut v, "caret.wordRight", true);
+    v.select_all().unwrap();
+    assert_eq!(v.revision(), rev);
+    assert!(!v.dirty());
+    assert_eq!(v.edits_since_save(), 0);
+}
+
+#[test]
+fn unicode_caret_steps_and_selection() {
+    // é = 2 bytes, emoji = 4 bytes; caret steps by grapheme.
+    let mut v = view("a\u{e9}\u{1f600}b");
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.right", true);
+    assert_eq!(v.selected_text(), "a");
+    nav(&mut v, "caret.right", true);
+    assert_eq!(v.selected_text(), "a\u{e9}");
+    nav(&mut v, "caret.right", true);
+    assert_eq!(v.selected_text(), "a\u{e9}\u{1f600}");
+    assert_eq!(bytes(&v).1, 1 + 2 + 4);
+    nav(&mut v, "caret.left", true);
+    assert_eq!(
+        v.selected_text(),
+        "a\u{e9}",
+        "shift+left unselects emoji whole"
+    );
+}
+
+#[test]
+fn right_crosses_paragraph_boundary() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", false);
+    nav(&mut v, "caret.right", false);
+    assert_eq!(v.paragraph_text(), "delta epsilon zeta");
+    assert_eq!(bytes(&v), (0, 0));
+    nav(&mut v, "caret.left", false);
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    assert_eq!(bytes(&v).1, "alpha beta gamma".len());
+}
+
+#[test]
+fn select_all_copy_contains_every_paragraph() {
+    let mut v = view(THREE);
+    v.select_all().unwrap();
+    let copied = v.copy_plain().unwrap();
+    for para in ["alpha beta gamma", "delta epsilon zeta", "eta theta iota"] {
+        assert!(copied.contains(para), "copied: {copied:?}");
+    }
+    assert!(v.has_selection(), "copy keeps selection");
+}
