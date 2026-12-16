@@ -1396,6 +1396,464 @@ fn toc_insert_update_remove_and_honesty() {
         assert!(v.has_toc(), "range still stands");
     }
 
+    // Quoted arguments and two tables (Dot PR #40
+    // round 4 P2): the bridge once split the field
+    // instruction on whitespace, so a quoted style
+    // name holding `\c`/`\a` read as a table of
+    // figures while the engine's parser kept the
+    // quoted argument whole and acted on that table.
+    // With a second, plain table below, preservation
+    // split the second table's paragraph while the
+    // engine deleted the first table's shared text.
+    // The bridge now parses with the engine's own
+    // `FieldCode`, so identity cannot drift: the
+    // first table is the target, its shared text is
+    // preserved in the same undo step, and the second
+    // table stands untouched until a later action.
+    {
+        use wordcraft_engine::doc::props::CharProps;
+        use wordcraft_engine::doc::{InlineObject, Path};
+        let field = |instr: &str| InlineObject::Field {
+            instr: instr.into(),
+            result: String::new(),
+            locked: false,
+            dirty: false,
+            code: false,
+            form: String::new(),
+        };
+        // A quoted `\t` style name holding an escaped
+        // quote and both figures switches as text.
+        let quoted = "TOC \\o \"1-3\" \\t \"Appendix \\\" \\c \\a Style,1\" \\h";
+        let plain = "TOC \\o \"1-3\" \\h";
+
+        // Identity table: one field, claimed exactly
+        // when the engine would act on it.
+        for (instr, claimed) in [
+            (quoted, true),
+            ("TOC \\o \"1-3\" \\d \" \\c \" \\h", true),
+            ("\"TOC\" \\o \"1-3\" \\h", true),
+            ("=TOC \\o \"1-3\" \\h", true),
+            ("TOC \\a \"Caption \\o\" \\h", false),
+            ("TOC \\c\"Figure\" \\h", false),
+        ] {
+            let mut doc = Document::from_text("Contents\nAlpha");
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            para.props.style = Some("TOCHeading".into());
+            let n = para.len();
+            para.insert_object(n, field(instr), &CharProps::default())
+                .unwrap();
+            let v = DocumentView::from_session(Session::new(doc), "b23".into());
+            assert_eq!(v.has_toc(), claimed, "identity for {instr:?}");
+        }
+
+        // Two inline tables, the quoted one first, both
+        // sharing their paragraph with kept text.
+        let two_doc = || {
+            let mut doc = Document::from_text(
+                "KeepBefore KeepAfter\nOld entry\t9\nAlpha\n\
+                 SecondBefore SecondAfter\nSecond entry\t9\nBeta\nBody text.",
+            );
+            for (block, style) in [
+                (0, "Normal"),
+                (1, "TOC1"),
+                (2, "Heading1"),
+                (3, "Normal"),
+                (4, "TOC1"),
+                (5, "Heading1"),
+            ] {
+                doc.para_mut(StoryRef::Body, &Path::top(block))
+                    .unwrap()
+                    .props
+                    .style = Some(style.into());
+            }
+            doc.para_mut(StoryRef::Body, &Path::top(0))
+                .unwrap()
+                .insert_object(11, field(quoted), &CharProps::default())
+                .unwrap();
+            doc.para_mut(StoryRef::Body, &Path::top(3))
+                .unwrap()
+                .insert_object(13, field(plain), &CharProps::default())
+                .unwrap();
+            doc
+        };
+        let kept = |v: &DocumentView| {
+            let text = body_text(v);
+            for kept in [
+                "KeepBefore",
+                "KeepAfter",
+                "SecondBefore",
+                "SecondAfter",
+                "Alpha",
+                "Beta",
+                "Body text.",
+            ] {
+                assert!(text.contains(kept), "{kept} kept: {text:?}");
+            }
+            text
+        };
+
+        // Remove acts on the quoted first table only:
+        // its shared text stays, the second table and
+        // its entry stand, one undo restores both
+        // tables and the shared paragraph exactly, and
+        // a second remove reaches the second table.
+        let mut v = DocumentView::from_session(Session::new(two_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.has_toc(), "quoted table claimed");
+        assert!(v.remove_toc().unwrap(), "first table removed");
+        let text = kept(&v);
+        assert!(!text.contains("Old entry"), "first entry removed: {text:?}");
+        assert!(
+            text.contains("Second entry"),
+            "second table stands: {text:?}"
+        );
+        assert!(v.has_toc(), "second table still claimed");
+        v.undo().unwrap();
+        let text = kept(&v);
+        assert!(
+            text.contains("KeepBefore KeepAfter") && text.contains("Old entry"),
+            "one undo restores the quoted table exactly: {text:?}"
+        );
+        v.redo().unwrap();
+        assert!(!kept(&v).contains("Old entry"), "redo removes it again");
+        assert!(v.remove_toc().unwrap(), "second table removed");
+        let text = kept(&v);
+        assert!(
+            !text.contains("Second entry"),
+            "second entry removed: {text:?}"
+        );
+        assert!(!v.has_toc(), "no table left: {text:?}");
+
+        // Replace rebuilds where the quoted table
+        // stands, shared text and second table kept;
+        // one undo restores it.
+        let mut v = DocumentView::from_session(Session::new(two_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.insert_toc(1).unwrap(), "quoted table replaced");
+        let text = kept(&v);
+        assert_eq!(text.matches("Contents").count(), 1, "one title: {text:?}");
+        assert!(!text.contains("Old entry"), "old entry replaced: {text:?}");
+        assert!(
+            text.contains("Second entry"),
+            "second table stands: {text:?}"
+        );
+        v.undo().unwrap();
+        assert!(
+            body_text(&v).contains("KeepBefore KeepAfter"),
+            "one undo restores the shared paragraph: {:?}",
+            body_text(&v)
+        );
+
+        // Update rebuilds the quoted table in place,
+        // shared text where it stands, second table
+        // untouched; removes then take them in order.
+        let mut v = DocumentView::from_session(Session::new(two_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.update_toc().unwrap(), "quoted table updates");
+        let text = kept(&v);
+        assert!(
+            text.contains("KeepBefore KeepAfter"),
+            "update leaves shared text in place: {text:?}"
+        );
+        assert!(!text.contains("Old entry"), "entry rebuilt: {text:?}");
+        assert!(
+            text.contains("Second entry"),
+            "second table stands: {text:?}"
+        );
+        assert!(v.remove_toc().unwrap(), "first table removed after update");
+        assert!(kept(&v).contains("Second entry"), "second table stands");
+        assert!(v.remove_toc().unwrap(), "second table removed");
+        assert!(!v.has_toc(), "no table left: {:?}", body_text(&v));
+        kept(&v);
+
+        // An imported quoted range above a plain inline
+        // table: the engine acts on its inline field
+        // first, so the range stands through the first
+        // remove and is converted and removed by the
+        // second, shared text kept throughout.
+        let mut doc = Document::from_text(
+            "RangeBefore RangeEntry RangeAfter\nAlpha\n\
+             SecondBefore SecondAfter\nSecond entry\t9\nBeta",
+        );
+        for (block, style) in [
+            (0, "TOC1"),
+            (1, "Heading1"),
+            (2, "Normal"),
+            (3, "TOC1"),
+            (4, "Heading1"),
+        ] {
+            doc.para_mut(StoryRef::Body, &Path::top(block))
+                .unwrap()
+                .props
+                .style = Some(style.into());
+        }
+        {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            para.insert_object(22, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            para.insert_object(
+                12,
+                InlineObject::FieldStart {
+                    instr: quoted.into(),
+                    locked: false,
+                    dirty: false,
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+        }
+        doc.para_mut(StoryRef::Body, &Path::top(2))
+            .unwrap()
+            .insert_object(13, field(plain), &CharProps::default())
+            .unwrap();
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.has_toc());
+        assert!(v.remove_toc().unwrap(), "inline table removed first");
+        let text = body_text(&v);
+        assert!(text.contains("RangeEntry"), "range stands: {text:?}");
+        assert!(
+            !text.contains("Second entry"),
+            "inline entry removed: {text:?}"
+        );
+        assert!(
+            text.contains("RangeBefore") && text.contains("RangeAfter"),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("SecondBefore") && text.contains("SecondAfter"),
+            "{text:?}"
+        );
+        assert!(v.has_toc(), "range still claimed");
+        v.undo().unwrap();
+        assert!(
+            body_text(&v).contains("Second entry"),
+            "one undo restores the inline table: {:?}",
+            body_text(&v)
+        );
+        v.redo().unwrap();
+        assert!(v.remove_toc().unwrap(), "range removed second");
+        let text = body_text(&v);
+        assert!(
+            !text.contains("RangeEntry"),
+            "range entry removed: {text:?}"
+        );
+        assert!(
+            text.contains("RangeBefore") && text.contains("RangeAfter"),
+            "{text:?}"
+        );
+        assert!(!v.has_toc(), "no table left: {text:?}");
+
+        // A second field sharing the target's own
+        // paragraph splits off with the suffix and is
+        // preserved, not refused: removes take the
+        // tables in order, undo walks both back.
+        let mut doc = Document::from_text("KeepBefore KeepAfter\nOld entry\t9\nAlpha\nBody text.");
+        for (block, style) in [(0, "Normal"), (1, "TOC1"), (2, "Heading1")] {
+            doc.para_mut(StoryRef::Body, &Path::top(block))
+                .unwrap()
+                .props
+                .style = Some(style.into());
+        }
+        {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            let n = para.len();
+            para.insert_object(n, field(plain), &CharProps::default())
+                .unwrap();
+            para.insert_object(11, field(quoted), &CharProps::default())
+                .unwrap();
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap(), "first table removed");
+        let text = body_text(&v);
+        assert!(
+            text.contains("KeepBefore") && text.contains("KeepAfter"),
+            "{text:?}"
+        );
+        assert!(!text.contains("Old entry"), "entry removed: {text:?}");
+        assert!(v.has_toc(), "second field preserved");
+        assert!(v.remove_toc().unwrap(), "second table removed");
+        assert!(!v.has_toc(), "no table left: {:?}", body_text(&v));
+        v.undo().unwrap();
+        assert!(v.has_toc(), "undo restores the second table");
+        v.undo().unwrap();
+        assert!(
+            body_text(&v).contains("KeepBefore KeepAfter"),
+            "undo restores the shared paragraph: {:?}",
+            body_text(&v)
+        );
+
+        // A TOC range wholly in the inline table's
+        // shared suffix likewise splits off with the
+        // text and stands, then removes on its own.
+        let mut doc =
+            Document::from_text("KeepBefore KeepAfter RangeEntry RangeAfter\nOld entry\t9\nAlpha");
+        for (block, style) in [(0, "Normal"), (1, "TOC1"), (2, "Heading1")] {
+            doc.para_mut(StoryRef::Body, &Path::top(block))
+                .unwrap()
+                .props
+                .style = Some(style.into());
+        }
+        {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            para.insert_object(31, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            para.insert_object(
+                21,
+                InlineObject::FieldStart {
+                    instr: plain.into(),
+                    locked: false,
+                    dirty: false,
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+            para.insert_object(11, field(quoted), &CharProps::default())
+                .unwrap();
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap(), "inline table removed");
+        let text = body_text(&v);
+        assert!(!text.contains("Old entry"), "entry removed: {text:?}");
+        assert!(text.contains("RangeEntry"), "range preserved: {text:?}");
+        assert!(
+            text.contains("KeepBefore")
+                && text.contains("KeepAfter")
+                && text.contains("RangeAfter"),
+            "{text:?}"
+        );
+        assert!(v.has_toc(), "range still claimed");
+        assert!(v.remove_toc().unwrap(), "range removed second");
+        let text = body_text(&v);
+        assert!(
+            !text.contains("RangeEntry"),
+            "range entry removed: {text:?}"
+        );
+        assert!(
+            text.contains("KeepAfter") && text.contains("RangeAfter"),
+            "{text:?}"
+        );
+        assert!(!v.has_toc(), "no table left: {text:?}");
+        v.undo().unwrap();
+        assert!(v.has_toc(), "undo restores the range");
+        v.undo().unwrap();
+        assert!(
+            body_text(&v).contains("KeepBefore KeepAfter"),
+            "undo restores the shared paragraph: {:?}",
+            body_text(&v)
+        );
+
+        // Uncertain overlap refuses exactly: a second
+        // table inside the first one's entry run would
+        // be deleted whole by any action, so update,
+        // replace, and remove all refuse and mutate
+        // nothing — text, selection, revision, dirty
+        // flag, and redo exactly as before.
+        let mut doc = Document::from_text("Contents\nOld entry\t9\nSecond entry\t9\nAlpha");
+        for (block, style) in [(0, "TOCHeading"), (1, "TOC1"), (2, "TOC1"), (3, "Heading1")] {
+            doc.para_mut(StoryRef::Body, &Path::top(block))
+                .unwrap()
+                .props
+                .style = Some(style.into());
+        }
+        {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            let n = para.len();
+            para.insert_object(n, field(plain), &CharProps::default())
+                .unwrap();
+            let para = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+            let n = para.len();
+            para.insert_object(n, field(plain), &CharProps::default())
+                .unwrap();
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docEnd", false).unwrap();
+        v.insert_text(" Tail.").unwrap();
+        v.undo().unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.set_paragraph_selection_bytes(0, 4);
+        let before = body_text(&v);
+        let content = v.content_revision();
+        let dirty = v.dirty();
+        assert!(v.update_toc().is_err(), "overlap update refused");
+        assert!(v.insert_toc(1).is_err(), "overlap replace refused");
+        assert!(v.remove_toc().is_err(), "overlap remove refused");
+        assert_eq!(body_text(&v), before, "refusals mutate nothing");
+        assert_eq!(
+            v.paragraph_selection_bytes(),
+            (0, 4),
+            "selection restored exactly"
+        );
+        assert_eq!(v.content_revision(), content, "refusals bump nothing");
+        assert_eq!(v.dirty(), dirty, "refusals record nothing");
+        assert!(v.has_toc(), "both tables still stand");
+        v.redo().unwrap();
+        assert!(
+            body_text(&v).contains("Tail."),
+            "redo kept through refusals: {:?}",
+            body_text(&v)
+        );
+
+        // A TOC range nested inside an imported range's
+        // result is the same uncertainty: conversion
+        // would delete it with the result, so every
+        // action refuses and mutates nothing.
+        let mut doc = Document::from_text("Outer entry\t9\nInner entry\t9\nAlpha");
+        for (block, style) in [(0, "TOC1"), (1, "TOC1"), (2, "Heading1")] {
+            doc.para_mut(StoryRef::Body, &Path::top(block))
+                .unwrap()
+                .props
+                .style = Some(style.into());
+        }
+        {
+            let inner = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+            let n = inner.len();
+            inner
+                .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            inner
+                .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            inner
+                .insert_object(
+                    0,
+                    InlineObject::FieldStart {
+                        instr: plain.into(),
+                        locked: false,
+                        dirty: false,
+                    },
+                    &CharProps::default(),
+                )
+                .unwrap();
+            let outer = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            outer
+                .insert_object(
+                    0,
+                    InlineObject::FieldStart {
+                        instr: quoted.into(),
+                        locked: false,
+                        dirty: false,
+                    },
+                    &CharProps::default(),
+                )
+                .unwrap();
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.has_toc(), "outer range claimed");
+        let before = body_text(&v);
+        let content = v.content_revision();
+        assert!(v.update_toc().is_err(), "nested update refused");
+        assert!(v.insert_toc(1).is_err(), "nested replace refused");
+        assert!(v.remove_toc().is_err(), "nested remove refused");
+        assert_eq!(body_text(&v), before, "refusals mutate nothing");
+        assert_eq!(v.content_revision(), content, "refusals bump nothing");
+        assert!(!v.dirty(), "refusals record nothing");
+        assert!(v.has_toc(), "both ranges still stand");
+    }
+
     // Read-only refuses the insert and creates nothing.
     let mut doc = Document::from_text("Alpha\nBody.");
     doc.settings.protection = Some("readOnly".into());

@@ -3464,22 +3464,21 @@ impl DocumentView {
 
     /// A `TOC` field instruction that is a table of
     /// contents, not a table of figures (`TOC \c`/`\a`).
+    /// Parsed by the engine's own `FieldCode`, never a
+    /// bridge reimplementation (Dot PR #40 round 4 P2):
+    /// a quoted argument stays whole there, so a style
+    /// name in `\t "Appendix \c Style,1"` is not a
+    /// `\c` switch — a whitespace split read it as one,
+    /// the bridge then claimed a different table (or
+    /// none) than the engine's update/remove acted on,
+    /// and shared-paragraph preservation split the
+    /// wrong table while the engine deleted the first
+    /// one's shared text. Identity with the engine is
+    /// by construction now: same parser, same verdict,
+    /// quoted and escaped arguments included.
     fn is_toc_instr(instr: &str) -> bool {
-        let mut words = instr.split_whitespace();
-        let name = words
-            .next()
-            .unwrap_or_default()
-            .trim_start_matches('=')
-            .to_ascii_uppercase();
-        name == "TOC"
-            && !words.any(|word| {
-                word.strip_prefix('\\').is_some_and(|switch| {
-                    switch
-                        .chars()
-                        .next()
-                        .is_some_and(|c| c == 'c' || c == 'a' || c == 'C' || c == 'A')
-                })
-            })
+        let field = wordcraft_engine::cmd::references::FieldCode::parse(instr);
+        field.name == "TOC" && !field.is_table_of_figures()
     }
 
     /// Whether the body holds the engine's own table of
@@ -3670,6 +3669,24 @@ impl DocumentView {
     ///   absorb it), and leaving the engine's emptied
     ///   carrier when it does not.
     ///
+    /// - A second table of contents inside the first
+    ///   one's span: an inline field in its entry run,
+    ///   a TOC range overlapping its paragraph or
+    ///   entries, or another TOC nested in (or crossing)
+    ///   an imported range's result. The engine deletes
+    ///   that span whole on update/replace/remove, so
+    ///   acting would destroy the second table while
+    ///   claiming to act on the first; which table the
+    ///   user meant is uncertain, so every action
+    ///   refuses and mutates nothing. Two separate
+    ///   tables are not this: the engine acts on the
+    ///   first (its inline field before any range, as
+    ///   here), the second stands untouched, and a
+    ///   later action reaches it. A second field
+    ///   sharing the target's own paragraph, or a range
+    ///   wholly in its shared prefix/suffix, is split
+    ///   off and preserved like the text around it.
+    ///
     /// Returns whether anything was split. The caller
     /// snapshots first and restores on any refusal, so
     /// a refused update/replace/remove mutates
@@ -3694,8 +3711,10 @@ impl DocumentView {
         // is both), `carrier` whether the paragraph a
         // split would move a section break off ends a
         // section, `same_para` whether prefix and
-        // suffix share one paragraph.
-        let (start, end, prefix, suffix, carrier, same_para, inline) =
+        // suffix share one paragraph, `overlap` whether
+        // a second table stands inside this one's span
+        // (see above).
+        let (start, end, prefix, suffix, carrier, same_para, inline, overlap) =
             if let Some((block, off, style, carrier)) =
                 self.session.doc.body.iter().enumerate().find_map(|(block, b)| {
                     let para = b.as_para()?;
@@ -3710,9 +3729,6 @@ impl DocumentView {
                     ))
                 })
             {
-                if action == TocAction::Update {
-                    return Ok(false);
-                }
                 let para = self.session.doc.body[block].as_para();
                 let prefix = style.as_deref() != Some("TOCHeading")
                     && Self::toc_para_shares(para, 0..off);
@@ -3726,7 +3742,50 @@ impl DocumentView {
                     path: wordcraft_engine::doc::Path::top(block),
                     off,
                 };
-                (pos.clone(), pos, prefix, suffix, carrier, true, true)
+                // The entry run the engine deletes or
+                // rebuilds whole, and any second table
+                // inside it or overlapping this
+                // paragraph (a range wholly in the
+                // shared prefix/suffix splits off with
+                // the text and is preserved, not overlap).
+                let mut run_end = block;
+                while self
+                    .session
+                    .doc
+                    .body
+                    .get(run_end + 1)
+                    .and_then(|b| b.as_para())
+                    .is_some_and(|para| {
+                        para.props.style.as_deref().is_some_and(|style| {
+                            style.starts_with("TOC") && style != "TOCHeading"
+                        })
+                    })
+                {
+                    run_end += 1;
+                }
+                let doc = &self.session.doc;
+                let overlap = doc.body[block + 1..=run_end]
+                    .iter()
+                    .filter_map(|b| b.as_para())
+                    .any(|para| {
+                        para.objects.iter().any(|object| {
+                            matches!(object, InlineObject::Field { instr, .. } if Self::is_toc_instr(instr))
+                        })
+                    })
+                    || doc.field_ranges(StoryRef::Body).iter().any(|range| {
+                        if !Self::is_toc_instr(&range.instr) {
+                            return false;
+                        }
+                        let wholly_shared = range.start.path.depth() == 0
+                            && range.end.path.depth() == 0
+                            && range.start.path.last() == block
+                            && range.end.path.last() == block
+                            && (range.end.off < off || range.start.off > off);
+                        let first = range.start.path.0.first().copied().unwrap_or(0) as usize;
+                        let last = range.end.path.0.first().copied().unwrap_or(0) as usize;
+                        !wholly_shared && first <= run_end && last >= block
+                    });
+                (pos.clone(), pos, prefix, suffix, carrier, true, true, overlap)
             } else if let Some(range) = self
                 .session
                 .doc
@@ -3752,10 +3811,62 @@ impl DocumentView {
                     .para_at(&range.start)
                     .is_some_and(|para| para.section.is_some());
                 let same_para = range.start.path == range.end.path;
-                (range.start, range.end, prefix, suffix, carrier, same_para, false)
+                // Another table inside the result the
+                // conversion deletes whole: a nested or
+                // crossing TOC range, or an inline TOC
+                // field between the markers (in a table
+                // cell, say; a top-level one would have
+                // been the target above). One wholly in
+                // the shared prefix/suffix splits off
+                // with the text and is preserved.
+                let overlap = doc.field_ranges(StoryRef::Body).iter().any(|other| {
+                    Self::is_toc_instr(&other.instr)
+                        && (other.start != range.start || other.end != range.end)
+                        && other.end >= range.start
+                        && other.start <= range.end
+                }) || doc.para_paths(StoryRef::Body).iter().any(|path| {
+                    doc.para(StoryRef::Body, path).is_some_and(|para| {
+                        para.objects_with_offsets().any(|(off, object)| {
+                            matches!(object, InlineObject::Field { instr, .. } if Self::is_toc_instr(instr))
+                                && Pos {
+                                    story: StoryRef::Body,
+                                    path: path.clone(),
+                                    off,
+                                } >= range.start
+                                && Pos {
+                                    story: StoryRef::Body,
+                                    path: path.clone(),
+                                    off,
+                                } <= range.end
+                        })
+                    })
+                });
+                (
+                    range.start,
+                    range.end,
+                    prefix,
+                    suffix,
+                    carrier,
+                    same_para,
+                    false,
+                    overlap,
+                )
             } else {
                 return Ok(false);
             };
+        if overlap {
+            return Err(
+                "another table of contents stands inside this one's entries — \
+                 move it out of the table first"
+                    .into(),
+            );
+        }
+        if inline && action == TocAction::Update {
+            // An update deletes no paragraph, so shared
+            // text in the inline field's paragraph is
+            // left where it stands (see above).
+            return Ok(false);
+        }
         if !prefix && !suffix {
             return Ok(false);
         }

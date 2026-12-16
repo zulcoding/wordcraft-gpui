@@ -118,7 +118,21 @@ are the engine's.
   (protected document included) restores text,
   selection, history, and redo exactly, so the split
   never stands without the action it served.
-  A locked range field is not claimed.
+  A locked range field is not claimed. Whether a
+  `TOC` field is a table of contents at all is the
+  engine's own `FieldCode` parse, never a bridge
+  reimplementation, so a quoted argument holding
+  `\c`/`\a` text (a `\t` style name, say) is not a
+  table of figures and the bridge's target is always
+  the table the engine acts on. Two separate tables
+  are acted on in the engine's order (its inline
+  field before any imported range), each action
+  preserving that table's shared text in its undo
+  step and leaving the other standing; a second
+  table inside the first one's entry run, or nested
+  in an imported range's result, would be deleted
+  whole with that span, so update, replace, and
+  remove refuse there and mutate nothing.
 - **Panel honesty** (all three modes, one panel): the
   snapshot is pinned to document + content revision +
   selection at open and re-pinned after each apply; a
