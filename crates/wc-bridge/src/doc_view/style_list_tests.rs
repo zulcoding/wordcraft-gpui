@@ -1,0 +1,458 @@
+//! Heading-style and list tests (Batch 10). All assertions go
+//! through the bridge API the GPUI shell uses on real engine
+//! documents — no mocks. Active-state accessors
+//! (`para_style` / `list_kind` / `list_level`) are asserted
+//! after every step, including undo/redo and save/reopen, so a
+//! toolbar button can never claim a state the document is not
+//! in.
+
+use super::*;
+use wordcraft_engine::doc::Document;
+
+fn view(text: &str) -> DocumentView {
+    DocumentView::from_session(Session::new(Document::from_text(text)), "styles".into())
+}
+
+fn nav(v: &mut DocumentView, id: &str, extend: bool) {
+    v.nav(id, extend).unwrap();
+}
+
+const THREE: &str = "alpha beta gamma\ndelta epsilon zeta\neta theta iota";
+
+// --- Headings H1–H3 + Normal ---
+
+#[test]
+fn heading_set_active_reapply_and_normal() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.para_style(), ParaStyle::Normal, "default");
+    let normal_h = v.caret_rect().unwrap().1.h;
+
+    for style in [
+        ParaStyle::Heading1,
+        ParaStyle::Heading2,
+        ParaStyle::Heading3,
+    ] {
+        v.set_para_style(style).unwrap();
+        assert_eq!(v.para_style(), style);
+        assert!(v.dirty());
+        // Re-applying the active style keeps it (explicit set,
+        // not a toggle back to Normal).
+        v.set_para_style(style).unwrap();
+        assert_eq!(v.para_style(), style, "re-apply {style:?}");
+        assert_eq!(v.paragraph_text(), "alpha beta gamma", "text untouched");
+    }
+    // Heading 1 really renders larger than Normal.
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    nav(&mut v, "caret.home", false);
+    let h1_h = v.caret_rect().unwrap().1.h;
+    assert!(h1_h > normal_h, "H1 caret {h1_h} > Normal {normal_h}");
+
+    v.set_para_style(ParaStyle::Normal).unwrap();
+    assert_eq!(v.para_style(), ParaStyle::Normal);
+    // Undo/redo walk the exact style steps.
+    v.undo().unwrap();
+    assert_eq!(v.para_style(), ParaStyle::Heading1, "undo to H1");
+    v.redo().unwrap();
+    assert_eq!(v.para_style(), ParaStyle::Normal, "redo to Normal");
+}
+
+#[test]
+fn heading_caret_paragraph_only_and_multi_paragraph() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.paraDown", false);
+    v.set_para_style(ParaStyle::Heading2).unwrap();
+    assert_eq!(v.para_style(), ParaStyle::Heading2);
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.para_style(), ParaStyle::Normal, "paragraph one untouched");
+    nav(&mut v, "caret.paraDown", false);
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(
+        v.para_style(),
+        ParaStyle::Normal,
+        "paragraph three untouched"
+    );
+
+    // Selection across paragraphs styles every one of them and
+    // survives the command.
+    v.select_all().unwrap();
+    let selected = v.selected_text();
+    v.set_para_style(ParaStyle::Heading3).unwrap();
+    assert_eq!(v.selected_text(), selected, "selection survives");
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..3 {
+        assert_eq!(v.para_style(), ParaStyle::Heading3, "paragraph {para}");
+        nav(&mut v, "caret.paraDown", false);
+    }
+    // One undo restores all three.
+    v.undo().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.para_style(), ParaStyle::Normal);
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(
+        v.para_style(),
+        ParaStyle::Heading2,
+        "pre-existing H2 restored"
+    );
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.para_style(), ParaStyle::Normal);
+}
+
+#[test]
+fn heading_selection_ending_at_next_paragraph_start() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    // Triple-click paragraph one: selection ends at paragraph
+    // two's start; active state is paragraph one's, and
+    // applying a style does not touch paragraph two.
+    nav(&mut v, "caret.docStart", false);
+    v.select_paragraph().unwrap();
+    assert_eq!(v.para_style(), ParaStyle::Heading1);
+    v.set_para_style(ParaStyle::Heading2).unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.para_style(), ParaStyle::Heading2, "paragraph one styled");
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.para_style(), ParaStyle::Normal, "paragraph two untouched");
+}
+
+#[test]
+fn heading_enter_next_style_is_normal() {
+    let mut v = view("title text");
+    nav(&mut v, "caret.docEnd", false);
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.new_paragraph().unwrap();
+    assert_eq!(
+        v.para_style(),
+        ParaStyle::Normal,
+        "paragraph after a heading is Normal"
+    );
+    v.insert_text("body").unwrap();
+    assert_eq!(v.paragraph_text(), "body");
+    assert_eq!(v.para_style(), ParaStyle::Normal);
+}
+
+#[test]
+fn para_style_other_is_report_only() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    // A list item is List Paragraph: no heading/Normal button
+    // may claim active.
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.para_style(), ParaStyle::Other);
+    // Applying `Other` is refused and mutates nothing: no
+    // revision bump, list and style intact.
+    let rev = v.revision();
+    assert!(v.set_para_style(ParaStyle::Other).is_err());
+    assert_eq!(v.revision(), rev);
+    assert_eq!(v.para_style(), ParaStyle::Other);
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet));
+}
+
+#[test]
+fn headings_survive_save_reopen() {
+    let dir = std::env::temp_dir().join(format!("wc-heading-accept-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("headings.docx");
+    let mut v = view("normal para\nheading one\nheading two\nheading three");
+    nav(&mut v, "caret.docStart", false);
+    for style in [
+        ParaStyle::Normal,
+        ParaStyle::Heading1,
+        ParaStyle::Heading2,
+        ParaStyle::Heading3,
+    ] {
+        v.set_para_style(style).unwrap();
+        assert_eq!(v.para_style(), style);
+        nav(&mut v, "caret.paraDown", false);
+    }
+    v.save_to(&target).unwrap();
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    nav(&mut reopened, "caret.docStart", false);
+    for (style, text) in [
+        (ParaStyle::Normal, "normal para"),
+        (ParaStyle::Heading1, "heading one"),
+        (ParaStyle::Heading2, "heading two"),
+        (ParaStyle::Heading3, "heading three"),
+    ] {
+        assert_eq!(reopened.paragraph_text(), text);
+        assert_eq!(reopened.para_style(), style, "{text} after reopen");
+        nav(&mut reopened, "caret.paraDown", false);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+// --- Lists: bullet/numbered toggle, indent/outdent, Enter ---
+
+#[test]
+fn list_toggle_bullet_numbered_convert_and_off() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.list_kind(), None, "default: no list");
+    assert_eq!(v.list_level(), None);
+    let plain_x = v.caret_rect().unwrap().1.x;
+
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet));
+    assert_eq!(v.list_level(), Some(0));
+    assert!(v.dirty());
+    nav(&mut v, "caret.home", false);
+    let bullet_x = v.caret_rect().unwrap().1.x;
+    assert!(
+        bullet_x > plain_x + 10.0,
+        "bullet indents text: {plain_x} -> {bullet_x}"
+    );
+    assert_eq!(v.paragraph_text(), "alpha beta gamma", "text untouched");
+
+    // Applying the other kind converts in place, same level.
+    v.toggle_list(ListKind::Numbered).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+    assert_eq!(v.list_level(), Some(0));
+
+    // Applying the active kind toggles the list off.
+    v.toggle_list(ListKind::Numbered).unwrap();
+    assert_eq!(v.list_kind(), None, "toggle off");
+    assert_eq!(v.list_level(), None);
+    assert_eq!(v.para_style(), ParaStyle::Normal, "back to Normal");
+
+    // Undo/redo walk the exact list steps.
+    v.undo().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered), "undo toggle-off");
+    v.undo().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet), "undo convert");
+    v.redo().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered), "redo convert");
+    v.redo().unwrap();
+    assert_eq!(v.list_kind(), None, "redo toggle-off");
+}
+
+#[test]
+fn list_caret_paragraph_only_and_multi_paragraph() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.paraDown", false);
+    v.toggle_list(ListKind::Numbered).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.list_kind(), None, "paragraph one untouched");
+    nav(&mut v, "caret.paraDown", false);
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.list_kind(), None, "paragraph three untouched");
+
+    // Selection across paragraphs lists every one of them as
+    // one list; toggling again removes it from all.
+    v.select_all().unwrap();
+    let selected = v.selected_text();
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.selected_text(), selected, "selection survives");
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..3 {
+        assert_eq!(v.list_kind(), Some(ListKind::Bullet), "paragraph {para}");
+        assert_eq!(v.list_level(), Some(0), "paragraph {para} level");
+        nav(&mut v, "caret.paraDown", false);
+    }
+    v.select_all().unwrap();
+    v.toggle_list(ListKind::Bullet).unwrap();
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..3 {
+        assert_eq!(v.list_kind(), None, "paragraph {para} unlisted");
+        nav(&mut v, "caret.paraDown", false);
+    }
+}
+
+#[test]
+fn list_indent_outdent_levels_and_caps() {
+    let mut v = view("item one\nitem two");
+    nav(&mut v, "caret.docStart", false);
+    v.toggle_list(ListKind::Bullet).unwrap();
+    nav(&mut v, "caret.paraDown", false);
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.list_level(), Some(0));
+    nav(&mut v, "caret.home", false);
+    let level0_x = v.caret_rect().unwrap().1.x;
+
+    v.indent().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet), "still a bullet list");
+    assert_eq!(v.list_level(), Some(1));
+    nav(&mut v, "caret.home", false);
+    let level1_x = v.caret_rect().unwrap().1.x;
+    assert!(
+        level1_x > level0_x + 10.0,
+        "level 1 indents further: {level0_x} -> {level1_x}"
+    );
+    // Paragraph one stayed at level 0.
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.list_level(), Some(0), "paragraph one untouched");
+    nav(&mut v, "caret.paraDown", false);
+
+    v.indent().unwrap();
+    assert_eq!(v.list_level(), Some(2));
+    v.outdent().unwrap();
+    assert_eq!(v.list_level(), Some(1));
+    v.outdent().unwrap();
+    assert_eq!(v.list_level(), Some(0));
+    // Outdent at level 0 stays in the list at level 0 (Word
+    // keeps the item; removing the list is the toggle's job).
+    v.outdent().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet));
+    assert_eq!(v.list_level(), Some(0));
+
+    // Indent caps at level 8.
+    for _ in 0..12 {
+        v.indent().unwrap();
+    }
+    assert_eq!(v.list_level(), Some(8), "level cap");
+    // Undo restores the previous level exactly: the capped
+    // indents past 8 recorded no step, so one undo lands on 7.
+    v.undo().unwrap();
+    assert_eq!(v.list_level(), Some(7), "undo last effective indent");
+    v.redo().unwrap();
+    assert_eq!(v.list_level(), Some(8), "redo indent");
+    v.outdent().unwrap();
+    assert_eq!(v.list_level(), Some(7));
+    v.undo().unwrap();
+    assert_eq!(v.list_level(), Some(8), "undo outdent");
+    v.redo().unwrap();
+    assert_eq!(v.list_level(), Some(7), "redo outdent");
+}
+
+#[test]
+fn indent_outdent_outside_list_moves_paragraph_indent() {
+    let mut v = view("plain para");
+    nav(&mut v, "caret.docStart", false);
+    let x0 = v.caret_rect().unwrap().1.x;
+    v.indent().unwrap();
+    assert_eq!(v.list_kind(), None, "indent alone makes no list");
+    nav(&mut v, "caret.home", false);
+    let x1 = v.caret_rect().unwrap().1.x;
+    assert!(x1 > x0 + 10.0, "indented: {x0} -> {x1}");
+    v.outdent().unwrap();
+    nav(&mut v, "caret.home", false);
+    let x2 = v.caret_rect().unwrap().1.x;
+    assert!((x2 - x0).abs() < 1.0, "outdent restores: {x0} -> {x2}");
+}
+
+#[test]
+fn list_enter_continues_and_empty_item_exits() {
+    let mut v = view("first item");
+    nav(&mut v, "caret.docEnd", false);
+    v.toggle_list(ListKind::Numbered).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+
+    // Enter at the end continues the numbered list.
+    v.new_paragraph().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered), "Enter continues");
+    assert_eq!(v.list_level(), Some(0));
+    v.insert_text("Second item").unwrap();
+    assert_eq!(v.paragraph_text(), "Second item");
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+
+    // Enter mid-item splits it; both halves stay in the list.
+    nav(&mut v, "caret.home", false);
+    for _ in 0..6 {
+        nav(&mut v, "caret.right", false);
+    }
+    v.new_paragraph().unwrap();
+    assert_eq!(v.paragraph_text(), " item");
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered), "split tail listed");
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.paragraph_text(), "Second");
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered), "split head listed");
+    nav(&mut v, "caret.paraDown", false);
+
+    // Enter on an empty item exits the list (Word behavior).
+    nav(&mut v, "caret.docEnd", false);
+    v.new_paragraph().unwrap();
+    assert_eq!(v.paragraph_text(), "");
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered), "empty item listed");
+    v.new_paragraph().unwrap();
+    assert_eq!(v.list_kind(), None, "Enter on empty item exits list");
+    assert_eq!(v.para_style(), ParaStyle::Normal);
+    v.insert_text("after list").unwrap();
+    assert_eq!(v.paragraph_text(), "after list");
+    assert_eq!(v.list_kind(), None);
+}
+
+#[test]
+fn list_enter_continues_at_indented_level() {
+    let mut v = view("outer\ninner");
+    nav(&mut v, "caret.docStart", false);
+    v.toggle_list(ListKind::Bullet).unwrap();
+    nav(&mut v, "caret.paraDown", false);
+    v.toggle_list(ListKind::Bullet).unwrap();
+    v.indent().unwrap();
+    assert_eq!(v.list_level(), Some(1));
+    nav(&mut v, "caret.docEnd", false);
+    v.new_paragraph().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet));
+    assert_eq!(v.list_level(), Some(1), "Enter keeps the level");
+    v.insert_text("inner two").unwrap();
+    assert_eq!(v.list_level(), Some(1));
+}
+
+#[test]
+fn heading_clears_list_and_list_keeps_heading() {
+    // Applying a heading to a list item clears the list
+    // (engine/Word behavior) — active states must agree.
+    let mut v = view("item text");
+    nav(&mut v, "caret.docStart", false);
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet));
+    v.set_para_style(ParaStyle::Heading2).unwrap();
+    assert_eq!(v.para_style(), ParaStyle::Heading2);
+    assert_eq!(v.list_kind(), None, "heading clears list");
+    assert_eq!(v.list_level(), None);
+    v.undo().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet), "undo restores list");
+    assert_eq!(v.para_style(), ParaStyle::Other);
+}
+
+#[test]
+fn lists_survive_save_reopen_and_undo() {
+    let dir = std::env::temp_dir().join(format!("wc-list-accept-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("lists.docx");
+    let mut v = view("bullet one\nbullet inner\nnumbered one\nplain para");
+    nav(&mut v, "caret.docStart", false);
+    v.toggle_list(ListKind::Bullet).unwrap();
+    nav(&mut v, "caret.paraDown", false);
+    v.toggle_list(ListKind::Bullet).unwrap();
+    v.indent().unwrap();
+    assert_eq!(v.list_level(), Some(1));
+    nav(&mut v, "caret.paraDown", false);
+    v.toggle_list(ListKind::Numbered).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+    // Paragraph four stays plain.
+    v.save_to(&target).unwrap();
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    nav(&mut reopened, "caret.docStart", false);
+    for (kind, level, text) in [
+        (Some(ListKind::Bullet), Some(0), "bullet one"),
+        (Some(ListKind::Bullet), Some(1), "bullet inner"),
+        (Some(ListKind::Numbered), Some(0), "numbered one"),
+        (None, None, "plain para"),
+    ] {
+        assert_eq!(reopened.paragraph_text(), text);
+        assert_eq!(reopened.list_kind(), kind, "{text} kind after reopen");
+        assert_eq!(reopened.list_level(), level, "{text} level after reopen");
+        nav(&mut reopened, "caret.paraDown", false);
+    }
+
+    // Undo still works on the reopened document's new edits:
+    // toggle the plain paragraph into a list and back.
+    nav(&mut reopened, "caret.docEnd", false);
+    reopened.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(reopened.list_kind(), Some(ListKind::Bullet));
+    reopened.undo().unwrap();
+    assert_eq!(reopened.list_kind(), None, "undo list toggle after reopen");
+    reopened.redo().unwrap();
+    assert_eq!(
+        reopened.list_kind(),
+        Some(ListKind::Bullet),
+        "redo list toggle after reopen"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

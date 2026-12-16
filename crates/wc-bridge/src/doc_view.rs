@@ -52,6 +52,52 @@ impl Alignment {
     }
 }
 
+/// Paragraph style on the toolbar (batch 10): Normal +
+/// Heading 1–3. Any other style (List Paragraph, Title, a
+/// custom style, …) reports as `Other`, so no toolbar button
+/// claims to be active for a style it is not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParaStyle {
+    #[default]
+    Normal,
+    Heading1,
+    Heading2,
+    Heading3,
+    Other,
+}
+
+impl ParaStyle {
+    /// Engine command applying this style; `Other` is a
+    /// report-only state and has none.
+    fn command(self) -> Option<&'static str> {
+        match self {
+            ParaStyle::Normal => Some("para.normal"),
+            ParaStyle::Heading1 => Some("para.heading1"),
+            ParaStyle::Heading2 => Some("para.heading2"),
+            ParaStyle::Heading3 => Some("para.heading3"),
+            ParaStyle::Other => None,
+        }
+    }
+}
+
+/// List kind on the toolbar (batch 10), by the marker the
+/// caret paragraph's own list level shows: a bullet level is
+/// `Bullet`, any numbered level is `Numbered`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    Bullet,
+    Numbered,
+}
+
+impl ListKind {
+    fn command(self) -> &'static str {
+        match self {
+            ListKind::Bullet => "para.bullets",
+            ListKind::Numbered => "para.numbering",
+        }
+    }
+}
+
 /// Unit grabbed by a double/triple click: dragging after it
 /// extends the selection a whole word/paragraph at a time
 /// (Word behavior), anchored on the originally clicked unit.
@@ -599,12 +645,12 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Alignment of the caret paragraph as seen on the page,
-    /// style-resolved (toolbar active state). A selection
-    /// ending exactly at the next paragraph's start reports
-    /// the last paragraph it covers, matching the engine's
+    /// Style-resolved paragraph formatting of the caret
+    /// paragraph (toolbar active states). A selection ending
+    /// exactly at the next paragraph's start reports the last
+    /// paragraph it covers, matching the engine's
     /// paragraph-formatting state.
-    pub fn alignment(&self) -> Alignment {
+    fn caret_resolved_para(&self) -> wordcraft_engine::doc::resolve::ResolvedPara {
         let (a, b) = self.session.sel.ordered();
         let mut at = self.session.sel.focus.clone();
         if let Some(last) = self.session.doc.para_paths_in(&a, &b).pop()
@@ -623,7 +669,12 @@ impl DocumentView {
             .para_at(&at)
             .map(|p| p.props.clone())
             .unwrap_or_default();
-        let resolved = self.session.doc.styles.resolve_para(&props);
+        self.session.doc.styles.resolve_para(&props)
+    }
+
+    /// Alignment of the caret paragraph as seen on the page.
+    pub fn alignment(&self) -> Alignment {
+        let resolved = self.caret_resolved_para();
         match resolved.align.visual(resolved.bidi) {
             EngineAlign::Left => Alignment::Left,
             EngineAlign::Center => Alignment::Center,
@@ -638,6 +689,91 @@ impl DocumentView {
     /// `para.alignCenter` button commands). Undoable.
     pub fn set_alignment(&mut self, align: Alignment) -> Result<(), String> {
         self.run("para.align", serde_json::json!({ "value": align.value() }))?;
+        Ok(())
+    }
+
+    /// Paragraph style of the caret paragraph (toolbar active
+    /// state), style-resolved: an unstyled paragraph is
+    /// `Normal`, a list item is `Other` (List Paragraph), and
+    /// headings report their level.
+    pub fn para_style(&self) -> ParaStyle {
+        match self.caret_resolved_para().style.as_str() {
+            "Normal" => ParaStyle::Normal,
+            "Heading1" => ParaStyle::Heading1,
+            "Heading2" => ParaStyle::Heading2,
+            "Heading3" => ParaStyle::Heading3,
+            _ => ParaStyle::Other,
+        }
+    }
+
+    /// Apply Normal / Heading 1–3 to every paragraph the
+    /// selection touches (engine `para.normal` /
+    /// `para.headingN`). Explicit set, not a toggle:
+    /// re-applying the active style keeps it. Applying a
+    /// heading or Normal also clears direct list numbering
+    /// (engine behavior, as in Word). `Other` is report-only
+    /// and is refused without mutating anything. Undoable.
+    pub fn set_para_style(&mut self, style: ParaStyle) -> Result<(), String> {
+        let Some(command) = style.command() else {
+            return Err("no toolbar style to apply".into());
+        };
+        self.run(command, serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// List kind of the caret paragraph (toolbar active
+    /// state), from its style-resolved numbering: `None`
+    /// outside a list (or when the numbering names no defined
+    /// level, so no marker shows), else by the marker format
+    /// of the paragraph's own list level.
+    pub fn list_kind(&self) -> Option<ListKind> {
+        let numbering = self.caret_resolved_para().numbering?;
+        let level = self
+            .session
+            .doc
+            .numbering
+            .level(numbering.num, numbering.level)?;
+        match level.format {
+            wordcraft_engine::doc::section::NumFormat::Bullet => Some(ListKind::Bullet),
+            wordcraft_engine::doc::section::NumFormat::None => None,
+            _ => Some(ListKind::Numbered),
+        }
+    }
+
+    /// List level (0–8) of the caret paragraph, or `None`
+    /// outside a list. Follows the same resolved numbering as
+    /// `list_kind`, so the two never disagree about being in
+    /// a list.
+    pub fn list_level(&self) -> Option<u8> {
+        self.list_kind()?;
+        self.caret_resolved_para().numbering.map(|n| n.level)
+    }
+
+    /// Toggle a bullet/numbered list on every paragraph the
+    /// selection touches (engine `para.bullets` /
+    /// `para.numbering`): applying the kind the selection
+    /// already has removes the list, applying the other kind
+    /// converts it in place at the same level. Undoable.
+    pub fn toggle_list(&mut self, kind: ListKind) -> Result<(), String> {
+        self.run(kind.command(), serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Increase indent (engine `para.indent`): in a list this
+    /// demotes the item one level (capped at 8); outside a
+    /// list it moves the paragraph indent one tab stop.
+    /// Undoable.
+    pub fn indent(&mut self) -> Result<(), String> {
+        self.run("para.indent", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Decrease indent (engine `para.outdent`): in a list this
+    /// promotes the item one level (floored at 0, staying in
+    /// the list); outside a list it moves the paragraph
+    /// indent back one tab stop. Undoable.
+    pub fn outdent(&mut self) -> Result<(), String> {
+        self.run("para.outdent", serde_json::json!({}))?;
         Ok(())
     }
     pub fn can_undo(&self) -> bool {
@@ -1072,6 +1208,12 @@ pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<()
 /// undo restore. Separate module so doc_view tests stay readable.
 #[cfg(test)]
 mod selection_tests;
+
+/// Batch 10 heading-style/list tests: H1–H3 + Normal, bullet/
+/// numbered toggle, indent/outdent levels, Enter continuation,
+/// active state, undo, save/reopen.
+#[cfg(test)]
+mod style_list_tests;
 
 #[cfg(test)]
 mod tests {
