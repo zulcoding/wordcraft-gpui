@@ -203,7 +203,10 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
     std::fs::create_dir_all(&dir).unwrap();
     let target = dir.join("recovery.docx");
     v.autosave_recovery_to(&target).unwrap();
-    assert_eq!(v.last_autosaved_content_revision(), Some(v.content_revision()));
+    assert_eq!(
+        v.last_autosaved_content_revision(),
+        Some(v.content_revision())
+    );
     std::fs::write(&target, b"sentinel").unwrap();
 
     let paint = v.paint_generation();
