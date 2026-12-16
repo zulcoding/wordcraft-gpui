@@ -40,7 +40,7 @@ fn spellcheck_squiggle_toggle_is_view_only() {
 
     // Off: squiggles gone, scenes refreshed (revision
     // bump), but nothing about the document changed.
-    assert_eq!(v.set_spellcheck(false).unwrap(), false);
+    assert!(!v.set_spellcheck(false).unwrap());
     assert!(!v.proofing_state().enabled);
     assert_eq!(squiggles(&mut v), 0, "no squiggles while off");
     assert!(v.revision() > revision, "scene revision bumped");
@@ -54,11 +54,11 @@ fn spellcheck_squiggle_toggle_is_view_only() {
 
     // Same value again: a true no-op, no relayout churn.
     let revision = v.revision();
-    assert_eq!(v.set_spellcheck(false).unwrap(), false);
+    assert!(!v.set_spellcheck(false).unwrap());
     assert_eq!(v.revision(), revision, "same-value toggle is a no-op");
 
     // Back on: the squiggle returns.
-    assert_eq!(v.set_spellcheck(true).unwrap(), true);
+    assert!(v.set_spellcheck(true).unwrap());
     assert!(squiggles(&mut v) >= 1, "quik flagged again");
     assert!(!v.dirty() && !v.can_undo());
 }

@@ -435,7 +435,7 @@ fn line_strokes(l: &LineSeg) -> Vec<StrokePath> {
                     break;
                 }
                 let end = (t + dash).min(len);
-                if i % 2 == 0 && end > t {
+                if i.is_multiple_of(2) && end > t {
                     let (ax, ay) = at(t, 0.0);
                     let (bx, by) = at(end, 0.0);
                     points.push(PathPoint::Move(ax, ay));
