@@ -542,8 +542,11 @@ fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
 
 /// Numbering part defining exactly `formats.len()` levels of
-/// list 7 — a single-entry slice is an imported single-level
-/// list, whose deeper levels do not exist at all.
+/// list 7 in the XML. The DOCX reader pads missing levels
+/// with defaults on open, so the opened document may carry
+/// more levels than the part defines; tests that need an
+/// unpadded definition truncate after opening
+/// (`truncate_numbering_levels`).
 fn numbering_xml(formats: &[&str]) -> String {
     let levels: String = formats
         .iter()
@@ -928,17 +931,19 @@ fn style_only_list_edit_survives_save_reopen() {
 
 // --- Defined visible levels only (Dot PR #27 round 2 P2) ---
 //
-// An imported list may define fewer than nine levels, or a
-// marker-less level next to a visible one. Indent/outdent
-// must cap at the defined visible boundary without changing
-// anything — the engine alone increments toward 8 and the
-// marker is lost.
+// A numbering definition may carry fewer than nine levels,
+// or a marker-less level next to a visible one. Indent/
+// outdent must cap at the defined visible boundary without
+// changing anything — the engine alone increments toward 8
+// and the marker is lost. (The DOCX reader pads missing
+// levels with defaults, so these tests truncate after
+// opening to model a definition that arrives unpadded;
+// they do not claim a DOCX import produces one.)
 
 /// Keep only the first `levels` level definitions of the
-/// fixture list. The DOCX reader pads missing levels with
-/// defaults, but an imported definition can carry exactly
-/// the levels it defines — deeper levels then do not exist
-/// at all, which is the state the cap must respect.
+/// fixture list, modelling an unpadded definition: deeper
+/// levels then do not exist at all, which is the state the
+/// cap must respect.
 fn truncate_numbering_levels(v: &mut DocumentView, levels: usize) {
     std::sync::Arc::make_mut(&mut v.session.doc.numbering).abstracts[0]
         .levels
@@ -952,9 +957,10 @@ fn indent_left(v: &DocumentView) -> f32 {
 }
 
 #[test]
-fn single_level_imported_list_indent_caps_without_change() {
-    // The numbering part defines level 0 only; level 1 does
-    // not exist, so Tab can never demote the item.
+fn single_level_list_indent_caps_without_change() {
+    // The (truncated, unpadded) definition carries level 0
+    // only; level 1 does not exist, so Tab can never demote
+    // the item.
     let mut v = fixture_view(
         r#"<w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested two</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p>"#,
         &nested_styles_xml(0),

@@ -530,17 +530,28 @@ impl DocumentView {
             .unwrap_or(true);
         let out = self.session.run(id, &params).map_err(|e| e.to_string())?;
         if mutates {
-            // Any mutation cancels an armed drag gesture: its
-            // anchor/unit positions describe the pre-edit text
-            // (Dot PR #26 P2). Pure commands (navigation,
-            // select.*, format.state) leave the gesture alone.
-            self.drag = None;
-            self.layout = self.session.layout();
-            self.revision += 1;
-            self.edits_since_save += 1;
-            self.edits_since_autosave += 1;
+            self.finish_mutation();
         }
         Ok(out)
+    }
+
+    /// Bookkeeping after a mutation reaches its final state:
+    /// cancel any armed drag gesture (its anchor/unit
+    /// positions describe the pre-edit text, Dot PR #26 P2),
+    /// lay out the final document, and bump the scene
+    /// revision so revision-keyed caches re-extract. Callers
+    /// that still have to correct the document after an
+    /// engine command must do so *before* this — the engine
+    /// layout cache is keyed by session revision, so laying
+    /// out an intermediate state caches it under the
+    /// revision the corrected document then inherits
+    /// (Dot PR #27 round 3 P2).
+    fn finish_mutation(&mut self) {
+        self.drag = None;
+        self.layout = self.session.layout();
+        self.revision += 1;
+        self.edits_since_save += 1;
+        self.edits_since_autosave += 1;
     }
 
     // --- Editing (#11): every mutation is an engine command, so
@@ -764,9 +775,9 @@ impl DocumentView {
 
     /// Increase indent (engine `para.indent`): in a list this
     /// demotes the item one level, capped at the last level
-    /// the list actually defines with a visible marker (an
-    /// imported single-level list stays at level 0 rather
-    /// than climbing into undefined levels and losing its
+    /// the list actually defines with a visible marker (a
+    /// list defining only level 0 stays there rather than
+    /// climbing into an undefined level and losing its
     /// marker); outside a list it moves the paragraph indent
     /// one tab stop. Undoable.
     pub fn indent(&mut self) -> Result<(), String> {
@@ -816,8 +827,8 @@ impl DocumentView {
     /// list toggle). A list item may only move to a level its
     /// list defines with a visible marker: the engine alone
     /// increments toward 8 whether or not the level exists,
-    /// so an imported single-level list lost its marker on
-    /// the first Tab (Dot PR #27 round 2 P2). An item at its
+    /// so a single-level list lost its marker on the first
+    /// Tab (Dot PR #27 round 2 P2). An item at its
     /// defined visible boundary — cap, floor, undefined or
     /// marker-less adjacent level — is blocked: it keeps its
     /// numbering and indents exactly, while movable
@@ -826,7 +837,10 @@ impl DocumentView {
     /// likewise blocked rather than level-shifted behind the
     /// toolbar's back. When nothing selected can move, the
     /// command is a total no-op: no normalization residue,
-    /// no dirty flag, no undo step for a dead Tab.
+    /// no dirty flag, no undo step for a dead Tab. Blocked
+    /// items are restored before the first layout of the
+    /// edited document, so paint and hit-testing only ever
+    /// see the final marker geometry (round 3 P2).
     fn run_list_command(
         &mut self,
         command: &str,
@@ -961,7 +975,22 @@ impl DocumentView {
         // instead of taking its own: normalization + edit are
         // a single undo step.
         self.session.join_next_undo();
-        match self.run(command, serde_json::json!({})) {
+        // Run the engine command directly, not through
+        // `run`: `run` lays out and bumps the scene revision
+        // immediately, while blocked items are still in
+        // their temporarily shifted state. The engine layout
+        // cache is keyed by session revision, so that layout
+        // was cached under the revision the restored
+        // document inherits — paint and hit-testing served
+        // the shifted (marker-less) geometry until the next
+        // edit (Dot PR #27 round 3 P2). The final state is
+        // reached first; only then does `finish_mutation`
+        // lay out and bump the revision, once.
+        match self
+            .session
+            .run(command, &serde_json::json!({}))
+            .map_err(|e| e.to_string())
+        {
             Ok(_) => {
                 // Put blocked items back exactly as they were:
                 // the engine shifted them toward 8 (or below
@@ -980,9 +1009,14 @@ impl DocumentView {
                             para.touch();
                         }
                     }
-                    // `run` laid out the shifted document.
-                    self.layout = self.session.layout();
+                    // The restore wrote outside an engine
+                    // command, so invalidate the engine's
+                    // revision-keyed layout cache explicitly:
+                    // anything the command itself laid out
+                    // describes the shifted document.
+                    self.session.touch();
                 }
+                self.finish_mutation();
                 Ok(())
             }
             Err(e) => {
