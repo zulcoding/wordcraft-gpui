@@ -14,7 +14,9 @@ use gpui::{
     PathBuilder, Pixels, Point, RenderImage, Rgba, Window, fill, point, px, quad, rgba, size,
 };
 use smallvec::SmallVec;
-use wc_bridge::page_scene::{GlyphRun, OpKind, PageScene, RasterSlot, Rect as SceneRect};
+use wc_bridge::page_scene::{
+    GlyphRun, LineSeg, LineStroke, OpKind, PageScene, RasterSlot, Rect as SceneRect,
+};
 
 pub const SLOT_CACHE_CAP_BYTES: usize = 64 * 1024 * 1024;
 
@@ -230,83 +232,107 @@ impl Painter {
             let clip = op.clip.map(|c| ContentMask {
                 bounds: rect_bounds(origin, scale, c),
             });
-            let mut paint =
-                |window: &mut Window, cx: &mut App, stats: &mut PaintStats| match &op.kind {
-                    OpKind::Fill(f) => {
-                        window.paint_quad(fill(rect_bounds(origin, scale, f.rect), hsla(f.color)));
-                        stats.fills += 1;
-                    }
-                    OpKind::Line(l) => {
-                        let mut b = PathBuilder::stroke(px((l.width * scale).max(0.75)));
-                        b.move_to(pt(origin, scale, l.x0, l.y0));
-                        b.line_to(pt(origin, scale, l.x1, l.y1));
-                        if let Ok(path) = b.build() {
+            let mut paint = |window: &mut Window, cx: &mut App, stats: &mut PaintStats| match &op
+                .kind
+            {
+                OpKind::Fill(f) => {
+                    window.paint_quad(fill(rect_bounds(origin, scale, f.rect), hsla(f.color)));
+                    stats.fills += 1;
+                }
+                OpKind::Line(l) => {
+                    // Stroke-aware (batch 17): wave =
+                    // spelling squiggle, double = grammar
+                    // mark, dashed/dotted keep their
+                    // pattern — never a plain underline
+                    // standing in for any of them.
+                    for stroke in line_strokes(l) {
+                        let mut b = PathBuilder::stroke(px((l.width
+                            * stroke.width_factor
+                            * scale)
+                            .max(0.75)));
+                        let mut started = false;
+                        for point in &stroke.points {
+                            match *point {
+                                PathPoint::Move(x, y) => {
+                                    b.move_to(pt(origin, scale, x, y));
+                                    started = true;
+                                }
+                                PathPoint::Line(x, y) => {
+                                    b.line_to(pt(origin, scale, x, y));
+                                }
+                                PathPoint::Quad(cx, cy, x, y) => {
+                                    b.curve_to(pt(origin, scale, x, y), pt(origin, scale, cx, cy));
+                                }
+                            }
+                        }
+                        if started && let Ok(path) = b.build() {
                             window.paint_path(path, hsla(l.color));
                         }
-                        stats.lines += 1;
                     }
-                    OpKind::GlyphRun(run) => {
-                        let fid = self.font_id(cx, run);
-                        let color = hsla(run.color);
-                        for (gid, x, y) in &run.glyphs {
-                            match window.paint_glyph(
-                                pt(origin, scale, *x, *y),
-                                fid,
-                                GlyphId(*gid),
-                                px(run.size * scale),
-                                color,
-                            ) {
-                                Ok(()) => stats.glyphs += 1,
-                                Err(_) => stats.glyph_errors += 1,
-                            }
+                    stats.lines += 1;
+                }
+                OpKind::GlyphRun(run) => {
+                    let fid = self.font_id(cx, run);
+                    let color = hsla(run.color);
+                    for (gid, x, y) in &run.glyphs {
+                        match window.paint_glyph(
+                            pt(origin, scale, *x, *y),
+                            fid,
+                            GlyphId(*gid),
+                            px(run.size * scale),
+                            color,
+                        ) {
+                            Ok(()) => stats.glyphs += 1,
+                            Err(_) => stats.glyph_errors += 1,
                         }
                     }
-                    OpKind::RasterSlot(slot) => {
-                        let Some(rect) = slot.rect else {
+                }
+                OpKind::RasterSlot(slot) => {
+                    let Some(rect) = slot.rect else {
+                        stats.slots_placeholder += 1;
+                        return;
+                    };
+                    let bounds = rect_bounds(origin, scale, rect);
+                    let key = (page, op.z_index, quantize_scale(scale));
+                    let image = self.slots.get_or_insert(key, || {
+                        let r = slot_source(slot, scale)?;
+                        let bytes = r.bgra.len();
+                        let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
+                            r.width, r.height, r.bgra,
+                        )?;
+                        Some((
+                            Arc::new(RenderImage::new(SmallVec::from_vec(vec![
+                                image::Frame::new(buf),
+                            ]))),
+                            bytes,
+                        ))
+                    });
+                    match image {
+                        Some(img) => {
+                            let _ = window.paint_image(
+                                bounds,
+                                bounds,
+                                Corners::default(),
+                                img,
+                                0,
+                                false,
+                            );
+                            stats.slots_painted += 1;
+                        }
+                        None => {
+                            window.paint_quad(quad(
+                                bounds,
+                                Corners::default(),
+                                rgba(0xff880022),
+                                px(1.0),
+                                rgba(0xff8800aa),
+                                gpui::BorderStyle::default(),
+                            ));
                             stats.slots_placeholder += 1;
-                            return;
-                        };
-                        let bounds = rect_bounds(origin, scale, rect);
-                        let key = (page, op.z_index, quantize_scale(scale));
-                        let image = self.slots.get_or_insert(key, || {
-                            let r = slot_source(slot, scale)?;
-                            let bytes = r.bgra.len();
-                            let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
-                                r.width, r.height, r.bgra,
-                            )?;
-                            Some((
-                                Arc::new(RenderImage::new(SmallVec::from_vec(vec![
-                                    image::Frame::new(buf),
-                                ]))),
-                                bytes,
-                            ))
-                        });
-                        match image {
-                            Some(img) => {
-                                let _ = window.paint_image(
-                                    bounds,
-                                    bounds,
-                                    Corners::default(),
-                                    img,
-                                    0,
-                                    false,
-                                );
-                                stats.slots_painted += 1;
-                            }
-                            None => {
-                                window.paint_quad(quad(
-                                    bounds,
-                                    Corners::default(),
-                                    rgba(0xff880022),
-                                    px(1.0),
-                                    rgba(0xff8800aa),
-                                    gpui::BorderStyle::default(),
-                                ));
-                                stats.slots_placeholder += 1;
-                            }
                         }
                     }
-                };
+                }
+            };
             match clip {
                 Some(mask) => {
                     window.with_content_mask(Some(mask), |window| paint(window, cx, &mut stats))
@@ -315,6 +341,114 @@ impl Painter {
             }
         }
         stats
+    }
+}
+
+/// One sub-path of a stroked line, in page points.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PathPoint {
+    Move(f32, f32),
+    Line(f32, f32),
+    /// Quadratic curve: control point, then end point.
+    Quad(f32, f32, f32, f32),
+}
+
+struct StrokePath {
+    /// Stroke width as a multiple of the line's width
+    /// (the engine rasterizer thins wave/double/triple).
+    width_factor: f32,
+    points: Vec<PathPoint>,
+}
+
+/// Expand a scene line into the sub-paths its stroke
+/// style draws (batch 17), mirroring the engine
+/// rasterizer's geometry so native painting matches the
+/// hybrid raster: wave amplitude `max(width*1.2, 0.8)`
+/// with alternating quadratic humps every `2*amp`,
+/// double lines offset `±width*0.9` across the direction
+/// at 0.6 width, triple at `0/±width*1.8`, dashes from
+/// the engine pattern in line widths. A degenerate or
+/// non-finite line (hostile document) draws nothing
+/// instead of building a path GPUI must reject, and
+/// every loop is capped so a huge coordinate cannot
+/// spin the painter.
+fn line_strokes(l: &LineSeg) -> Vec<StrokePath> {
+    let (dx, dy) = (l.x1 - l.x0, l.y1 - l.y0);
+    let len = (dx * dx + dy * dy).sqrt();
+    if !len.is_finite() || len < 1e-3 || !l.width.is_finite() || l.width <= 0.0 {
+        return Vec::new();
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let (nx, ny) = (-uy, ux);
+    let at = |t: f32, off: f32| (l.x0 + ux * t + nx * off, l.y0 + uy * t + ny * off);
+    let segment = |off: f32, width_factor: f32| {
+        let (ax, ay) = at(0.0, off);
+        let (bx, by) = at(len, off);
+        StrokePath {
+            width_factor,
+            points: vec![PathPoint::Move(ax, ay), PathPoint::Line(bx, by)],
+        }
+    };
+    match l.stroke {
+        LineStroke::Solid => vec![segment(0.0, 1.0)],
+        LineStroke::Double => vec![segment(l.width * 0.9, 0.6), segment(-l.width * 0.9, 0.6)],
+        LineStroke::Triple => vec![
+            segment(-l.width * 1.8, 0.6),
+            segment(0.0, 0.6),
+            segment(l.width * 1.8, 0.6),
+        ],
+        LineStroke::Wave => {
+            let amp = (l.width * 1.2).max(0.8);
+            let step = amp * 2.0;
+            let mut points = vec![PathPoint::Move(l.x0, l.y0)];
+            let mut t = 0.0f32;
+            let mut up = true;
+            // Same bound as the engine rasterizer: past
+            // 20k points of squiggle nobody can see more.
+            while t < len && t < 20_000.0 && points.len() < 20_001 {
+                let nt = (t + step).min(len);
+                if nt <= t {
+                    break;
+                }
+                let sign = if up { -1.0 } else { 1.0 };
+                let (cx, cy) = at((t + nt) / 2.0, amp * sign);
+                let (ex, ey) = at(nt, 0.0);
+                points.push(PathPoint::Quad(cx, cy, ex, ey));
+                up = !up;
+                t = nt;
+            }
+            vec![StrokePath {
+                width_factor: 0.8,
+                points,
+            }]
+        }
+        dashed => {
+            let Some(pattern) = dashed.dashes() else {
+                return vec![segment(0.0, 1.0)];
+            };
+            let mut points = Vec::new();
+            let mut t = 0.0f32;
+            let mut i = 0usize;
+            while t < len && points.len() < 20_000 {
+                let dash = pattern[i % pattern.len()] * l.width;
+                if !dash.is_finite() || dash <= 0.0 {
+                    break;
+                }
+                let end = (t + dash).min(len);
+                if i % 2 == 0 && end > t {
+                    let (ax, ay) = at(t, 0.0);
+                    let (bx, by) = at(end, 0.0);
+                    points.push(PathPoint::Move(ax, ay));
+                    points.push(PathPoint::Line(bx, by));
+                }
+                t = end;
+                i += 1;
+            }
+            vec![StrokePath {
+                width_factor: 1.0,
+                points,
+            }]
+        }
     }
 }
 
@@ -357,6 +491,100 @@ mod tests {
         c.clear();
         assert_eq!(c.drain_drops(), vec![1]);
         assert_eq!(c.len(), 0);
+    }
+
+    fn line(stroke: LineStroke) -> LineSeg {
+        LineSeg {
+            x0: 10.0,
+            y0: 20.0,
+            x1: 110.0,
+            y1: 20.0,
+            width: 0.8,
+            color: wc_bridge::page_scene::Rgba {
+                r: 224,
+                g: 36,
+                b: 36,
+                alpha: 1.0,
+            },
+            stroke,
+        }
+    }
+
+    #[test]
+    fn wave_stroke_alternates_around_the_line() {
+        let paths = line_strokes(&line(LineStroke::Wave));
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].width_factor, 0.8);
+        let ctrls: Vec<f32> = paths[0]
+            .points
+            .iter()
+            .filter_map(|p| match p {
+                PathPoint::Quad(_, cy, _, _) => Some(*cy),
+                _ => None,
+            })
+            .collect();
+        assert!(ctrls.len() > 10, "squiggle humps: {}", ctrls.len());
+        // Control points alternate above/below y=20 (the
+        // spelling squiggle), never a straight underline.
+        assert!(
+            ctrls[0] < 20.0 && ctrls[1] > 20.0 && ctrls[2] < 20.0,
+            "{ctrls:?}"
+        );
+        // Ends exactly at the line's end.
+        match paths[0].points.last() {
+            Some(PathPoint::Quad(_, _, x, y)) => assert_eq!((*x, *y), (110.0, 20.0)),
+            other => panic!("wave ends with a quad, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn double_and_triple_strokes_offset_across_direction() {
+        let double = line_strokes(&line(LineStroke::Double));
+        assert_eq!(double.len(), 2, "grammar mark is two lines");
+        let ys: Vec<f32> = double
+            .iter()
+            .map(|p| match p.points[0] {
+                PathPoint::Move(_, y) => y,
+                other => panic!("move first, got {other:?}"),
+            })
+            .collect();
+        assert!(ys[0] > 20.0 && ys[1] < 20.0, "straddles the line: {ys:?}");
+        assert!(double.iter().all(|p| p.width_factor == 0.6));
+        assert_eq!(line_strokes(&line(LineStroke::Triple)).len(), 3);
+        assert_eq!(line_strokes(&line(LineStroke::Solid)).len(), 1);
+    }
+
+    #[test]
+    fn dashed_stroke_has_gaps() {
+        let paths = line_strokes(&line(LineStroke::Dashed));
+        assert_eq!(paths.len(), 1);
+        let moves = paths[0]
+            .points
+            .iter()
+            .filter(|p| matches!(p, PathPoint::Move(..)))
+            .count();
+        assert!(moves > 5, "dash segments: {moves}");
+        // First dash is 4 widths = 3.2pt, then a 2-width gap.
+        match (paths[0].points[1], paths[0].points[2]) {
+            (PathPoint::Line(x1, _), PathPoint::Move(x2, _)) => {
+                assert!((x1 - 13.2).abs() < 0.01, "dash end {x1}");
+                assert!((x2 - 14.8).abs() < 0.01, "next dash {x2}");
+            }
+            other => panic!("dash geometry, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn degenerate_line_draws_nothing() {
+        let mut l = line(LineStroke::Wave);
+        l.x1 = l.x0;
+        l.y1 = l.y0;
+        assert!(line_strokes(&l).is_empty());
+        l.x1 = f32::INFINITY;
+        assert!(line_strokes(&l).is_empty());
+        l.x1 = 110.0;
+        l.width = 0.0;
+        assert!(line_strokes(&l).is_empty());
     }
 
     #[test]

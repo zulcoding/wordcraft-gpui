@@ -37,8 +37,9 @@ suite runs in ordinary CI (`cargo test --workspace`).
   text in runs of equal style-resolved character
   formatting, so underline/alignment/font/color count;
   adjacent equal runs coalesce and numbering references
-  normalize to their level definition, so run re-splits
-  and fresh list ids do not false-fail) plus word count.
+  normalize to their level definition plus list-group
+  identity, so run re-splits and fresh list ids do not
+  false-fail) plus word count.
   Interleaved undo/redo/edit sequences additionally pin
   that a fresh edit clears the redo stack.
   `undo_redo_underline_and_alignment_exact_canonical` pins
@@ -66,6 +67,20 @@ suite runs in ordinary CI (`cargo test --workspace`).
   markers, unsupported-element scan completing in bounded
   calls; one 20k-word paragraph; 200-edit burst undone and
   redone as a whole.
+- **Dot PR #33 P3, list-group oracle (batch 17)**
+  (`canonical_snapshot_distinguishes_restart_from_continue`,
+  `canonical_group_ids_follow_first_appearance_not_raw_ids`,
+  `canonical_snapshot_sees_start_override`): numbering
+  counters run per abstract list, so two numbered lists
+  with byte-identical level definitions still differ when
+  one continues (1., 2., 3., 4.) and the other restarts
+  (1., 2., 1., 2.) — the snapshot now carries a canonical
+  group id (first-appearance order, raw ids never appear,
+  so fresh ids after undo/redo and either creation order
+  snapshot identically), the label the engine's own
+  `Counters` walk computes per paragraph, start/level
+  overrides, and restart-after-section-break. The fixture
+  asserts group ids and labels in document order.
 - **Dot PR #32 P3** (`gpui_dispatch_markdown_toolbar_save_lossy_warning`):
   the Markdown lossy warning arms from the toolbar Save
   button click and from Ctrl+S while a toolbar control

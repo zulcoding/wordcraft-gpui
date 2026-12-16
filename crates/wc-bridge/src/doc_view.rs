@@ -75,6 +75,41 @@ pub struct FontState {
     pub color: Option<FontColor>,
 }
 
+/// Proofing state for the toolbar (batch 17): whether
+/// check-spelling-as-you-type is on (engine view flag —
+/// squiggles in the layout), the selection's uniform
+/// proofing language (`w:lang`, BCP 47; `None` when the
+/// selection is mixed or carries no language, in which
+/// case the engine proofs it as the document default),
+/// and whether the selection is uniformly "do not check"
+/// (`w:noProof`). Language/no-proof come from the same
+/// engine `format.state` as B/I/U and the font state, so
+/// the caret-in-a-word / pending-format targeting matches
+/// every other toolbar control.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProofingState {
+    pub enabled: bool,
+    pub language: Option<String>,
+    pub no_proof: bool,
+}
+
+/// Proofing languages the toolbar offers (batch 17):
+/// exactly the engine's built-in dictionaries (embedded
+/// SCOWL Englishes). Any other language needs a Hunspell
+/// dictionary or a language pack, which this frontend
+/// does not install yet — offering it here would mark a
+/// selection with a language nothing can proof, silently
+/// producing no squiggles. A document that already
+/// carries another language still reports it through
+/// [`ProofingState::language`]; it just has no menu entry
+/// to re-apply.
+pub const PROOFING_LANGUAGES: [(&str, &str); 4] = [
+    ("en-US", "English (US)"),
+    ("en-GB", "English (UK)"),
+    ("en-AU", "English (Australia)"),
+    ("en-CA", "English (Canada)"),
+];
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -1269,11 +1304,12 @@ impl DocumentView {
         self.toolbar_state().0
     }
 
-    /// B/I/U + rich font state from ONE engine `format.state`
-    /// run (batch 15): the shell reads both on every repaint,
-    /// and running the command twice per frame was waste the
-    /// typing bench could see.
-    pub fn toolbar_state(&mut self) -> (FormatState, FontState) {
+    /// B/I/U + rich font state + proofing state from ONE
+    /// engine `format.state` run (batch 15; proofing joined
+    /// in batch 17): the shell reads all three on every
+    /// repaint, and running the command per control per
+    /// frame was waste the typing bench could see.
+    pub fn toolbar_state(&mut self) -> (FormatState, FontState, ProofingState) {
         let v = self
             .run("format.state", serde_json::json!({}))
             .unwrap_or_default();
@@ -1297,7 +1333,12 @@ impl DocumentView {
                 None => None,
             },
         };
-        (format, font)
+        let proofing = ProofingState {
+            enabled: self.session.view.proofing,
+            language: v.get("lang").and_then(|x| x.as_str()).map(str::to_string),
+            no_proof: get("noProof"),
+        };
+        (format, font, proofing)
     }
     pub fn toggle_bold(&mut self) -> Result<(), String> {
         self.run("format.bold", serde_json::json!({}))?;
@@ -1323,6 +1364,95 @@ impl DocumentView {
     /// inherits, exactly as the toolbar must show it.
     pub fn font_state(&mut self) -> FontState {
         self.toolbar_state().1
+    }
+
+    /// Proofing state (batch 17) from the same engine
+    /// `format.state` run as B/I/U and the font state.
+    pub fn proofing_state(&mut self) -> ProofingState {
+        self.toolbar_state().2
+    }
+
+    /// Whether check-spelling-as-you-type is on — the
+    /// cheap view-flag read (no `format.state` run), for
+    /// the toolbar toggle's click handler.
+    pub fn spellcheck_enabled(&self) -> bool {
+        self.session.view.proofing
+    }
+
+    /// Check spelling as you type on/off (engine
+    /// `review.proofing`): squiggles appear/disappear in
+    /// the layout. This is a view preference, not a
+    /// document edit — no undo step, no dirty flag, no
+    /// autosave counter — but the scenes change, so the
+    /// layout is refreshed and the scene revision bumps
+    /// exactly as for a mutation (the engine command is
+    /// `pure`, so `run` alone would leave stale scenes
+    /// showing the old squiggles). Setting the value it
+    /// already has is a no-op: no relayout, no revision
+    /// bump. Returns the resulting state.
+    pub fn set_spellcheck(&mut self, enabled: bool) -> Result<bool, String> {
+        if self.session.view.proofing == enabled {
+            return Ok(enabled);
+        }
+        let out = self.run("review.proofing", serde_json::json!({ "value": enabled }))?;
+        let value = out
+            .get("value")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(self.session.view.proofing);
+        self.drag = None;
+        self.layout = self.session.layout();
+        self.revision += 1;
+        Ok(value)
+    }
+
+    /// Set the proofing language of the selection (engine
+    /// `review.language`, selection scope): the whole word
+    /// at a collapsed caret inside one, the pending format
+    /// between words — the same targeting as the font
+    /// controls. Undoable, protected guard applies. Only
+    /// a well-formed BCP 47-ish tag is accepted here
+    /// (ASCII letters/digits/hyphens, 2–35 bytes, starting
+    /// with a letter) so a bad tag is refused before any
+    /// command runs and cannot dirty or checkpoint; the
+    /// engine normalizes case/region itself. The toolbar
+    /// offers only [`PROOFING_LANGUAGES`] (built-in
+    /// dictionaries), but the bridge accepts any valid tag
+    /// a document may legitimately carry.
+    pub fn set_proofing_language(&mut self, lang: &str) -> Result<(), String> {
+        let lang = lang.trim();
+        let valid = (2..=35).contains(&lang.len())
+            && lang.starts_with(|c: char| c.is_ascii_alphabetic())
+            && lang.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+            && !lang.ends_with('-')
+            && !lang.contains("--");
+        if !valid {
+            return Err(format!(
+                "proofing language must be a BCP 47 tag such as en-US, not {lang:?}"
+            ));
+        }
+        // Picking a language also clears "do not check":
+        // otherwise the selection would keep its noProof
+        // flag and the new language would proof nothing,
+        // with the toolbar claiming it is checked.
+        self.run(
+            "review.language",
+            serde_json::json!({ "lang": lang, "noProof": false }),
+        )?;
+        Ok(())
+    }
+
+    /// "Do not check spelling or grammar" on/off for the
+    /// selection (engine `review.language` `noProof`,
+    /// language untouched): squiggles under the selection
+    /// disappear while the rest of the document keeps
+    /// proofing. Same targeting/undo/protection as
+    /// [`Self::set_proofing_language`].
+    pub fn set_no_proof(&mut self, no_proof: bool) -> Result<(), String> {
+        self.run(
+            "review.language",
+            serde_json::json!({ "noProof": no_proof }),
+        )?;
+        Ok(())
     }
 
     fn checked_family(family: &str) -> Result<&str, String> {
@@ -2906,6 +3036,13 @@ mod perf_tests;
 /// autosave/recovery + large-document soaks.
 #[cfg(test)]
 mod hardening_tests;
+
+/// Batch 17 spellcheck tests: squiggle toggle (view-only,
+/// no dirty/undo), proofing language per selection,
+/// do-not-check, mixed-language state, invalid-tag
+/// refusal, offered languages really proof.
+#[cfg(test)]
+mod spellcheck_tests;
 
 #[cfg(test)]
 mod tests {
