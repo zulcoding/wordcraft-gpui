@@ -3762,6 +3762,16 @@ mod tests {
     fn gpui_dispatch_tab_shift_tab_enter_list(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
         cx.run_until_parked();
+        // The shell takes keyboard focus on mouse-down, so
+        // click the canvas first (as a user would) or the
+        // dispatched keys go nowhere.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
         view.update(cx, |shell, _| {
             let mut doc = shell.doc.borrow_mut();
             doc.nav("caret.docStart", false).unwrap();
