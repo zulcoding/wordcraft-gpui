@@ -502,6 +502,78 @@ pub enum TrackedResolve {
     NoChange,
 }
 
+/// One heading a link can point at (batch 23), from the
+/// engine's pure `link.targets`: its body block (the
+/// identity `insert.link`'s `heading` parameter takes),
+/// its level (1–9), and its text. Headings inside
+/// tables are not listed — the engine's Place in This
+/// Document list is body-block anchored, and the shell
+/// must not claim it covers those.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeadingTarget {
+    pub block: usize,
+    pub level: u8,
+    pub text: String,
+}
+
+/// Where a link in this document can point (batch 23),
+/// from the engine's pure `link.targets`: the headings
+/// and the visible bookmarks (hidden `_Toc`/`_Ref`
+/// names are the engine's own and never listed). The
+/// top of the document is always a target and needs no
+/// entry here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LinkTargets {
+    pub headings: Vec<HeadingTarget>,
+    pub bookmarks: Vec<String>,
+}
+
+/// What a new or edited hyperlink points at (batch 23):
+/// an address, or a place in this document — the top,
+/// a named bookmark, or a heading by body block (the
+/// engine gives the heading a hidden `_Toc` bookmark,
+/// as Word does).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkDestination {
+    Url(String),
+    Top,
+    Bookmark(String),
+    Heading(usize),
+}
+
+impl LinkDestination {
+    /// The address this destination writes, when it is
+    /// known without running a command. A heading's
+    /// address names a `_Toc` bookmark the engine may
+    /// still have to create, so it is `None` here.
+    fn address(&self) -> Option<String> {
+        match self {
+            LinkDestination::Url(url) => Some(url.trim().to_string()),
+            LinkDestination::Top => Some("#_top".to_string()),
+            LinkDestination::Bookmark(name) => Some(format!("#{}", name.trim())),
+            LinkDestination::Heading(_) => None,
+        }
+    }
+}
+
+/// The hyperlink on the selection (batch 23), read
+/// from the runs themselves — engine `format.state`
+/// does not report links. `One` is the uniform address
+/// (a collapsed caret reports the link of the character
+/// at or just before it, so Ctrl+K inside a link shows
+/// that link); `Mixed` is a selection carrying more
+/// than one address, or linked and unlinked text
+/// together — never the first run's address dressed up
+/// as the whole selection's. A `HYPERLINK` field's
+/// result is not a run link and reads as `None` here;
+/// the panel says links are run hyperlinks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinkState {
+    None,
+    One(String),
+    Mixed,
+}
+
 /// Word's margin presets (batch 20), exactly the engine's
 /// `layout.margins` presets: id and top / bottom / left /
 /// right in points. `Mirrored` also turns the document's
@@ -3020,6 +3092,448 @@ impl DocumentView {
             self.session.page_hint = page;
         }
         Ok(TrackedResolve::MovedToChange)
+    }
+
+    // --- Hyperlinks, bookmarks, table of contents
+    // (batch 23): the engine's `insert.link` /
+    // `insert.removeLink` / `link.targets` /
+    // `insert.bookmark` / `insert.deleteBookmark` /
+    // `edit.goto` / `references.toc` /
+    // `references.updateToc` / `references.removeToc`.
+    // Link formatting and the Hyperlink style, display
+    // text retyping, bookmark marks, heading `_Toc`
+    // bookmarks, TOC entries with page numbers and
+    // PAGEREF fields, undo grouping, the protected
+    // guard, and `.docx` round-trip are the engine's.
+
+    /// Headings and visible bookmarks a link can point
+    /// at (see [`LinkTargets`]), from the engine's pure
+    /// `link.targets`. Read-only: no dirty flag, no
+    /// revision bump.
+    pub fn link_targets(&mut self) -> LinkTargets {
+        let value = self
+            .run("link.targets", serde_json::json!({}))
+            .unwrap_or_default();
+        let headings = value
+            .get("headings")
+            .and_then(|h| h.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|entry| {
+                        Some(HeadingTarget {
+                            block: usize::try_from(entry.get("block")?.as_u64()?).ok()?,
+                            level: u8::try_from(entry.get("level")?.as_u64()?)
+                                .ok()
+                                .filter(|level| (1..=9).contains(level))?,
+                            text: entry
+                                .get("text")
+                                .and_then(|t| t.as_str())
+                                .unwrap_or_default()
+                                .to_string(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let bookmarks = value
+            .get("bookmarks")
+            .and_then(|b| b.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|name| name.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        LinkTargets {
+            headings,
+            bookmarks,
+        }
+    }
+
+    /// The visible bookmarks in the body, in document
+    /// order (see [`LinkTargets`]). Read-only.
+    pub fn bookmarks(&mut self) -> Vec<String> {
+        self.link_targets().bookmarks
+    }
+
+    /// The hyperlink on the selection (see
+    /// [`LinkState`]). Read-only.
+    pub fn link_state(&self) -> LinkState {
+        let (a, b) = self.session.sel.ordered();
+        if a.story != b.story {
+            return LinkState::Mixed;
+        }
+        let doc = &self.session.doc;
+        // A collapsed caret reports the character at it,
+        // else the one just before it — Ctrl+K with the
+        // caret inside (or right after) a link shows
+        // that link, as Word's dialog does.
+        if a == b {
+            let Some(para) = doc.para(a.story, &a.path) else {
+                return LinkState::None;
+            };
+            let obj = wordcraft_engine::doc::para::OBJ;
+            let at = |off: usize| {
+                para.text
+                    .get(off..)
+                    .and_then(|rest| rest.chars().next())
+                    .filter(|c| *c != obj)
+                    .and_then(|_| para.props_of_char(off).link.clone())
+            };
+            let before = para.text.get(..a.off.min(para.len())).and_then(|head| {
+                head.char_indices()
+                    .next_back()
+                    .map(|(off, _)| off)
+                    .and_then(at)
+            });
+            return match at(a.off).or(before) {
+                Some(url) => LinkState::One(url),
+                None => LinkState::None,
+            };
+        }
+        let mut found: Option<Option<String>> = None;
+        for path in doc.para_paths_in(&a, &b) {
+            let Some(para) = doc.para(a.story, &path) else {
+                continue;
+            };
+            let from = if path == a.path { a.off } else { 0 };
+            let to = if path == b.path { b.off } else { para.len() };
+            let mut start = 0usize;
+            for run in &para.runs {
+                let end = start + run.len;
+                if end > from && start < to {
+                    // A run of only inline objects (a
+                    // bookmark mark, a picture) carries no
+                    // link text and does not make the
+                    // selection mixed.
+                    let slice = para
+                        .text
+                        .get(start.max(from)..end.min(to))
+                        .unwrap_or_default();
+                    if slice.chars().any(|c| c != wordcraft_engine::doc::para::OBJ) {
+                        match &found {
+                            None => found = Some(run.props.link.clone()),
+                            Some(previous) if *previous != run.props.link => {
+                                return LinkState::Mixed;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                start = end;
+            }
+        }
+        match found {
+            Some(Some(url)) => LinkState::One(url),
+            _ => LinkState::None,
+        }
+    }
+
+    /// Insert a hyperlink at the caret, or link the
+    /// selection (engine `insert.link`, batch 23).
+    /// `text` is the display text: at a caret it is
+    /// inserted linked (the address, bookmark name,
+    /// heading text, or "Top of the Document" when
+    /// `None`/empty); over a one-line selection a
+    /// different `text` retypes it, as Word does; over
+    /// a selection that cannot be retyped (several
+    /// paragraphs, breaks, pictures, a field result)
+    /// the selection keeps its own text and the
+    /// engine's warning is returned instead of silently
+    /// claiming the display text was applied.
+    /// Re-applying the address the selection already
+    /// uniformly carries, with its own text, is a no-op
+    /// with no checkpoint. A bad address or display
+    /// text is refused before any command runs.
+    pub fn insert_link(
+        &mut self,
+        destination: &LinkDestination,
+        text: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let text = text.map(str::trim).filter(|t| !t.is_empty());
+        if let Some(text) = text
+            && (text.len() > 4096 || text.chars().any(|c| c.is_control()))
+        {
+            return Err("link text must be one line of at most 4096 bytes".into());
+        }
+        let mut params = match destination {
+            LinkDestination::Url(url) => {
+                let url = url.trim();
+                if url.is_empty()
+                    || url.len() > 4096
+                    || url.chars().any(|c| c.is_control() || c == ' ')
+                {
+                    return Err("link address must be non-empty, without spaces, \
+                         and at most 4096 bytes"
+                        .into());
+                }
+                serde_json::json!({ "url": url })
+            }
+            LinkDestination::Top => serde_json::json!({ "top": true }),
+            LinkDestination::Bookmark(name) => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("bookmark name must not be empty".into());
+                }
+                serde_json::json!({ "bookmark": name })
+            }
+            LinkDestination::Heading(block) => {
+                serde_json::json!({ "heading": block })
+            }
+        };
+        // No-op honesty: the selection already carries
+        // exactly this address and keeps its own text.
+        // A heading destination always runs — the engine
+        // may still have to create its `_Toc` bookmark.
+        if !self.session.sel.is_collapsed()
+            && let Some(address) = destination.address()
+            && self.link_state() == LinkState::One(address)
+            && text.is_none_or(|t| t == self.selected_text())
+        {
+            return Ok(None);
+        }
+        if let Some(text) = text {
+            params["text"] = serde_json::json!(text);
+        }
+        let out = self.run("insert.link", params)?;
+        Ok(out
+            .get("warning")
+            .and_then(|w| w.as_str())
+            .map(str::to_string))
+    }
+
+    /// Remove the hyperlink from the selection (engine
+    /// `insert.removeLink`, batch 23), keeping its text
+    /// and other formatting. With no link on the
+    /// selection this is `Ok(false)` and changes
+    /// nothing — no checkpoint, redo kept. At a
+    /// collapsed caret the engine's word targeting
+    /// applies, as with the other format commands.
+    pub fn remove_link(&mut self) -> Result<bool, String> {
+        if self.link_state() == LinkState::None {
+            return Ok(false);
+        }
+        self.run("insert.removeLink", serde_json::json!({}))?;
+        Ok(true)
+    }
+
+    /// The text range bookmark `name` covers in the
+    /// body, mirroring the engine's `bookmark_span`:
+    /// from just after its start mark to its end mark
+    /// (the start again when it has no end).
+    fn bookmark_range(&self, name: &str) -> Option<(Pos, Pos)> {
+        use wordcraft_engine::doc::InlineObject;
+        let doc = &self.session.doc;
+        let (_, start) = doc.bookmarks().into_iter().find(|(n, _)| n == name)?;
+        let mark = wordcraft_engine::doc::para::OBJ.len_utf8();
+        let from = Pos {
+            off: start.off.saturating_add(mark),
+            ..start.clone()
+        };
+        let end = doc
+            .para_paths(start.story)
+            .into_iter()
+            .skip_while(|path| *path != start.path)
+            .find_map(|path| {
+                let para = doc.para(start.story, &path)?;
+                let off = para.object_offsets().into_iter().find(|off| {
+                    (path != start.path || *off > start.off)
+                        && matches!(
+                            para.object_at(*off),
+                            Some(InlineObject::BookmarkEnd { name: n }) if n == name
+                        )
+                })?;
+                Some(Pos {
+                    story: start.story,
+                    path,
+                    off,
+                })
+            })
+            .unwrap_or_else(|| from.clone());
+        Some((from, end))
+    }
+
+    /// Bookmark the selection under `name` (engine
+    /// `insert.bookmark`, batch 23), replacing an
+    /// existing bookmark of the same name, as Word
+    /// does. Re-adding the name over the exact range it
+    /// already covers is `Ok(false)` and changes
+    /// nothing. Names starting with `_` are the
+    /// engine's hidden bookmarks (`_Toc`, `_Ref`) and
+    /// are refused here; a caret outside the body is
+    /// refused too, because the engine's bookmark list
+    /// and Go To are body-anchored — a header bookmark
+    /// would be created where nothing could list or
+    /// jump to it. An invalid name is the engine's
+    /// refusal, unchanged.
+    pub fn add_bookmark(&mut self, name: &str) -> Result<bool, String> {
+        let name = name.trim();
+        if name.starts_with('_') {
+            return Err("bookmark names starting with _ are reserved for hidden \
+                 bookmarks (table of contents, cross-references)"
+                .into());
+        }
+        if self.session.sel.focus.story != StoryRef::Body
+            || self.session.sel.anchor.story != StoryRef::Body
+        {
+            return Err("add a bookmark from the body text — bookmarks in headers, \
+                 footers, and notes cannot be listed or jumped to"
+                .into());
+        }
+        if self.bookmark_range(name) == Some(self.session.sel.ordered()) {
+            return Ok(false);
+        }
+        let backward = self.session.sel.anchor > self.session.sel.focus;
+        self.run("insert.bookmark", serde_json::json!({ "name": name }))?;
+        // The marks land inside the selection's offsets,
+        // so the raw selection would cover only part of
+        // the text it covered before. Put it back on the
+        // bookmarked range (direction kept), as Word
+        // leaves it — which also makes re-adding the
+        // same name over it the no-op above.
+        if let Some((from, to)) = self.bookmark_range(name) {
+            self.session.sel = if backward {
+                Selection {
+                    anchor: to,
+                    focus: from,
+                }
+            } else {
+                Selection {
+                    anchor: from,
+                    focus: to,
+                }
+            };
+        }
+        Ok(true)
+    }
+
+    /// Delete bookmark `name`'s marks, keeping its text
+    /// (engine `insert.deleteBookmark`, batch 23).
+    /// Hidden bookmarks are refused (see
+    /// [`Self::add_bookmark`]); a name that does not
+    /// exist is the engine's refusal.
+    pub fn delete_bookmark(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if name.starts_with('_') {
+            return Err("hidden bookmarks (table of contents, cross-references) \
+                 cannot be deleted here"
+                .into());
+        }
+        self.run("insert.deleteBookmark", serde_json::json!({ "name": name }))?;
+        Ok(())
+    }
+
+    /// Jump to bookmark `name`, selecting its text as
+    /// Word's Go To does (engine `edit.goto`, pure).
+    /// Returns whether the selection actually moved.
+    /// No dirty flag, no revision bump, redo kept.
+    pub fn goto_bookmark(&mut self, name: &str) -> Result<bool, String> {
+        let before = self.session.sel.clone();
+        self.run("edit.goto", serde_json::json!({ "bookmark": name.trim() }))?;
+        let moved = self.session.sel != before;
+        if moved {
+            self.drag = None;
+            self.session.close_typing();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Whether the body holds a table of contents the
+    /// engine's Update/Remove would act on (batch 23):
+    /// a top-level `TOC` field (not a table of figures,
+    /// `TOC \c`/`\a`), or an imported top-level TOC
+    /// range field an update would convert. A TOC
+    /// inside a table or a header is not this — the
+    /// engine's table is body-anchored, and claiming
+    /// one would offer Update/Remove buttons that do
+    /// nothing. Read-only.
+    pub fn has_toc(&self) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        fn is_toc(instr: &str) -> bool {
+            let mut words = instr.split_whitespace();
+            let name = words
+                .next()
+                .unwrap_or_default()
+                .trim_start_matches('=')
+                .to_ascii_uppercase();
+            name == "TOC"
+                && !words.any(|word| {
+                    word.strip_prefix('\\').is_some_and(|switch| {
+                        switch
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c == 'c' || c == 'a' || c == 'C' || c == 'A')
+                    })
+                })
+        }
+        let doc = &self.session.doc;
+        doc.body.iter().any(|block| {
+            block.as_para().is_some_and(|para| {
+                para.objects.iter().any(
+                    |object| matches!(object, InlineObject::Field { instr, .. } if is_toc(instr)),
+                )
+            })
+        }) || doc.field_ranges(StoryRef::Body).iter().any(|range| {
+            range.depth == 0
+                && !range.locked
+                && range.start.path.depth() == 0
+                && range.end.path.depth() == 0
+                && is_toc(&range.instr)
+        })
+    }
+
+    /// Insert a table of contents at the caret, or
+    /// replace the existing one where it stands with
+    /// these settings (engine `references.toc` with
+    /// `levels`, batch 23): heading levels 1–`levels`,
+    /// hyperlinked entries, page numbers with dot
+    /// leaders, title "Contents". Returns whether an
+    /// existing table was replaced. The caret lands
+    /// after the table, as Word leaves it. A caret
+    /// outside the main text is the engine's refusal.
+    pub fn insert_toc(&mut self, levels: u8) -> Result<bool, String> {
+        if !(1..=9).contains(&levels) {
+            return Err(format!(
+                "table of contents levels must be 1–9, not {levels}"
+            ));
+        }
+        let replaced = self.has_toc();
+        self.run("references.toc", serde_json::json!({ "levels": levels }))?;
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(replaced)
+    }
+
+    /// Rebuild the table of contents' entries and page
+    /// numbers (engine `references.updateToc`, batch
+    /// 23). With no table this is `Ok(false)` and
+    /// changes nothing — the engine command would
+    /// otherwise count as a mutation for a no-op.
+    pub fn update_toc(&mut self) -> Result<bool, String> {
+        if !self.has_toc() {
+            return Ok(false);
+        }
+        self.run("references.updateToc", serde_json::json!({}))?;
+        Ok(true)
+    }
+
+    /// Remove the table of contents, title and entries
+    /// (engine `references.removeToc`, batch 23). With
+    /// no table this is `Ok(false)` and changes
+    /// nothing.
+    pub fn remove_toc(&mut self) -> Result<bool, String> {
+        if !self.has_toc() {
+            return Ok(false);
+        }
+        self.run("references.removeToc", serde_json::json!({}))?;
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(true)
     }
 
     // --- Page setup (batch 20): margins, orientation,
@@ -5803,6 +6317,13 @@ mod notes_tests;
 /// protected guard, .docx round-trip.
 #[cfg(test)]
 mod track_tests;
+
+/// Batch 23 link tests: hyperlink insert/edit/remove,
+/// place-in-document targets, bookmarks, table of
+/// contents insert/update/remove, refusal honesty,
+/// .docx round-trips.
+#[cfg(test)]
+mod link_tests;
 
 #[cfg(test)]
 mod tests {
