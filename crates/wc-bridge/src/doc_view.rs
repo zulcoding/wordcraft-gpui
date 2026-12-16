@@ -110,6 +110,32 @@ pub const PROOFING_LANGUAGES: [(&str, &str); 4] = [
     ("en-CA", "English (Canada)"),
 ];
 
+/// Kind of a proofing issue at the caret (batch 18):
+/// spelling (red wave) or grammar (blue double). Only
+/// spelling issues can be ignored / added to the
+/// dictionary — a grammar issue's text may span words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProofingIssueKind {
+    Spelling,
+    Grammar,
+}
+
+/// The proofing issue at the caret/selection (batch 18),
+/// from engine `review.suggestions`: the flagged text,
+/// its kind, the engine's message, up to six replacement
+/// suggestions, and the language it was proofed in.
+/// `None` from [`DocumentView::proofing_issue`] means the
+/// caret is not on an issue — never an empty issue
+/// dressed up as one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofingIssue {
+    pub text: String,
+    pub kind: ProofingIssueKind,
+    pub message: String,
+    pub suggestions: Vec<String>,
+    pub language: String,
+}
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -355,7 +381,7 @@ impl DocFormat {
 /// text, so restore only applies at the same content
 /// revision. A paint-only change (spellcheck toggle) does
 /// not invalidate it (Dot PR #34 P3).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSelection {
     selection: Selection,
     content_revision: u64,
@@ -522,6 +548,12 @@ pub struct DocumentView {
     find_query: String,
     find_match_case: bool,
     find_content_revision: u64,
+    /// Custom dictionary file wired by the host (batch
+    /// 18), if any: where "Add to Dictionary" persists.
+    /// `None` means added words live only in this
+    /// process's memory — the shell says so honestly
+    /// instead of claiming they were saved.
+    custom_dictionary: Option<PathBuf>,
 }
 
 impl DocumentView {
@@ -595,6 +627,7 @@ impl DocumentView {
             find_query: String::new(),
             find_match_case: false,
             find_content_revision: 0,
+            custom_dictionary: None,
         }
     }
 
@@ -1230,6 +1263,52 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Insert a picture from a file at the caret (engine
+    /// `insert.picture`, batch 18): inline, natural size
+    /// at 96 ppi fitted to the text column, replacing
+    /// the selection, caret after it. The engine probes
+    /// the file's magic bytes (PNG, JPEG, GIF, WebP, BMP,
+    /// TIFF, WMF, EMF) and refuses anything else — the
+    /// extension is never trusted. A missing/non-file
+    /// path and a file over the engine's 200 MB cap are
+    /// refused here before any command runs, so no
+    /// dirty flag, revision bump, or undo step. A
+    /// non-UTF-8 path is refused too: the engine command
+    /// takes a JSON string, and a lossy conversion would
+    /// collapse distinct paths (differing only in invalid
+    /// bytes) onto one replacement-character path, which
+    /// could insert a different file than the one picked
+    /// (Dot PR #35 P2). The file name becomes the alt
+    /// text. Undoable; a protected document refuses
+    /// through the engine guard.
+    pub fn insert_image(&mut self, path: &Path) -> Result<(), String> {
+        let Some(path_str) = path.to_str() else {
+            return Err(format!(
+                "picture {} has a non-UTF-8 path and cannot be inserted — rename it and try again",
+                path.display()
+            ));
+        };
+        let meta = std::fs::metadata(path)
+            .map_err(|e| format!("picture {} cannot be read: {e}", path.display()))?;
+        if !meta.is_file() {
+            return Err(format!("picture {} is not a file", path.display()));
+        }
+        if meta.len() > 200 << 20 {
+            return Err(format!("picture {} is larger than 200 MB", path.display()));
+        }
+        // The whole path is UTF-8 (checked above), so the
+        // file name is too — no lossy alt text either.
+        let alt = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        self.run(
+            "insert.picture",
+            serde_json::json!({ "path": path_str, "alt": alt }),
+        )?;
+        Ok(())
+    }
+
     /// Insert a row above the caret row (engine
     /// `table.insertRowAbove`). Undoable; protected guard
     /// applies; outside a table the engine refuses.
@@ -1507,6 +1586,271 @@ impl DocumentView {
             "review.language",
             serde_json::json!({ "noProof": no_proof }),
         )?;
+        Ok(())
+    }
+
+    /// Refresh layout + paint generation after a paint-only
+    /// proofing change (ignore / add-to-dictionary /
+    /// dictionary wiring): squiggles change, the document
+    /// does not — content revision, dirty flag, undo
+    /// history, and autosave counters must not move, for
+    /// the same reason as the spellcheck toggle (Dot
+    /// PR #34 P3). The engine commands are `pure`, so
+    /// `run` alone would leave stale scenes.
+    fn refresh_proofing_paint(&mut self) {
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+    }
+
+    /// Wire the host's custom dictionary file (batch 18):
+    /// words already in it stop squiggling, and "Add to
+    /// Dictionary" persists there (engine
+    /// `file.options` `customDictionary`). The file and
+    /// its parent folder are created empty when missing —
+    /// never truncated when present. Wiring the same path
+    /// again is a no-op. A failure (unwritable folder,
+    /// undecodable file) is returned and nothing is
+    /// claimed wired — the host keeps the path and
+    /// retries before an add, refusing rather than
+    /// silently keeping the word in memory only. A
+    /// non-UTF-8 path is refused before anything is
+    /// created: the engine option is a JSON string, and
+    /// a lossy conversion could wire a different file
+    /// than the host named (same rule as image insert,
+    /// Dot PR #35 P2). Paint-only: no dirty/undo.
+    pub fn wire_custom_dictionary(&mut self, path: &Path) -> Result<(), String> {
+        if self.custom_dictionary.as_deref() == Some(path) {
+            return Ok(());
+        }
+        let Some(path_str) = path.to_str() else {
+            return Err(format!(
+                "custom dictionary {} has a non-UTF-8 path and cannot be wired",
+                path.display()
+            ));
+        };
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent).map_err(|e| {
+                format!(
+                    "custom dictionary folder {} cannot be created: {e}",
+                    parent.display()
+                )
+            })?;
+        }
+        if !path.exists() {
+            // Create-new only: an existing dictionary is
+            // never truncated by wiring.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => {
+                    return Err(format!(
+                        "custom dictionary {} cannot be created: {e}",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        self.run(
+            "file.options",
+            serde_json::json!({ "customDictionary": path_str }),
+        )?;
+        self.custom_dictionary = Some(path.to_path_buf());
+        self.refresh_proofing_paint();
+        Ok(())
+    }
+
+    /// The custom dictionary file wired by the host, if
+    /// any — where added words persist.
+    pub fn custom_dictionary_path(&self) -> Option<&Path> {
+        self.custom_dictionary.as_deref()
+    }
+
+    fn parse_proofing_issue(out: &serde_json::Value) -> Option<ProofingIssue> {
+        let text = out.get("text")?.as_str()?.to_string();
+        if text.is_empty() {
+            return None;
+        }
+        let kind = match out.get("kind").and_then(|v| v.as_str()) {
+            Some("spelling") => ProofingIssueKind::Spelling,
+            Some("grammar") => ProofingIssueKind::Grammar,
+            _ => return None,
+        };
+        Some(ProofingIssue {
+            text,
+            kind,
+            message: out
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+            suggestions: out
+                .get("suggestions")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            language: out
+                .get("lang")
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+
+    /// The proofing issue at the caret/selection (engine
+    /// `review.suggestions`), or `None` when the caret is
+    /// not on one. Pure: no revision, dirty, or undo
+    /// change, and the selection does not move.
+    pub fn proofing_issue(&mut self) -> Result<Option<ProofingIssue>, String> {
+        let out = self.run("review.suggestions", serde_json::json!({}))?;
+        Ok(Self::parse_proofing_issue(&out))
+    }
+
+    /// Select the next proofing issue after the caret
+    /// (engine `review.spelling`, Word's F7) and return
+    /// it; `None` when the check is complete. Selection
+    /// only — no content change, no dirty/undo.
+    pub fn next_proofing_issue(&mut self) -> Result<Option<ProofingIssue>, String> {
+        let out = self.run("review.spelling", serde_json::json!({}))?;
+        if out.get("done").and_then(|v| v.as_bool()) == Some(true) {
+            return Ok(None);
+        }
+        Ok(Self::parse_proofing_issue(&out))
+    }
+
+    /// The current issue, verified to still be exactly
+    /// `expected`: a panel snapshot must never act on a
+    /// different word after the caret moved or the text
+    /// was edited under it. Refusal changes nothing.
+    fn verified_issue(&mut self, expected: &str) -> Result<ProofingIssue, String> {
+        match self.proofing_issue()? {
+            None => Err("no spelling or grammar issue at the caret — nothing changed".into()),
+            Some(issue) if issue.text != expected => Err(format!(
+                "the issue at the caret is now {:?}, not {expected:?} — nothing changed",
+                issue.text
+            )),
+            Some(issue) => Ok(issue),
+        }
+    }
+
+    /// Replace the issue at the caret with one of its
+    /// suggestions (engine `review.applySuggestion`).
+    /// `expected` is the flagged text the user saw and
+    /// `suggestion` must be one of the issue's current
+    /// suggestions — anything else is refused before any
+    /// command runs, because the engine command alone
+    /// would type the text at a caret with no issue.
+    /// Undoable; a protected document refuses through the
+    /// engine guard.
+    pub fn apply_suggestion(&mut self, expected: &str, suggestion: &str) -> Result<(), String> {
+        let issue = self.verified_issue(expected)?;
+        if !issue.suggestions.iter().any(|s| s == suggestion) {
+            return Err(format!(
+                "{suggestion:?} is not a suggestion for {expected:?} — nothing changed"
+            ));
+        }
+        self.run(
+            "review.applySuggestion",
+            serde_json::json!({ "text": suggestion }),
+        )?;
+        Ok(())
+    }
+
+    /// Ignore every occurrence of the spelling issue at
+    /// the caret for this session (engine
+    /// `review.ignoreAll`, Word semantics: not saved with
+    /// the document, not added to the dictionary).
+    /// Paint-only: squiggles for the word disappear, the
+    /// document, dirty flag, and undo history do not
+    /// move. Grammar issues cannot be ignored this way.
+    /// Returns the ignored word.
+    pub fn ignore_all(&mut self, expected: &str) -> Result<String, String> {
+        let issue = self.verified_issue(expected)?;
+        if issue.kind != ProofingIssueKind::Spelling {
+            return Err(format!(
+                "{expected:?} is a grammar issue — Ignore All is for spelling only"
+            ));
+        }
+        self.run(
+            "review.ignoreAll",
+            serde_json::json!({ "word": issue.text }),
+        )?;
+        self.refresh_proofing_paint();
+        Ok(issue.text)
+    }
+
+    /// Add the spelling issue at the caret to the custom
+    /// dictionary (engine `review.addToDictionary`).
+    /// Returns the word and whether it was persisted:
+    /// persisted exactly when a dictionary file is wired
+    /// (see [`Self::wire_custom_dictionary`]); without
+    /// one the word is kept for this process only and
+    /// the caller must say so. Paint-only, like
+    /// [`Self::ignore_all`]. Grammar issues and words
+    /// the engine's dictionary rule refuses (multi-word,
+    /// overlong) are refused with nothing added.
+    pub fn add_to_dictionary(&mut self, expected: &str) -> Result<(String, bool), String> {
+        let issue = self.verified_issue(expected)?;
+        if issue.kind != ProofingIssueKind::Spelling {
+            return Err(format!(
+                "{expected:?} is a grammar issue — Add to Dictionary is for spelling only"
+            ));
+        }
+        self.run(
+            "review.addToDictionary",
+            serde_json::json!({ "word": issue.text }),
+        )?;
+        self.refresh_proofing_paint();
+        // The engine swallows dictionary save failures
+        // (word kept in memory, command still Ok), so
+        // persistence is verified against the file itself
+        // under the engine loader's exact rules — never
+        // assumed from wiring, and never a substring
+        // match: a longer overlapping entry containing
+        // the word is not the word (Dot PR #35 P2).
+        let persisted = self
+            .custom_dictionary
+            .as_ref()
+            .is_some_and(|path| Self::dictionary_file_contains(path, &issue.text));
+        Ok((issue.text, persisted))
+    }
+
+    /// Whether the dictionary file at `path` holds
+    /// `word` as an exact entry the engine loader would
+    /// read back: the file is decoded and parsed by the
+    /// engine's own checked reader (UTF-8 / UTF-8 BOM /
+    /// UTF-16LE / UTF-16BE / BOM-less UTF-16LE, one
+    /// entry per line, size and word caps) and each
+    /// entry is normalized by the loader's word rule
+    /// (trimmed, lower-cased, composed, single word of
+    /// at most 64 chars). A missing, undecodable, or
+    /// over-limit file — exactly the states where a
+    /// reload would not bring the word back — is `false`,
+    /// as is a file whose only match is a longer
+    /// overlapping entry or a multi-word line.
+    fn dictionary_file_contains(path: &Path, word: &str) -> bool {
+        let Some(key) = wordcraft_engine::proof::custom_word(word) else {
+            return false;
+        };
+        wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+            .is_ok_and(|words| words.iter().any(|w| w == &key))
+    }
+
+    /// Remove a word from the custom dictionary (engine
+    /// `file.options` `removeWords`), persisting the
+    /// removal when a dictionary file is wired.
+    /// Paint-only: the word squiggles again where it
+    /// occurs, the document does not change.
+    pub fn remove_from_dictionary(&mut self, word: &str) -> Result<(), String> {
+        self.run("file.options", serde_json::json!({ "removeWords": [word] }))?;
+        self.refresh_proofing_paint();
         Ok(())
     }
 
@@ -3102,9 +3446,15 @@ mod hardening_tests;
 /// Batch 17 spellcheck tests: squiggle toggle (view-only,
 /// no dirty/undo), proofing language per selection,
 /// do-not-check, mixed-language state, invalid-tag
-/// refusal, offered languages really proof.
+/// refusal, offered languages really proof. Batch 18
+/// adds suggestions/apply/ignore/add-to-dictionary.
 #[cfg(test)]
 mod spellcheck_tests;
+
+/// Batch 18 image-insert tests: real PNG insert, scene
+/// slot, undo, .docx round-trip, refusal honesty.
+#[cfg(test)]
+mod image_tests;
 
 #[cfg(test)]
 mod tests {

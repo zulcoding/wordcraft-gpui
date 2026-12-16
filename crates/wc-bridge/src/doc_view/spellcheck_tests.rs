@@ -246,3 +246,315 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- Batch 18: suggestions / ignore / add to dictionary ---
+//
+// Ignore and custom-dictionary words are process-global in
+// the engine, so these tests use unique nonsense words no
+// other fixture contains: ignoring/adding one can never
+// un-flag another test's squiggle, whatever order the
+// parallel test threads run in. Wiring a dictionary file
+// goes further — it clears and reloads the whole global
+// dictionary — so tests that wire one serialize on this
+// lock (Dot PR #35 P2 follow-up: two wiring tests racing
+// cleared each other's reload).
+static DICTIONARY_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn dictionary_wire_guard() -> std::sync::MutexGuard<'static, ()> {
+    DICTIONARY_WIRE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[test]
+fn suggestions_at_caret_and_apply() {
+    let mut v = view("The quik brown fox.");
+    // Caret inside "quik" (bytes 4..8).
+    v.set_paragraph_selection_bytes(5, 5);
+    let content = v.content_revision();
+    let issue = v.proofing_issue().unwrap().expect("quik is an issue");
+    assert_eq!(issue.text, "quik");
+    assert_eq!(issue.kind, ProofingIssueKind::Spelling);
+    assert!(
+        !issue.suggestions.is_empty(),
+        "suggestions offered for quik"
+    );
+    let suggestion = issue.suggestions[0].clone();
+    // Reading suggestions is pure.
+    assert_eq!(v.content_revision(), content);
+    assert!(!v.dirty() && !v.can_undo());
+
+    // Stale expected word and non-suggestion are refused
+    // before any command runs: text, dirty, undo unmoved.
+    assert!(v.apply_suggestion("browm", "brown").is_err());
+    assert!(v.apply_suggestion("quik", "banana").is_err());
+    assert_eq!(v.paragraph_text(), "The quik brown fox.");
+    assert!(!v.dirty() && !v.can_undo());
+
+    // Applying a real suggestion replaces exactly the
+    // flagged word, undoable as one step.
+    v.apply_suggestion("quik", &suggestion).unwrap();
+    assert_eq!(v.paragraph_text(), format!("The {suggestion} brown fox."));
+    assert!(v.dirty() && v.can_undo());
+    assert_eq!(squiggles(&mut v), 0, "fixed word no longer flagged");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "The quik brown fox.");
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), format!("The {suggestion} brown fox."));
+}
+
+#[test]
+fn no_issue_at_caret_refuses_every_action() {
+    let mut v = view("The quick brown fox.");
+    v.set_paragraph_selection_bytes(5, 5);
+    assert_eq!(v.proofing_issue().unwrap(), None);
+    let content = v.content_revision();
+    // The engine's apply command alone would type at the
+    // caret; the bridge guard must refuse all three.
+    assert!(v.apply_suggestion("quick", "quik").is_err());
+    assert!(v.ignore_all("quick").is_err());
+    assert!(v.add_to_dictionary("quick").is_err());
+    assert_eq!(v.paragraph_text(), "The quick brown fox.");
+    assert_eq!(v.content_revision(), content);
+    assert!(!v.dirty() && !v.can_undo());
+}
+
+#[test]
+fn ignore_all_is_paint_only_and_session_wide() {
+    let word = "zxqignorbatchzz";
+    let mut v = view(&format!("A {word} here and {word} there."));
+    assert!(squiggles(&mut v) >= 1, "nonsense word flagged");
+    v.set_paragraph_selection_bytes(3, 3);
+    let paint = v.paint_generation();
+    let content = v.content_revision();
+    let autosave_edits = v.edits_since_autosave();
+
+    assert_eq!(v.ignore_all(word).unwrap(), word);
+    assert_eq!(squiggles(&mut v), 0, "both occurrences ignored");
+    assert!(v.paint_generation() > paint, "scenes refreshed");
+    assert_eq!(v.content_revision(), content, "content unmoved");
+    assert!(!v.dirty() && !v.can_undo(), "ignore is not an edit");
+    assert_eq!(v.edits_since_autosave(), autosave_edits);
+
+    // Session-wide (Word semantics): a fresh document
+    // with the same word is not flagged either.
+    let mut other = view(&format!("Another {word} entirely."));
+    assert_eq!(squiggles(&mut other), 0, "ignored for the session");
+}
+
+#[test]
+fn add_to_dictionary_persists_only_when_wired() {
+    let _guard = dictionary_wire_guard();
+    // Unwired: kept in memory, honestly reported as not
+    // persisted.
+    let session_word = "zxqsessionbatchzz";
+    let mut v = view(&format!("A {session_word} word."));
+    v.set_paragraph_selection_bytes(3, 3);
+    assert!(squiggles(&mut v) >= 1);
+    let (added, persisted) = v.add_to_dictionary(session_word).unwrap();
+    assert_eq!(added, session_word);
+    assert!(!persisted, "no dictionary file wired, no persistence claim");
+    assert_eq!(squiggles(&mut v), 0, "word accepted in memory");
+
+    // Wired: persisted to the file, paint-only, and a
+    // fresh view wiring the same file loads it back.
+    let word = "zxqdictbatchzz";
+    let dir = std::env::temp_dir().join(format!("wc-dict-{}", std::process::id()));
+    let dict = dir.join("nested").join("custom-dictionary.txt");
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(v.custom_dictionary_path(), Some(dict.as_path()));
+    // Wiring again is a no-op; wiring must not truncate.
+    v.wire_custom_dictionary(&dict).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    assert!(squiggles(&mut v) >= 1, "flagged before adding");
+    let paint = v.paint_generation();
+    let content = v.content_revision();
+    let (added, persisted) = v.add_to_dictionary(word).unwrap();
+    assert_eq!(added, word);
+    assert!(persisted, "wired dictionary persists");
+    assert_eq!(squiggles(&mut v), 0, "added word accepted");
+    assert!(v.paint_generation() > paint, "scenes refreshed");
+    assert_eq!(v.content_revision(), content, "content unmoved");
+    assert!(!v.dirty() && !v.can_undo(), "adding is not an edit");
+
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(saved.contains(word), "word in dictionary file: {saved:?}");
+    assert!(
+        !saved.contains(session_word),
+        "session-only word never reached the file: {saved:?}"
+    );
+
+    let mut reopened = view(&format!("A {word} again."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut reopened), 0, "dictionary reloads");
+
+    // Clean the process-global dictionary back up so no
+    // other test inherits these words.
+    reopened
+        .run("file.options", serde_json::json!({ "removeWords": [word] }))
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Dot PR #35 P2: persistence is an exact dictionary
+/// entry under the engine loader's rules, never a
+/// substring. The file holds only a longer overlapping
+/// entry containing the word, and the save is forced
+/// to fail (the file is corrupted after wiring, so the
+/// engine's save cannot decode it and is swallowed) —
+/// the add must report not-persisted, the file must be
+/// untouched, and a reload must flag the word again
+/// while still accepting the overlapping entry.
+#[test]
+fn add_to_dictionary_forced_save_failure_overlapping_entry_not_persisted() {
+    let _guard = dictionary_wire_guard();
+    let word = "zxqoverlapbatchzz";
+    let overlapping = format!("{word}extra");
+    let dir = std::env::temp_dir().join(format!("wc-dict-overlap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{overlapping}\n")).unwrap();
+
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    assert!(
+        squiggles(&mut v) >= 1,
+        "overlapping entry does not cover the word"
+    );
+
+    // Force the engine save to fail after wiring: the
+    // file still contains the word as a substring (of
+    // the overlapping entry) but no longer decodes, so
+    // the save is swallowed with the file unchanged.
+    let mut corrupt = format!("{overlapping}\n").into_bytes();
+    corrupt.push(0xff);
+    std::fs::write(&dict, &corrupt).unwrap();
+
+    let content = v.content_revision();
+    let (added, persisted) = v.add_to_dictionary(word).unwrap();
+    assert_eq!(added, word);
+    assert!(
+        !persisted,
+        "forced save failure + overlapping entry is not persistence"
+    );
+    assert_eq!(squiggles(&mut v), 0, "word still accepted in memory");
+    assert_eq!(v.content_revision(), content, "content unmoved");
+    assert!(!v.dirty() && !v.can_undo(), "adding is not an edit");
+    assert_eq!(
+        std::fs::read(&dict).unwrap(),
+        corrupt,
+        "failed save left the file byte-identical"
+    );
+
+    // Reload: restore the overlapping-only file, drop
+    // the in-memory word, and wire a fresh view — the
+    // word squiggles again (it never persisted), the
+    // overlapping entry is accepted.
+    std::fs::write(&dict, format!("{overlapping}\n")).unwrap();
+    v.remove_from_dictionary(word).unwrap();
+    let mut reopened = view(&format!("A {word} and {overlapping} here."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        squiggles(&mut reopened) >= 1,
+        "word flags again after reload"
+    );
+    let overlapping_at = 2 + word.len() + " and ".len();
+    reopened.set_paragraph_selection_bytes(overlapping_at + 2, overlapping_at + 2);
+    assert_eq!(
+        reopened.proofing_issue().unwrap(),
+        None,
+        "overlapping entry itself reloads and is accepted"
+    );
+
+    // Clean the process-global dictionary back up.
+    reopened.remove_from_dictionary(&overlapping).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Dot PR #35 P2, loader rules directly: exact entries
+/// count in every encoding the engine loader reads,
+/// with its trim/case normalization; overlapping,
+/// multi-word, malformed, and missing files do not.
+#[test]
+fn dictionary_file_contains_exact_loader_entries_only() {
+    let word = "zxqexactbatchzz";
+    let dir = std::env::temp_dir().join(format!("wc-dict-exact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    let contains = |bytes: &[u8]| {
+        std::fs::write(&dict, bytes).unwrap();
+        DocumentView::dictionary_file_contains(&dict, word)
+    };
+
+    // Exact entry, with the loader's trim + lowercase.
+    assert!(contains(
+        format!("  {}  \n", word.to_uppercase()).as_bytes()
+    ));
+    assert!(contains(format!("other\n{word}\n").as_bytes()));
+    // Overlapping entries and multi-word lines are not
+    // the word, however much they contain it.
+    assert!(!contains(format!("{word}extra\n").as_bytes()));
+    assert!(!contains(format!("extra{word}\n").as_bytes()));
+    assert!(!contains(format!("{word} extra\n").as_bytes()));
+    // Encodings the loader reads: UTF-16LE/BE with BOM
+    // and BOM-less UTF-16LE.
+    let utf16 = |big_endian: bool, bom: &[u8]| {
+        let mut bytes = bom.to_vec();
+        for u in format!("{word}\r\n").encode_utf16() {
+            bytes.extend_from_slice(&if big_endian {
+                u.to_be_bytes()
+            } else {
+                u.to_le_bytes()
+            });
+        }
+        bytes
+    };
+    assert!(contains(&utf16(false, &[0xFF, 0xFE])), "UTF-16LE BOM");
+    assert!(contains(&utf16(true, &[0xFE, 0xFF])), "UTF-16BE BOM");
+    assert!(contains(&utf16(false, &[])), "BOM-less UTF-16LE");
+    // Malformed and missing files reload as nothing.
+    let mut malformed = format!("{word}\n").into_bytes();
+    malformed.push(0xff);
+    assert!(!contains(&malformed), "undecodable file");
+    assert!(
+        !DocumentView::dictionary_file_contains(&dir.join("missing.txt"), word),
+        "missing file"
+    );
+
+    // A non-UTF-8 dictionary path is refused before
+    // anything is created or wired (lossy wiring could
+    // name a different file).
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = dir.join(std::ffi::OsStr::from_bytes(b"dict-\xff.txt"));
+        let mut v = view("Plain text here.");
+        let err = v.wire_custom_dictionary(&bad).unwrap_err();
+        assert!(err.contains("non-UTF-8"), "honest refusal: {err}");
+        assert!(!bad.exists(), "refusal creates nothing");
+        assert_eq!(v.custom_dictionary_path(), None, "nothing claimed wired");
+    }
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn next_proofing_issue_selects_each_issue() {
+    let mut v = view("The quik browm fox.");
+    let first = v.next_proofing_issue().unwrap().expect("first issue");
+    assert_eq!(first.text, "quik");
+    assert_eq!(v.selected_text(), "quik", "issue selected (F7)");
+    assert!(!v.dirty() && !v.can_undo(), "navigation is not an edit");
+    let second = v.next_proofing_issue().unwrap().expect("second issue");
+    assert_eq!(second.text, "browm");
+    assert_eq!(v.selected_text(), "browm");
+    // Wraps to the first issue rather than reporting done
+    // while issues remain.
+    let wrapped = v.next_proofing_issue().unwrap().expect("wraps");
+    assert_eq!(wrapped.text, "quik");
+
+    let mut clean = view("The quick brown fox.");
+    assert_eq!(clean.next_proofing_issue().unwrap(), None, "check complete");
+}
