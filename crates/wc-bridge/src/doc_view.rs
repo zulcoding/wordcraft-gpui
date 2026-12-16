@@ -238,6 +238,82 @@ pub struct TableState {
 pub const MAX_TABLE_ROWS: usize = 1000;
 pub const MAX_TABLE_COLS: usize = 63;
 
+/// Interop format of a file name (batch 14). `.docx` stays
+/// the primary, lossless working format: it is the Save As
+/// default, the autosave/recovery format, and the only
+/// format that round-trips everything the engine holds.
+/// Markdown (`.md` / `.markdown`) opens and saves as a
+/// working format but is lossy (fonts, colors, underline,
+/// page setup, headers/footers, protection, … do not
+/// survive), and PDF is export-only — the engine writes it
+/// (`io::save_bytes` → craft-pdf) but cannot open it back,
+/// so a PDF export never becomes the document's path and
+/// never clears its dirty flag. Detection is by extension,
+/// case-insensitive; anything else is refused honestly
+/// instead of being handed to the engine's wider format
+/// dispatch, so the dialog filter and the bridge agree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocFormat {
+    Docx,
+    Markdown,
+    Pdf,
+}
+
+impl DocFormat {
+    /// Format named by a path's extension, if it is one of
+    /// the three interop formats.
+    pub fn from_path(path: &Path) -> Option<Self> {
+        Self::from_name(&path.file_name()?.to_string_lossy())
+    }
+
+    /// Format named by a file name's extension.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+        match ext.as_str() {
+            "docx" => Some(Self::Docx),
+            "md" | "markdown" => Some(Self::Markdown),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Docx => "Word document (.docx)",
+            Self::Markdown => "Markdown (.md)",
+            Self::Pdf => "PDF (.pdf)",
+        }
+    }
+
+    /// Whether writing this format can drop document
+    /// content the engine holds. `.docx` is the lossless
+    /// primary; Markdown and PDF are not.
+    pub fn is_lossy(self) -> bool {
+        !matches!(self, Self::Docx)
+    }
+
+    /// Lossy-write warning for the shell's confirmation row,
+    /// `None` for the lossless primary format. The shell
+    /// must show this and get an explicit confirmation
+    /// before the first Markdown save / PDF export of a
+    /// document state — never write lossily in silence.
+    pub fn lossy_warning(self) -> Option<&'static str> {
+        match self {
+            Self::Docx => None,
+            Self::Markdown => Some(
+                "Markdown is lossy: fonts, colors, underline, page setup, \
+                 headers/footers and protection do not survive. \
+                 .docx stays the primary format.",
+            ),
+            Self::Pdf => Some(
+                "PDF is a fixed-layout export: it cannot be reopened for \
+                 editing here, and exporting does not save the document. \
+                 .docx stays the primary format.",
+            ),
+        }
+    }
+}
+
 /// Opaque selection snapshot for Esc-closes-find-bar: the
 /// exact selection plus the document revision it belongs to.
 /// Restoring after an edit (replace) would point into changed
@@ -362,7 +438,27 @@ impl DocumentView {
         Self::from_session(Session::new(sample::sample_document()), "Sample".into())
     }
 
+    /// Open a `.docx` (primary) or Markdown file. PDF is
+    /// export-only and every other extension is refused
+    /// before the engine sees it, so what the Open dialog
+    /// offers is exactly what opens (batch 14).
     pub fn open_path(path: &Path) -> Result<Self, String> {
+        match DocFormat::from_path(path) {
+            Some(DocFormat::Docx | DocFormat::Markdown) => {}
+            Some(DocFormat::Pdf) => {
+                return Err(
+                    "PDF is export-only here — it cannot be opened for editing; \
+                     open the .docx or .md instead"
+                        .into(),
+                );
+            }
+            None => {
+                return Err(format!(
+                    "{}: unsupported format — open a .docx or .md file",
+                    path.display()
+                ));
+            }
+        }
         let doc = io::open_path(path)?;
         let name = path
             .file_name()
@@ -2225,19 +2321,41 @@ impl DocumentView {
         self.last_autosaved_revision
     }
 
-    /// Atomic save (#14): export bytes, validate ZIP magic, write
-    /// tmp in the same directory, fsync, first-save `.bak` copy of
-    /// the previous file, rename over target, fsync directory.
-    /// A crash leaves either the old file or the new file, never a
-    /// torn one. Alpha supports .docx only.
+    /// Working format of the document's current path, if it
+    /// has one. `None` for the sample / untitled document,
+    /// whose Save As defaults to `.docx` (the primary).
+    pub fn format(&self) -> Option<DocFormat> {
+        self.path.as_deref().and_then(DocFormat::from_path)
+    }
+
+    /// Atomic save (#14): export bytes, validate the format's
+    /// magic, write tmp in the same directory, fsync,
+    /// first-save `.bak` copy of the previous file, rename
+    /// over target, fsync directory. A crash leaves either
+    /// the old file or the new file, never a torn one.
+    /// `.docx` is the lossless primary; Markdown (batch 14)
+    /// also becomes the working format — the path switches
+    /// and dirty clears — but the shell must have shown the
+    /// lossy warning first. PDF never saves through here:
+    /// it is an export ([`Self::export_pdf`]), so choosing
+    /// a `.pdf` name in Save As cannot silently turn the
+    /// document into a file that cannot be reopened.
     pub fn save_to(&mut self, target: &Path) -> Result<(), String> {
         let name = target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .ok_or("save target has no file name")?;
-        if !name.to_lowercase().ends_with(".docx") {
-            return Err("alpha save supports .docx only".into());
-        }
+        let format = match DocFormat::from_name(&name) {
+            Some(f @ (DocFormat::Docx | DocFormat::Markdown)) => f,
+            Some(DocFormat::Pdf) => {
+                return Err(
+                    "PDF is export-only — use Export PDF; the document stays .docx/.md".into(),
+                );
+            }
+            None => {
+                return Err("save supports .docx (primary) or .md only".into());
+            }
+        };
         // Dot PR #21 round 2 P1: a recovery copy is never a
         // save target. Saving A.docx onto A.wc-recovery.docx
         // used to succeed, then cleanup deleted the just-saved
@@ -2253,7 +2371,7 @@ impl DocumentView {
         }
         let bytes = io::save_bytes(&name, &self.session.doc)?;
         let overwriting = target.exists();
-        atomic_write_docx(target, &bytes, !self.backed_up.contains(target))?;
+        atomic_write_format(target, &bytes, format, !self.backed_up.contains(target))?;
         if overwriting {
             // Only an actual overwrite consumes the one backup;
             // creating a new file leaves the first overwrite
@@ -2279,6 +2397,41 @@ impl DocumentView {
         let target = self.path.clone().ok_or("no file yet — use Save As")?;
         self.save_to(&target)?;
         Ok(target)
+    }
+
+    /// Export a PDF copy (batch 14) through the engine's
+    /// PDF writer. Export is not a save: the document's
+    /// path, name, dirty flag, edit counters, and recovery
+    /// copies are all untouched, so a dirty `.docx` stays
+    /// dirty after exporting and Ctrl+S still writes the
+    /// primary format. Same atomic write and first-overwrite
+    /// `.bak` as a save; a recovery copy is never a valid
+    /// export target either. A protected document exports
+    /// fine — protection guards editing, not reading — and
+    /// the PDF carries no editable protection back.
+    pub fn export_pdf(&mut self, target: &Path) -> Result<(), String> {
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("export target has no file name")?;
+        if DocFormat::from_name(&name) != Some(DocFormat::Pdf) {
+            return Err("PDF export target must end in .pdf".into());
+        }
+        if self.protected_recovery.iter().any(|p| p == target) || is_recovery_file_name(&name) {
+            return Err("cannot export onto a recovery copy — choose another name".into());
+        }
+        let bytes = io::save_bytes(&name, &self.session.doc)?;
+        let overwriting = target.exists();
+        atomic_write_format(
+            target,
+            &bytes,
+            DocFormat::Pdf,
+            !self.backed_up.contains(target),
+        )?;
+        if overwriting {
+            self.backed_up.insert(target.to_path_buf());
+        }
+        Ok(())
     }
 
     /// Recovery file beside the document (never the document
@@ -2488,8 +2641,38 @@ pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u6
 /// target to `<target>.bak` before the rename (first save only,
 /// decided by the caller).
 pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<(), String> {
-    if bytes.len() < 4 || &bytes[..4] != b"PK\x03\x04" {
-        return Err("export is not a ZIP/docx package".into());
+    atomic_write_format(target, bytes, DocFormat::Docx, backup)
+}
+
+/// Atomic write for any interop format (batch 14): validate
+/// the format's magic before touching the target (ZIP for
+/// `.docx`, `%PDF-` for PDF, UTF-8 text for Markdown), then
+/// tmp + fsync + optional first-overwrite `.bak` + rename +
+/// directory fsync, exactly as the docx save always did.
+/// The backup keeps the whole file name (`notes.md.bak`,
+/// `doc.pdf.bak`), never replacing the extension.
+pub fn atomic_write_format(
+    target: &Path,
+    bytes: &[u8],
+    format: DocFormat,
+    backup: bool,
+) -> Result<(), String> {
+    match format {
+        DocFormat::Docx => {
+            if bytes.len() < 4 || &bytes[..4] != b"PK\x03\x04" {
+                return Err("export is not a ZIP/docx package".into());
+            }
+        }
+        DocFormat::Pdf => {
+            if !bytes.starts_with(b"%PDF-") {
+                return Err("export is not a PDF document".into());
+            }
+        }
+        DocFormat::Markdown => {
+            if std::str::from_utf8(bytes).is_err() {
+                return Err("export is not UTF-8 Markdown text".into());
+            }
+        }
     }
     let dir = target
         .parent()
@@ -2511,7 +2694,11 @@ pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<()
         return Err(e);
     }
     if backup && target.exists() {
-        let bak = target.with_extension("docx.bak");
+        let ext = target
+            .extension()
+            .map(|e| e.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let bak = target.with_extension(format!("{ext}.bak"));
         if let Err(e) = std::fs::copy(target, &bak) {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("backup failed: {e}"));
@@ -2560,6 +2747,13 @@ mod font_tests;
 /// save/reopen.
 #[cfg(test)]
 mod table_tests;
+
+/// Batch 14 interop tests: format detection, Markdown
+/// open/save-as round-trips, PDF export (not a save),
+/// lossy classification, protected export, spanning-table
+/// page transition (Dot PR #30 P3).
+#[cfg(test)]
+mod interop_tests;
 
 #[cfg(test)]
 mod tests {
