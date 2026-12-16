@@ -91,7 +91,17 @@ are the engine's.
   converts then removes it in one undo step (the
   engine's remove alone would leave the range
   standing) — one undo brings the imported range back
-  exactly. A locked range field is not claimed.
+  exactly. Text sharing the range's first or last
+  paragraph (a prefix before the field, a suffix
+  after it) is not part of the table: update, replace,
+  and remove split it into its own paragraph first —
+  restyling it Normal when its TOC style would still
+  claim it as title or entry — so the conversion
+  cannot take it with the table, all inside the same
+  undo step; a refusal (protected document) restores
+  text, selection, history, and redo exactly, so the
+  split never stands without the action it served.
+  A locked range field is not claimed.
 - **Panel honesty** (all three modes, one panel): the
   snapshot is pinned to document + content revision +
   selection at open and re-pinned after each apply; a

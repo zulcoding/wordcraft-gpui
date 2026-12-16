@@ -684,6 +684,195 @@ fn toc_insert_update_remove_and_honesty() {
         assert!(body_text(&v).contains("Alpha") && body_text(&v).contains("Beta"));
     }
 
+    // Text sharing a paragraph with an imported TOC
+    // range field is not part of the table and must
+    // survive remove, update, and replace (Dot PR #40
+    // round 2 P2): the engine's conversion folds a
+    // prefix into the title paragraph and leaves a
+    // suffix styled as an entry, so an unguarded
+    // convert-then-remove deleted both. The bridge
+    // splits the shared text into its own paragraph
+    // first, inside the same undo step.
+    {
+        use wordcraft_engine::doc::props::CharProps;
+        use wordcraft_engine::doc::{InlineObject, Path};
+        // One paragraph holds prefix, range, and suffix;
+        // it is entry-styled, as an imported entry is.
+        let shared_doc = |style: &str| {
+            let mut doc =
+                Document::from_text("KeepBefore Old entry\t9 KeepAfter\nAlpha\nBody text.");
+            {
+                let entry = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                entry.props.style = Some(style.into());
+                entry
+                    .insert_object(22, InlineObject::FieldEnd, &CharProps::default())
+                    .unwrap();
+                entry
+                    .insert_object(
+                        11,
+                        InlineObject::FieldStart {
+                            instr: "TOC \\o \"1-3\" \\h".into(),
+                            locked: false,
+                            dirty: false,
+                        },
+                        &CharProps::default(),
+                    )
+                    .unwrap();
+                let heading = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+                heading.props.style = Some("Heading1".into());
+            }
+            doc
+        };
+        let kept = |v: &DocumentView| {
+            let text = body_text(v);
+            assert!(text.contains("KeepBefore"), "prefix kept: {text:?}");
+            assert!(text.contains("KeepAfter"), "suffix kept: {text:?}");
+            assert!(
+                text.find("KeepBefore") < text.find("KeepAfter"),
+                "order kept: {text:?}"
+            );
+            assert!(text.contains("Alpha"), "heading kept: {text:?}");
+            assert!(text.contains("Body text."), "body kept: {text:?}");
+            text
+        };
+
+        // Remove: the table goes, the shared text stays;
+        // one undo brings the shared paragraph back
+        // exactly, redo removes the table again.
+        let mut v = DocumentView::from_session(Session::new(shared_doc("TOC1")), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.has_toc());
+        assert!(v.remove_toc().unwrap(), "shared range removed");
+        assert!(!v.has_toc(), "no table left: {:?}", body_text(&v));
+        assert!(!kept(&v).contains("Old entry"), "entry removed");
+        v.undo().unwrap();
+        assert!(v.has_toc(), "one undo restores the imported table");
+        assert!(
+            body_text(&v).contains("KeepBefore Old entry"),
+            "undo restores the shared paragraph: {:?}",
+            body_text(&v)
+        );
+        v.redo().unwrap();
+        assert!(!v.has_toc());
+        assert!(!kept(&v).contains("Old entry"), "redo removes it again");
+
+        // A `TOCHeading`-styled shared paragraph is not
+        // taken as the title either.
+        let mut v =
+            DocumentView::from_session(Session::new(shared_doc("TOCHeading")), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap());
+        assert!(!kept(&v).contains("Old entry"));
+
+        // Update: entries rebuild around the shared
+        // text, and a second update — which would treat
+        // an entry-styled suffix paragraph as a stale
+        // entry — still keeps both sides. Remove after
+        // the updates keeps them too.
+        let mut v = DocumentView::from_session(Session::new(shared_doc("TOC1")), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.update_toc().unwrap(), "shared range updates");
+        assert!(v.has_toc());
+        assert!(!kept(&v).contains("Old entry"), "entry rebuilt");
+        assert!(v.update_toc().unwrap(), "second update");
+        assert!(!kept(&v).contains("Old entry"));
+        assert!(v.remove_toc().unwrap(), "remove after update");
+        assert!(!v.has_toc());
+        kept(&v);
+        v.undo().unwrap();
+        assert!(v.has_toc(), "undo restores the updated table");
+        kept(&v);
+
+        // Replace (Insert over an existing table): the
+        // new table stands where the range was, shared
+        // text around it; one undo restores the range.
+        let mut v = DocumentView::from_session(Session::new(shared_doc("TOC1")), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.insert_toc(1).unwrap(), "existing table replaced");
+        assert!(v.has_toc());
+        let text = kept(&v);
+        assert!(text.contains("Contents"), "new title: {text:?}");
+        assert!(!text.contains("Old entry"), "old entry replaced");
+        v.undo().unwrap();
+        assert!(
+            body_text(&v).contains("KeepBefore Old entry"),
+            "one undo restores the shared range: {:?}",
+            body_text(&v)
+        );
+
+        // Prefix and suffix in different paragraphs of a
+        // multi-paragraph range: both survive a remove,
+        // the entries between them do not.
+        let mut doc = Document::from_text(
+            "KeepBefore First entry\t9\nSecond entry\t9 KeepAfter\nAlpha\nBody text.",
+        );
+        {
+            let first = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            first.props.style = Some("TOC1".into());
+            first
+                .insert_object(
+                    11,
+                    InlineObject::FieldStart {
+                        instr: "TOC \\o \"1-3\" \\h".into(),
+                        locked: false,
+                        dirty: false,
+                    },
+                    &CharProps::default(),
+                )
+                .unwrap();
+            let last = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+            last.props.style = Some("TOC1".into());
+            last.insert_object(14, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            let heading = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+            heading.props.style = Some("Heading1".into());
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap(), "multi-paragraph range removed");
+        assert!(!v.has_toc());
+        let text = kept(&v);
+        assert!(!text.contains("First entry"), "entries removed: {text:?}");
+        assert!(!text.contains("Second entry"), "entries removed: {text:?}");
+
+        // A protected document refuses all three, and
+        // the preservation split never stands without
+        // the action it served: text, selection,
+        // revision, and dirty flag are exactly as
+        // before, and redo survives the refusals.
+        let mut v = DocumentView::from_session(Session::new(shared_doc("TOC1")), "b23".into());
+        v.nav("caret.docEnd", false).unwrap();
+        v.insert_text(" Tail.").unwrap();
+        v.undo().unwrap();
+        v.session.doc.settings.protection = Some("readOnly".into());
+        v.nav("caret.docStart", false).unwrap();
+        v.set_paragraph_selection_bytes(0, 4);
+        let before = body_text(&v);
+        let content = v.content_revision();
+        let dirty = v.dirty();
+        assert!(v.remove_toc().is_err(), "protected remove refused");
+        assert!(v.update_toc().is_err(), "protected update refused");
+        assert!(v.insert_toc(1).is_err(), "protected replace refused");
+        assert_eq!(body_text(&v), before, "refusals mutate nothing");
+        assert_eq!(
+            v.paragraph_selection_bytes(),
+            (0, 4),
+            "selection restored exactly"
+        );
+        assert_eq!(v.content_revision(), content, "refusals bump nothing");
+        assert_eq!(v.dirty(), dirty, "refusals record nothing");
+        assert!(v.has_toc(), "range still stands");
+        // Redo itself is protection-blocked; lift it to
+        // prove the redo stack survived the refusals.
+        v.session.doc.settings.protection = None;
+        v.redo().unwrap();
+        assert!(
+            body_text(&v).contains("Tail."),
+            "redo kept through refusals: {:?}",
+            body_text(&v)
+        );
+    }
+
     // Read-only refuses the insert and creates nothing.
     let mut doc = Document::from_text("Alpha\nBody.");
     doc.settings.protection = Some("readOnly".into());

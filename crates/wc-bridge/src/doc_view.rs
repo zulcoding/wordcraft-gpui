@@ -3506,6 +3506,145 @@ impl DocumentView {
             .count()
     }
 
+    /// Split the body paragraph at `at`, keeping the
+    /// selection on the same text: a position in a later
+    /// paragraph shifts one block down, one at or after
+    /// the split (after it, unless `at_boundary_moves`)
+    /// lands in the new paragraph. Only the shared-TOC
+    /// preservation below splits paragraphs this way.
+    fn split_toc_paragraph(&mut self, at: &Pos, at_boundary_moves: bool) -> Result<(), String> {
+        self.session
+            .doc
+            .split_paragraph(at)
+            .map_err(|e| e.to_string())?;
+        for pos in [&mut self.session.sel.anchor, &mut self.session.sel.focus] {
+            if pos.story != StoryRef::Body || pos.path.depth() != 0 {
+                continue;
+            }
+            let block = pos.path.last();
+            if block > at.path.last() {
+                pos.path = pos.path.with_last(block + 1);
+            } else if block == at.path.last()
+                && (pos.off > at.off || (at_boundary_moves && pos.off == at.off))
+            {
+                pos.path = pos.path.with_last(block + 1);
+                pos.off -= at.off;
+            }
+        }
+        Ok(())
+    }
+
+    /// Preserve text sharing a paragraph with the
+    /// imported TOC range field the engine is about to
+    /// convert (Dot PR #40 round 2 P2): content before
+    /// the `FieldStart` in its paragraph, or after the
+    /// `FieldEnd` in its paragraph, is not part of the
+    /// table, but the engine's conversion folds the
+    /// prefix into the table's title paragraph and
+    /// leaves the suffix styled as an entry — a later
+    /// Remove (or the convert-then-remove Remove does
+    /// itself) would delete both with the table. So the
+    /// shared text is split into its own paragraph
+    /// first, and a split-off paragraph whose TOC style
+    /// would still claim it for the table (a
+    /// `TOCHeading` prefix the remove would take as the
+    /// title, a `TOC…` entry-style suffix the next
+    /// update would rebuild away) is restyled Normal;
+    /// its text, runs, and objects are untouched.
+    /// Marker-only sharing (a content control's or
+    /// bookmark's marks around the field, as Word
+    /// writes) is the engine's own shape and is left
+    /// alone, as is a range the engine would not
+    /// convert because its own table already stands.
+    /// Returns whether anything was split. The caller
+    /// snapshots first and restores on any later
+    /// refusal, so a refused update/replace/remove
+    /// mutates nothing; `checkpoint` is the undo label
+    /// to open before splitting (`None` when the caller
+    /// already checkpointed), and the caller joins the
+    /// engine command into that step, so one undo
+    /// brings the shared paragraph back exactly.
+    fn preserve_shared_imported_toc_text(
+        &mut self,
+        checkpoint: Option<&str>,
+    ) -> Result<bool, String> {
+        if self.has_engine_toc() {
+            return Ok(false);
+        }
+        let Some(range) = self
+            .session
+            .doc
+            .field_ranges(StoryRef::Body)
+            .into_iter()
+            .find(|range| {
+                range.depth == 0
+                    && !range.locked
+                    && range.start.path.depth() == 0
+                    && range.end.path.depth() == 0
+                    && Self::is_toc_instr(&range.instr)
+            })
+        else {
+            return Ok(false);
+        };
+        let obj = wordcraft_engine::doc::para::OBJ;
+        // Real content in a slice of a paragraph: text,
+        // or an object that is not a zero-width marker.
+        let shares = |para: Option<&wordcraft_engine::doc::Paragraph>,
+                      slice: std::ops::Range<usize>| {
+            para.is_some_and(|para| {
+                para.text
+                    .get(slice.clone())
+                    .is_some_and(|text| text.chars().any(|c| c != obj))
+                    || para
+                        .objects_with_offsets()
+                        .any(|(off, object)| slice.contains(&off) && !object.is_marker())
+            })
+        };
+        let doc = &self.session.doc;
+        let prefix = shares(doc.para_at(&range.start), 0..range.start.off);
+        let suffix_at = range.end.off + obj.len_utf8();
+        let suffix = shares(
+            doc.para_at(&range.end),
+            suffix_at..doc.para_at(&range.end).map_or(suffix_at, |p| p.len()),
+        );
+        if !prefix && !suffix {
+            return Ok(false);
+        }
+        if let Some(label) = checkpoint {
+            self.session.checkpoint(label);
+        }
+        // Suffix first, so the prefix split cannot shift
+        // the suffix's paragraph under it.
+        if suffix {
+            let at = Pos {
+                off: suffix_at,
+                ..range.end.clone()
+            };
+            self.split_toc_paragraph(&at, true)?;
+            let path = at.path.with_last(at.path.last() + 1);
+            if let Ok(para) = self.session.doc.para_mut(StoryRef::Body, &path)
+                && para
+                    .props
+                    .style
+                    .as_deref()
+                    .is_some_and(|style| style.starts_with("TOC") && style != "TOCHeading")
+            {
+                para.props.style = Some("Normal".into());
+                para.touch();
+            }
+        }
+        if prefix {
+            self.split_toc_paragraph(&range.start, false)?;
+            if let Ok(para) = self.session.doc.para_mut(StoryRef::Body, &range.start.path)
+                && para.props.style.as_deref() == Some("TOCHeading")
+            {
+                para.props.style = Some("Normal".into());
+                para.touch();
+            }
+        }
+        Ok(true)
+    }
+
     /// Whether the body holds a table of contents the
     /// panel's Update/Replace/Remove would act on
     /// (batch 23): the engine's own table, or an
@@ -3532,11 +3671,14 @@ impl DocumentView {
     /// inserting, so the bridge first collapses it to
     /// its end — the table lands after the selected
     /// text, which stays, forward or backward
-    /// selection alike. A refusal (a caret outside the
-    /// main text, a protected document) restores the
-    /// exact selection collapsed for the insert,
-    /// backward selections included, and changes
-    /// nothing else.
+    /// selection alike. Replacing an imported TOC range
+    /// field preserves text sharing its first or last
+    /// paragraph (see
+    /// [`Self::preserve_shared_imported_toc_text`]).
+    /// A refusal (a caret outside the main text, a
+    /// protected document) restores the exact selection
+    /// collapsed for the insert, backward selections
+    /// included, and changes nothing else.
     pub fn insert_toc(&mut self, levels: u8) -> Result<bool, String> {
         if !(1..=9).contains(&levels) {
             return Err(format!(
@@ -3546,8 +3688,19 @@ impl DocumentView {
         let replaced = self.has_toc();
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let preserved = match self.preserve_shared_imported_toc_text(Some("Table of Contents")) {
+            Ok(preserved) => preserved,
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                return Err(e);
+            }
+        };
         let (_, end) = self.session.sel.ordered();
         self.session.sel = Selection::caret(end);
+        if preserved {
+            self.session.join_next_undo();
+        }
         if let Err(e) = self.run("references.toc", serde_json::json!({ "levels": levels })) {
             self.session.restore(snapshot);
             // The collapse alone must not end a navigated
@@ -3566,11 +3719,35 @@ impl DocumentView {
     /// 23). With no table this is `Ok(false)` and
     /// changes nothing — the engine command would
     /// otherwise count as a mutation for a no-op.
+    /// Updating an imported TOC range field preserves
+    /// text sharing its first or last paragraph (see
+    /// [`Self::preserve_shared_imported_toc_text`]); a
+    /// refusal then restores everything, so the split
+    /// never stands without the update it served.
     pub fn update_toc(&mut self) -> Result<bool, String> {
         if !self.has_toc() {
             return Ok(false);
         }
-        self.run("references.updateToc", serde_json::json!({}))?;
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let preserved = match self.preserve_shared_imported_toc_text(Some("Update Table")) {
+            Ok(preserved) => preserved,
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                return Err(e);
+            }
+        };
+        if preserved {
+            self.session.join_next_undo();
+        }
+        if let Err(e) = self.run("references.updateToc", serde_json::json!({})) {
+            if preserved {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+            }
+            return Err(e);
+        }
         Ok(true)
     }
 
@@ -3587,7 +3764,11 @@ impl DocumentView {
     /// table — both joined into the one undo step a
     /// single Remove click is, and verified: if the
     /// range did not actually go, the whole attempt is
-    /// restored and refused instead of claimed. A
+    /// restored and refused instead of claimed. Text
+    /// sharing the range's first or last paragraph is
+    /// split off first so the conversion cannot take
+    /// it with the table (Dot PR #40 round 2 P2, see
+    /// [`Self::preserve_shared_imported_toc_text`]). A
     /// refusal (protected document) likewise restores
     /// document, history, and selection exactly.
     pub fn remove_toc(&mut self) -> Result<bool, String> {
@@ -3600,6 +3781,10 @@ impl DocumentView {
             let ranges_before = self.imported_toc_ranges();
             let snapshot = self.session.edit_snapshot();
             self.session.checkpoint("Remove Table of Contents");
+            if let Err(e) = self.preserve_shared_imported_toc_text(None) {
+                self.session.restore(snapshot);
+                return Err(e);
+            }
             // Convert, then remove, inside the checkpoint
             // above: one undo brings the imported range
             // back exactly, never the converted table.
