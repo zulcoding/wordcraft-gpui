@@ -6,7 +6,7 @@
 //! native vs fallback share so real documents can be audited against
 //! the ~15-20% fallback concern.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use wordcraft_engine::layout::display::Draw;
@@ -474,17 +474,71 @@ fn run_bounds(glyphs: &[(u32, f32, f32)], size: f32) -> Option<Rect> {
     })
 }
 
+/// Most scenes retained at once (batch 15): the viewport paints
+/// visible pages ±1, so 16 keeps several screens of scrollback
+/// hot while a 46-page document (or the unsupported-element
+/// scan walking it) cannot pin every page's scene in memory.
+pub const SCENE_CACHE_CAP: usize = 16;
+
+/// Hit/miss accounting for the scene cache (batch 15), so the
+/// bench and tests report measured cache behaviour instead of
+/// asserting it from the design.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SceneCacheStats {
+    pub hits: u64,
+    pub misses: u64,
+    pub entries: usize,
+}
+
 /// Arc scene cache keyed by (page, page_revision): repaint/scroll hits
 /// reuse the extracted scene; a revision bump re-extracts only that
 /// page. Caller supplies the engine revision for the page.
+/// LRU-capped at [`SCENE_CACHE_CAP`] entries.
 #[derive(Default)]
 pub struct SceneCache {
     entries: HashMap<(usize, u64), Arc<PageScene>>,
+    /// Least-recently-used first; every hit/insert moves its key
+    /// to the back.
+    order: VecDeque<(usize, u64)>,
+    hits: u64,
+    misses: u64,
 }
 
 impl SceneCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn touch(&mut self, key: (usize, u64)) {
+        if let Some(pos) = self.order.iter().position(|k| *k == key) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(key);
+    }
+
+    /// Cached scene for exactly this (page, revision), if any.
+    /// Callers must check this BEFORE building the page's draw
+    /// list: a hit that still pays `page_display` is not a hit
+    /// (batch 15 audit — every repaint, caret blink included,
+    /// used to rebuild draws for the visible pages).
+    pub fn get(&mut self, page: usize, page_revision: u64) -> Option<Arc<PageScene>> {
+        let key = (page, page_revision);
+        let scene = self.entries.get(&key).map(Arc::clone);
+        match &scene {
+            Some(_) => {
+                self.hits += 1;
+                self.touch(key);
+            }
+            None => self.misses += 1,
+        }
+        scene
+    }
+
+    /// Cached scene without hit/miss accounting or LRU touch:
+    /// the unsupported-element scan peeks so its bookkeeping
+    /// never inflates the paint path's cache statistics.
+    pub fn peek(&self, page: usize, page_revision: u64) -> Option<Arc<PageScene>> {
+        self.entries.get(&(page, page_revision)).map(Arc::clone)
     }
 
     pub fn get_or_extract(
@@ -494,16 +548,39 @@ impl SceneCache {
         draws: &[Draw],
         bridge: &mut FontBridge,
     ) -> Arc<PageScene> {
+        // Direct lookup, not `get`: the caller already counted
+        // this miss via `get` before building draws, and one
+        // cold page must not count as two misses.
         if let Some(scene) = self.entries.get(&(page, page_revision)) {
-            return Arc::clone(scene);
+            let scene = Arc::clone(scene);
+            self.touch((page, page_revision));
+            return scene;
         }
         // Drop stale revisions of this page so the cache cannot grow
         // unboundedly while typing.
         self.entries.retain(|(p, _), _| *p != page);
+        self.order.retain(|(p, _)| *p != page);
         let scene = Arc::new(extract(draws, bridge));
-        self.entries
-            .insert((page, page_revision), Arc::clone(&scene));
+        let key = (page, page_revision);
+        self.entries.insert(key, Arc::clone(&scene));
+        self.touch(key);
+        // LRU cap: evict least-recently-used pages (never the
+        // one just inserted, which is at the back).
+        while self.entries.len() > SCENE_CACHE_CAP {
+            let Some(victim) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&victim);
+        }
         scene
+    }
+
+    pub fn stats(&self) -> SceneCacheStats {
+        SceneCacheStats {
+            hits: self.hits,
+            misses: self.misses,
+            entries: self.entries.len(),
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -554,6 +631,37 @@ mod tests {
         let c = cache.get_or_extract(0, 2, &draws, &mut bridge);
         assert!(!Arc::ptr_eq(&a, &c));
         assert_eq!(cache.len(), 1, "stale revision evicted");
+    }
+
+    #[test]
+    fn cache_get_before_extract_and_stats() {
+        let draws = sample_draws();
+        let mut bridge = FontBridge::new();
+        let mut cache = SceneCache::new();
+        assert!(cache.get(0, 1).is_none(), "cold cache misses");
+        let a = cache.get_or_extract(0, 1, &draws, &mut bridge);
+        let b = cache.get(0, 1).expect("warm cache hits without draws");
+        assert!(Arc::ptr_eq(&a, &b));
+        assert!(cache.get(0, 2).is_none(), "stale revision is not a hit");
+        let stats = cache.stats();
+        assert_eq!(stats.entries, 1);
+        assert!(stats.hits >= 1 && stats.misses >= 2, "{stats:?}");
+    }
+
+    #[test]
+    fn cache_lru_cap_evicts_least_recently_used() {
+        let draws = sample_draws();
+        let mut bridge = FontBridge::new();
+        let mut cache = SceneCache::new();
+        for page in 0..SCENE_CACHE_CAP {
+            cache.get_or_extract(page, 1, &draws, &mut bridge);
+        }
+        // Touch page 0 so page 1 becomes least-recently-used.
+        assert!(cache.get(0, 1).is_some());
+        cache.get_or_extract(SCENE_CACHE_CAP, 1, &draws, &mut bridge);
+        assert_eq!(cache.len(), SCENE_CACHE_CAP, "cap holds");
+        assert!(cache.get(0, 1).is_some(), "recently used page kept");
+        assert!(cache.get(1, 1).is_none(), "LRU page evicted");
     }
 
     #[test]

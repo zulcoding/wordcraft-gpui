@@ -91,6 +91,20 @@ limits, no daily-driver claim.
 - Autosave recovery copy (30s / 50 edits, 2s idle) beside the
   document; recovery is offered on open, never silently applied
   or written over the original
+- Performance (batch 15): scene-cache hits skip draw
+  extraction, the hybrid-element banner scan and the word
+  recount are deferred to idle (banner shows scan progress,
+  status bar stale-marks the count with `~`), pure
+  navigation never relayouts — headless 46-page bench and
+  audit in `docs/PERF-A11Y.md` (shared-VM CPU only, no
+  real-display claim)
+- Accessibility (batch 15): F6 focuses the toolbar, Tab
+  moves, Enter/Space activates, Esc returns to the document,
+  visible focus ring, every control has an accessible name
+  + tooltip + shortcut, WCAG AA contrast-tested palette,
+  Ctrl+= / Ctrl+- / Ctrl+0 zoom; accesskit tree populated
+  (document text = caret-paragraph description only, real
+  screen-reader verification still owed)
 
 ## Known limits
 - IME composition deferred (#11): ordinary typing only; provenance
