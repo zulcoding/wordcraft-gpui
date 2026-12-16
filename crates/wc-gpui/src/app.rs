@@ -21,8 +21,41 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState, ListKind,
-    ParaStyle, SavedSelection, autosave_due,
+    ParaStyle, SavedSelection, TableState, autosave_due,
 };
+
+/// Insert-table picker size (batch 13): 6 rows × 8 columns
+/// of hover/click cells, like Word's grid. Larger tables
+/// are reachable by inserting rows/columns afterwards;
+/// the bridge itself accepts up to the engine limits.
+const TABLE_PICKER_ROWS: usize = 6;
+const TABLE_PICKER_COLS: usize = 8;
+
+/// Table panel state label: the caret table's size and
+/// cell (1-based, as a person counts), or honestly that
+/// the caret is not in a table and the row/column
+/// controls are disabled.
+fn table_state_label(state: Option<TableState>) -> String {
+    match state {
+        Some(t) => format!(
+            "Table {} rows × {} columns — cell row {}, column {}",
+            t.rows,
+            t.cols,
+            t.row + 1,
+            t.col + 1
+        ),
+        None => "Caret is not in a table — row/column controls disabled".into(),
+    }
+}
+
+/// Picker label for the hovered size, or the instruction
+/// when nothing is hovered yet.
+fn table_picker_label(hover: Option<(usize, usize)>) -> String {
+    match hover {
+        Some((rows, cols)) => format!("Insert table: {rows} rows × {cols} columns"),
+        None => "Insert table: hover, then click".into(),
+    }
+}
 
 use crate::painter::{PaintTarget, Painter, SlotRaster};
 
@@ -318,6 +351,7 @@ struct DemoFixture {
     batch10: bool,
     batch11: bool,
     batch12: bool,
+    batch13: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -326,6 +360,7 @@ struct DemoFixture {
 /// fixture is the only thing it may edit). A supplied path —
 /// even one that fails to open and falls back to the sample —
 /// disables the harness entirely.
+#[allow(clippy::too_many_arguments)]
 fn demo_fixture(
     supplied_document: bool,
     shot: bool,
@@ -334,10 +369,16 @@ fn demo_fixture(
     demo_batch10: bool,
     demo_batch11: bool,
     demo_batch12: bool,
+    demo_batch13: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
-        || !(demo_edit || demo_batch9 || demo_batch10 || demo_batch11 || demo_batch12)
+        || !(demo_edit
+            || demo_batch9
+            || demo_batch10
+            || demo_batch11
+            || demo_batch12
+            || demo_batch13)
     {
         return None;
     }
@@ -347,6 +388,7 @@ fn demo_fixture(
         batch10: demo_batch10,
         batch11: demo_batch11,
         batch12: demo_batch12,
+        batch13: demo_batch13,
     })
 }
 
@@ -392,6 +434,33 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.paraDown", false);
         let _ = doc.toggle_list(ListKind::Numbered);
         let _ = doc.indent();
+    }
+    if fixture.batch13 {
+        // Scripted evidence (screenshot): a 3×4 table
+        // inserted at the intro paragraph and filled cell
+        // by cell through Tab, with the Qty column selected
+        // whole — the table panel opens over it in
+        // `Shell::new` with the 3×4 picker size hovered.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.insert_table(3, 4);
+        for (i, text) in [
+            "Item", "Qty", "Price", "Total", "Paper", "12", "3", "36", "Ink", "4", "9", "36",
+        ]
+        .iter()
+        .enumerate()
+        {
+            if i > 0 {
+                let _ = doc.tab();
+            }
+            let _ = doc.insert_text(text);
+        }
+        // Back to the Qty header cell and select its column.
+        for _ in 0..10 {
+            let _ = doc.back_tab();
+        }
+        let _ = doc.select_column();
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -1281,6 +1350,12 @@ struct Shell {
     /// on every family-menu open, never cached across edits).
     font_menu: Option<FontMenu>,
     font_families: FontFamilies,
+    /// Table panel (batch 13): insert picker + row/column
+    /// controls, open under the toolbar like a font menu
+    /// (one panel at a time). `table_hover` is the picker
+    /// size under the pointer, (rows, columns).
+    table_menu: bool,
+    table_hover: Option<(usize, usize)>,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
@@ -1348,6 +1423,13 @@ impl Shell {
         } else {
             (None, FontFamilies::default())
         };
+        // Batch 13 screenshot fixture: table panel open
+        // over the scripted 3×4 table, picker hovering 3×4.
+        let (table_menu, table_hover) = if fixture.is_some_and(|f| f.batch13) {
+            (true, Some((3, 4)))
+        } else {
+            (false, None)
+        };
         let last_revision = doc.revision();
         let doc = Rc::new(RefCell::new(doc));
         Self {
@@ -1364,6 +1446,8 @@ impl Shell {
             last_find: (String::new(), String::new(), false),
             font_menu,
             font_families,
+            table_menu,
+            table_hover,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
@@ -1427,6 +1511,7 @@ impl Shell {
     /// list cached across an edit would lie. Focus returns
     /// to the document so Esc and typing keep working.
     fn toggle_font_menu(&mut self, menu: FontMenu, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_menu = false;
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
@@ -1455,10 +1540,43 @@ impl Shell {
         }
     }
 
+    // --- Table panel (batch 13) ---
+
+    /// Open/close the table panel from its toolbar button.
+    /// One panel at a time: opening it closes a font menu.
+    fn toggle_table_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.table_menu = !self.table_menu;
+        if self.table_menu {
+            self.font_menu = None;
+            self.table_hover = None;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Bookkeep one table action: inserting closes the
+    /// panel (the picker did its job); row/column and
+    /// selection actions keep it open for the next one. A
+    /// refusal — a protected document — keeps it open and
+    /// puts the engine's reason in the status bar.
+    fn apply_table(&mut self, result: Result<(), String>, close_menu: bool) {
+        match result {
+            Ok(()) => {
+                if close_menu {
+                    self.table_menu = false;
+                    self.table_hover = None;
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        // Clicking into the page dismisses an open font menu.
+        // Clicking into the page dismisses an open font menu
+        // or table panel.
         self.font_menu = None;
+        self.table_menu = false;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -1525,6 +1643,7 @@ impl Shell {
     fn open_find_bar(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_gesture();
         self.font_menu = None;
+        self.table_menu = false;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -2080,31 +2199,48 @@ impl Shell {
                 return;
             }
             "tab" => {
-                // In a list, Tab at the item start (or with a
-                // selection) demotes and Shift+Tab promotes,
-                // as in Word; elsewhere Tab inserts a tab
-                // character and Shift+Tab does nothing.
+                // In a table, Tab moves to the next cell
+                // (selecting its content, adding a row after
+                // the last cell) and Shift+Tab to the
+                // previous cell — a table cell wins over the
+                // list rule, as in Word. In a list, Tab at
+                // the item start (or with a selection)
+                // demotes and Shift+Tab promotes; elsewhere
+                // Tab inserts a tab character and Shift+Tab
+                // does nothing.
                 let mut doc = self.doc.borrow_mut();
-                if doc.list_kind().is_some() && extend {
-                    let _ = doc.outdent();
+                let result = if doc.table_state().is_some() {
+                    if extend { doc.back_tab() } else { doc.tab() }
+                } else if doc.list_kind().is_some() && extend {
+                    doc.outdent()
                 } else if doc.list_kind().is_some()
                     && (doc.has_selection() || doc.paragraph_selection_bytes().1 == 0)
                 {
-                    let _ = doc.indent();
+                    doc.indent()
                 } else if !extend {
-                    let _ = doc.tab();
-                }
+                    doc.tab()
+                } else {
+                    Ok(())
+                };
                 drop(doc);
+                if let Err(e) = result {
+                    self.status = e;
+                }
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "escape" => {
-                // An open font menu closes first; then the
-                // find bar (open but document focused after a
-                // page click: Esc still closes it).
+                // An open font menu or table panel closes
+                // first; then the find bar (open but document
+                // focused after a page click: Esc still
+                // closes it).
                 if self.font_menu.is_some() {
                     self.font_menu = None;
+                    cx.notify();
+                } else if self.table_menu {
+                    self.table_menu = false;
+                    self.table_hover = None;
                     cx.notify();
                 } else if self.find_bar.is_some() {
                     self.close_find_bar(window, cx);
@@ -2175,6 +2311,8 @@ impl Shell {
         // describe the old document.
         self.font_menu = None;
         self.font_families = FontFamilies::default();
+        self.table_menu = false;
+        self.table_hover = None;
     }
 
     fn after_save(&mut self, path: &Path) {
@@ -2518,6 +2656,7 @@ impl Render for Shell {
             list_kind,
             can_undo,
             can_redo,
+            table_state,
         ) = {
             let mut d = self.doc.borrow_mut();
             (
@@ -2532,6 +2671,7 @@ impl Render for Shell {
                 d.list_kind(),
                 d.can_undo(),
                 d.can_redo(),
+                d.table_state(),
             )
         };
         let status = format!(
@@ -2804,6 +2944,221 @@ impl Render for Shell {
                 }
             }
         });
+
+        // Table panel row (batch 13), built only when open:
+        // the insert picker (hover highlights the rectangle
+        // that a click inserts, label states its size) and
+        // the row/column/selection controls, disabled
+        // honestly when the caret is not in a table.
+        let table_menu_row = if self.table_menu {
+            let in_table = table_state.is_some();
+            let mut picker = div().flex().flex_col().gap_1().child(
+                div()
+                    .debug_selector(|| "table-picker-label".to_string())
+                    .text_color(rgb(0xcccccc))
+                    .child(table_picker_label(self.table_hover)),
+            );
+            for row in 1..=TABLE_PICKER_ROWS {
+                let mut cells = div().flex().flex_row().gap_1();
+                for col in 1..=TABLE_PICKER_COLS {
+                    let highlighted = self
+                        .table_hover
+                        .is_some_and(|(rows, cols)| row <= rows && col <= cols);
+                    let selector = format!("table-picker-{row}x{col}");
+                    cells = cells.child(
+                        div()
+                            .id(selector.clone())
+                            .debug_selector(move || selector.clone())
+                            .w(px(22.0))
+                            .h(px(22.0))
+                            .rounded_sm()
+                            .border_1()
+                            .border_color(if highlighted {
+                                rgb(0x4da3ff)
+                            } else {
+                                rgb(0x555555)
+                            })
+                            .bg(if highlighted {
+                                rgb(0x0e639c)
+                            } else {
+                                rgb(0x2d2d2d)
+                            })
+                            .cursor_pointer()
+                            .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
+                                if *hovered {
+                                    s.table_hover = Some((row, col));
+                                    cx.notify();
+                                }
+                            }))
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                let result = s.doc.borrow_mut().insert_table(row, col);
+                                s.apply_table(result, true);
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                    );
+                }
+                picker = picker.child(cells);
+            }
+            let action = |label: &'static str| {
+                div()
+                    .id(label)
+                    .debug_selector(move || format!("toolbar-{label}"))
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(0x2d2d2d))
+                    .text_color(if in_table {
+                        rgb(0xeeeeee)
+                    } else {
+                        rgb(0x777777)
+                    })
+                    .when(in_table, |s| {
+                        s.cursor_pointer().hover(|s| s.bg(rgb(0x3d3d3d)))
+                    })
+                    .child(label)
+            };
+            let controls = div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .w(px(620.0))
+                .child(
+                    div()
+                        .debug_selector(|| "table-state".to_string())
+                        .text_color(rgb(0xcccccc))
+                        .child(table_state_label(table_state)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            action("Row Above").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().insert_row_above();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            action("Row Below").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().insert_row_below();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            action("Column Left").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().insert_column_left();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            action("Column Right").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().insert_column_right();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            action("Delete Row").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().delete_row();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(action("Delete Column").on_click(cx.listener(
+                            |s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().delete_column();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            },
+                        ))),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            action("Select Cell").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().select_cell();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            action("Select Row").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().select_row();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            action("Select Column").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().select_column();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            action("Select Table").on_click(cx.listener(|s, _, window, cx| {
+                                if s.doc.borrow().table_state().is_some() {
+                                    let result = s.doc.borrow_mut().select_table();
+                                    s.apply_table(result, false);
+                                }
+                                window.focus(&s.focus, cx);
+                                cx.notify();
+                            })),
+                        ),
+                );
+            Some(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .gap_4()
+                    .px_3()
+                    .py_2()
+                    .bg(rgb(0x2a2d2e))
+                    .text_color(rgb(0xeeeeee))
+                    .child(picker)
+                    .child(controls),
+            )
+        } else {
+            None
+        };
 
         // Find bar row (batch 11), built only when open.
         let find_button = |label: &'static str, active: bool| {
@@ -3152,6 +3507,9 @@ impl Render for Shell {
                     .child(toggle("Numbered", list_kind == Some(ListKind::Numbered), true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_list(ListKind::Numbered); cx.notify(); })))
                     .child(button("Indent").on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().indent(); cx.notify(); })))
                     .child(button("Outdent").on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().outdent(); cx.notify(); })))
+                    .child(toggle("Table", self.table_menu, true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_table_menu(window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -3207,6 +3565,7 @@ impl Render for Shell {
                 div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
             .children(font_menu_row)
+            .children(table_menu_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -3575,13 +3934,15 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH10"),
         env_flag_named("WC_DEMO_BATCH11"),
         env_flag_named("WC_DEMO_BATCH12"),
+        env_flag_named("WC_DEMO_BATCH13"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
             || env_flag_named("WC_DEMO_BATCH9")
             || env_flag_named("WC_DEMO_BATCH10")
             || env_flag_named("WC_DEMO_BATCH11")
-            || env_flag_named("WC_DEMO_BATCH12"))
+            || env_flag_named("WC_DEMO_BATCH12")
+            || env_flag_named("WC_DEMO_BATCH13"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -4777,56 +5138,74 @@ mod tests {
     #[test]
     fn demo_fixture_requires_shot_and_no_supplied_document() {
         // Supplied document: never, whatever the flags say.
-        assert_eq!(demo_fixture(true, true, true, true, true, true, true), None);
+        assert_eq!(
+            demo_fixture(true, true, true, true, true, true, true, true),
+            None
+        );
         // No screenshot mode: demo flags alone do nothing.
         assert_eq!(
-            demo_fixture(false, false, true, true, true, true, true),
+            demo_fixture(false, false, true, true, true, true, true, true),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
         assert_eq!(
-            demo_fixture(false, true, false, false, false, false, false),
+            demo_fixture(false, true, false, false, false, false, false, false),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
-            demo_fixture(false, true, false, true, false, false, false),
+            demo_fixture(false, true, false, true, false, false, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
                 batch10: false,
                 batch11: false,
-                batch12: false
+                batch12: false,
+                batch13: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, true, false, false, false, false),
+            demo_fixture(false, true, true, false, false, false, false, false),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
                 batch10: false,
                 batch11: false,
-                batch12: false
+                batch12: false,
+                batch13: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, true, false, false),
+            demo_fixture(false, true, false, false, true, false, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
                 batch10: true,
                 batch11: false,
-                batch12: false
+                batch12: false,
+                batch13: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, false, true, false),
+            demo_fixture(false, true, false, false, false, true, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
                 batch10: false,
                 batch11: true,
-                batch12: false
+                batch12: false,
+                batch13: false
+            })
+        );
+        assert_eq!(
+            demo_fixture(false, true, false, false, false, false, false, true),
+            Some(DemoFixture {
+                edit: false,
+                batch9: false,
+                batch10: false,
+                batch11: false,
+                batch12: false,
+                batch13: true
             })
         );
     }
@@ -4903,6 +5282,7 @@ mod tests {
                 batch10: false,
                 batch11: false,
                 batch12: false,
+                batch13: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -4926,6 +5306,7 @@ mod tests {
                 batch10: true,
                 batch11: false,
                 batch12: false,
+                batch13: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -4987,6 +5368,7 @@ mod tests {
                 batch10: false,
                 batch11: false,
                 batch12: true,
+                batch13: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -5120,6 +5502,175 @@ mod tests {
         );
         assert_eq!(st.family.as_deref(), Some(family.as_str()));
 
+        // Opposite-slot clicked row (Dot PR #29 P3): an
+        // installed family the document uses in one slot
+        // only must still be offered — and clickable — in
+        // the other slot's menu (per-menu dedupe), in both
+        // directions. The bridge list test proves the
+        // lists; this proves the painted row dispatches.
+        //
+        // East Asian only -> clicked in the Latin menu.
+        click(cx, "toolbar-EastAsianFontFamily");
+        let ea_only = view.read_with(cx, |shell, _| {
+            shell
+                .font_families
+                .available_east_asian
+                .first()
+                .expect("East Asian available families listed")
+                .clone()
+        });
+        let ea_only_row: &'static str =
+            Box::leak(format!("font-east-asian-family-{ea_only}").into_boxed_str());
+        click(cx, ea_only_row);
+        assert_eq!(
+            font_state(cx).east_asian_family.as_deref(),
+            Some(ea_only.as_str()),
+            "East Asian slot set to the picked family"
+        );
+        assert_eq!(font_state(cx).family.as_deref(), Some(family.as_str()));
+        click(cx, "toolbar-FontFamily");
+        assert_eq!(menu(cx), Some(FontMenu::Family));
+        let (in_latin_available, in_latin_document) = view.read_with(cx, |shell, _| {
+            (
+                shell
+                    .font_families
+                    .available
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&ea_only)),
+                shell
+                    .font_families
+                    .document
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&ea_only)),
+            )
+        });
+        assert!(
+            in_latin_available && !in_latin_document,
+            "East Asian-only family offered in the Latin menu's All fonts"
+        );
+        let ea_only_latin_row: &'static str =
+            Box::leak(format!("font-family-{ea_only}").into_boxed_str());
+        click(cx, ea_only_latin_row);
+        assert_eq!(menu(cx), None, "opposite-slot pick closes the menu");
+        assert_eq!(
+            font_state(cx).family.as_deref(),
+            Some(ea_only.as_str()),
+            "clicked opposite-slot row sets the Latin family"
+        );
+        assert_eq!(
+            font_state(cx).east_asian_family.as_deref(),
+            Some(ea_only.as_str()),
+            "East Asian slot keeps the family"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(font_state(cx).family.as_deref(), Some(family.as_str()));
+        assert_eq!(
+            font_state(cx).east_asian_family.as_deref(),
+            Some(ea_only.as_str()),
+            "undoing the Latin pick leaves the East Asian slot"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(
+            font_state(cx).east_asian_family,
+            before.east_asian_family,
+            "undoing the East Asian pick restores it"
+        );
+
+        // Latin only -> clicked in the East Asian menu.
+        // The candidate must be a family whose Latin pick
+        // does not also set the East Asian slot (Word's
+        // rule for installed East Asian faces would put it
+        // in both slots, leaving no opposite row to click)
+        // and must sit near the top of both menus so its
+        // row is painted clickable on any font set: probe
+        // the first few available families on a scratch
+        // sample document.
+        click(cx, "toolbar-FontFamily");
+        let latin_only = view.read_with(cx, |shell, _| {
+            let families = &shell.font_families;
+            let mut probe = DocumentView::sample();
+            probe.select_all().unwrap();
+            let probe_before = probe.font_state().east_asian_family;
+            let mut chosen = None;
+            for candidate in families.available.iter().take(8) {
+                if !families
+                    .available_east_asian
+                    .iter()
+                    .take(8)
+                    .any(|f| f.eq_ignore_ascii_case(candidate))
+                {
+                    continue;
+                }
+                if probe.set_font_family(candidate).is_err() {
+                    continue;
+                }
+                let latin_only = probe.font_state().east_asian_family == probe_before;
+                let _ = probe.undo();
+                if latin_only {
+                    chosen = Some(candidate.clone());
+                    break;
+                }
+            }
+            chosen.expect("an available Latin-only family near the top of both menus")
+        });
+        let latin_only_row: &'static str =
+            Box::leak(format!("font-family-{latin_only}").into_boxed_str());
+        click(cx, latin_only_row);
+        assert_eq!(
+            font_state(cx).family.as_deref(),
+            Some(latin_only.as_str()),
+            "Latin slot set to the picked family"
+        );
+        click(cx, "toolbar-EastAsianFontFamily");
+        assert_eq!(menu(cx), Some(FontMenu::EastAsianFamily));
+        let (in_ea_available, in_ea_document) = view.read_with(cx, |shell, _| {
+            (
+                shell
+                    .font_families
+                    .available_east_asian
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&latin_only)),
+                shell
+                    .font_families
+                    .document_east_asian
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&latin_only)),
+            )
+        });
+        assert!(
+            in_ea_available && !in_ea_document,
+            "Latin-only family offered in the East Asian menu's All fonts"
+        );
+        let latin_only_ea_row: &'static str =
+            Box::leak(format!("font-east-asian-family-{latin_only}").into_boxed_str());
+        click(cx, latin_only_ea_row);
+        assert_eq!(menu(cx), None, "opposite-slot pick closes the menu");
+        let st = font_state(cx);
+        assert_eq!(
+            st.east_asian_family.as_deref(),
+            Some(latin_only.as_str()),
+            "clicked opposite-slot row sets the East Asian family"
+        );
+        assert!(st.east_asian_named);
+        assert_eq!(
+            st.family.as_deref(),
+            Some(latin_only.as_str()),
+            "Latin slot keeps the family"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(
+            font_state(cx).east_asian_family,
+            before.east_asian_family,
+            "undoing the East Asian pick restores it"
+        );
+        assert_eq!(
+            font_state(cx).family.as_deref(),
+            Some(latin_only.as_str()),
+            "undoing the East Asian pick leaves the Latin slot"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(font_state(cx).family.as_deref(), Some(family.as_str()));
+
         // Size dropdown: pick 18.
         click(cx, "toolbar-FontSize");
         assert_eq!(menu(cx), Some(FontMenu::Size));
@@ -5155,6 +5706,197 @@ mod tests {
         assert_eq!(font_state(cx).size, Some(20.0), "ctrl-shift-. grows");
         cx.simulate_keystrokes("ctrl-shift-,");
         assert_eq!(font_state(cx).size, Some(18.0), "ctrl-shift-, shrinks");
+    }
+
+    #[test]
+    fn table_panel_labels_honest() {
+        assert_eq!(
+            table_state_label(Some(TableState {
+                rows: 3,
+                cols: 4,
+                row: 1,
+                col: 2
+            })),
+            "Table 3 rows \u{00d7} 4 columns \u{2014} cell row 2, column 3"
+        );
+        assert_eq!(
+            table_state_label(None),
+            "Caret is not in a table \u{2014} row/column controls disabled"
+        );
+        assert_eq!(
+            table_picker_label(Some((2, 3))),
+            "Insert table: 2 rows \u{00d7} 3 columns"
+        );
+        assert_eq!(table_picker_label(None), "Insert table: hover, then click");
+    }
+
+    #[test]
+    fn apply_demo_fixture_batch13_table_column_selected() {
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(
+            &mut doc,
+            DemoFixture {
+                edit: false,
+                batch9: false,
+                batch10: false,
+                batch11: false,
+                batch12: false,
+                batch13: true,
+            },
+        );
+        assert_eq!(
+            doc.table_state(),
+            Some(TableState {
+                rows: 3,
+                cols: 4,
+                row: 2,
+                col: 1
+            }),
+            "fixture leaves the Qty column selected (focus in its last cell)"
+        );
+        let selected = doc.selected_text();
+        for cell in ["Qty", "12", "4"] {
+            assert!(selected.contains(cell), "column selected: {selected:?}");
+        }
+        assert!(
+            !selected.contains("Item") && !selected.contains("Total"),
+            "only the Qty column: {selected:?}"
+        );
+        assert_eq!(doc.selection_rects().len(), 3, "one shaded rect per cell");
+    }
+
+    /// Batch 13: table panel through real GPUI dispatch —
+    /// toolbar Table opens the panel, disabled controls do
+    /// nothing outside a table, the picker inserts the
+    /// clicked size, typing + Tab/Shift+Tab navigate cells,
+    /// panel buttons add/delete rows and columns and select
+    /// a column, Esc closes without applying.
+    #[gpui::test]
+    fn gpui_dispatch_table_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let table_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().table_state())
+        };
+        let panel_open =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.table_menu);
+
+        // Open the panel; caret is in plain text, so the
+        // row/column controls are disabled and clicking one
+        // changes nothing.
+        click(cx, "toolbar-Table");
+        assert!(panel_open(cx), "Table button opens the panel");
+        assert_eq!(table_state(cx), None, "caret not in a table yet");
+        let rev = view.read_with(cx, |shell, _| shell.doc.borrow().revision());
+        click(cx, "toolbar-Row Below");
+        assert_eq!(table_state(cx), None, "disabled Row Below does nothing");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().revision()),
+            rev,
+            "disabled control bumps no revision"
+        );
+        assert!(panel_open(cx), "panel stays open");
+
+        // Picker: click the 2 rows x 3 columns cell.
+        click(cx, "table-picker-2x3");
+        assert!(!panel_open(cx), "inserting closes the panel");
+        assert_eq!(
+            table_state(cx),
+            Some(TableState {
+                rows: 2,
+                cols: 3,
+                row: 0,
+                col: 0
+            }),
+            "picker inserted 2x3, caret in first cell"
+        );
+
+        // Type in the first cell, Tab to the next (content
+        // selected), type there, Shift+Tab back.
+        cx.simulate_keystrokes("a 1");
+        cx.simulate_keystrokes("tab");
+        assert_eq!(
+            table_state(cx).map(|t| (t.row, t.col)),
+            Some((0, 1)),
+            "Tab next cell"
+        );
+        cx.simulate_keystrokes("a 2");
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(
+            table_state(cx).map(|t| (t.row, t.col)),
+            Some((0, 0)),
+            "Shift+Tab previous cell"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            "a1",
+            "first cell text intact"
+        );
+
+        // Panel controls: add a row below and a column
+        // right, select the column, delete the column,
+        // delete a row — panel stays open throughout.
+        click(cx, "toolbar-Table");
+        assert!(panel_open(cx));
+        click(cx, "toolbar-Row Below");
+        assert_eq!(table_state(cx).map(|t| t.rows), Some(3), "Row Below adds");
+        assert!(panel_open(cx), "panel stays open after Row Below");
+        click(cx, "toolbar-Column Right");
+        assert_eq!(
+            table_state(cx).map(|t| t.cols),
+            Some(4),
+            "Column Right adds"
+        );
+        click(cx, "toolbar-Select Column");
+        let selected = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        assert!(
+            !selected.contains("a1") && !selected.contains("a2"),
+            "inserted empty column selected: {selected:?}"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selection_rects().len()),
+            3,
+            "selected column shades one rect per row"
+        );
+        click(cx, "toolbar-Delete Column");
+        assert_eq!(
+            table_state(cx).map(|t| t.cols),
+            Some(3),
+            "Delete Column removes it"
+        );
+        click(cx, "toolbar-Delete Row");
+        assert_eq!(
+            table_state(cx).map(|t| t.rows),
+            Some(2),
+            "Delete Row removes a row"
+        );
+
+        // Undo restores the deleted row; Esc closes the
+        // panel without applying anything.
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(
+            table_state(cx).map(|t| t.rows),
+            Some(3),
+            "undo restores the row"
+        );
+        cx.simulate_keystrokes("escape");
+        assert!(!panel_open(cx), "Esc closes the table panel");
+        assert_eq!(table_state(cx).map(|t| (t.rows, t.cols)), Some((3, 3)));
     }
 
     /// Dot PR #26 P3: binding-level smoke through real GPUI

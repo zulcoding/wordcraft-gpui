@@ -1,0 +1,661 @@
+//! Batch 13 table tests: insert picker sizes, Tab /
+//! Shift+Tab cell navigation, add/delete row/column, cell
+//! selection, undo, protected guard, and save/reopen —
+//! through the bridge API the GPUI shell uses, on real
+//! engine documents. Every mutation is an engine command
+//! (`insert.table`, `text.tab` / `text.backTab`,
+//! `table.insertRow*` / `insertColumn*` / `deleteRow` /
+//! `deleteColumn`, `table.select*`), never reimplemented
+//! here, so merged cells, undo grouping, the protected
+//! guard, and .docx round-trip are the engine's own.
+
+use super::style_list_tests::{fixture_view, nested_styles_xml, numbering_xml, read_only_settings};
+use super::*;
+use wordcraft_engine::doc::{Block, Document};
+
+fn view(text: &str) -> DocumentView {
+    let mut v = DocumentView::from_session(Session::new(Document::from_text(text)), "table".into());
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+/// Grid contents of the first body table, cell by cell —
+/// ground truth beside the bridge-state assertions.
+fn grid(v: &DocumentView) -> Vec<Vec<String>> {
+    for block in &v.session.doc.body {
+        if let Block::Table(table) = &**block {
+            return table
+                .rows
+                .iter()
+                .map(|row| {
+                    row.cells
+                        .iter()
+                        .map(|cell| {
+                            cell.blocks
+                                .iter()
+                                .filter_map(|b| match &**b {
+                                    Block::Para(p) => Some(p.plain_text()),
+                                    _ => None,
+                                })
+                                .collect::<Vec<_>>()
+                                .join("\n")
+                        })
+                        .collect()
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// Insert a table at the caret and type `cells` into it
+/// row by row, Tabbing between cells (which also proves
+/// Tab selects the next cell: typing replaces, never
+/// appends to, a filled cell visited again).
+fn filled(rows: usize, cols: usize, cells: &[&str]) -> DocumentView {
+    assert_eq!(cells.len(), rows * cols, "fixture fills every cell");
+    let mut v = view("alpha beta");
+    v.insert_table(rows, cols).unwrap();
+    for (i, text) in cells.iter().enumerate() {
+        if i > 0 {
+            v.tab().unwrap();
+        }
+        v.insert_text(text).unwrap();
+    }
+    v
+}
+
+#[test]
+fn table_insert_state_and_invalid_sizes_refuse() {
+    let mut v = view("alpha beta");
+    assert_eq!(v.table_state(), None, "no table at a plain caret");
+
+    // Invalid sizes refuse before any command runs.
+    let rev = v.revision();
+    for (rows, cols) in [
+        (0, 2),
+        (2, 0),
+        (0, 0),
+        (MAX_TABLE_ROWS + 1, 2),
+        (2, MAX_TABLE_COLS + 1),
+    ] {
+        assert!(v.insert_table(rows, cols).is_err(), "{rows}x{cols} refused");
+    }
+    assert_eq!(v.revision(), rev, "refusals bump nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
+    assert_eq!(v.paragraph_text(), "alpha beta");
+
+    // Insert 2 rows x 3 cols at the caret: caret lands in
+    // the first cell, the original paragraph survives after
+    // the table.
+    v.insert_table(2, 3).unwrap();
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 2,
+            cols: 3,
+            row: 0,
+            col: 0
+        })
+    );
+    assert_eq!(grid(&v), vec![vec!["", "", ""], vec!["", "", ""]]);
+    assert!(v.dirty() && v.can_undo());
+
+    // One undo removes the whole table; redo restores it.
+    v.undo().unwrap();
+    assert_eq!(v.table_state(), None, "undo removes the table");
+    assert!(grid(&v).is_empty());
+    assert_eq!(v.paragraph_text(), "alpha beta");
+    v.redo().unwrap();
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 2,
+            cols: 3,
+            row: 0,
+            col: 0
+        }),
+        "redo restores the table and caret cell"
+    );
+}
+
+#[test]
+fn table_insert_replaces_selection() {
+    let mut v = view("alpha beta");
+    v.set_paragraph_selection_bytes(6, 10);
+    assert_eq!(v.selected_text(), "beta");
+    v.insert_table(1, 2).unwrap();
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 1,
+            cols: 2,
+            row: 0,
+            col: 0
+        })
+    );
+    // The selected text is gone; "alpha " remains outside.
+    v.select_table().unwrap();
+    assert!(!v.selected_text().contains("beta"));
+    v.undo().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "alpha beta",
+        "undo restores selection text"
+    );
+}
+
+#[test]
+fn table_tab_shift_tab_navigation_and_add_row_at_end() {
+    let mut v = filled(2, 2, &["a1", "a2", "b1", "b2"]);
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["b1", "b2"]],
+        "typed row by row through Tab"
+    );
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 2,
+            cols: 2,
+            row: 1,
+            col: 1
+        }),
+        "caret in the last filled cell"
+    );
+
+    // Shift+Tab walks back cell by cell, wrapping to the
+    // previous row's last cell, and stops at the first cell.
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((1, 0)));
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 1)));
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 0)));
+    let undoable = v.can_undo();
+    v.back_tab().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "Shift+Tab in the first cell stays"
+    );
+    assert_eq!(v.can_undo(), undoable, "staying put adds no undo step");
+    assert_eq!(grid(&v), vec![vec!["a1", "a2"], vec!["b1", "b2"]]);
+
+    // Tab selects the next cell's content: typing replaces
+    // it instead of appending.
+    v.tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 1)));
+    assert_eq!(v.selected_text(), "a2", "Tab selects cell content");
+    v.insert_text("A2").unwrap();
+    assert_eq!(grid(&v)[0][1], "A2", "typing replaced the selected cell");
+
+    // Tab in the last cell adds a row and lands in it; one
+    // undo removes exactly that row.
+    v.tab().unwrap(); // b1
+    v.tab().unwrap(); // b2
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((1, 1)));
+    v.tab().unwrap();
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 3,
+            cols: 2,
+            row: 2,
+            col: 0
+        }),
+        "Tab past the last cell adds a row"
+    );
+    assert_eq!(grid(&v)[2], vec!["", ""]);
+    v.undo().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| s.rows),
+        Some(2),
+        "undo removes the added row"
+    );
+    assert_eq!(grid(&v), vec![vec!["a1", "A2"], vec!["b1", "b2"]]);
+    v.redo().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| s.rows),
+        Some(3),
+        "redo re-adds the row"
+    );
+
+    // Navigation preserves undo/redo exactly: undo the
+    // added row, Tab around the cells, and redo still
+    // re-adds it — navigation neither adds an undo step
+    // nor clears the redo stack. Typing in the next cell
+    // is its own undo step, not joined to the last cell's.
+    v.undo().unwrap();
+    assert_eq!(v.table_state().map(|s| s.rows), Some(2));
+    assert!(v.can_redo());
+    v.back_tab().unwrap();
+    v.back_tab().unwrap();
+    v.tab().unwrap();
+    assert!(v.can_redo(), "cell navigation keeps the redo stack");
+    v.redo().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| s.rows),
+        Some(3),
+        "redo survives navigation"
+    );
+    v.undo().unwrap();
+    assert_eq!(v.table_state().map(|s| s.rows), Some(2));
+}
+
+#[test]
+fn table_add_delete_row_column_undo_redo() {
+    let mut v = filled(2, 2, &["a1", "a2", "b1", "b2"]);
+    // Caret back to a1 (first cell).
+    v.back_tab().unwrap();
+    v.back_tab().unwrap();
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 0)));
+
+    // Row below / above.
+    v.insert_row_below().unwrap();
+    assert_eq!(v.table_state().map(|s| s.rows), Some(3));
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["", ""], vec!["b1", "b2"]]
+    );
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((1, 0)),
+        "caret goes into the inserted row"
+    );
+    // Back to a1, then insert above it.
+    v.back_tab().unwrap();
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 0)));
+    v.insert_row_above().unwrap();
+    assert_eq!(v.table_state().map(|s| s.rows), Some(4));
+    assert_eq!(grid(&v)[0], vec!["", ""], "row above the caret row");
+    assert_eq!(grid(&v)[1], vec!["a1", "a2"]);
+    // The back_tabs between the inserts were navigation:
+    // they added no undo steps, so two undos remove both
+    // inserted rows (not the caret moves).
+    v.undo().unwrap();
+    v.undo().unwrap();
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["b1", "b2"]],
+        "both row inserts undone"
+    );
+    v.redo().unwrap();
+    v.redo().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| s.rows),
+        Some(4),
+        "redo re-inserts both rows"
+    );
+    v.undo().unwrap();
+    v.undo().unwrap();
+
+    // Column right / left of the caret column.
+    v.insert_column_right().unwrap();
+    assert_eq!(v.table_state().map(|s| s.cols), Some(3));
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "", "a2"], vec!["b1", "", "b2"]],
+        "column right of caret column"
+    );
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 1)),
+        "caret goes into the inserted column"
+    );
+    // Back to a1, then insert left of it.
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 0)));
+    v.insert_column_left().unwrap();
+    assert_eq!(v.table_state().map(|s| s.cols), Some(4));
+    assert_eq!(
+        grid(&v)[0],
+        vec!["", "a1", "", "a2"],
+        "column left of caret column"
+    );
+    v.undo().unwrap();
+    v.undo().unwrap();
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["b1", "b2"]],
+        "column inserts undone"
+    );
+
+    // Delete the caret row, then undo it back.
+    v.delete_row().unwrap();
+    assert_eq!(grid(&v), vec![vec!["b1", "b2"]], "caret row deleted");
+    v.undo().unwrap();
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["b1", "b2"]],
+        "undo restores the row"
+    );
+    v.redo().unwrap();
+    assert_eq!(grid(&v), vec![vec!["b1", "b2"]], "redo deletes it again");
+    v.undo().unwrap();
+
+    // Delete the caret column, then undo it back.
+    v.delete_column().unwrap();
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a2"], vec!["b2"]],
+        "caret column deleted"
+    );
+    assert_eq!(v.table_state().map(|s| s.cols), Some(1));
+    v.undo().unwrap();
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["b1", "b2"]],
+        "undo restores the column"
+    );
+
+    // Deleting down to nothing removes the table, and undo
+    // brings the whole table back.
+    v.delete_row().unwrap();
+    v.delete_row().unwrap();
+    assert_eq!(v.table_state(), None, "last row deleted: table gone");
+    assert!(grid(&v).is_empty());
+    v.undo().unwrap();
+    assert_eq!(
+        grid(&v),
+        vec![vec!["b1", "b2"]],
+        "undo restores the last row"
+    );
+}
+
+#[test]
+fn table_cell_selection_shades_cells_not_stream() {
+    let mut v = filled(
+        3,
+        3,
+        &["a1", "a2", "a3", "b1", "b2", "b3", "c1", "c2", "c3"],
+    );
+    // Caret to b2 (row 1, col 1).
+    for _ in 0..4 {
+        v.back_tab().unwrap();
+    }
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((1, 1)));
+
+    // Select Column: only the middle column's cells, shaded
+    // as three cell rects — the stream between the corners
+    // (a3, b1, ...) is not selected or painted.
+    let rev = v.revision();
+    v.select_column().unwrap();
+    assert_eq!(v.revision(), rev, "selection is pure: no revision bump");
+    let selected = v.selected_text();
+    for cell in ["a2", "b2", "c2"] {
+        assert!(
+            selected.contains(cell),
+            "column selection has {cell}: {selected:?}"
+        );
+    }
+    for cell in ["a1", "a3", "b1", "b3", "c1", "c3"] {
+        assert!(
+            !selected.contains(cell),
+            "column selection excludes {cell}: {selected:?}"
+        );
+    }
+    let rects = v.selection_rects();
+    assert_eq!(rects.len(), 3, "one shaded rect per column cell: {rects:?}");
+    assert!(
+        rects.iter().all(|(_, r)| r.w > 10.0 && r.h > 5.0),
+        "cell-sized rects: {rects:?}"
+    );
+    let xs: Vec<f32> = rects.iter().map(|(_, r)| r.x).collect();
+    assert!(
+        xs.iter().all(|x| (x - xs[0]).abs() < 1.0),
+        "column rects share one x: {xs:?}"
+    );
+
+    // Deleting with a column selected deletes that column.
+    v.delete_column().unwrap();
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a3"], vec!["b1", "b3"], vec!["c1", "c3"]],
+        "selected column deleted"
+    );
+    v.undo().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.rows, s.cols)), Some((3, 3)));
+
+    // Select Row / Cell / Table from b2 again. (Undo left
+    // the caret in the table; walk to b2 by state.)
+    while v.table_state().map(|s| (s.row, s.col)) != Some((1, 1)) {
+        let (row, col) = v.table_state().map(|s| (s.row, s.col)).unwrap();
+        if (row, col) < (1, 1) {
+            v.tab().unwrap();
+        } else {
+            v.back_tab().unwrap();
+        }
+    }
+    v.select_row().unwrap();
+    let selected = v.selected_text();
+    for cell in ["b1", "b2", "b3"] {
+        assert!(selected.contains(cell), "row selection has {cell}");
+    }
+    assert!(
+        !selected.contains("a1") && !selected.contains("c3"),
+        "row only: {selected:?}"
+    );
+    assert_eq!(v.selection_rects().len(), 3, "one rect per row cell");
+
+    // Select Row left the focus in b3; step back to b2 and
+    // select that cell.
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((1, 1)));
+    v.select_cell().unwrap();
+    assert_eq!(v.selected_text(), "b2", "cell selection is the one cell");
+    assert_eq!(v.selection_rects().len(), 1, "one cell rect");
+
+    v.select_table().unwrap();
+    let selected = v.selected_text();
+    for cell in ["a1", "b2", "c3"] {
+        assert!(selected.contains(cell), "table selection has {cell}");
+    }
+    assert_eq!(v.selection_rects().len(), 9, "one rect per table cell");
+}
+
+#[test]
+fn table_empty_cell_selection_still_shades() {
+    // A selected empty cell is a collapsed stream selection;
+    // it must still shade the cell (Word does), or Select
+    // Cell on an empty cell looks like nothing happened.
+    let mut v = view("alpha");
+    v.insert_table(2, 2).unwrap();
+    assert!(!v.has_selection());
+    v.select_cell().unwrap();
+    assert_eq!(v.selected_text(), "");
+    let rects = v.selection_rects();
+    assert_eq!(rects.len(), 1, "empty cell shades: {rects:?}");
+    assert!(
+        rects[0].1.w > 10.0 && rects[0].1.h > 5.0,
+        "cell-sized: {rects:?}"
+    );
+}
+
+#[test]
+fn table_protected_guard_refuses_and_editable_region_works() {
+    // Paragraph 1 inside the editable exception, paragraph 2
+    // protected (same fixture shape as batch 10/12).
+    let mut v = fixture_view(
+        r#"<w:p><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>editable plain</w:t></w:r></w:p><w:p><w:permEnd w:id="1"/><w:r><w:t>protected plain</w:t></w:r></w:p>"#,
+        &nested_styles_xml(0),
+        &numbering_xml(&["decimal"; 9]),
+        Some(&read_only_settings()),
+    );
+    // Inserting a table in the protected paragraph refuses
+    // with no mutation at all.
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(v.paragraph_text(), "protected plain");
+    // Caret inside the protected text, not at its start:
+    // the paragraph start is the editable exception's end
+    // boundary, where an insert still counts as editable.
+    v.set_paragraph_selection_bytes(5, 5);
+    let rev = v.revision();
+    assert!(v.insert_table(2, 2).is_err(), "protected insert refused");
+    assert_eq!(v.revision(), rev, "refused insert bumps nothing");
+    assert!(!v.dirty() && !v.can_undo());
+    assert!(grid(&v).is_empty(), "no table leaked into protected text");
+    assert_eq!(v.paragraph_text(), "protected plain");
+
+    // Inside the editable exception the same insert works
+    // (caret inside the editable text, not at its start
+    // boundary, where the insert would land before the
+    // exception).
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.paragraph_text(), "editable plain");
+    v.set_paragraph_selection_bytes(8, 8);
+    v.insert_table(2, 2).unwrap();
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 2,
+            cols: 2,
+            row: 0,
+            col: 0
+        }),
+        "table inserted in the editable region"
+    );
+    v.undo().unwrap();
+    assert!(
+        grid(&v).is_empty(),
+        "undo removes the editable-region table"
+    );
+}
+
+#[test]
+fn table_protected_table_structure_refuses() {
+    // A table entirely in protected text (editable
+    // exception only around the first paragraph): row /
+    // column structure edits refuse, navigation and cell
+    // selection still work.
+    let cell = |text: &str| format!(r#"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#);
+    let body = format!(
+        r#"<w:p><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>editable</w:t></w:r><w:permEnd w:id="1"/></w:p><w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{}{}</w:tr><w:tr>{}{}</w:tr></w:tbl><w:p><w:r><w:t>after</w:t></w:r></w:p>"#,
+        cell("a1"),
+        cell("a2"),
+        cell("b1"),
+        cell("b2")
+    );
+    let mut v = fixture_view(
+        &body,
+        &nested_styles_xml(0),
+        &numbering_xml(&["decimal"; 9]),
+        Some(&read_only_settings()),
+    );
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["b1", "b2"]],
+        "fixture table imported"
+    );
+    // Move the caret into the first cell.
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 2,
+            cols: 2,
+            row: 0,
+            col: 0
+        }),
+        "caret in protected table cell: {:?}",
+        v.paragraph_text()
+    );
+
+    let rev = v.revision();
+    for (name, result) in [
+        ("insert row above", v.insert_row_above()),
+        ("insert row below", v.insert_row_below()),
+        ("insert column left", v.insert_column_left()),
+        ("insert column right", v.insert_column_right()),
+        ("delete row", v.delete_row()),
+        ("delete column", v.delete_column()),
+    ] {
+        assert!(result.is_err(), "{name} refused in protected table");
+    }
+    assert_eq!(
+        grid(&v),
+        vec![vec!["a1", "a2"], vec!["b1", "b2"]],
+        "structure unchanged"
+    );
+    assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
+    let _ = rev;
+
+    // Navigation and selection are not edits: they work.
+    v.tab().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 1)),
+        "Tab navigates"
+    );
+    assert_eq!(v.selected_text(), "a2");
+    v.back_tab().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "Shift+Tab navigates"
+    );
+    v.select_column().unwrap();
+    assert!(v.selected_text().contains("a1") && v.selected_text().contains("b1"));
+    assert_eq!(
+        v.selection_rects().len(),
+        2,
+        "protected column still shades"
+    );
+}
+
+#[test]
+fn table_save_reopen_round_trip() {
+    let dir = std::env::temp_dir().join(format!("wc-table-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("table.docx");
+
+    let mut v = filled(2, 3, &["a1", "a2", "a3", "b1", "b2", "b3"]);
+    v.insert_row_below().unwrap();
+    assert_eq!(v.table_state().map(|s| s.rows), Some(3));
+    v.save_to(&target).unwrap();
+    assert!(!v.dirty());
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    assert_eq!(
+        grid(&reopened),
+        vec![
+            vec!["a1", "a2", "a3"],
+            vec!["b1", "b2", "b3"],
+            vec!["", "", ""]
+        ],
+        "table shape and cell text survive save/reopen"
+    );
+    // Caret into the table and Tab through the reopened
+    // cells; undo history does not persist across reopen.
+    reopened.nav("caret.docStart", false).unwrap();
+    assert_eq!(
+        reopened.table_state(),
+        Some(TableState {
+            rows: 3,
+            cols: 3,
+            row: 0,
+            col: 0
+        }),
+        "reopened caret in first cell"
+    );
+    assert!(!reopened.can_undo(), "no undo history after reopen");
+    assert_eq!(reopened.paragraph_text(), "a1");
+    reopened.tab().unwrap();
+    assert_eq!(reopened.selected_text(), "a2", "Tab selects reopened cell");
+    // Structure edits work after reopen, with undo.
+    reopened.delete_column().unwrap();
+    assert_eq!(
+        grid(&reopened)[0],
+        vec!["a1", "a3"],
+        "column deleted after reopen"
+    );
+    reopened.undo().unwrap();
+    assert_eq!(
+        grid(&reopened)[0],
+        vec!["a1", "a2", "a3"],
+        "undo restores it"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

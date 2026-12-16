@@ -207,6 +207,30 @@ pub struct ReplaceStatus {
     pub current: Option<usize>,
 }
 
+/// Table state at the caret (batch 13): the innermost
+/// table the caret (selection focus) is in — its row and
+/// grid-column counts and the caret cell's 0-based row /
+/// cell index. `None` outside a table, so the shell can
+/// disable the row/column controls honestly instead of
+/// letting them fail. `cols` is the table's grid width;
+/// a row with merged cells holds fewer cell objects, and
+/// `col` is the cell index in its row, not a grid column.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TableState {
+    pub rows: usize,
+    pub cols: usize,
+    pub row: usize,
+    pub col: usize,
+}
+
+/// Largest table the insert picker / bridge will create:
+/// the engine's own insert limits (`insert.table` clamps
+/// rows to 1000 and columns to 63) — the bridge refuses
+/// beyond them instead of silently clamping, so a picked
+/// size is the size inserted or an honest error.
+pub const MAX_TABLE_ROWS: usize = 1000;
+pub const MAX_TABLE_COLS: usize = 63;
+
 /// Opaque selection snapshot for Esc-closes-find-bar: the
 /// exact selection plus the document revision it belongs to.
 /// Restoring after an edit (replace) would point into changed
@@ -630,13 +654,32 @@ impl DocumentView {
     }
 
     /// Selection highlight rects (page, rect in page points).
+    /// Whole-cell selections (batch 13: Select Cell / Row /
+    /// Column / Table) shade the picked cells themselves —
+    /// empty cells included, and never the cells between the
+    /// corners of a column selection, which a stream
+    /// highlight would paint. A stream selection shades its
+    /// text, with any table row it takes whole shaded as
+    /// cells (engine `table_mouse` geometry, the same the
+    /// upstream frontend paints). A selected empty cell is
+    /// a collapsed stream selection, so the cell range is
+    /// checked before the collapsed shortcut.
     pub fn selection_rects(&self) -> Vec<(usize, Rect)> {
-        if self.session.sel.is_collapsed() {
+        let rects = if let Some(range) = self.session.cell_range() {
+            wordcraft_engine::cmd::table_mouse::cell_rects(&self.layout, &self.session.doc, range)
+        } else if self.session.sel.is_collapsed() {
             return Vec::new();
-        }
-        let (a, b) = self.session.sel.ordered();
-        self.layout
-            .selection_rects(&self.session.doc, &a, &b, self.session.page_hint)
+        } else {
+            let (a, b) = self.session.sel.ordered();
+            wordcraft_engine::cmd::table_mouse::selection_rects(
+                &self.layout,
+                &self.session.doc,
+                &a,
+                &b,
+                self.session.page_hint,
+            )
+        };
+        rects
             .into_iter()
             .map(|(page, r)| {
                 (
@@ -721,8 +764,217 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Tab (engine `text.tab`): in a table, move to the
+    /// next cell and select its content, adding a row after
+    /// the last cell (Word behavior, one undo step for the
+    /// added row); in a list item at its start, demote;
+    /// elsewhere insert a tab character / indent. The shell
+    /// routes list Tab through `indent` for the style-only
+    /// normalization, but a table cell always wins over the
+    /// list rule (see the shell key handler).
+    ///
+    /// Pure cell navigation is not an edit: it adds no undo
+    /// step, does not clear the redo stack, and does not
+    /// dirty the document (Word behavior). The engine
+    /// command is mutating (it can add the row / demote /
+    /// type a tab), and its checkpoint counts a selection
+    /// change as a change, so navigation runs it under a
+    /// snapshot and restores the history/dirty state,
+    /// keeping only the new selection — see
+    /// `navigate_table`.
     pub fn tab(&mut self) -> Result<(), String> {
+        if self.table_state().is_some() && !self.in_last_cell() {
+            return self.navigate_table("text.tab");
+        }
         self.run("text.tab", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Shift+Tab (engine `text.backTab`): in a table, move
+    /// to the previous cell (a no-op in the first cell,
+    /// navigation only — no undo step, redo preserved, as
+    /// with [`Self::tab`]); in a list item, promote;
+    /// elsewhere outdent. The shell only calls this in a
+    /// table or a list, so Shift+Tab on a plain paragraph
+    /// stays a no-op there.
+    pub fn back_tab(&mut self) -> Result<(), String> {
+        if self.table_state().is_some() {
+            return self.navigate_table("text.backTab");
+        }
+        self.run("text.backTab", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Whether the caret is in the last cell of the last
+    /// row of its innermost table — where Tab adds a row
+    /// instead of only navigating.
+    fn in_last_cell(&self) -> bool {
+        let focus = &self.session.sel.focus;
+        let Some((table_path, row, col)) = focus.path.cell() else {
+            return false;
+        };
+        let Some(table) = self.session.doc.table(focus.story, &table_path) else {
+            return false;
+        };
+        row + 1 >= table.rows.len()
+            && table
+                .rows
+                .get(row)
+                .is_some_and(|r| col + 1 >= r.cells.len())
+    }
+
+    /// Run a cell-navigation command (`text.tab` /
+    /// `text.backTab`) keeping only its selection: the
+    /// snapshot restore puts back the document (unchanged
+    /// by navigation), undo/redo stacks, and dirty flag
+    /// the mutating command's checkpoint would otherwise
+    /// consume, then the new selection is re-applied.
+    /// Typing is closed so text typed in the next cell is
+    /// its own undo step, never joined to the previous
+    /// cell's. No bridge revision bump: the document and
+    /// its scenes did not change, only the selection.
+    fn navigate_table(&mut self, command: &str) -> Result<(), String> {
+        self.drag = None;
+        let snapshot = self.session.edit_snapshot();
+        match self.session.run(command, &serde_json::json!({})) {
+            Ok(_) => {
+                let selection = self.session.sel.clone();
+                self.session.restore(snapshot);
+                self.session.sel = selection;
+                self.session.close_typing();
+                if let Some((page, _)) = self.caret_rect() {
+                    self.session.page_hint = page;
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.session.restore(snapshot);
+                Err(e.to_string())
+            }
+        }
+    }
+
+    // --- Tables (batch 13): every mutation is an engine
+    // command (`insert.table`, `table.insertRow*`,
+    // `table.insertColumn*`, `table.deleteRow/Column`,
+    // `table.select*`), so undo grouping, the protected
+    // guard, merged-cell handling, and .docx round-trip
+    // are the engine's own.
+
+    /// Table state at the caret, or `None` outside a table
+    /// (see [`TableState`]). Read-only.
+    pub fn table_state(&self) -> Option<TableState> {
+        let focus = &self.session.sel.focus;
+        let (table_path, row, col) = focus.path.cell()?;
+        let table = self.session.doc.table(focus.story, &table_path)?;
+        Some(TableState {
+            rows: table.rows.len(),
+            cols: table.cols(),
+            row,
+            col,
+        })
+    }
+
+    /// Insert a `rows` × `cols` table at the caret (engine
+    /// `insert.table`): it replaces the selection, splits
+    /// the caret paragraph as Word does, keeps a paragraph
+    /// after the table, and leaves the caret in the first
+    /// cell. Inside a cell it inserts a nested table.
+    /// Sizes outside `1..=MAX_TABLE_ROWS` ×
+    /// `1..=MAX_TABLE_COLS` are refused before any command
+    /// runs — no dirty flag, revision bump, or undo step —
+    /// rather than silently clamped to a different size
+    /// than picked. Undoable; a protected document refuses
+    /// through the engine guard with no mutation.
+    pub fn insert_table(&mut self, rows: usize, cols: usize) -> Result<(), String> {
+        if !(1..=MAX_TABLE_ROWS).contains(&rows) || !(1..=MAX_TABLE_COLS).contains(&cols) {
+            return Err(format!(
+                "table size must be 1–{MAX_TABLE_ROWS} rows × 1–{MAX_TABLE_COLS} columns"
+            ));
+        }
+        self.run(
+            "insert.table",
+            serde_json::json!({ "rows": rows, "cols": cols }),
+        )?;
+        Ok(())
+    }
+
+    /// Insert a row above the caret row (engine
+    /// `table.insertRowAbove`). Undoable; protected guard
+    /// applies; outside a table the engine refuses.
+    pub fn insert_row_above(&mut self) -> Result<(), String> {
+        self.run("table.insertRowAbove", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Insert a row below the caret row (engine
+    /// `table.insertRowBelow`).
+    pub fn insert_row_below(&mut self) -> Result<(), String> {
+        self.run("table.insertRowBelow", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Insert a column left of the caret column (engine
+    /// `table.insertColumnLeft`).
+    pub fn insert_column_left(&mut self) -> Result<(), String> {
+        self.run("table.insertColumnLeft", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Insert a column right of the caret column (engine
+    /// `table.insertColumnRight`).
+    pub fn insert_column_right(&mut self) -> Result<(), String> {
+        self.run("table.insertColumnRight", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Delete the caret row — or every row the cell
+    /// selection covers (engine `table.deleteRow`).
+    /// Deleting the last row deletes the table. Undoable;
+    /// protected guard applies.
+    pub fn delete_row(&mut self) -> Result<(), String> {
+        self.run("table.deleteRow", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Delete the caret column — or every column the cell
+    /// selection covers (engine `table.deleteColumn`).
+    /// Deleting the last column deletes the table.
+    pub fn delete_column(&mut self) -> Result<(), String> {
+        self.run("table.deleteColumn", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Select the caret cell whole (engine
+    /// `table.selectCell`): a cell selection, shaded as a
+    /// cell even when empty. Pure — no mutation or undo
+    /// step.
+    pub fn select_cell(&mut self) -> Result<(), String> {
+        self.run("table.selectCell", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Select the caret row whole (engine
+    /// `table.selectRow`). Pure.
+    pub fn select_row(&mut self) -> Result<(), String> {
+        self.run("table.selectRow", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Select the caret column whole (engine
+    /// `table.selectColumn`): every row's cell in the
+    /// caret grid column(s), shaded as cells — the cells
+    /// between the corners in other columns are not
+    /// selected. Pure.
+    pub fn select_column(&mut self) -> Result<(), String> {
+        self.run("table.selectColumn", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Select the whole table (engine
+    /// `table.selectTable`). Pure.
+    pub fn select_table(&mut self) -> Result<(), String> {
+        self.run("table.selectTable", serde_json::json!({}))?;
         Ok(())
     }
 
@@ -2287,6 +2539,13 @@ mod find_replace_tests;
 /// protected guard, save/reopen.
 #[cfg(test)]
 mod font_tests;
+
+/// Batch 13 table tests: insert sizes, Tab/Shift+Tab cell
+/// navigation, add/delete row/column, cell selection
+/// shading, invalid-size refusal, protected guard,
+/// save/reopen.
+#[cfg(test)]
+mod table_tests;
 
 #[cfg(test)]
 mod tests {
