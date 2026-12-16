@@ -80,7 +80,14 @@ list.
   or reverse: replacing it would delete part of the
   list with the selected text. Pages with quotes, backslashes,
   control characters, or over 40 characters refuse
-  before any command runs.
+  before any command runs. The caret lands right
+  after the new citation even when the chained
+  refresh grows or shrinks a bibliography above it
+  (or converts a wrapped one there) and shifts its
+  block: the bridge tracks the new field uniquely
+  through the rebuild instead of trusting the stale
+  block, identical citations elsewhere included, so
+  typing next continues after the citation.
 - **Bibliography**: a title field (empty takes the
   style's default heading — References, Works Cited
   for MLA, Bibliography for Turabian), Insert

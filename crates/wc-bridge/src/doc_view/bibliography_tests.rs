@@ -902,3 +902,263 @@ fn bibliography_cite_selection_crossing_generated_list() {
     };
     assert_eq!(v.insert_citation("Riv21", "").unwrap(), "(Rivera, 2021)");
 }
+
+#[test]
+fn bibliography_cite_caret_survives_refresh_above() {
+    // The chained refresh rebuilds a bibliography
+    // standing above the caret, adding or removing
+    // entry blocks there. The caret must still land
+    // right after the new citation field, not on the
+    // stale block the refresh shifted (Dot PR #43
+    // P2): typing straight after the cite proves
+    // where the caret stands.
+    fn tail_block(v: &DocumentView) -> usize {
+        v.session
+            .doc
+            .body
+            .iter()
+            .position(|block| {
+                block
+                    .as_para()
+                    .is_some_and(|para| para.plain_text().starts_with("Tail"))
+            })
+            .unwrap()
+    }
+    fn caret_at_tail_end(v: &mut DocumentView) {
+        let tail = tail_block(v);
+        let len = v
+            .session
+            .doc
+            .para(StoryRef::Body, &Path::top(tail))
+            .unwrap()
+            .len();
+        v.session.sel = Selection::caret(Pos {
+            story: StoryRef::Body,
+            path: Path::top(tail),
+            off: len,
+        });
+    }
+    fn type_marker_after_cite(v: &mut DocumentView, citation: &str) {
+        assert_eq!(
+            v.session.sel.focus.path,
+            Path::top(tail_block(v)),
+            "caret follows the citation paragraph through the rebuild"
+        );
+        assert_eq!(v.session.sel.anchor, v.session.sel.focus, "caret collapsed");
+        v.insert_text(" MARKER").unwrap();
+        let tail = v
+            .session
+            .doc
+            .para(StoryRef::Body, &Path::top(tail_block(v)))
+            .unwrap()
+            .plain_text();
+        assert_eq!(
+            tail,
+            format!("Tail{citation} MARKER"),
+            "typed text lands right after the new citation"
+        );
+        assert!(
+            v.session
+                .doc
+                .bookmarks()
+                .iter()
+                .all(|(name, _)| !name.starts_with("_BridgeCiteProbe")),
+            "no tracking probe is left in the document"
+        );
+    }
+    fn three_sources(v: &mut DocumentView) {
+        v.save_source(&source("Rivera, Alex", "Shared Spaces", "2021"))
+            .unwrap();
+        v.save_source(&source("Adams, Kim", "Quiet Rooms", "2019"))
+            .unwrap();
+        v.save_source(&source("Chen, Mei", "Night Markets", "2023"))
+            .unwrap();
+    }
+
+    // Grow: the bibliography above the caret gains
+    // the newly cited source's entry, shifting the
+    // citation paragraph one block down.
+    let mut v = view("Alpha\nTail");
+    three_sources(&mut v);
+    v.nav("caret.end", false).unwrap();
+    v.insert_citation("Riv21", "").unwrap();
+    v.insert_bibliography("").unwrap();
+    assert_eq!(v.bibliography_state().present, 1);
+    assert!(
+        !body_text(&v).contains("Quiet Rooms"),
+        "uncited Adams not listed yet: {:?}",
+        body_text(&v)
+    );
+    caret_at_tail_end(&mut v);
+    assert_eq!(v.insert_citation("Ada19", "").unwrap(), "(Adams, 2019)");
+    assert!(
+        body_text(&v).contains("Quiet Rooms"),
+        "refresh listed Adams above the caret: {:?}",
+        body_text(&v)
+    );
+    type_marker_after_cite(&mut v, "(Adams, 2019)");
+
+    // The cite and its chained refresh are still one
+    // undo step, probe included in neither direction.
+    let mut v = view("Alpha\nTail");
+    three_sources(&mut v);
+    v.nav("caret.end", false).unwrap();
+    v.insert_citation("Riv21", "").unwrap();
+    v.insert_bibliography("").unwrap();
+    caret_at_tail_end(&mut v);
+    v.insert_citation("Ada19", "").unwrap();
+    v.undo().unwrap();
+    assert!(
+        !body_text(&v).contains("Quiet Rooms") && !body_text(&v).contains("(Adams, 2019)"),
+        "one undo takes cite and entry back: {:?}",
+        body_text(&v)
+    );
+    v.redo().unwrap();
+    assert!(
+        body_text(&v).contains("Quiet Rooms") && body_text(&v).contains("(Adams, 2019)"),
+        "redo restores cite and entry: {:?}",
+        body_text(&v)
+    );
+    assert!(
+        v.session
+            .doc
+            .bookmarks()
+            .iter()
+            .all(|(name, _)| !name.starts_with("_BridgeCiteProbe")),
+        "no tracking probe after undo/redo"
+    );
+
+    // Shrink: nothing cited, so the bibliography
+    // above lists every source; the first citation
+    // below it drops the uncited entries and the
+    // citation paragraph moves blocks up.
+    let mut v = view("Alpha\nTail");
+    three_sources(&mut v);
+    v.nav("caret.end", false).unwrap();
+    v.insert_bibliography("").unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.contains("Shared Spaces")
+            && text.contains("Quiet Rooms")
+            && text.contains("Night Markets"),
+        "uncited bibliography lists every source: {text:?}"
+    );
+    caret_at_tail_end(&mut v);
+    assert_eq!(v.insert_citation("Riv21", "").unwrap(), "(Rivera, 2021)");
+    let text = body_text(&v);
+    assert!(
+        text.contains("Shared Spaces")
+            && !text.contains("Quiet Rooms")
+            && !text.contains("Night Markets"),
+        "refresh shrank the list to the cited source: {text:?}"
+    );
+    type_marker_after_cite(&mut v, "(Rivera, 2021)");
+
+    // Wrapped carrier above: the refresh converts the
+    // Word range and rebuilds it with both entries,
+    // growing the blocks above the caret. The old
+    // entries even hold an identical citation field,
+    // deleted with them — the caret must follow the
+    // new field, not the identical one.
+    let mut v = view("Alpha\nOld entry\nTail");
+    three_sources(&mut v);
+    v.nav("caret.end", false).unwrap();
+    v.insert_citation("Riv21", "").unwrap();
+    {
+        let para = v
+            .session
+            .doc
+            .para_mut(StoryRef::Body, &Path::top(1))
+            .unwrap();
+        let end = para.len();
+        para.insert_object(
+            end,
+            InlineObject::Field {
+                instr: "CITATION Ada19".to_string(),
+                result: "(Adams, 2019)".to_string(),
+                locked: false,
+                dirty: false,
+                code: false,
+                form: String::new(),
+            },
+            &CharProps::default(),
+        )
+        .unwrap();
+        let end = para.len();
+        para.insert_object(end, InlineObject::FieldEnd, &CharProps::default())
+            .unwrap();
+        para.insert_object(
+            0,
+            InlineObject::FieldStart {
+                instr: "BIBLIOGRAPHY".to_string(),
+                locked: false,
+                dirty: false,
+            },
+            &CharProps::default(),
+        )
+        .unwrap();
+    }
+    assert_eq!(v.bibliography_state().present, 1, "wrapped range present");
+    caret_at_tail_end(&mut v);
+    assert_eq!(v.insert_citation("Ada19", "").unwrap(), "(Adams, 2019)");
+    let text = body_text(&v);
+    assert!(
+        text.contains("Shared Spaces")
+            && text.contains("Quiet Rooms")
+            && !text.contains("Old entry"),
+        "range converted and rebuilt above the caret: {text:?}"
+    );
+    type_marker_after_cite(&mut v, "(Adams, 2019)");
+
+    // Identical citations: Adams is already cited in
+    // Alpha, but the standing bibliography above the
+    // caret is stale and does not list Adams yet, so
+    // citing Adams again in Tail grows the list. The
+    // caret must follow the new field in Tail, never
+    // the identical field in Alpha.
+    let mut v = view("Alpha\nTail");
+    three_sources(&mut v);
+    v.nav("caret.end", false).unwrap();
+    v.insert_citation("Ada19", "").unwrap();
+    v.insert_bibliography("").unwrap();
+    let entry = v
+        .session
+        .doc
+        .body
+        .iter()
+        .position(|block| {
+            block
+                .as_para()
+                .is_some_and(|para| para.props.style.as_deref() == Some("ListEntry"))
+        })
+        .unwrap();
+    v.session.doc.body.remove(entry);
+    assert!(
+        !body_text(&v).contains("Quiet Rooms"),
+        "stale bibliography does not list Adams: {:?}",
+        body_text(&v)
+    );
+    caret_at_tail_end(&mut v);
+    assert_eq!(v.insert_citation("Ada19", "").unwrap(), "(Adams, 2019)");
+    assert!(
+        body_text(&v).contains("Quiet Rooms"),
+        "refresh re-listed Adams above the caret: {:?}",
+        body_text(&v)
+    );
+    assert_eq!(
+        v.bibliography_state().sources[1].citations,
+        2,
+        "both identical citations stand"
+    );
+    type_marker_after_cite(&mut v, "(Adams, 2019)");
+    let alpha = v
+        .session
+        .doc
+        .para(StoryRef::Body, &Path::top(0))
+        .unwrap()
+        .plain_text();
+    assert_eq!(
+        alpha, "Alpha(Adams, 2019)",
+        "nothing typed after the identical citation in Alpha"
+    );
+}

@@ -5452,6 +5452,31 @@ impl DocumentView {
         words.next()
     }
 
+    /// The result text of the `CITATION tag` field
+    /// standing immediately before `caret`, if one
+    /// does — the field a cite just inserted, read
+    /// back at the caret it left. Read-only.
+    fn citation_result_before(&self, caret: &Pos, tag: &str) -> Option<String> {
+        use wordcraft_engine::doc::InlineObject;
+        self.session
+            .doc
+            .para(caret.story, &caret.path)
+            .and_then(|para| {
+                para.objects_with_offsets()
+                    .filter_map(|(off, object)| match object {
+                        InlineObject::Field { instr, result, .. }
+                            if Self::citation_tag(instr) == Some(tag)
+                                && off + wordcraft_engine::doc::para::OBJ.len_utf8()
+                                    == caret.off =>
+                        {
+                            Some(result.clone())
+                        }
+                        _ => None,
+                    })
+                    .next()
+            })
+    }
+
     /// `CITATION` fields in the body by tag, and how
     /// many of them are locked — the fields the engine
     /// refresh collects and rewrites. Citations in
@@ -5902,7 +5927,10 @@ impl DocumentView {
     /// citation; in a numbered style with no
     /// bibliography the engine renumbers the other
     /// citations itself, so a locked citation refuses
-    /// there too.
+    /// there too. The caret lands right after the new
+    /// field even when the chained refresh grows or
+    /// shrinks a bibliography above it and shifts its
+    /// block.
     pub fn insert_citation(&mut self, tag: &str, pages: &str) -> Result<String, String> {
         let standing = self
             .session
@@ -5973,15 +6001,29 @@ impl DocumentView {
         if !pages.is_empty() {
             params["pages"] = serde_json::json!(pages);
         }
-        // The citation text is read back from the field
-        // the caret follows *before* the chained refresh:
-        // the refresh can convert a wrapped range or add
-        // entries ahead of the caret and shift its block,
-        // after which the caret no longer follows the new
-        // field and the read-back would miss it. The two
-        // commands still land as one undo step, and a
-        // refusal from either restores the exact document
-        // and selection, as `run_joined` would.
+        // The chained refresh rebuilds every generated
+        // list, and a bibliography standing above the
+        // caret can gain or lose entry blocks there —
+        // or a wrapped range above convert — shifting
+        // the new citation's block while the engine
+        // leaves the selection on its stale path, so
+        // typing next would land in an entry or another
+        // paragraph (Dot PR #43 P2). The new field has
+        // no identity of its own and an identical
+        // citation may stand elsewhere (or inside the
+        // old entries the rebuild deletes), so a probe
+        // bookmark with a name no bookmark in the body
+        // carries marks the caret right after the field
+        // before the refresh; after it, the probe's
+        // position is where the field now stands, the
+        // probe comes back out, and the caret is
+        // restored there. The probe never reaches a
+        // save or an undo step: it is removed before
+        // this returns, and a refusal from either
+        // command restores the exact document and
+        // selection from the snapshot, as `run_joined`
+        // would. The two commands still land as one
+        // undo step.
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
         let attempt = (|| -> Result<String, String> {
@@ -5990,25 +6032,31 @@ impl DocumentView {
                 .map_err(|e| e.to_string())?;
             use wordcraft_engine::doc::InlineObject;
             let caret = self.session.sel.focus.clone();
-            let inserted = self
-                .session
-                .doc
-                .para(caret.story, &caret.path)
-                .and_then(|para| {
-                    para.objects_with_offsets()
-                        .filter_map(|(off, object)| match object {
-                            InlineObject::Field { instr, result, .. }
-                                if Self::citation_tag(instr) == Some(tag)
-                                    && off + wordcraft_engine::doc::para::OBJ.len_utf8()
-                                        == caret.off =>
-                            {
-                                Some(result.clone())
-                            }
-                            _ => None,
-                        })
-                        .next()
-                });
+            let mut inserted = self.citation_result_before(&caret, tag);
             if state.present > 0 {
+                let taken: HashSet<String> = self
+                    .session
+                    .doc
+                    .bookmarks()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
+                let mut probe = "_BridgeCiteProbe".to_string();
+                let mut n = 0;
+                while taken.contains(&probe) {
+                    n += 1;
+                    probe = format!("_BridgeCiteProbe{n}");
+                }
+                self.session
+                    .doc
+                    .insert_object(
+                        &caret,
+                        InlineObject::BookmarkStart {
+                            name: probe.clone(),
+                        },
+                        &wordcraft_engine::doc::props::CharProps::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
                 self.session.join_next_undo();
                 self.session
                     .run(
@@ -6016,6 +6064,34 @@ impl DocumentView {
                         &serde_json::json!({ "style": state.style.name() }),
                     )
                     .map_err(|e| e.to_string())?;
+                let Some((_, found)) = self
+                    .session
+                    .doc
+                    .bookmarks()
+                    .into_iter()
+                    .find(|(name, _)| name == &probe)
+                else {
+                    return Err("the bibliography refresh lost the new citation — \
+                         nothing was changed"
+                        .into());
+                };
+                let para = self
+                    .session
+                    .doc
+                    .para_mut(found.story, &found.path)
+                    .map_err(|e| e.to_string())?;
+                para.delete(
+                    found.off,
+                    found.off + wordcraft_engine::doc::para::OBJ.len_utf8(),
+                )
+                .map_err(|e| e.to_string())?;
+                self.session.sel = Selection::caret(found.clone());
+                // The refresh may have renumbered the
+                // field; the status is its text as it
+                // now stands.
+                if let Some(result) = self.citation_result_before(&found, tag) {
+                    inserted = Some(result);
+                }
             }
             Ok(inserted.unwrap_or_else(|| tag.to_string()))
         })();
