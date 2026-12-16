@@ -294,3 +294,335 @@ fn page_setup_exact_margin_and_protected_refusal() {
     assert!(!state.landscape && state.columns == 1);
     assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
 }
+
+/// Two sections (break after the first paragraph),
+/// caret at the document start.
+fn two_sections() -> DocumentView {
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+/// (count, space, separator, widths) of one section.
+type ColumnsSnapshot = (u32, f32, bool, Vec<(f32, f32)>);
+
+/// Column layout of every section, for no-mutation
+/// snapshots.
+fn columns_of(v: &DocumentView) -> Vec<ColumnsSnapshot> {
+    v.session
+        .doc
+        .sections()
+        .iter()
+        .map(|(_, s)| {
+            (
+                s.columns.count,
+                s.columns.space,
+                s.columns.separator,
+                s.columns.widths.clone(),
+            )
+        })
+        .collect()
+}
+
+fn set_section_columns(
+    v: &mut DocumentView,
+    index: usize,
+    count: u32,
+    space: f32,
+    separator: bool,
+    widths: Vec<(f32, f32)>,
+) {
+    let end = v.session.doc.sections()[index].0;
+    let section = v.session.doc.section_mut(end);
+    section.columns.count = count;
+    section.columns.space = space;
+    section.columns.separator = separator;
+    section.columns.widths = widths;
+}
+
+fn set_section_margins_lr(v: &mut DocumentView, index: usize, margin: f32) {
+    let end = v.session.doc.sections()[index].0;
+    let section = v.session.doc.section_mut(end);
+    section.margin_left = margin;
+    section.margin_right = margin;
+}
+
+fn select_both_sections(v: &mut DocumentView) {
+    v.nav("caret.docStart", false).unwrap();
+    v.nav("caret.docEnd", true).unwrap();
+    assert_eq!(v.page_setup_state().selected_sections, 2);
+}
+
+#[test]
+fn columns_custom_split_is_not_the_left_right_preset() {
+    // A custom unequal split from a file (180/252 on a
+    // 468 pt text width; the Left preset is 144/288):
+    // unequal, but neither Left nor Right is checked,
+    // and clicking Left really replaces it.
+    let mut doc = Document::from_text("Custom split.");
+    doc.last_section.columns.count = 2;
+    doc.last_section.columns.space = 36.0;
+    doc.last_section.columns.widths = vec![(180.0, 36.0), (252.0, 0.0)];
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let state = v.page_setup_state();
+    assert!(state.columns_unequal, "{state:?}");
+    assert_eq!(
+        state.columns_narrow_left, None,
+        "custom is not Left: {state:?}"
+    );
+    assert_eq!(state.column_widths, vec![[180.0, 36.0], [252.0, 0.0]]);
+
+    let content = v.content_revision();
+    v.set_columns_unequal(true).unwrap();
+    assert_ne!(
+        v.content_revision(),
+        content,
+        "Left replaces the custom split"
+    );
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(true), "{state:?}");
+    assert_eq!(state.column_widths, vec![[144.0, 36.0], [288.0, 0.0]]);
+    let content = v.content_revision();
+    v.set_columns_unequal(true).unwrap();
+    assert_eq!(v.content_revision(), content, "exact Left again is a no-op");
+
+    // Same on the right: a custom 252/180 split is not
+    // Right (288/144), and Right replaces it exactly.
+    v.run(
+        "layout.columns",
+        serde_json::json!({ "widths": [[252.0, 36.0], [180.0, 0.0]], "apply": "section" }),
+    )
+    .unwrap();
+    assert_eq!(v.page_setup_state().columns_narrow_left, None);
+    v.set_columns_unequal(false).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(false), "{state:?}");
+    assert_eq!(state.column_widths, vec![[288.0, 36.0], [144.0, 0.0]]);
+    let content = v.content_revision();
+    v.set_columns_unequal(false).unwrap();
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "exact Right again is a no-op"
+    );
+}
+
+#[test]
+fn columns_separator_and_space_reject_mixed_sections() {
+    // Different layouts per section: separator and
+    // space refuse over a spanning selection and
+    // change nothing, instead of homogenizing both
+    // sections to the caret section's layout.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 0, 2, 36.0, false, vec![]);
+    set_section_columns(&mut v, 1, 3, 18.0, false, vec![]);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(v.set_column_separator(true).is_err(), "mixed counts refuse");
+    assert!(v.set_column_space(24.0).is_err(), "mixed counts refuse");
+    assert_eq!(columns_of(&v), before, "refusals change no layout");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+
+    // Same layout, separator differing: the toggle
+    // preserves the layout in both sections.
+    set_section_columns(&mut v, 1, 2, 36.0, true, vec![]);
+    v.set_column_separator(false).unwrap();
+    assert_eq!(
+        columns_of(&v),
+        vec![(2, 36.0, false, vec![]), (2, 36.0, false, vec![])],
+        "both separators off, layout kept"
+    );
+    v.set_column_space(18.0).unwrap();
+    assert_eq!(
+        columns_of(&v),
+        vec![(2, 18.0, false, vec![]), (2, 18.0, false, vec![])],
+        "space applies to both, count kept"
+    );
+
+    // Stored widths in one section only: space and
+    // separator both refuse over the spanning
+    // selection, layouts untouched.
+    set_section_columns(&mut v, 1, 2, 18.0, false, vec![(150.0, 18.0), (300.0, 0.0)]);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(
+        v.set_column_space(24.0).is_err(),
+        "widths in one section refuse"
+    );
+    assert!(v.set_column_separator(true).is_err(), "mixed widths refuse");
+    assert_eq!(columns_of(&v), before);
+    assert_eq!(v.content_revision(), content);
+}
+
+#[test]
+fn columns_fit_preflight_covers_every_target() {
+    // One narrow section (108 pt of text): three
+    // columns at 36 pt space would be 12 pt each.
+    let mut doc = Document::from_text("Narrow text.");
+    doc.last_section.margin_left = 252.0;
+    doc.last_section.margin_right = 252.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    assert!(v.set_columns(3).is_err(), "12 pt columns refuse");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(v.page_setup_state().columns, 1);
+    v.set_columns(2).unwrap();
+    v.set_column_space(60.0).unwrap();
+    // Unequal at that space: the narrow column would
+    // be (108 − 60) / 3 = 16 pt.
+    let content = v.content_revision();
+    assert!(
+        v.set_columns_unequal(true).is_err(),
+        "16 pt narrow column refuses"
+    );
+    assert_eq!(v.content_revision(), content);
+    assert!(!v.page_setup_state().columns_unequal);
+    assert!(
+        v.set_column_space(73.0).is_err(),
+        "under 18 pt each refuses"
+    );
+    assert!(approx(v.page_setup_state().column_space_pt, 60.0));
+
+    // Spanning selection: the caret section is wide,
+    // the other is narrow — fit is checked on both,
+    // not just the caret's.
+    let mut v = two_sections();
+    set_section_margins_lr(&mut v, 0, 252.0);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(v.set_columns(3).is_err(), "narrow section blocks Three");
+    assert_eq!(columns_of(&v), before, "refusal changes neither section");
+    assert_eq!(v.content_revision(), content);
+    v.set_columns(2).unwrap();
+    assert_eq!(columns_of(&v)[0].0, 2);
+    assert_eq!(columns_of(&v)[1].0, 2);
+
+    // Space fit likewise: both sections three equal
+    // columns, one of them narrow.
+    let mut v = two_sections();
+    set_section_margins_lr(&mut v, 0, 252.0);
+    set_section_columns(&mut v, 0, 3, 18.0, false, vec![]);
+    set_section_columns(&mut v, 1, 3, 18.0, false, vec![]);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    assert!(
+        v.set_column_space(60.0).is_err(),
+        "space must fit the narrow section"
+    );
+    assert_eq!(columns_of(&v), before);
+    v.set_column_space(12.0).unwrap();
+    assert_eq!(columns_of(&v)[0].1, 12.0);
+    assert_eq!(columns_of(&v)[1].1, 12.0);
+}
+
+#[test]
+fn columns_unequal_rejects_mixed_text_widths() {
+    // Both sections could fit Left on their own, but
+    // their text widths differ (468 vs 396 pt) and the
+    // engine would clone the caret section's widths
+    // into the other: refuse over the spanning
+    // selection, apply cleanly in one section.
+    let mut v = two_sections();
+    set_section_margins_lr(&mut v, 1, 108.0);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(
+        v.set_columns_unequal(true).is_err(),
+        "mixed text widths refuse"
+    );
+    assert_eq!(columns_of(&v), before, "refusal changes neither section");
+    assert_eq!(v.content_revision(), content);
+
+    v.nav("caret.docEnd", false).unwrap();
+    v.set_columns_unequal(true).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(true), "{state:?}");
+    assert_eq!(state.column_widths, vec![[120.0, 36.0], [240.0, 0.0]]);
+    assert_eq!(columns_of(&v)[0].0, 1, "first section untouched");
+}
+
+#[test]
+fn columns_left_right_header_footer_scope() {
+    // From a header: exact Left is checked and a
+    // no-op, the separator toggle preserves the
+    // widths, Right applies — all on the
+    // engine-resolved section only.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 0, 2, 36.0, false, vec![(144.0, 36.0), (288.0, 0.0)]);
+    v.nav("caret.docStart", false).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.section_index, None, "no guessed index: {state:?}");
+    assert_eq!(
+        state.columns_narrow_left,
+        Some(true),
+        "exact Left from header: {state:?}"
+    );
+    assert_eq!(state.column_widths, vec![[144.0, 36.0], [288.0, 0.0]]);
+
+    let content = v.content_revision();
+    v.set_columns_unequal(true).unwrap();
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "Left again from header is a no-op"
+    );
+
+    v.set_column_separator(true).unwrap();
+    assert_eq!(
+        columns_of(&v)[0],
+        (2, 36.0, true, vec![(144.0, 36.0), (288.0, 0.0)]),
+        "separator on, widths preserved"
+    );
+    assert_eq!(columns_of(&v)[1].0, 1, "second section untouched");
+    assert!(!columns_of(&v)[1].2, "second section separator untouched");
+
+    v.set_columns_unequal(false).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(false), "{state:?}");
+    assert!(state.column_separator, "separator kept: {state:?}");
+    assert_eq!(
+        columns_of(&v)[0],
+        (2, 36.0, true, vec![(288.0, 36.0), (144.0, 0.0)])
+    );
+    assert_eq!(columns_of(&v)[1].0, 1, "second section still untouched");
+    let content = v.content_revision();
+    v.set_columns_unequal(false).unwrap();
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "Right again from header is a no-op"
+    );
+    v.close_header_footer().unwrap();
+}
+
+#[test]
+fn columns_separator_rejects_inconsistent_stored_widths() {
+    // Widths the engine cannot send back unchanged: a
+    // single stored width (it clears those) and a
+    // count disagreeing with the widths (it recounts).
+    // The separator toggle refuses both, untouched.
+    for (count, widths) in [
+        (1, vec![(468.0, 0.0)]),
+        (3, vec![(144.0, 36.0), (288.0, 0.0)]),
+    ] {
+        let mut doc = Document::from_text("Inconsistent columns.");
+        doc.last_section.columns.count = count;
+        doc.last_section.columns.widths = widths.clone();
+        let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+        v.nav("caret.docStart", false).unwrap();
+        let content = v.content_revision();
+        assert!(v.set_column_separator(true).is_err(), "count {count}");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert_eq!(columns_of(&v)[0].3, widths, "widths untouched");
+        assert!(!columns_of(&v)[0].2, "separator untouched");
+    }
+}

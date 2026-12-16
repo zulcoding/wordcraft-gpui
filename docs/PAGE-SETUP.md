@@ -35,25 +35,44 @@ change, and `.docx` round-trip are the engine's.
   the page sides and rotates the margins with the paper,
   as Word does.
 - **Columns**: One / Two / Three equal, Left / Right
-  unequal (narrow column on that side), separator line
-  toggle (preserves unequal widths), and an exact space
-  field for equal columns (0–300 pt, refused outside,
-  never clamped). The bridge always passes
-  `apply: "section"` — a text selection never gains
-  section breaks from this panel, unlike the engine's
-  gallery default. Setting the space on unequal columns
-  refuses rather than resizing them from one number.
+  unequal (narrow column one third of the text width
+  after the space), separator line toggle (preserves
+  stored widths exactly, header/footer included), and
+  an exact space field for equal columns (0–300 pt,
+  refused outside, never clamped). The bridge always
+  passes `apply: "section"` — a text selection never
+  gains section breaks from this panel, unlike the
+  engine's gallery default. Setting the space where
+  any touched section stores column widths refuses
+  rather than resizing them from one number. Left /
+  Right is checked only for the exact preset geometry:
+  a custom unequal split from a file shows as unequal
+  columns, and clicking Left/Right replaces it. Every
+  column apply is fit-checked before any command runs
+  — each column at least 18 pt (0.25″) in every touched
+  section, the narrow Left/Right column included — so
+  a narrower selected section never silently gets
+  columns that do not fit.
 - **Multi-section honesty**: a body selection spanning
   sections applies to every touched section, and the
   heading says so before the click (values shown are the
-  caret section's). From a header/footer, state and
-  applies target the section the engine resolves for the
-  shown story; the heading does not claim a section
-  index the bridge cannot know.
+  caret section's). The engine clones one columns value
+  onto every touched section, so applies that must
+  preserve each section's layout refuse over a mixed
+  selection and change nothing: separator and space
+  when the touched sections' column layouts differ, and
+  Left/Right when their text widths differ (each section
+  needs widths computed from its own text width) —
+  apply in one section at a time instead. From a
+  header/footer, state and applies target the section
+  the engine resolves for the shown story; the heading
+  does not claim a section index the bridge cannot know.
 - **No-ops checkpoint nothing**: re-applying the current
   preset (mirror setting included), exact margins,
-  orientation, column count/shape, separator, or space
-  adds no undo step and does not dirty the document.
+  orientation, column count/shape (exact Left/Right
+  geometry included, from a header/footer too),
+  separator, or space adds no undo step and does not
+  dirty the document.
 - **Fractional points report as themselves** (Dot PR #36
   P3): `pt_label` keeps fractions (`180.5 pt`, not
   `181 pt`) in the picture heading/status and every page
