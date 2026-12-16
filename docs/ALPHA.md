@@ -14,7 +14,9 @@ limits, no daily-driver claim.
   or written over the original
 
 ## Known limits
-- IME composition deferred (#11): ordinary typing only
+- IME composition deferred (#11): ordinary typing only; provenance
+  is not provable at the pinned GPUI boundary — see
+  `docs/IME-PROVENANCE.md` (incl. the X11/XIM typing-loss gap)
 - Real-display GPU/VRAM + typing latency unverified (#6/#11)
 - Unsupported elements render as hybrid raster and are reported
   in the alpha banner; editing them is not supported

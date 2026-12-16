@@ -91,6 +91,13 @@ pub fn utf16_for_byte(s: &str, byte: usize) -> usize {
 ///   even if a platform delivers one anyway.
 /// * Ordinary typing is the supported path: physical `key_char`
 ///   from `on_key_down`, inserted exactly once in arrival order.
+///
+/// Full source evidence (Wayland synthetic one-byte commit
+/// KeyDown, X11 never consulting `accepts_text_input`, stale
+/// commit delivery, dropped `delete_surrounding_text`) and the
+/// upstream GPUI patch spec that would unblock this:
+/// `docs/IME-PROVENANCE.md`. Do not flip this flag without the
+/// provenance guarantees listed there.
 const IME_COMPOSITION_SUPPORTED: bool = false;
 
 /// Supported ordinary-input path: insert `text` at the caret /
