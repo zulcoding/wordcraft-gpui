@@ -853,3 +853,350 @@ fn selection_geometry_after_undo() {
     assert!((rects_after[0].1.h - rects_before[0].1.h).abs() < 0.01);
     assert!(v.caret_rect().is_some());
 }
+
+// --- Batch 9: click counts, unit drag, alignment, Dot PR #25 P3s ---
+
+/// Caret point at (paragraph index, byte offset) in THREE-like
+/// docs, for click/drag hit-testing back to that offset.
+fn point_at(v: &mut DocumentView, para: usize, offset: usize) -> (usize, f32, f32) {
+    nav(v, "caret.docStart", false);
+    for _ in 0..para {
+        nav(v, "caret.paraDown", false);
+    }
+    for _ in 0..offset {
+        nav(v, "caret.right", false);
+    }
+    caret_point(v)
+}
+
+#[test]
+fn click_single_double_triple_exact_endpoints() {
+    let mut v = view(THREE);
+    let (page, x, y) = point_at(&mut v, 0, 8); // inside "beta"
+    assert!(v.click(page, x + 0.1, y, 1, false));
+    assert_eq!(bytes(&v), (8, 8), "single click: caret only");
+    assert!(!v.has_selection());
+
+    assert!(v.click(page, x + 0.1, y, 2, false));
+    // Exact endpoints: word plus its trailing space (Word).
+    assert_eq!(bytes(&v), (6, 11));
+    assert_eq!(v.selected_text(), "beta ");
+
+    assert!(v.click(page, x + 0.1, y, 3, false));
+    // Paragraph including its mark: focus lands at the next
+    // paragraph's start, selection is exactly paragraph one.
+    assert_eq!(v.selected_text().trim_end(), "alpha beta gamma");
+    assert_eq!(v.paragraph_text(), "delta epsilon zeta");
+    assert_eq!(bytes(&v), (0, 0), "focus at next paragraph start");
+
+    // Invalid page: click fails, selection preserved.
+    let before = v.selected_text();
+    assert!(!v.click(9999, x, y, 2, false));
+    assert_eq!(v.selected_text(), before);
+    assert!(!v.dirty(), "clicks never dirty");
+}
+
+#[test]
+fn shift_click_extends_regardless_of_click_count() {
+    let mut v = view(THREE);
+    let (page, x6, y) = point_at(&mut v, 0, 6);
+    let (_, x_end, _) = point_at(&mut v, 0, 16);
+    assert!(v.click(page, x6 + 0.1, y, 1, false));
+    assert_eq!(bytes(&v), (6, 6));
+    // Shift+double-click still extends from the anchor; it
+    // does not re-select the word under the pointer.
+    assert!(v.click(page, x_end, y, 2, true));
+    assert_eq!(bytes(&v), (6, 16));
+    assert_eq!(v.selected_text(), "beta gamma");
+}
+
+#[test]
+fn double_click_drag_extends_by_whole_words() {
+    let mut v = view(THREE);
+    let (page, x_beta, y) = point_at(&mut v, 0, 8);
+    let (_, x_gamma, _) = point_at(&mut v, 0, 13);
+    let (_, x_alpha, _) = point_at(&mut v, 0, 2);
+    assert!(v.click(page, x_beta + 0.1, y, 2, false));
+    assert_eq!(bytes(&v), (6, 11));
+
+    // Forward into "gamma": the whole word joins, anchor fixed.
+    assert!(v.drag_to(page, x_gamma + 0.1, y));
+    assert_eq!(bytes(&v), (6, 16));
+    assert_eq!(v.selected_text(), "beta gamma");
+
+    // Back before the clicked word into "alpha": anchor moves
+    // to the clicked word's end, focus to "alpha" start.
+    assert!(v.drag_to(page, x_alpha + 0.1, y));
+    assert_eq!(bytes(&v), (11, 0));
+    assert_eq!(v.selected_text(), "alpha beta ");
+
+    // Pointer back inside the clicked word: exactly that word.
+    assert!(v.drag_to(page, x_beta + 0.1, y));
+    assert_eq!(bytes(&v), (6, 11));
+    assert_eq!(v.selected_text(), "beta ");
+}
+
+#[test]
+fn triple_click_drag_extends_by_whole_paragraphs() {
+    let mut v = view(THREE);
+    let (page, x_delta, y_delta) = point_at(&mut v, 1, 3);
+    let (_, x_eta, y_eta) = point_at(&mut v, 2, 2);
+    let (_, x_alpha, y_alpha) = point_at(&mut v, 0, 2);
+    assert!(v.click(page, x_delta + 0.1, y_delta, 3, false));
+    assert_eq!(v.selected_text().trim_end(), "delta epsilon zeta");
+
+    // Down into paragraph three: both paragraphs whole.
+    assert!(v.drag_to(page, x_eta + 0.1, y_eta));
+    let sel = v.selected_text();
+    assert!(sel.starts_with("delta epsilon zeta"), "sel: {sel:?}");
+    assert!(sel.trim_end().ends_with("eta theta iota"), "sel: {sel:?}");
+    assert!(!sel.contains("alpha"), "sel: {sel:?}");
+
+    // Up into paragraph one: paragraphs one+two, not three.
+    assert!(v.drag_to(page, x_alpha + 0.1, y_alpha));
+    let sel = v.selected_text();
+    assert!(sel.starts_with("alpha beta gamma"), "sel: {sel:?}");
+    assert!(sel.contains("delta epsilon zeta"), "sel: {sel:?}");
+    assert!(!sel.contains("eta"), "sel: {sel:?}");
+
+    // Back inside the clicked paragraph: exactly that one.
+    assert!(v.drag_to(page, x_delta + 0.1, y_delta));
+    assert_eq!(v.selected_text().trim_end(), "delta epsilon zeta");
+}
+
+#[test]
+fn plain_click_after_double_click_drags_characterwise() {
+    let mut v = view(THREE);
+    let (page, x_beta, y) = point_at(&mut v, 0, 8);
+    let (_, x2, _) = point_at(&mut v, 0, 2);
+    let (_, x4, _) = point_at(&mut v, 0, 4);
+    assert!(v.click(page, x_beta + 0.1, y, 2, false));
+    assert_eq!(v.selected_text(), "beta ");
+    // A fresh single click clears the word unit: the drag
+    // that follows is character-exact, not word-snapped.
+    assert!(v.click(page, x2 + 0.1, y, 1, false));
+    assert!(v.drag_to(page, x4 + 0.1, y));
+    assert_eq!(bytes(&v), (2, 4));
+    assert_eq!(v.selected_text(), "ph");
+}
+
+// Dot PR #25 P3: exact endpoints + replacement on wrapped lines.
+#[test]
+fn wrapped_line_exact_endpoints_and_replacement() {
+    let text = (0..60)
+        .map(|i| format!("w{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut v = view(&text);
+    nav(&mut v, "caret.docStart", false);
+    v.select_line().unwrap();
+    let (a, b) = bytes(&v);
+    assert_eq!(a, 0, "first visual line starts at paragraph start");
+    assert!(b > 0 && b < text.len(), "one wrapped line: 0..{b}");
+    assert_eq!(v.selected_text(), &text[..b], "exact line text");
+    // The next visual line starts exactly where this one ends.
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.down", false);
+    assert_eq!(bytes(&v).1, b, "line two starts at line one's end");
+    // Replacing the line leaves the remainder byte-exact.
+    nav(&mut v, "caret.docStart", false);
+    v.select_line().unwrap();
+    assert_eq!(bytes(&v), (0, b));
+    v.insert_text("X").unwrap();
+    assert_eq!(v.paragraph_text(), format!("X{}", &text[b..]));
+}
+
+#[test]
+fn wrapped_drag_exact_endpoints_and_replacement() {
+    let text = (0..60)
+        .map(|i| format!("w{i:03}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut v = view(&text);
+    let (page, x2, y2) = point_at(&mut v, 0, 2);
+    let (_, x150, y150) = point_at(&mut v, 0, 150);
+    assert!(y150 > y2, "offset 150 is on a later wrapped line");
+    assert!(v.click(page, x2 + 0.1, y2, 1, false));
+    assert!(v.drag_to(page, x150 + 0.1, y150));
+    assert_eq!(bytes(&v), (2, 150), "exact drag endpoints");
+    assert_eq!(v.selected_text(), &text[2..150]);
+    v.insert_text("Y").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        format!("{}Y{}", &text[..2], &text[150..]),
+        "replacement byte-exact across wrapped lines"
+    );
+    // Double-click a word on a wrapped line: exact word+space.
+    let mut v = view(&text);
+    let (page, x, y) = point_at(&mut v, 0, 152); // inside w030 (150..154)
+    assert!(v.click(page, x + 0.1, y, 2, false));
+    assert_eq!(bytes(&v), (150, 155));
+    assert_eq!(v.selected_text(), "w030 ");
+}
+
+// Dot PR #25 P3: decomposed accent + multi-scalar emoji are
+// one caret step each.
+#[test]
+fn grapheme_clusters_step_as_one() {
+    let decomposed = "e\u{301}"; // e + combining acute
+    let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}"; // ZWJ sequence
+    let flag = "\u{1f1ee}\u{1f1e9}"; // regional-indicator pair
+    let thumb = "\u{1f44d}\u{1f3fd}"; // emoji + skin tone
+    let text = format!("{decomposed}{family}{flag}{thumb}z");
+    let mut v = view(&text);
+    nav(&mut v, "caret.docStart", false);
+    let mut want = String::new();
+    for cluster in [decomposed, family, flag, thumb, "z"] {
+        nav(&mut v, "caret.right", true);
+        want.push_str(cluster);
+        assert_eq!(v.selected_text(), want, "one step per grapheme");
+        assert_eq!(bytes(&v), (0, want.len()));
+    }
+    // And back: shift+left unselects a whole cluster at a time.
+    nav(&mut v, "caret.left", true);
+    assert_eq!(bytes(&v).1, text.len() - 1);
+    nav(&mut v, "caret.left", true);
+    assert_eq!(v.selected_text(), format!("{decomposed}{family}{flag}"));
+}
+
+// Dot PR #25 P3: undo restores a backward selection's exact
+// anchor/focus, and the next shift-extension follows focus.
+#[test]
+fn undo_backward_selection_exact_anchor_focus_then_extend() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", false);
+    nav(&mut v, "caret.home", true);
+    assert_eq!(bytes(&v), (16, 0), "backward: anchor right, focus left");
+    v.insert_text("X").unwrap();
+    assert_eq!(v.paragraph_text(), "X");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    assert_eq!(bytes(&v), (16, 0), "undo restores direction exactly");
+    assert_eq!(v.selected_text(), "alpha beta gamma");
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), "X");
+    v.undo().unwrap();
+    assert_eq!(bytes(&v), (16, 0));
+    // Next shift-extension moves the focus (left end), not
+    // the anchor: focus 0 -> 1 shrinks from the left.
+    nav(&mut v, "caret.right", true);
+    assert_eq!(bytes(&v), (16, 1));
+    assert_eq!(v.selected_text(), "lpha beta gamma");
+    nav(&mut v, "caret.left", true);
+    assert_eq!(bytes(&v), (16, 0), "and back to the full backward span");
+}
+
+#[test]
+fn alignment_set_active_geometry_undo_redo() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.alignment(), Alignment::Left, "default");
+    let left_x = v.caret_rect().unwrap().1.x;
+
+    v.set_alignment(Alignment::Center).unwrap();
+    assert_eq!(v.alignment(), Alignment::Center);
+    assert!(v.dirty());
+    nav(&mut v, "caret.home", false);
+    let center_x = v.caret_rect().unwrap().1.x;
+    assert!(center_x > left_x + 10.0, "centered: {left_x} -> {center_x}");
+
+    v.set_alignment(Alignment::Right).unwrap();
+    assert_eq!(v.alignment(), Alignment::Right);
+    nav(&mut v, "caret.home", false);
+    let right_x = v.caret_rect().unwrap().1.x;
+    assert!(right_x > center_x + 10.0, "right: {center_x} -> {right_x}");
+
+    v.set_alignment(Alignment::Justify).unwrap();
+    assert_eq!(v.alignment(), Alignment::Justify);
+    // Re-applying the active alignment keeps it (explicit set).
+    v.set_alignment(Alignment::Justify).unwrap();
+    assert_eq!(v.alignment(), Alignment::Justify);
+
+    v.set_alignment(Alignment::Left).unwrap();
+    assert_eq!(v.alignment(), Alignment::Left);
+    v.undo().unwrap();
+    assert_eq!(v.alignment(), Alignment::Justify, "undo alignment");
+    v.redo().unwrap();
+    assert_eq!(v.alignment(), Alignment::Left, "redo alignment");
+    // Text and caret paragraph untouched throughout.
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+}
+
+#[test]
+fn alignment_caret_paragraph_only_and_multi_paragraph() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.paraDown", false);
+    v.set_alignment(Alignment::Right).unwrap();
+    assert_eq!(v.alignment(), Alignment::Right);
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.alignment(), Alignment::Left, "paragraph one untouched");
+    nav(&mut v, "caret.paraDown", false);
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.alignment(), Alignment::Left, "paragraph three untouched");
+
+    // Selection across paragraphs aligns every one of them.
+    v.select_all().unwrap();
+    let selected = v.selected_text();
+    v.set_alignment(Alignment::Center).unwrap();
+    assert_eq!(v.selected_text(), selected, "selection survives");
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..3 {
+        assert_eq!(v.alignment(), Alignment::Center, "paragraph {para}");
+        nav(&mut v, "caret.paraDown", false);
+    }
+}
+
+#[test]
+fn alignment_selection_ending_at_next_paragraph_start() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    v.set_alignment(Alignment::Center).unwrap();
+    // Triple-click paragraph one: selection ends at paragraph
+    // two's start; active state is paragraph one's, and
+    // applying alignment does not touch paragraph two.
+    let (page, x, y) = point_at(&mut v, 0, 3);
+    assert!(v.click(page, x + 0.1, y, 3, false));
+    assert_eq!(v.paragraph_text(), "delta epsilon zeta");
+    assert_eq!(v.alignment(), Alignment::Center);
+    v.set_alignment(Alignment::Right).unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.alignment(), Alignment::Right, "paragraph one aligned");
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.alignment(), Alignment::Left, "paragraph two untouched");
+}
+
+#[test]
+fn alignment_survives_save_reopen() {
+    let dir = std::env::temp_dir().join(format!("wc-align-accept-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("aligned.docx");
+    let mut v = view("left para\ncenter para\nright para\njustify para");
+    nav(&mut v, "caret.docStart", false);
+    for align in [
+        Alignment::Left,
+        Alignment::Center,
+        Alignment::Right,
+        Alignment::Justify,
+    ] {
+        v.set_alignment(align).unwrap();
+        assert_eq!(v.alignment(), align);
+        nav(&mut v, "caret.paraDown", false);
+    }
+    v.save_to(&target).unwrap();
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    nav(&mut reopened, "caret.docStart", false);
+    for (align, text) in [
+        (Alignment::Left, "left para"),
+        (Alignment::Center, "center para"),
+        (Alignment::Right, "right para"),
+        (Alignment::Justify, "justify para"),
+    ] {
+        assert_eq!(reopened.paragraph_text(), text);
+        assert_eq!(reopened.alignment(), align, "{text} after reopen");
+        nav(&mut reopened, "caret.paraDown", false);
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -19,7 +19,7 @@ use gpui::{
     fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
-use wc_bridge::doc_view::{DocumentView, autosave_due};
+use wc_bridge::doc_view::{Alignment, DocumentView, autosave_due};
 
 use crate::painter::{PaintTarget, Painter, SlotRaster};
 
@@ -965,9 +965,13 @@ impl Shell {
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         if let Some((page, x, y)) = self.page_point(ev.position) {
-            self.selecting = true;
             self.caret_on.set(true);
-            self.doc.borrow_mut().hit(page, x, y, ev.modifiers.shift);
+            // GPUI click_count: 1 = caret, 2 = select word,
+            // 3+ = select paragraph; shift extends (bridge).
+            self.selecting =
+                self.doc
+                    .borrow_mut()
+                    .click(page, x, y, ev.click_count, ev.modifiers.shift);
             cx.notify();
         }
     }
@@ -977,7 +981,9 @@ impl Shell {
             && ev.pressed_button == Some(MouseButton::Left)
             && let Some((page, x, y)) = self.page_point(ev.position)
         {
-            self.doc.borrow_mut().hit(page, x, y, true);
+            // Character-wise after a plain click, word/
+            // paragraph-wise after a double/triple click.
+            self.doc.borrow_mut().drag_to(page, x, y);
             cx.notify();
         }
     }
@@ -1044,6 +1050,28 @@ impl Shell {
                 }
                 "u" => {
                     let _ = self.doc.borrow_mut().toggle_underline();
+                    cx.notify();
+                    return;
+                }
+                // Alignment (Word: Ctrl+L/E/R/J). Shifted
+                // variants stay unbound, not alignment.
+                "l" if !extend => {
+                    let _ = self.doc.borrow_mut().set_alignment(Alignment::Left);
+                    cx.notify();
+                    return;
+                }
+                "e" if !extend => {
+                    let _ = self.doc.borrow_mut().set_alignment(Alignment::Center);
+                    cx.notify();
+                    return;
+                }
+                "r" if !extend => {
+                    let _ = self.doc.borrow_mut().set_alignment(Alignment::Right);
+                    cx.notify();
+                    return;
+                }
+                "j" if !extend => {
+                    let _ = self.doc.borrow_mut().set_alignment(Alignment::Justify);
                     cx.notify();
                     return;
                 }
@@ -1448,6 +1476,20 @@ impl Render for Shell {
                 let _ = doc.nav("caret.end", true);
                 drop(doc);
             }
+            if std::env::var_os("WC_DEMO_BATCH9").is_some() {
+                // Scripted evidence (screenshot): center a body
+                // paragraph (toolbar Center active), then a
+                // double-click word selection inside it.
+                let mut doc = self.doc.borrow_mut();
+                let _ = doc.nav("caret.docStart", false);
+                let _ = doc.nav("caret.paraDown", false);
+                let _ = doc.nav("caret.paraDown", false);
+                let _ = doc.set_alignment(Alignment::Center);
+                if let Some((page, r)) = doc.caret_rect() {
+                    doc.click(page, r.x + 40.0, r.y + r.h / 2.0, 2, false);
+                }
+                drop(doc);
+            }
             if std::env::var_os("WC_SHOT").is_some() {
                 cx.spawn(async move |_, cx| {
                     cx.background_executor()
@@ -1470,7 +1512,7 @@ impl Render for Shell {
         } else {
             format!("{:.0}%", zoom * 100.0)
         };
-        let (doc_name, doc_pages, doc_words, doc_dirty, fmt, can_undo, can_redo) = {
+        let (doc_name, doc_pages, doc_words, doc_dirty, fmt, align, can_undo, can_redo) = {
             let mut d = self.doc.borrow_mut();
             (
                 d.name.clone(),
@@ -1478,6 +1520,7 @@ impl Render for Shell {
                 d.word_count(),
                 d.dirty(),
                 d.format_state(),
+                d.alignment(),
                 d.can_undo(),
                 d.can_redo(),
             )
@@ -1585,6 +1628,10 @@ impl Render for Shell {
                     .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
                     .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
+                    .child(toggle("Left", align == Alignment::Left, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Left); cx.notify(); })))
+                    .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Center); cx.notify(); })))
+                    .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Right); cx.notify(); })))
+                    .child(toggle("Justify", align == Alignment::Justify, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Justify); cx.notify(); })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
