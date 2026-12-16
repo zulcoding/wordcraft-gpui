@@ -1041,3 +1041,48 @@ fn update_fields_empty_setter_keeps_heading_and_toc() {
     v.undo().unwrap();
     assert_eq!(body_text(&v), before, "one undo");
 }
+
+#[test]
+fn update_fields_preserves_each_field_lock_identity() {
+    let mut v = view("A T\nB T");
+    v.session.doc.core.title = "Lama".into();
+    for locked in [false, true] {
+        v.set_paragraph_selection_bytes(2, 3);
+        v.session
+            .run(
+                "insert.field",
+                &serde_json::json!({"instr":"TITLE","result":"Lama"}),
+            )
+            .unwrap();
+        if locked {
+            // Lock the just-inserted field directly.
+            let path = v.session.doc.para_paths(StoryRef::Body)[1].clone();
+            let para = v.session.doc.para_mut(StoryRef::Body, &path).unwrap();
+            for o in &mut para.objects {
+                if let wordcraft_engine::doc::InlineObject::Field { locked, .. } = o {
+                    *locked = true;
+                }
+            }
+        }
+        v.nav("caret.paraDown", false).unwrap();
+    }
+    v.update_fields().unwrap();
+    let locks: Vec<bool> = v
+        .session
+        .doc
+        .body
+        .iter()
+        .filter_map(|b| b.as_para())
+        .flat_map(|p| &p.objects)
+        .filter_map(|o| match o {
+            wordcraft_engine::doc::InlineObject::Field { locked, .. } => Some(*locked),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(locks, [false, true]);
+    v.session.doc.core.title = "Baru".into();
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(text.contains("A Baru"), "{text:?}");
+    assert!(text.contains("B Lama"), "{text:?}");
+}
