@@ -909,3 +909,42 @@ fn update_fields_pageref_after_heading_field_grows_toc() {
     v.undo().unwrap();
     assert_eq!(body_text(&v), before, "one undo");
 }
+
+#[test]
+fn update_fields_property_setter_one_pass_semantics() {
+    // Dot PR #41 round 4 P2: reader before setter
+    // keeps old value in one pass; with TOC the
+    // combination refuses unchanged.
+    let mut v = view("Reader \nSetter ");
+    v.session.doc.core.title = "Lama".into();
+    v.set_paragraph_selection_bytes(7, 7);
+    v.session
+        .run(
+            "insert.field",
+            &serde_json::json!({"instr":"TITLE","result":"?"}),
+        )
+        .unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    let end = v.paragraph_text().len();
+    v.set_paragraph_selection_bytes(end, end);
+    v.session
+        .run(
+            "insert.field",
+            &serde_json::json!({"instr":"TITLE \"Baru\"","result":"?"}),
+        )
+        .unwrap();
+    v.session.doc.core.title = "Lama".into();
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(text.contains("Reader Lama"), "{text:?}");
+    assert_eq!(v.session.doc.core.title, "Baru");
+    // With TOC: refuse, nothing changes.
+    v.nav("caret.docStart", false).unwrap();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    assert!(!v.insert_toc(1).unwrap());
+    let before = body_text(&v);
+    let title_before = v.session.doc.core.title.clone();
+    assert!(v.update_fields().is_err());
+    assert_eq!(body_text(&v), before);
+    assert_eq!(v.session.doc.core.title, title_before);
+}

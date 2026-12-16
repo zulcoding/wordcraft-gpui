@@ -4059,6 +4059,20 @@ impl DocumentView {
     /// undo step, with layout/revision bookkeeping
     /// once, on the final state.
     pub fn update_fields(&mut self) -> Result<(), String> {
+        // Dot PR #41 round 4 P2: fixpoint passes
+        // must not re-run property-setter fields
+        // (TITLE "New" after a TITLE reader would
+        // rewrite the reader on pass 2, changing
+        // one-pass semantics). With a TOC the
+        // extra passes are needed for PAGEREF, so
+        // that combination refuses unchanged;
+        // without a TOC one pass runs as before.
+        if self.has_toc() && self.has_property_setter_field() {
+            return Err(
+                "Update Fields cannot keep page references exact while a field sets a document property; nothing was changed"
+                    .to_string(),
+            );
+        }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
         let preserved =
@@ -4098,7 +4112,7 @@ impl DocumentView {
             // and final TOC; bounded, and a
             // document that never stabilizes
             // refuses with everything restored.
-            for pass in 0..4 {
+            for pass in 0..if self.has_toc() { 4 } else { 1 } {
                 if pass > 0 || self.has_toc() {
                     self.session.join_next_undo();
                 }
@@ -4109,7 +4123,7 @@ impl DocumentView {
                         &serde_json::json!({ "all": true }),
                     )
                     .map_err(|e| e.to_string())?;
-                if self.session.doc == before {
+                if self.session.doc == before || !self.has_toc() {
                     return Ok(());
                 }
             }
@@ -4142,6 +4156,44 @@ impl DocumentView {
     fn is_toc_instr(instr: &str) -> bool {
         let field = wordcraft_engine::cmd::references::FieldCode::parse(instr);
         field.name == "TOC" && !field.is_table_of_figures()
+    }
+
+    fn has_property_setter_field(&self) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        let stories = std::iter::once(StoryRef::Body)
+            .chain(self.session.doc.parts.keys().map(|k| StoryRef::Part(*k)));
+        for story in stories {
+            for path in self.session.doc.para_paths(story) {
+                let Some(para) = self.session.doc.para(story, &path) else {
+                    continue;
+                };
+                for object in &para.objects {
+                    let InlineObject::Field {
+                        instr,
+                        locked: false,
+                        ..
+                    } = object
+                    else {
+                        continue;
+                    };
+                    let field = wordcraft_engine::cmd::references::FieldCode::parse(instr);
+                    if matches!(
+                        field.name.as_str(),
+                        "TITLE"
+                            | "SUBJECT"
+                            | "AUTHOR"
+                            | "KEYWORDS"
+                            | "COMMENTS"
+                            | "USERNAME"
+                            | "USERINITIALS"
+                    ) && !field.args.is_empty()
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
     }
 
     /// Whether the body holds the engine's own table of
