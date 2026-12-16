@@ -4464,11 +4464,34 @@ impl DocumentView {
                                         && start == &path
                                         && start_off == off
                                         && end.depth() == 0
+                                        // The engine searches
+                                        // at most 10,000 blocks
+                                        // for the closing field
+                                        // end (`MAX_WRAPPED`):
+                                        // a range closed beyond
+                                        // that is never
+                                        // converted, so its
+                                        // cache would stand
+                                        // stale behind an
+                                        // update claim.
+                                        && end.last() - path.last() < 10_000
                                 })));
+                    // A locked list in the main text
+                    // blocks however it stands there: the
+                    // rebuild does not check the lock, and
+                    // a shared-paragraph carrier, a list
+                    // nested in another's entries, or a
+                    // range it converts all have their
+                    // cached result cleared or deleted
+                    // with the list it does reach (Dot
+                    // PR #42 P2). Only a locked list
+                    // outside the main text — header,
+                    // footer, note, table cell — is frozen
+                    // as its lock asks and blocks nothing.
+                    if main && *field_locked {
+                        locked = true;
+                    }
                     if reachable {
-                        if *field_locked {
-                            locked = true;
-                        }
                         if field.is_table_of_figures() {
                             let label = field
                                 .arg('c')
@@ -4493,6 +4516,152 @@ impl DocumentView {
             unreachable,
             locked,
         )
+    }
+
+    /// The body spans a generated list's rebuild owns:
+    /// a wrapped range field's result (start to end),
+    /// and an inline carrier paragraph with the
+    /// `ListEntry` entry paragraphs after it. Inserting
+    /// a list — or marking an index entry — inside one
+    /// puts the new field where the next rebuild
+    /// deletes it with the old entries: inside a range
+    /// the conversion deletes every block between its
+    /// ends, new carrier included, and the insert would
+    /// report success for a list that no longer stands
+    /// (Dot PR #42 P2). Read-only.
+    fn generated_regions(
+        &self,
+    ) -> Vec<(
+        wordcraft_engine::doc::Path,
+        usize,
+        wordcraft_engine::doc::Path,
+        usize,
+    )> {
+        use wordcraft_engine::doc::InlineObject;
+        let doc = &self.session.doc;
+        let mut regions: Vec<(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )> = doc
+            .field_ranges(StoryRef::Body)
+            .into_iter()
+            .filter(|range| Self::is_generated_instr(&range.instr))
+            .map(|range| {
+                (
+                    range.start.path,
+                    range.start.off,
+                    range.end.path,
+                    range.end.off,
+                )
+            })
+            .collect();
+        let mut carrier: Option<(
+            wordcraft_engine::doc::Path,
+            wordcraft_engine::doc::Path,
+            usize,
+        )> = None;
+        for (index, block) in doc.body.iter().enumerate() {
+            let Some(para) = block.as_para() else {
+                if let Some((start, end_path, end_off)) = carrier.take() {
+                    regions.push((start, 0, end_path, end_off));
+                }
+                continue;
+            };
+            let path = wordcraft_engine::doc::Path::top(index);
+            let has_list = para.objects.iter().any(|object| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if Self::is_generated_instr(instr))
+            });
+            let is_entry = para.props.style.as_deref() == Some("ListEntry") && !has_list;
+            if has_list {
+                if let Some((start, end_path, end_off)) = carrier.take() {
+                    regions.push((start, 0, end_path, end_off));
+                }
+                carrier = Some((path.clone(), path, para.len()));
+            } else if is_entry && carrier.is_some() {
+                let (_, end_path, end_off) = carrier.as_mut().unwrap();
+                *end_path = path;
+                *end_off = para.len();
+            } else if let Some((start, end_path, end_off)) = carrier.take() {
+                regions.push((start, 0, end_path, end_off));
+            }
+        }
+        if let Some((start, end_path, end_off)) = carrier.take() {
+            regions.push((start, 0, end_path, end_off));
+        }
+        regions
+    }
+
+    /// The reason inserting at the selection's end — or
+    /// marking there — must refuse because the point
+    /// stands inside a generated list's own span (see
+    /// [`DocumentView::generated_regions`]), if any.
+    fn generated_span_blocker(&self, what: &str) -> Option<String> {
+        let (_, end) = self.session.sel.ordered();
+        if end.story != StoryRef::Body {
+            return None;
+        }
+        self.generated_regions()
+            .iter()
+            .any(|(start_path, start_off, end_path, end_off)| {
+                (end.path.0.as_slice(), end.off) > (start_path.0.as_slice(), *start_off)
+                    && (end.path.0.as_slice(), end.off) < (end_path.0.as_slice(), *end_off)
+                    || end.path == *start_path && *start_off == 0
+                    || end.path == *end_path && end.off <= *end_off && start_path != end_path
+            })
+            .then(|| {
+                format!(
+                    "{what} outside a generated list's entries — inside them                      the next update deletes it with the old entries; move the                      caret into the main text first"
+                )
+            })
+    }
+
+    /// How many `XE` marks stand inside a generated
+    /// list's span, where the next rebuild deletes
+    /// them with the old entries. Mark All searches
+    /// the body and skips only `ListEntry`/TOC-styled
+    /// paragraphs, so a match in an imported range's
+    /// entries (Word styles) would land there; the
+    /// mark path compares this count before/after and
+    /// rolls back instead of reporting a mark the
+    /// next update erases. Read-only.
+    fn xe_in_generated_regions(&self) -> usize {
+        use wordcraft_engine::doc::InlineObject;
+        let regions = self.generated_regions();
+        if regions.is_empty() {
+            return 0;
+        }
+        self.session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| {
+                self.session
+                    .doc
+                    .para(StoryRef::Body, path)
+                    .map(|para| (path, para))
+            })
+            .flat_map(|(path, para)| {
+                para.objects_with_offsets()
+                    .filter(|(_, object)| {
+                        matches!(object, InlineObject::Field { instr, .. }
+                            if wordcraft_engine::cmd::references::FieldCode::parse(instr)
+                                .name
+                                == "XE")
+                    })
+                    .map(move |(off, _)| (path.clone(), off))
+            })
+            .filter(|(path, off)| {
+                regions
+                    .iter()
+                    .any(|(start_path, start_off, end_path, end_off)| {
+                        (path.0.as_slice(), *off) > (start_path.0.as_slice(), *start_off)
+                            && (path.0.as_slice(), *off) < (end_path.0.as_slice(), *end_off)
+                    })
+            })
+            .count()
     }
 
     /// The reason an insert/update that rebuilds every
@@ -4611,6 +4780,9 @@ impl DocumentView {
         if let Some(blocker) = self.generated_list_blocker() {
             return Err(blocker);
         }
+        if let Some(blocker) = self.generated_span_blocker("insert a table of figures") {
+            return Err(blocker);
+        }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
         let (_, end) = self.session.sel.ordered();
@@ -4712,6 +4884,9 @@ impl DocumentView {
                     .into(),
             );
         }
+        if let Some(blocker) = self.generated_span_blocker("mark an index entry") {
+            return Err(blocker);
+        }
         let entry = Self::index_entry_text(&options.entry, "entry", false)?;
         if entry.is_empty() {
             return Err("type an index entry, or select the text to mark".into());
@@ -4776,13 +4951,24 @@ impl DocumentView {
                 search
             });
         }
+        let xe_inside_before = self.xe_in_generated_regions();
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
         match self.run("references.markEntry", params) {
-            Ok(out) => Ok(out
-                .get("marked")
-                .and_then(|marked| marked.as_u64())
-                .unwrap_or(0) as usize),
+            Ok(out) => {
+                if self.xe_in_generated_regions() > xe_inside_before {
+                    self.session.restore(snapshot);
+                    self.change_target = change_target;
+                    return Err("mark an index entry outside a generated list's entries — \
+                         a match inside them would be deleted with the old entries \
+                         on the next update"
+                        .into());
+                }
+                Ok(out
+                    .get("marked")
+                    .and_then(|marked| marked.as_u64())
+                    .unwrap_or(0) as usize)
+            }
             Err(e) => {
                 self.session.restore(snapshot);
                 self.change_target = change_target;
@@ -4811,6 +4997,9 @@ impl DocumentView {
             ));
         }
         if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert the index") {
             return Err(blocker);
         }
         let present = self.index_state().present;

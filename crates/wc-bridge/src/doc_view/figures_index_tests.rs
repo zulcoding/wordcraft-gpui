@@ -757,4 +757,197 @@ fn generated_list_blockers_and_wrapped_ranges() {
     v.nav("caret.docStart", false).unwrap();
     v.insert_figures(&FiguresOptions::default()).unwrap();
     assert_eq!(v.figures_state().labels, ["Figure"]);
+
+    // Two locked tables sharing one paragraph (Dot
+    // PR #42 P2): the rebuild picks the first carrier
+    // and clears both cached results, so the lock
+    // blocks even though neither list is reachable
+    // alone — cache, selection, and revision exact.
+    let mut v = view("Alpha\nBeta");
+    v.insert_caption(&caption("Figure", "The kiln")).unwrap();
+    for _ in 0..2 {
+        append_object(
+            &mut v,
+            0,
+            InlineObject::Field {
+                instr: "TOC \\c \"Figure\"".to_string(),
+                result: "Frozen entry".to_string(),
+                locked: true,
+                dirty: false,
+                code: false,
+                form: String::new(),
+            },
+        );
+    }
+    v.nav("caret.docEnd", false).unwrap();
+    let state = v.figures_state();
+    assert!(state.locked, "shared locked carrier blocks: {state:?}");
+    let before = body_text(&v);
+    let content = v.content_revision();
+    let selection = v.save_selection();
+    for result in [
+        v.insert_figures(&FiguresOptions::default()),
+        v.update_figures().map(|_| ()),
+        v.insert_index(&IndexOptions::default()).map(|_| ()),
+    ] {
+        let err = result.unwrap_err();
+        assert!(err.contains("locked"), "refusal says why: {err}");
+    }
+    assert_eq!(body_text(&v), before, "locked cache stands exact");
+    assert_eq!(v.content_revision(), content);
+    assert_eq!(v.save_selection(), selection, "selection exact");
+
+    // Inserting inside a wrapped range's entries (Dot
+    // PR #42 P2) refuses: the conversion would delete
+    // the new carrier with the old entries and report
+    // success for a list that no longer stands. The
+    // field count, text, selection, and revision stand
+    // exact; marking there refuses likewise, and Mark
+    // All landing a match in the entries rolls back.
+    let mut v = view("Alpha\nFigure 9: Old kiln entry\t9\nBeta kiln");
+    v.insert_caption(&caption("Figure", "The kiln")).unwrap();
+    {
+        let para = v
+            .session
+            .doc
+            .para_mut(StoryRef::Body, &Path::top(2))
+            .unwrap();
+        let end = para.len();
+        para.insert_object(end, InlineObject::FieldEnd, &CharProps::default())
+            .unwrap();
+        para.insert_object(
+            0,
+            InlineObject::FieldStart {
+                instr: "TOC \\c \"Figure\"".to_string(),
+                locked: false,
+                dirty: false,
+            },
+            &CharProps::default(),
+        )
+        .unwrap();
+    }
+    // Caret inside the range's entry paragraph.
+    v.nav("caret.docStart", false).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    let fields = |v: &DocumentView| {
+        v.session
+            .doc
+            .body
+            .iter()
+            .filter_map(|block| block.as_para())
+            .flat_map(|para| para.objects.iter())
+            .filter(|object| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if instr.contains("\\c"))
+                    || matches!(object, InlineObject::FieldStart { instr, .. }
+                        if instr.contains("\\c"))
+            })
+            .count()
+    };
+    assert_eq!(fields(&v), 1);
+    let before = body_text(&v);
+    let content = v.content_revision();
+    let selection = v.save_selection();
+    let err = v.insert_figures(&FiguresOptions::default()).unwrap_err();
+    assert!(err.contains("outside a generated list"), "why: {err}");
+    assert!(v.insert_index(&IndexOptions::default()).is_err());
+    assert!(
+        v.mark_index_entry(&IndexEntryOptions {
+            entry: "Kiln".to_string(),
+            ..IndexEntryOptions::default()
+        })
+        .is_err(),
+        "mark inside entries refuses"
+    );
+    assert_eq!(fields(&v), 1, "no phantom list inserted");
+    assert_eq!(body_text(&v), before);
+    assert_eq!(v.content_revision(), content);
+    assert_eq!(v.save_selection(), selection);
+    // Mark All from outside: the match inside the
+    // range entries would be deleted on update, so
+    // the whole mark rolls back.
+    v.nav("caret.docEnd", false).unwrap();
+    let err = v
+        .mark_index_entry(&IndexEntryOptions {
+            entry: "kiln".to_string(),
+            all: true,
+            ..IndexEntryOptions::default()
+        })
+        .unwrap_err();
+    assert!(err.contains("outside a generated list"), "why: {err}");
+    assert_eq!(v.index_state().marked, 0, "mark all rolled back");
+    assert_eq!(body_text(&v), before);
+    // Outside the entries the insert works and the
+    // range converts on the shared rebuild.
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_figures(&FiguresOptions::default()).unwrap();
+    assert_eq!(v.figures_state().labels, ["Figure", "Figure"]);
+
+    // A wrapped range closed beyond the engine's
+    // 10,000-block search (Dot PR #42 P2) is
+    // unreachable: update refuses instead of returning
+    // true over a stale cache. Closed at the last
+    // block the search reaches, it converts.
+    for (fillers, reachable) in [(9_999usize, true), (10_000usize, false)] {
+        let mut text = String::from("Alpha");
+        for _ in 0..fillers {
+            text.push_str("\nFiller");
+        }
+        text.push_str("\nOld entry");
+        let mut v = view(&text);
+        v.insert_caption(&caption("Figure", "The kiln")).unwrap();
+        // Caption lands after block 0; wrap from block 2
+        // (first filler) to the last block, so the
+        // closing block stands `fillers` blocks after
+        // the start.
+        let last = v.session.doc.body.len() - 1;
+        {
+            let para = v
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &Path::top(last))
+                .unwrap();
+            let end = para.len();
+            para.insert_object(end, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+        }
+        {
+            let para = v
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &Path::top(2))
+                .unwrap();
+            para.insert_object(
+                0,
+                InlineObject::FieldStart {
+                    instr: "TOC \\c \"Figure\"".to_string(),
+                    locked: false,
+                    dirty: false,
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+        }
+        let state = v.figures_state();
+        if reachable {
+            assert_eq!(state.labels, ["Figure"], "boundary inside: {state:?}");
+            assert!(v.update_figures().unwrap());
+            assert!(
+                body_text(&v).contains("Figure 1: The kiln\t1"),
+                "boundary range rebuilt"
+            );
+        } else {
+            assert!(
+                state.labels.is_empty() && state.unreachable,
+                "boundary outside: {state:?}"
+            );
+            let before = body_text(&v);
+            let content = v.content_revision();
+            let err = v.update_figures().unwrap_err();
+            assert!(err.contains("can't be updated"), "why: {err}");
+            assert_eq!(body_text(&v), before, "stale cache not claimed updated");
+            assert_eq!(v.content_revision(), content);
+        }
+    }
 }

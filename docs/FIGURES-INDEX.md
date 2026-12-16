@@ -96,20 +96,31 @@ its own, so it ships with the table of figures here.
   otherwise. So a list the rebuild cannot reach (in a
   table, text box, header, footer, or note, nested in
   another generated list, sharing a paragraph with one,
-  a range field following text in its paragraph, or an
-  unbalanced range start) blocks insert/update with
+  a range field following text in its paragraph, an
+  unbalanced range start, or a range closed beyond
+  the engine's 10,000-block search for its field end)
+  blocks insert/update with
   the reason in the heading and the buttons disabled,
   instead of standing stale behind a success claim;
   the bridge refuses besides, mutating nothing. A
-  locked list in the main text likewise blocks, since
-  the engine's rebuild does not check `w:fldLock` and
-  would rewrite its result despite the lock; a locked
+  locked list in the main text likewise blocks —
+  however it stands there, shared paragraph and
+  nested included — since the engine's rebuild does
+  not check `w:fldLock` and clears or deletes its
+  cached result despite the lock; a locked
   list outside the main text is frozen exactly as its
   lock asks and blocks nothing. An imported table of
   figures or index held as a range field counts as
   present: an update converts and rebuilds it, keeping
-  the text after its field end. Marking an entry is
-  not a rebuild and still works beside a blocked list.
+  the text after its field end. Inserting a list, or
+  marking an entry, inside a generated list's own
+  entries refuses with the reason: the next rebuild
+  deletes the old entries, new field included, and
+  the insert would report success for a list that no
+  longer stands; Mark All landing a match in an
+  imported range's entries rolls back whole.
+  Marking an entry is not a rebuild and still works
+  beside a blocked list.
   A protected document refuses insert, update, and
   marking alike, mutating nothing. Update Fields
   (batch 24) does not rebuild these lists — the
