@@ -1408,10 +1408,37 @@ impl DocumentView {
                     return if a == b { found } else { None };
                 }
                 match object {
-                    InlineObject::Image { w, h, alt, .. } => {
+                    InlineObject::Image {
+                        w, h, alt, float, ..
+                    } => {
+                        // Effective frame (Dot PR #36 P2): a
+                        // picture sized as a share of the page
+                        // or a margin (`rel_w` / `rel_h`) is
+                        // drawn — and resized by the engine,
+                        // which plans from the drawn frame —
+                        // at the layout size, not its stored
+                        // `w` / `h`. Report what is shown, so
+                        // the panel heading and the exact-width
+                        // preflight use the same geometry the
+                        // engine will. No layout occurrence
+                        // (hidden / unplaced) falls back to the
+                        // stored frame, as the engine does.
+                        let (width_pt, height_pt) =
+                            if float.rel_w.is_some() || float.rel_h.is_some() {
+                                let pos = Pos {
+                                    story,
+                                    path: path.clone(),
+                                    off,
+                                };
+                                self.layout
+                                    .object(&pos, self.session.page_hint)
+                                    .map_or((*w, *h), |hit| (hit.rect.w, hit.rect.h))
+                            } else {
+                                (*w, *h)
+                            };
                         found = Some(PictureState {
-                            width_pt: *w,
-                            height_pt: *h,
+                            width_pt,
+                            height_pt,
                             alt: alt.clone(),
                         });
                     }
@@ -1451,11 +1478,20 @@ impl DocumentView {
     /// Resize the panel picture to `width_pt` points
     /// wide (engine `picture.size` `width`, batch 19),
     /// height following the proportions. Refused
-    /// before any command runs when no picture is
-    /// targeted, the width is not finite or outside
-    /// the engine's 1–4000 pt frame limits (never
-    /// silently clamped to a different width than
-    /// typed), or it already is that width.
+    /// before any command runs — geometry, revision,
+    /// dirty flag, and undo history all untouched, the
+    /// reason returned for the status bar — when no
+    /// picture is targeted, the width is not finite or
+    /// outside the engine's 1–4000 pt frame limits, or
+    /// the height the proportions imply is outside
+    /// those limits (Dot PR #36 P2): the engine fits an
+    /// out-of-range frame by scaling both sides, so it
+    /// would silently deliver a different width than
+    /// typed. The preflight uses the effective frame
+    /// [`Self::picture_state`] reports (a page/margin
+    /// share sizes the picture, not its stored frame),
+    /// exactly as the engine plans the resize. Already
+    /// being that width is a no-op with no checkpoint.
     /// Undoable; protected guard applies.
     pub fn resize_picture_width(&mut self, width_pt: f32) -> Result<(), String> {
         let Some(state) = self.picture_state() else {
@@ -1466,6 +1502,12 @@ impl DocumentView {
         }
         if (width_pt - state.width_pt).abs() < 0.01 {
             return Ok(());
+        }
+        let height_pt = state.height_pt * width_pt / state.width_pt;
+        if !height_pt.is_finite() || !(1.0..=4000.0).contains(&height_pt) {
+            return Err(format!(
+                "picture width {width_pt:.1} pt would make its height {height_pt:.1} pt, outside 1–4000 pt"
+            ));
         }
         self.run("picture.size", serde_json::json!({ "width": width_pt }))?;
         Ok(())
@@ -1541,12 +1583,36 @@ impl DocumentView {
     /// detected by the undo mark, because the engine
     /// marks the edit command pure and creates the
     /// part in a nested mutating command.
+    ///
+    /// Switching straight from one story to the other
+    /// (Header while editing the footer, or the reverse)
+    /// preserves the page being edited (Dot PR #36 P2):
+    /// without an explicit page the engine falls back to
+    /// the *default* slot when the caret is not in the
+    /// body, so a first-page header would switch to the
+    /// default footer — creating it if absent — instead
+    /// of the first-page footer that page shows. The
+    /// page hint names the page whose story is open; it
+    /// is clamped in case the document shrank under it.
+    /// From the body no page is passed: the engine uses
+    /// the caret's own page. Either way the saved body
+    /// selection is untouched, so Close still returns
+    /// to exactly where the user left the body.
     pub fn edit_header_footer(&mut self, kind: HeaderFooterKind) -> Result<(), String> {
         let command = match kind {
             HeaderFooterKind::Header => "insert.editHeader",
             HeaderFooterKind::Footer => "insert.editFooter",
         };
-        self.run_header_footer(command)
+        let params = if self.header_footer_kind().is_some() {
+            let page = self
+                .session
+                .page_hint
+                .min(self.layout.pages.len().saturating_sub(1));
+            serde_json::json!({ "page": page })
+        } else {
+            serde_json::json!({})
+        };
+        self.run_header_footer(command, params)
     }
 
     /// Close header/footer editing (engine
@@ -1561,7 +1627,7 @@ impl DocumentView {
         if self.header_footer_kind().is_none() {
             return Ok(());
         }
-        self.run_header_footer("insert.closeHeader")
+        self.run_header_footer("insert.closeHeader", serde_json::json!({}))
     }
 
     /// Run one header/footer command and bookkeep what
@@ -1574,18 +1640,28 @@ impl DocumentView {
     /// command only moved the caret, so the dirty flag
     /// the engine touches on entry is restored and
     /// neither revision moves.
-    fn run_header_footer(&mut self, command: &str) -> Result<(), String> {
+    fn run_header_footer(
+        &mut self,
+        command: &str,
+        params: serde_json::Value,
+    ) -> Result<(), String> {
         let dirty_before = self.session.dirty;
         let undo_mark_before = self.session.undo_mark();
-        self.run(command, serde_json::json!({}))?;
+        self.run(command, params)?;
         if self.session.undo_mark() != undo_mark_before {
             self.finish_mutation();
         } else {
             self.session.dirty = dirty_before;
             self.drag = None;
-            if let Some((page, _)) = self.caret_rect() {
-                self.session.page_hint = page;
-            }
+        }
+        // The hint must keep naming the page whose story
+        // is open (or the body page Close returned to),
+        // creation included: a header/footer switch
+        // preserves exactly this page. `caret_rect`
+        // prefers the hinted occurrence, so a story shown
+        // on many pages keeps the page being edited.
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
         }
         Ok(())
     }

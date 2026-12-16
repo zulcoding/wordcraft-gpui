@@ -10647,6 +10647,47 @@ mod tests {
         });
         assert!((width - 180.0).abs() < 0.6, "exact width: {width}");
 
+        // Impossible exact width (Dot PR #36 P2): 1 pt
+        // wide would make the 180×120 picture 0.67 pt
+        // tall, under the frame floor. The refusal is
+        // the status, and geometry / revision / undo
+        // are exactly as before the apply.
+        let (content, can_undo) = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().content_revision(),
+                shell.doc.borrow().can_undo(),
+            )
+        });
+        click(cx, "picture-width-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("1");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (state, status) = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().picture_state().unwrap(),
+                shell.status.clone(),
+            )
+        });
+        assert!(
+            (state.width_pt - 180.0).abs() < 0.6 && (state.height_pt - 120.0).abs() < 0.6,
+            "refused width changes no geometry: {state:?}"
+        );
+        assert!(
+            status.contains("height") && status.contains("4000"),
+            "refusal reason is the status: {status}"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "refusal bumps no revision"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().can_undo()),
+            can_undo,
+            "refusal adds no undo step"
+        );
+
         // Stale pin: caret moves while the panel is
         // open, the next apply refuses and changes
         // nothing.

@@ -253,3 +253,247 @@ fn header_footer_empty_created_part_removed_on_close() {
     );
     assert_eq!(v.paragraph_text(), "Plain body.");
 }
+
+/// A view whose one paragraph holds a picture of the
+/// given stored frame / placement, caret after it so
+/// the panel targets it.
+fn picture_view(w: f32, h: f32, float: wordcraft_engine::doc::para::Float) -> DocumentView {
+    use wordcraft_engine::doc::para::InlineObject;
+    use wordcraft_engine::doc::{Path, StoryRef};
+    let mut doc = Document::from_text("Pic");
+    let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+    let at = para.text.len();
+    para.insert_object(
+        at,
+        InlineObject::Image {
+            media: "fixture.png".into(),
+            w,
+            h,
+            alt: "fixture".into(),
+            float,
+            crop: [0.0; 4],
+            fx: Default::default(),
+            ole: None,
+        },
+        &Default::default(),
+    )
+    .unwrap();
+    let mut v = DocumentView::from_session(Session::new(doc), "b19-pic".into());
+    v.nav("caret.docEnd", false).unwrap();
+    v
+}
+
+#[test]
+fn picture_exact_width_preflight_effective_frame_and_height_bounds() {
+    use wordcraft_engine::doc::para::{Anchor, Float, RelSize, SizeFrom, Wrap};
+
+    // Tall picture: width 100 would imply height 10000.
+    // The engine would fit both sides down to a width
+    // nobody typed, so the bridge refuses first — with
+    // the reason for the status bar — and geometry,
+    // revision, dirty flag, and undo stay untouched.
+    let mut v = picture_view(10.0, 1000.0, Float::default());
+    let state = v.picture_state().unwrap();
+    assert!(approx(state.width_pt, 10.0) && approx(state.height_pt, 1000.0));
+    let content = v.content_revision();
+    let err = v.resize_picture_width(100.0).unwrap_err();
+    assert!(
+        err.contains("height") && err.contains("4000"),
+        "status: {err}"
+    );
+    assert_eq!(v.picture_state().unwrap(), state, "geometry unchanged");
+    assert_eq!(v.content_revision(), content, "revision unchanged");
+    assert!(!v.dirty() && !v.can_undo(), "no dirty flag, no undo step");
+    // The boundary itself is exact: height lands on 4000.
+    v.resize_picture_width(40.0).unwrap();
+    let state = v.picture_state().unwrap();
+    assert!(
+        approx(state.width_pt, 40.0) && approx(state.height_pt, 4000.0),
+        "{state:?}"
+    );
+    v.undo().unwrap();
+    let state = v.picture_state().unwrap();
+    assert!(
+        approx(state.width_pt, 10.0) && approx(state.height_pt, 1000.0),
+        "undo restores geometry: {state:?}"
+    );
+
+    // Wide picture: width 1 would imply height 0.01,
+    // under the 1 pt floor — refused the same way.
+    let mut v = picture_view(1000.0, 10.0, Float::default());
+    let content = v.content_revision();
+    let err = v.resize_picture_width(1.0).unwrap_err();
+    assert!(err.contains("height"), "status: {err}");
+    assert_eq!(v.content_revision(), content);
+    assert!(!v.dirty() && !v.can_undo());
+    v.resize_picture_width(100.0).unwrap();
+    let state = v.picture_state().unwrap();
+    assert!(
+        approx(state.width_pt, 100.0) && approx(state.height_pt, 1.0),
+        "lower boundary exact: {state:?}"
+    );
+
+    // Effective frame: height is 1000% of the page, so
+    // the drawn height is far past 4000 even though the
+    // stored frame is a tame 90×60. The panel reports
+    // the drawn geometry, and a width the stored frame
+    // would allow is refused on the effective height.
+    let float = Float {
+        wrap: Wrap::InFrontOfText,
+        h_rel: Anchor::Page,
+        v_rel: Anchor::Page,
+        rel_h: Some(RelSize {
+            from: SizeFrom::Page,
+            pct: 1_000_000,
+        }),
+        ..Default::default()
+    };
+    let mut v = picture_view(90.0, 60.0, float);
+    let state = v.picture_state().unwrap();
+    assert!(
+        approx(state.width_pt, 90.0) && state.height_pt > 4000.0,
+        "effective frame reported: {state:?}"
+    );
+    let content = v.content_revision();
+    let err = v.resize_picture_width(100.0).unwrap_err();
+    assert!(err.contains("height"), "status: {err}");
+    assert_eq!(v.picture_state().unwrap(), state, "geometry unchanged");
+    assert_eq!(v.content_revision(), content, "revision unchanged");
+    assert!(!v.dirty() && !v.can_undo(), "no dirty flag, no undo step");
+
+    // Effective width: 50% of the text area is wider
+    // than the stored 90 pt, and exact width follows
+    // the drawn proportions (height halves with width).
+    let float = Float {
+        wrap: Wrap::InFrontOfText,
+        h_rel: Anchor::Page,
+        v_rel: Anchor::Page,
+        rel_w: Some(RelSize {
+            from: SizeFrom::Margin,
+            pct: 50_000,
+        }),
+        ..Default::default()
+    };
+    let mut v = picture_view(90.0, 60.0, float);
+    let state = v.picture_state().unwrap();
+    assert!(
+        state.width_pt > 150.0 && approx(state.height_pt, 60.0),
+        "effective width reported: {state:?}"
+    );
+    v.resize_picture_width(state.width_pt / 2.0).unwrap();
+    let resized = v.picture_state().unwrap();
+    assert!(
+        approx(resized.width_pt, state.width_pt / 2.0) && approx(resized.height_pt, 30.0),
+        "exact width on effective proportions: {resized:?}"
+    );
+}
+
+#[test]
+fn header_footer_switch_preserves_page_first_and_default() {
+    let dir = std::env::temp_dir().join(format!("wc-hf19-switch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Two pages, Different First Page on: page 1 and
+    // page 2 show different header/footer stories.
+    let mut v = view("First page body.");
+    v.nav("caret.docEnd", false).unwrap();
+    v.run("insert.pageBreak", serde_json::json!({})).unwrap();
+    v.insert_text("Second page body.").unwrap();
+    v.run(
+        "layout.differentFirstPage",
+        serde_json::json!({ "value": true }),
+    )
+    .unwrap();
+    assert_eq!(v.page_count(), 2, "fixture paginates to two pages");
+
+    // From page 1's body: create the first-page header,
+    // then switch straight to Footer. The switch must
+    // stay on page 1 — creating the first-page footer,
+    // never the default one — and Close must return to
+    // the exact body selection left behind.
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(5, 5);
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(v.page_hint(), 0);
+    v.insert_text("First header").unwrap();
+    v.edit_header_footer(HeaderFooterKind::Footer).unwrap();
+    assert_eq!(v.header_footer_kind(), Some(HeaderFooterKind::Footer));
+    assert_eq!(v.page_hint(), 0, "switch preserves the page");
+    assert_eq!(v.paragraph_text(), "", "new first-page footer");
+    let footers = &v.session.doc.last_section.footers;
+    assert!(
+        footers.first.is_some() && footers.default.is_none(),
+        "first-page footer created, no default: {footers:?}"
+    );
+    v.insert_text("First footer").unwrap();
+    // Switching back and forth stays in page 1's pair.
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(v.paragraph_text(), "First header");
+    v.edit_header_footer(HeaderFooterKind::Footer).unwrap();
+    assert_eq!(v.paragraph_text(), "First footer");
+    v.close_header_footer().unwrap();
+    assert_eq!(v.header_footer_kind(), None);
+    assert_eq!(v.paragraph_text(), "First page body.\u{c}Second page body.");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (5, 5),
+        "body selection restored after switches"
+    );
+
+    // From page 2's body: the default pair, same switch
+    // discipline, body caret at the document end.
+    v.nav("caret.docEnd", false).unwrap();
+    let body_end = v.paragraph_selection_bytes();
+    v.edit_header_footer(HeaderFooterKind::Footer).unwrap();
+    assert_eq!(v.page_hint(), 1);
+    assert_eq!(v.paragraph_text(), "", "new default footer");
+    v.insert_text("Default footer").unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(v.page_hint(), 1, "switch preserves the page");
+    assert_eq!(v.paragraph_text(), "", "new default header");
+    v.insert_text("Default header").unwrap();
+    let headers = &v.session.doc.last_section.headers;
+    let footers = &v.session.doc.last_section.footers;
+    assert!(
+        headers.first.is_some() && headers.default.is_some() && headers.first != headers.default,
+        "distinct first/default headers: {headers:?}"
+    );
+    assert!(
+        footers.first.is_some() && footers.default.is_some() && footers.first != footers.default,
+        "distinct first/default footers: {footers:?}"
+    );
+    v.close_header_footer().unwrap();
+    assert_eq!(v.paragraph_text(), "First page body.\u{c}Second page body.");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        body_end,
+        "body selection restored after switches"
+    );
+
+    // Existing stories: entering page 1's header and
+    // switching lands in page 1's footer, not the
+    // default one, and the whole round trip after a
+    // save is navigation — no dirty, no revision bump.
+    let target = dir.join("switch.docx");
+    v.save_to(&target).unwrap();
+    assert!(!v.dirty());
+    let content = v.content_revision();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(5, 5);
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(v.paragraph_text(), "First header");
+    v.edit_header_footer(HeaderFooterKind::Footer).unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "First footer",
+        "switch edits the first-page footer, not the default"
+    );
+    assert_eq!(v.page_hint(), 0);
+    v.close_header_footer().unwrap();
+    assert_eq!(v.paragraph_text(), "First page body.\u{c}Second page body.");
+    assert_eq!(v.paragraph_selection_bytes(), (5, 5), "body restored");
+    assert!(!v.dirty(), "existing-story switch does not dirty");
+    assert_eq!(v.content_revision(), content, "switch bumps nothing");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
