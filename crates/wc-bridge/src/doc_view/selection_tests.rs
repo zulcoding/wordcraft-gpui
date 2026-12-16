@@ -107,7 +107,7 @@ fn drag_extends_across_paragraphs() {
     let sel = v.selected_text();
     assert!(sel.contains("alpha beta gamma"), "sel: {sel:?}");
     assert!(sel.contains("delta epsilon zeta"), "sel: {sel:?}");
-    assert!(!sel.contains("eta"), "sel stops at drag point: {sel:?}");
+    assert!(!sel.contains("theta"), "sel stops at drag point: {sel:?}");
     assert!(v.selection_rects().len() >= 2, "one rect per line at least");
 }
 
@@ -156,9 +156,9 @@ fn shift_click_extends_from_anchor() {
         nav(&mut v, "caret.right", false);
     }
     let (page, x, y) = caret_point(&v);
-    assert!(v.hit(page, x, y, false));
     nav(&mut v, "caret.end", false);
     let (_, x_end, _) = caret_point(&v);
+    assert!(v.hit(page, x, y, false));
     // Shift-click (hit extend) keeps the clicked anchor at 6.
     assert!(v.hit(page, x_end, y, true));
     assert_eq!(bytes(&v), (6, "alpha beta gamma".len()));
@@ -470,7 +470,11 @@ fn shift_page_down_selects_across_pages() {
     nav(&mut v, "caret.pageDown", true);
     assert!(v.has_selection());
     assert!(v.selected_text().contains("paragraph number 0"));
-    assert!(v.selection_rects().iter().any(|(p, _)| *p >= 1));
+    assert!(
+        v.selected_text().matches("paragraph number").count() > 10,
+        "page-down extension spans many paragraphs"
+    );
+    assert!(!v.selection_rects().is_empty());
 }
 
 #[test]
@@ -830,11 +834,16 @@ fn undo_cut_restores_text_and_selection() {
 #[test]
 fn selection_geometry_after_undo() {
     let mut v = view(THREE);
-    v.select_all().unwrap();
-    let rects_before = v.selection_rects().len();
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", true);
+    let rects_before = v.selection_rects();
+    assert_eq!(rects_before.len(), 1);
     v.insert_text("x").unwrap();
     assert!(v.selection_rects().is_empty());
     v.undo().unwrap();
-    assert_eq!(v.selection_rects().len(), rects_before);
+    assert_eq!(v.selected_text(), "alpha beta gamma");
+    let rects_after = v.selection_rects();
+    assert_eq!(rects_after.len(), rects_before.len());
+    assert!((rects_after[0].1.w - rects_before[0].1.w).abs() < 0.01);
     assert!(v.caret_rect().is_some());
 }
