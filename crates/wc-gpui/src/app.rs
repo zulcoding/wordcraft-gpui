@@ -709,8 +709,12 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         // Spellcheck toggle active, and the language panel
         // open over it in `Shell::new` with en-US checked.
         let _ = doc.nav("caret.docStart", false);
-        let _ = doc.insert_text("Teh quik brown fox jumps over the lazy dog. ");
-        let _ = doc.select_paragraph();
+        let sentence = "Teh quik brown fox jumps over the lazy dog. ";
+        let _ = doc.insert_text(sentence);
+        // Byte selection inside the paragraph (not
+        // select_paragraph, whose focus lands at the next
+        // paragraph's start and would report its language).
+        doc.set_paragraph_selection_bytes(0, sentence.len());
         let _ = doc.set_proofing_language("en-US");
         let _ = doc.set_spellcheck(true);
     }
