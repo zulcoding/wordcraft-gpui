@@ -19,7 +19,7 @@ use gpui::{
     fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
-use wc_bridge::doc_view::{Alignment, DocumentView, autosave_due};
+use wc_bridge::doc_view::{Alignment, DocumentView, ListKind, ParaStyle, autosave_due};
 
 use crate::painter::{PaintTarget, Painter, SlotRaster};
 
@@ -204,17 +204,20 @@ fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
     true
 }
 
-/// Boolean env flag for the screenshot harness: present and
-/// not an explicit off value. `WC_SHOT=0` (or `false`/`no`/
-/// `off`/empty) does NOT enable anything (Dot PR #26 P2) —
-/// mere presence used to turn scripted edits on.
+/// Boolean env flag for the screenshot harness: only a
+/// recognized on-value enables it — `1`/`true`/`yes`/`on`
+/// (trimmed, case-insensitive). Everything else is off:
+/// absent, empty, explicit off values (`0`/`false`/`no`/
+/// `off`), and unrecognized values alike (Dot PR #26 P2/P3:
+/// mere presence, then any non-off string, used to turn
+/// scripted edits on).
 fn env_flag(value: Option<&std::ffi::OsStr>) -> bool {
     let Some(value) = value else {
         return false;
     };
-    !matches!(
+    matches!(
         value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
-        "" | "0" | "false" | "no" | "off"
+        "1" | "true" | "yes" | "on"
     )
 }
 
@@ -231,6 +234,7 @@ fn env_flag_named(name: &str) -> bool {
 struct DemoFixture {
     edit: bool,
     batch9: bool,
+    batch10: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -244,13 +248,15 @@ fn demo_fixture(
     shot: bool,
     demo_edit: bool,
     demo_batch9: bool,
+    demo_batch10: bool,
 ) -> Option<DemoFixture> {
-    if supplied_document || !shot || !(demo_edit || demo_batch9) {
+    if supplied_document || !shot || !(demo_edit || demo_batch9 || demo_batch10) {
         return None;
     }
     Some(DemoFixture {
         edit: demo_edit,
         batch9: demo_batch9,
+        batch10: demo_batch10,
     })
 }
 
@@ -280,6 +286,22 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         // The scripted click arms a drag gesture; the harness
         // is not holding the mouse, so disarm it.
         doc.cancel_drag();
+    }
+    if fixture.batch10 {
+        // Scripted evidence (screenshot): Title paragraph
+        // becomes Heading 1, the intro becomes a bullet item,
+        // and the body paragraph after the existing H1 becomes
+        // an indented (level 1) numbered item — caret left
+        // there so the toolbar shows Numbered active.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.set_para_style(ParaStyle::Heading1);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.toggle_list(ListKind::Bullet);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.toggle_list(ListKind::Numbered);
+        let _ = doc.indent();
     }
 }
 
@@ -1181,8 +1203,50 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Headings (Word: Ctrl+Alt+1/2/3) and Normal
+                // (Ctrl+Shift+N). Plain Ctrl+1/2/3 stay unbound.
+                "1" if ks.modifiers.alt && !extend => {
+                    let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Heading1);
+                    cx.notify();
+                    return;
+                }
+                "2" if ks.modifiers.alt && !extend => {
+                    let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Heading2);
+                    cx.notify();
+                    return;
+                }
+                "3" if ks.modifiers.alt && !extend => {
+                    let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Heading3);
+                    cx.notify();
+                    return;
+                }
+                "n" if extend && !ks.modifiers.alt => {
+                    let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Normal);
+                    cx.notify();
+                    return;
+                }
+                // Bullets (Word: Ctrl+Shift+L); plain Ctrl+L
+                // below stays Align Left.
+                "l" if extend && !ks.modifiers.alt => {
+                    let _ = self.doc.borrow_mut().toggle_list(ListKind::Bullet);
+                    cx.notify();
+                    return;
+                }
+                // Indent/outdent (Word: Ctrl+M / Ctrl+Shift+M):
+                // list level in a list, paragraph indent outside.
+                "m" if extend && !ks.modifiers.alt => {
+                    let _ = self.doc.borrow_mut().outdent();
+                    cx.notify();
+                    return;
+                }
+                "m" if !extend && !ks.modifiers.alt => {
+                    let _ = self.doc.borrow_mut().indent();
+                    cx.notify();
+                    return;
+                }
                 // Alignment (Word: Ctrl+L/E/R/J). Shifted
-                // variants stay unbound, not alignment.
+                // variants are not alignment (Ctrl+Shift+L is
+                // Bullets above).
                 "l" if !extend => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Left);
                     cx.notify();
@@ -1241,7 +1305,21 @@ impl Shell {
                 return;
             }
             "tab" => {
-                let _ = self.doc.borrow_mut().tab();
+                // In a list, Tab at the item start (or with a
+                // selection) demotes and Shift+Tab promotes,
+                // as in Word; elsewhere Tab inserts a tab
+                // character and Shift+Tab does nothing.
+                let mut doc = self.doc.borrow_mut();
+                if doc.list_kind().is_some() && extend {
+                    let _ = doc.outdent();
+                } else if doc.list_kind().is_some()
+                    && (doc.has_selection() || doc.paragraph_selection_bytes().1 == 0)
+                {
+                    let _ = doc.indent();
+                } else if !extend {
+                    let _ = doc.tab();
+                }
+                drop(doc);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -1635,7 +1713,18 @@ impl Render for Shell {
         } else {
             format!("{:.0}%", zoom * 100.0)
         };
-        let (doc_name, doc_pages, doc_words, doc_dirty, fmt, align, can_undo, can_redo) = {
+        let (
+            doc_name,
+            doc_pages,
+            doc_words,
+            doc_dirty,
+            fmt,
+            align,
+            para_style,
+            list_kind,
+            can_undo,
+            can_redo,
+        ) = {
             let mut d = self.doc.borrow_mut();
             (
                 d.name.clone(),
@@ -1644,6 +1733,8 @@ impl Render for Shell {
                 d.dirty(),
                 d.format_state(),
                 d.alignment(),
+                d.para_style(),
+                d.list_kind(),
                 d.can_undo(),
                 d.can_redo(),
             )
@@ -1765,6 +1856,14 @@ impl Render for Shell {
                     .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Center); cx.notify(); })))
                     .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Right); cx.notify(); })))
                     .child(toggle("Justify", align == Alignment::Justify, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Justify); cx.notify(); })))
+                    .child(toggle("Normal", para_style == ParaStyle::Normal, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Normal); cx.notify(); })))
+                    .child(toggle("H1", para_style == ParaStyle::Heading1, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading1); cx.notify(); })))
+                    .child(toggle("H2", para_style == ParaStyle::Heading2, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading2); cx.notify(); })))
+                    .child(toggle("H3", para_style == ParaStyle::Heading3, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading3); cx.notify(); })))
+                    .child(toggle("Bullets", list_kind == Some(ListKind::Bullet), true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_list(ListKind::Bullet); cx.notify(); })))
+                    .child(toggle("Numbered", list_kind == Some(ListKind::Numbered), true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_list(ListKind::Numbered); cx.notify(); })))
+                    .child(button("Indent").on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().indent(); cx.notify(); })))
+                    .child(button("Outdent").on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().outdent(); cx.notify(); })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -2146,8 +2245,13 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_SHOT"),
         env_flag_named("WC_DEMO_EDIT"),
         env_flag_named("WC_DEMO_BATCH9"),
+        env_flag_named("WC_DEMO_BATCH10"),
     );
-    if fixture.is_none() && (env_flag_named("WC_DEMO_EDIT") || env_flag_named("WC_DEMO_BATCH9")) {
+    if fixture.is_none()
+        && (env_flag_named("WC_DEMO_EDIT")
+            || env_flag_named("WC_DEMO_BATCH9")
+            || env_flag_named("WC_DEMO_BATCH10"))
+    {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
         );
@@ -3312,9 +3416,10 @@ mod tests {
         doc.with_extension("wc-recovery.docx")
     }
 
-    // Dot PR #26 P2: scripted demo edits are fixture-only.
+    // Dot PR #26 P2/P3: scripted demo edits are fixture-only,
+    // and only a recognized on-value enables the harness.
     #[test]
-    fn env_flag_zero_and_off_values_do_not_enable() {
+    fn env_flag_only_recognized_on_values_enable() {
         use std::ffi::OsStr;
         for off in [
             None,
@@ -3323,10 +3428,17 @@ mod tests {
             Some("false"),
             Some("NO"),
             Some(" off "),
+            // Unrecognized values are off too, not "anything
+            // non-off is on" (P3).
+            Some("2"),
+            Some("enabled"),
+            Some("banana"),
+            Some("1.0"),
+            Some("-1"),
         ] {
             assert!(!env_flag(off.map(OsStr::new)), "{off:?} must be off");
         }
-        for on in ["1", "true", "yes"] {
+        for on in ["1", "true", "yes", "on", " TRUE ", "Yes", "ON"] {
             assert!(env_flag(Some(OsStr::new(on))), "{on:?} must be on");
         }
     }
@@ -3334,24 +3446,34 @@ mod tests {
     #[test]
     fn demo_fixture_requires_shot_and_no_supplied_document() {
         // Supplied document: never, whatever the flags say.
-        assert_eq!(demo_fixture(true, true, true, true), None);
+        assert_eq!(demo_fixture(true, true, true, true, true), None);
         // No screenshot mode: demo flags alone do nothing.
-        assert_eq!(demo_fixture(false, false, true, true), None);
+        assert_eq!(demo_fixture(false, false, true, true, true), None);
         // Screenshot mode without a demo flag: no scripted edit.
-        assert_eq!(demo_fixture(false, true, false, false), None);
+        assert_eq!(demo_fixture(false, true, false, false, false), None);
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
-            demo_fixture(false, true, false, true),
+            demo_fixture(false, true, false, true, false),
             Some(DemoFixture {
                 edit: false,
-                batch9: true
+                batch9: true,
+                batch10: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, true, false),
+            demo_fixture(false, true, true, false, false),
             Some(DemoFixture {
                 edit: true,
-                batch9: false
+                batch9: false,
+                batch10: false
+            })
+        );
+        assert_eq!(
+            demo_fixture(false, true, false, false, true),
+            Some(DemoFixture {
+                edit: false,
+                batch9: false,
+                batch10: true
             })
         );
     }
@@ -3364,6 +3486,7 @@ mod tests {
             DemoFixture {
                 edit: false,
                 batch9: true,
+                batch10: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -3374,6 +3497,32 @@ mod tests {
             "batch9 script selects a word, got {:?}",
             doc.selected_text()
         );
+    }
+
+    #[test]
+    fn apply_demo_fixture_batch10_heading_and_lists() {
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(
+            &mut doc,
+            DemoFixture {
+                edit: false,
+                batch9: false,
+                batch10: true,
+            },
+        );
+        // Caret left in the indented numbered item: toolbar
+        // Numbered active, no style button active.
+        assert_eq!(doc.list_kind(), Some(ListKind::Numbered));
+        assert_eq!(doc.list_level(), Some(1));
+        assert_eq!(doc.para_style(), ParaStyle::Other);
+        assert!(!doc.drag_active(), "harness leaves no armed gesture");
+        // Title paragraph became Heading 1; intro is a bullet.
+        doc.nav("caret.docStart", false).unwrap();
+        assert_eq!(doc.para_style(), ParaStyle::Heading1);
+        doc.nav("caret.paraDown", false).unwrap();
+        doc.nav("caret.paraDown", false).unwrap();
+        assert_eq!(doc.list_kind(), Some(ListKind::Bullet));
+        assert_eq!(doc.list_level(), Some(0));
     }
 
     /// Dot PR #26 P3: binding-level smoke through real GPUI
@@ -3429,21 +3578,53 @@ mod tests {
             click_count: 2,
             first_mouse: false,
         });
-        let (selecting, word) = view.read_with(cx, |shell, _| {
-            (shell.selecting, shell.doc.borrow().selected_text())
+        let (selecting, word, para_before, span) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (
+                shell.selecting,
+                doc.selected_text(),
+                doc.paragraph_text(),
+                doc.paragraph_selection_bytes(),
+            )
         });
         assert!(
             selecting && !word.trim().is_empty(),
             "word selected: {word:?}"
         );
+        // Exact replacement expectation (Dot PR #26 P3): the
+        // typed char replaces exactly the selected span of
+        // exactly this paragraph — nothing else moves. A
+        // substring check would pass on a wrong-span or
+        // duplicated replacement.
+        let (span_start, span_end) = (span.0.min(span.1), span.0.max(span.1));
+        assert_eq!(
+            &para_before[span_start..span_end],
+            word.as_str(),
+            "selected span is the word in its paragraph"
+        );
+        let expected = format!(
+            "{}x{}",
+            &para_before[..span_start],
+            &para_before[span_end..]
+        );
         cx.simulate_keystrokes("x");
-        let (selecting, has_selection, para) = view.read_with(cx, |shell, _| {
+        let (selecting, has_selection, para, caret) = view.read_with(cx, |shell, _| {
             let doc = shell.doc.borrow();
-            (shell.selecting, doc.has_selection(), doc.paragraph_text())
+            (
+                shell.selecting,
+                doc.has_selection(),
+                doc.paragraph_text(),
+                doc.paragraph_selection_bytes(),
+            )
         });
         assert!(!selecting, "editing key cancels held drag");
         assert!(!has_selection, "typed char replaced the word");
-        assert!(para.contains('x'), "typing reached document: {para:?}");
+        assert_eq!(para, expected, "exact word replacement");
+        assert_eq!(
+            caret,
+            (span_start + 1, span_start + 1),
+            "caret lands right after the typed char"
+        );
         cx.simulate_mouse_move(drag, Some(MouseButton::Left), gpui::Modifiers::default());
         assert!(
             !view.read_with(cx, |shell, _| shell.doc.borrow().has_selection()),
@@ -3475,5 +3656,223 @@ mod tests {
             view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state().bold),
             "toolbar B click dispatch"
         );
+
+        // Batch 10 toolbar: H1, then Bullets + Indent +
+        // Numbered conversion, then Normal (clears the list).
+        let click_toolbar = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} button painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        };
+        click_toolbar(cx, "toolbar-H1");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().para_style()),
+            ParaStyle::Heading1,
+            "toolbar H1 click dispatch"
+        );
+        click_toolbar(cx, "toolbar-Bullets");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_kind()),
+            Some(ListKind::Bullet),
+            "toolbar Bullets click dispatch"
+        );
+        click_toolbar(cx, "toolbar-Indent");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_level()),
+            Some(1),
+            "toolbar Indent click dispatch"
+        );
+        click_toolbar(cx, "toolbar-Numbered");
+        let (kind, level) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (doc.list_kind(), doc.list_level())
+        });
+        assert_eq!(
+            (kind, level),
+            (Some(ListKind::Numbered), Some(1)),
+            "toolbar Numbered converts at same level"
+        );
+        click_toolbar(cx, "toolbar-Outdent");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_level()),
+            Some(0),
+            "toolbar Outdent click dispatch"
+        );
+        click_toolbar(cx, "toolbar-Normal");
+        let (style, kind) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (doc.para_style(), doc.list_kind())
+        });
+        assert_eq!(
+            (style, kind),
+            (ParaStyle::Normal, None),
+            "toolbar Normal clears list"
+        );
+
+        // Batch 10 keyboard: Ctrl+Alt+2 heading, Ctrl+Shift+L
+        // bullets, Ctrl+M indent, Ctrl+Shift+M outdent,
+        // Ctrl+Shift+N back to Normal.
+        cx.simulate_keystrokes("ctrl-alt-2");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().para_style()),
+            ParaStyle::Heading2,
+            "ctrl-alt-2 dispatch"
+        );
+        cx.simulate_keystrokes("ctrl-shift-l");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_kind()),
+            Some(ListKind::Bullet),
+            "ctrl-shift-l dispatch"
+        );
+        cx.simulate_keystrokes("ctrl-m");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_level()),
+            Some(1),
+            "ctrl-m dispatch"
+        );
+        cx.simulate_keystrokes("ctrl-shift-m");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_level()),
+            Some(0),
+            "ctrl-shift-m dispatch"
+        );
+        cx.simulate_keystrokes("ctrl-shift-n");
+        let (style, kind) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (doc.para_style(), doc.list_kind())
+        });
+        assert_eq!(
+            (style, kind),
+            (ParaStyle::Normal, None),
+            "ctrl-shift-n dispatch"
+        );
+    }
+
+    /// Dot PR #27 P3: Tab / Shift+Tab / Enter list dispatch
+    /// through real GPUI key events — Tab at the item start
+    /// demotes, Tab inside the item types a tab character,
+    /// Shift+Tab promotes, and Enter on an empty item walks
+    /// it out of the list. Setup (the plain intro paragraph
+    /// into a bullet list, caret home — not the Title, whose
+    /// next style is Normal and would end the list on Enter)
+    /// is direct bridge state; every key under test is
+    /// dispatched.
+    #[gpui::test]
+    fn gpui_dispatch_tab_shift_tab_enter_list(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // The shell takes keyboard focus on mouse-down, so
+        // click the canvas first (as a user would) or the
+        // dispatched keys go nowhere.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.toggle_list(ListKind::Bullet).unwrap();
+            doc.nav("caret.home", false).unwrap();
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.list_kind(),
+                    doc.list_level(),
+                    doc.paragraph_text(),
+                    doc.paragraph_selection_bytes(),
+                )
+            })
+        };
+        let (kind, level, text, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(0), (0, 0)),
+            "setup: bullet item, caret at start"
+        );
+        assert!(
+            !text.is_empty() && !text.contains('\t'),
+            "setup text: {text:?}"
+        );
+
+        // Tab at the item start demotes; no tab character.
+        cx.simulate_keystrokes("tab");
+        let (kind, level, after, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(1), (0, 0)),
+            "tab at item start demotes"
+        );
+        assert_eq!(after, text, "tab at start types nothing");
+
+        // Tab inside the item types a tab character at the
+        // caret; the level does not move.
+        cx.simulate_keystrokes("right");
+        cx.simulate_keystrokes("right");
+        assert_eq!(state(cx).3, (2, 2), "caret inside the item");
+        cx.simulate_keystrokes("tab");
+        let (kind, level, after, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(1), (3, 3)),
+            "tab inside item keeps the level"
+        );
+        assert_eq!(
+            after,
+            format!("{}\t{}", &text[..2], &text[2..]),
+            "tab inside item inserts exactly one tab character"
+        );
+        let text = after;
+
+        // Shift+Tab promotes from inside the item; the text
+        // (tab character included) is untouched.
+        cx.simulate_keystrokes("shift-tab");
+        let (kind, level, after, _) = state(cx);
+        assert_eq!(
+            (kind, level),
+            (Some(ListKind::Bullet), Some(0)),
+            "shift-tab promotes"
+        );
+        assert_eq!(after, text, "shift-tab types nothing");
+
+        // Enter at the item end continues the list with an
+        // empty item; Enter on that empty item exits it.
+        view.update(cx, |shell, _| {
+            // Caret to the paragraph end (caret.end is only
+            // the line end in this wrapped paragraph).
+            let mut doc = shell.doc.borrow_mut();
+            let len = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(len, len);
+        });
+        cx.simulate_keystrokes("enter");
+        let (kind, level, after, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(0), (0, 0)),
+            "enter continues the list"
+        );
+        assert_eq!(after, "", "continued item is empty");
+        cx.simulate_keystrokes("enter");
+        let (kind, level, after, _) = state(cx);
+        assert_eq!((kind, level), (None, None), "enter on empty item exits");
+        assert_eq!(after, "", "exited paragraph is empty");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().para_style()),
+            ParaStyle::Normal,
+            "exited paragraph is Normal"
+        );
+
+        // Shift+Tab outside a list does nothing at all.
+        cx.simulate_keystrokes("shift-tab");
+        let (kind, level, after, _) = state(cx);
+        assert_eq!((kind, level), (None, None), "shift-tab outside list");
+        assert_eq!(after, "", "shift-tab outside list types nothing");
     }
 }

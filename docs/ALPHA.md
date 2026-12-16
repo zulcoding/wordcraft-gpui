@@ -5,8 +5,14 @@ limits, no daily-driver claim.
 
 ## Works
 - Open .docx, native-glyph rendering + hybrid raster slots
-- Click/drag selection, keyboard navigation, ordinary typing,
-  plain clipboard, B/I/U, undo/redo
+- Click/drag selection (double-click word, triple-click
+  paragraph, unit-wise drag), keyboard navigation, ordinary
+  typing, plain clipboard, B/I/U, paragraph alignment,
+  undo/redo
+- Heading styles (Normal, H1–H3) and bullet/numbered lists
+  with indent/outdent levels from the toolbar and keyboard
+  (Ctrl+Alt+1/2/3, Ctrl+Shift+N/L, Ctrl+M / Ctrl+Shift+M);
+  Enter continues a list, Enter on an empty item exits it
 - Atomic .docx save (tmp + fsync + ZIP check + rename),
   first-save `.bak`, Save As, unsaved guard on Open/close
 - Autosave recovery copy (30s / 50 edits, 2s idle) beside the

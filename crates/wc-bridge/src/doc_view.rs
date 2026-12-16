@@ -52,6 +52,52 @@ impl Alignment {
     }
 }
 
+/// Paragraph style on the toolbar (batch 10): Normal +
+/// Heading 1–3. Any other style (List Paragraph, Title, a
+/// custom style, …) reports as `Other`, so no toolbar button
+/// claims to be active for a style it is not.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParaStyle {
+    #[default]
+    Normal,
+    Heading1,
+    Heading2,
+    Heading3,
+    Other,
+}
+
+impl ParaStyle {
+    /// Engine command applying this style; `Other` is a
+    /// report-only state and has none.
+    fn command(self) -> Option<&'static str> {
+        match self {
+            ParaStyle::Normal => Some("para.normal"),
+            ParaStyle::Heading1 => Some("para.heading1"),
+            ParaStyle::Heading2 => Some("para.heading2"),
+            ParaStyle::Heading3 => Some("para.heading3"),
+            ParaStyle::Other => None,
+        }
+    }
+}
+
+/// List kind on the toolbar (batch 10), by the marker the
+/// caret paragraph's own list level shows: a bullet level is
+/// `Bullet`, any numbered level is `Numbered`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ListKind {
+    Bullet,
+    Numbered,
+}
+
+impl ListKind {
+    fn command(self) -> &'static str {
+        match self {
+            ListKind::Bullet => "para.bullets",
+            ListKind::Numbered => "para.numbering",
+        }
+    }
+}
+
 /// Unit grabbed by a double/triple click: dragging after it
 /// extends the selection a whole word/paragraph at a time
 /// (Word behavior), anchored on the originally clicked unit.
@@ -484,17 +530,28 @@ impl DocumentView {
             .unwrap_or(true);
         let out = self.session.run(id, &params).map_err(|e| e.to_string())?;
         if mutates {
-            // Any mutation cancels an armed drag gesture: its
-            // anchor/unit positions describe the pre-edit text
-            // (Dot PR #26 P2). Pure commands (navigation,
-            // select.*, format.state) leave the gesture alone.
-            self.drag = None;
-            self.layout = self.session.layout();
-            self.revision += 1;
-            self.edits_since_save += 1;
-            self.edits_since_autosave += 1;
+            self.finish_mutation();
         }
         Ok(out)
+    }
+
+    /// Bookkeeping after a mutation reaches its final state:
+    /// cancel any armed drag gesture (its anchor/unit
+    /// positions describe the pre-edit text, Dot PR #26 P2),
+    /// lay out the final document, and bump the scene
+    /// revision so revision-keyed caches re-extract. Callers
+    /// that still have to correct the document after an
+    /// engine command must do so *before* this — the engine
+    /// layout cache is keyed by session revision, so laying
+    /// out an intermediate state caches it under the
+    /// revision the corrected document then inherits
+    /// (Dot PR #27 round 3 P2).
+    fn finish_mutation(&mut self) {
+        self.drag = None;
+        self.layout = self.session.layout();
+        self.revision += 1;
+        self.edits_since_save += 1;
+        self.edits_since_autosave += 1;
     }
 
     // --- Editing (#11): every mutation is an engine command, so
@@ -599,12 +656,12 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Alignment of the caret paragraph as seen on the page,
-    /// style-resolved (toolbar active state). A selection
-    /// ending exactly at the next paragraph's start reports
-    /// the last paragraph it covers, matching the engine's
+    /// Style-resolved paragraph formatting of the caret
+    /// paragraph (toolbar active states). A selection ending
+    /// exactly at the next paragraph's start reports the last
+    /// paragraph it covers, matching the engine's
     /// paragraph-formatting state.
-    pub fn alignment(&self) -> Alignment {
+    fn caret_resolved_para(&self) -> wordcraft_engine::doc::resolve::ResolvedPara {
         let (a, b) = self.session.sel.ordered();
         let mut at = self.session.sel.focus.clone();
         if let Some(last) = self.session.doc.para_paths_in(&a, &b).pop()
@@ -623,7 +680,12 @@ impl DocumentView {
             .para_at(&at)
             .map(|p| p.props.clone())
             .unwrap_or_default();
-        let resolved = self.session.doc.styles.resolve_para(&props);
+        self.session.doc.styles.resolve_para(&props)
+    }
+
+    /// Alignment of the caret paragraph as seen on the page.
+    pub fn alignment(&self) -> Alignment {
+        let resolved = self.caret_resolved_para();
         match resolved.align.visual(resolved.bidi) {
             EngineAlign::Left => Alignment::Left,
             EngineAlign::Center => Alignment::Center,
@@ -639,6 +701,446 @@ impl DocumentView {
     pub fn set_alignment(&mut self, align: Alignment) -> Result<(), String> {
         self.run("para.align", serde_json::json!({ "value": align.value() }))?;
         Ok(())
+    }
+
+    /// Paragraph style of the caret paragraph (toolbar active
+    /// state), style-resolved: an unstyled paragraph is
+    /// `Normal`, a list item is `Other` (List Paragraph), and
+    /// headings report their level.
+    pub fn para_style(&self) -> ParaStyle {
+        match self.caret_resolved_para().style.as_str() {
+            "Normal" => ParaStyle::Normal,
+            "Heading1" => ParaStyle::Heading1,
+            "Heading2" => ParaStyle::Heading2,
+            "Heading3" => ParaStyle::Heading3,
+            _ => ParaStyle::Other,
+        }
+    }
+
+    /// Apply Normal / Heading 1–3 to every paragraph the
+    /// selection touches (engine `para.normal` /
+    /// `para.headingN`). Explicit set, not a toggle:
+    /// re-applying the active style keeps it. Applying a
+    /// heading or Normal also clears direct list numbering
+    /// (engine behavior, as in Word). `Other` is report-only
+    /// and is refused without mutating anything. Undoable.
+    pub fn set_para_style(&mut self, style: ParaStyle) -> Result<(), String> {
+        let Some(command) = style.command() else {
+            return Err("no toolbar style to apply".into());
+        };
+        self.run(command, serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// List kind of the caret paragraph (toolbar active
+    /// state), from its style-resolved numbering: `None`
+    /// outside a list (or when the numbering names no defined
+    /// level, so no marker shows), else by the marker format
+    /// of the paragraph's own list level.
+    pub fn list_kind(&self) -> Option<ListKind> {
+        let numbering = self.caret_resolved_para().numbering?;
+        let level = self
+            .session
+            .doc
+            .numbering
+            .level(numbering.num, numbering.level)?;
+        match level.format {
+            wordcraft_engine::doc::section::NumFormat::Bullet => Some(ListKind::Bullet),
+            wordcraft_engine::doc::section::NumFormat::None => None,
+            _ => Some(ListKind::Numbered),
+        }
+    }
+
+    /// List level (0–8) of the caret paragraph, or `None`
+    /// outside a list. Follows the same resolved numbering as
+    /// `list_kind`, so the two never disagree about being in
+    /// a list.
+    pub fn list_level(&self) -> Option<u8> {
+        self.list_kind()?;
+        self.caret_resolved_para().numbering.map(|n| n.level)
+    }
+
+    /// Toggle a bullet/numbered list on every paragraph the
+    /// selection touches (engine `para.bullets` /
+    /// `para.numbering`): applying the kind the selection
+    /// already has removes the list, applying the other kind
+    /// converts it in place at the same level. Undoable.
+    pub fn toggle_list(&mut self, kind: ListKind) -> Result<(), String> {
+        let label = match kind {
+            ListKind::Bullet => "Bullets",
+            ListKind::Numbered => "Numbering",
+        };
+        self.run_list_command(kind.command(), label, None)
+    }
+
+    /// Increase indent (engine `para.indent`): in a list this
+    /// demotes the item one level, capped at the last level
+    /// the list actually defines with a visible marker (a
+    /// list defining only level 0 stays there rather than
+    /// climbing into an undefined level and losing its
+    /// marker); outside a list it moves the paragraph indent
+    /// one tab stop. Undoable.
+    pub fn indent(&mut self) -> Result<(), String> {
+        self.run_list_command("para.indent", "Increase Indent", Some(1))
+    }
+
+    /// Decrease indent (engine `para.outdent`): in a list this
+    /// promotes the item one level (floored at 0, staying in
+    /// the list, and never into a marker-less level);
+    /// outside a list it moves the paragraph indent back one
+    /// tab stop. Undoable.
+    pub fn outdent(&mut self) -> Result<(), String> {
+        self.run_list_command("para.outdent", "Decrease Indent", Some(-1))
+    }
+
+    /// Run a list command (`para.bullets` / `para.numbering` /
+    /// `para.indent` / `para.outdent`) so it acts on the list
+    /// the toolbar and Tab key identify: the style-resolved
+    /// numbering. The engine commands edit only a paragraph's
+    /// *direct* numbering, so a style-only list item (a Word
+    /// "List Number 2" paragraph, whose `w:numPr` lives on the
+    /// style) was indented as a plain paragraph and converted
+    /// at level 0 instead of its nested level (Dot PR #27 P2).
+    ///
+    /// Normalization is part of the same guarded transaction
+    /// as the engine command, never a write before it (Dot
+    /// PR #27 round 2 P1): the engine's protected-edit check
+    /// compares against the document as the command starts,
+    /// so writing direct numbering first moved that baseline
+    /// and let a mixed selection retain normalization on a
+    /// protected paragraph outside the editable exceptions
+    /// (the capped item the engine itself left unchanged).
+    /// Here the guard is evaluated on the pre-command
+    /// document before any write — normalization may only
+    /// touch a paragraph whose mark is inside an editable
+    /// exception, and formatting-restricted documents refuse
+    /// outright, mirroring the engine — then the engine
+    /// command runs under its own guard for everything else,
+    /// joining the normalization's undo checkpoint: one undo
+    /// step restores the exact pre-command document,
+    /// style-only numbering included. A refused command
+    /// restores the pre-command snapshot, so neither
+    /// normalization nor a cleared redo stack leaks out of a
+    /// failed edit.
+    ///
+    /// `shift` is the indent/outdent level step (`None` for a
+    /// list toggle). A list item may only move to a level its
+    /// list defines with a visible marker: the engine alone
+    /// increments toward 8 whether or not the level exists,
+    /// so a single-level list lost its marker on the first
+    /// Tab (Dot PR #27 round 2 P2). An item at its
+    /// defined visible boundary — cap, floor, undefined or
+    /// marker-less adjacent level — is blocked: it keeps its
+    /// numbering and indents exactly, while movable
+    /// paragraphs in a mixed selection still move. A
+    /// paragraph whose direct numbering shows no marker is
+    /// likewise blocked rather than level-shifted behind the
+    /// toolbar's back. When nothing selected can move, the
+    /// command is a total no-op: no normalization residue,
+    /// no dirty flag, no undo step for a dead Tab. Blocked
+    /// items are restored before the first layout of the
+    /// edited document, so paint and hit-testing only ever
+    /// see the final marker geometry (round 3 P2).
+    fn run_list_command(
+        &mut self,
+        command: &str,
+        label: &str,
+        shift: Option<i8>,
+    ) -> Result<(), String> {
+        use wordcraft_engine::doc::Path;
+        use wordcraft_engine::doc::props::NumRef;
+        use wordcraft_engine::doc::section::NumFormat;
+
+        // The paragraphs the engine command will touch,
+        // mirroring its `selected_paths` (column selections
+        // included).
+        let (a, b) = self.session.sel.ordered();
+        let story = a.story;
+        let paths: Vec<Path> = if self.session.cell_range().is_some()
+            && let Some(segs) = self.session.column_segments()
+        {
+            segs.iter().map(|(a, _)| a.path.clone()).collect()
+        } else {
+            self.session.doc.para_paths_in(&a, &b)
+        };
+
+        // A level the list defines with a marker — exactly
+        // what `list_kind` reports, so the mutation can never
+        // disagree with the toolbar about being in a list.
+        let visible_level = |num: u32, level: u8| {
+            self.session
+                .doc
+                .numbering
+                .level(num, level)
+                .is_some_and(|l| l.format != NumFormat::None)
+        };
+
+        struct Plan {
+            path: Path,
+            /// Style-resolved visible numbering, if any.
+            effective: Option<NumRef>,
+            /// Direct numbering as the engine command sees it.
+            direct: Option<NumRef>,
+            /// Direct indents, restored on a blocked item (the
+            /// engine drops them when it shifts a level).
+            indents: [Option<f32>; 4],
+            blocked: bool,
+            movable: bool,
+        }
+        let plans: Vec<Plan> = paths
+            .iter()
+            .map(|path| {
+                let para = self.session.doc.para(story, path);
+                let direct = para.and_then(|p| p.props.numbering);
+                let effective = para.and_then(|p| {
+                    let numbering = self.session.doc.styles.resolve_para(&p.props).numbering?;
+                    visible_level(numbering.num, numbering.level).then_some(numbering)
+                });
+                let indents = para.map_or([None; 4], |p| {
+                    [
+                        p.props.indent_left,
+                        p.props.indent_first,
+                        p.props.indent_left_chars,
+                        p.props.indent_first_chars,
+                    ]
+                });
+                let (blocked, movable) = match (shift, effective) {
+                    (None, _) => (false, true),
+                    (Some(step), Some(n)) => {
+                        let target = (i16::from(n.level) + i16::from(step)).clamp(0, 8) as u8;
+                        let blocked =
+                            n.level > 8 || target == n.level || !visible_level(n.num, target);
+                        (blocked, !blocked)
+                    }
+                    // No visible marker, but direct numbering
+                    // the engine would level-shift: block it,
+                    // so Indent cannot mutate a paragraph the
+                    // toolbar reports as plain.
+                    (Some(_), None) if direct.is_some_and(|n| n.num != 0) => (true, false),
+                    (Some(_), None) => (false, true),
+                };
+                Plan {
+                    path: path.clone(),
+                    effective,
+                    direct,
+                    indents,
+                    blocked,
+                    movable,
+                }
+            })
+            .collect();
+
+        if shift.is_some() && !plans.is_empty() && plans.iter().all(|p| !p.movable) {
+            return Ok(());
+        }
+
+        // Style-only items get their effective numbering
+        // written as direct numbering — the same list at the
+        // same level, so nothing on the page changes — or the
+        // engine would paragraph-indent them. Blocked items
+        // are normalized too, then restored below after the
+        // engine shifts them past their defined boundary.
+        let normalize: Vec<(Path, NumRef)> = plans
+            .iter()
+            .filter_map(|p| {
+                let numbering = p.effective?;
+                (p.direct != Some(numbering)).then(|| (p.path.clone(), numbering))
+            })
+            .collect();
+        let blocked: Vec<(Path, Option<NumRef>, [Option<f32>; 4])> = plans
+            .iter()
+            .filter(|p| p.blocked)
+            .map(|p| (p.path.clone(), p.direct, p.indents))
+            .collect();
+        if normalize.is_empty() && blocked.is_empty() {
+            self.run(command, serde_json::json!({}))?;
+            return Ok(());
+        }
+
+        // The guard runs on the pre-command document, before
+        // the first normalization write: a refusal here has
+        // mutated nothing, undo/redo included.
+        self.check_normalization_allowed(command, story, &normalize)?;
+
+        let snapshot = self.session.edit_snapshot();
+        self.session.checkpoint(label);
+        for (path, numbering) in &normalize {
+            if let Ok(para) = self.session.doc.para_mut(story, path) {
+                para.props.numbering = Some(*numbering);
+                para.touch();
+            }
+        }
+        self.session.dirty = true;
+        // The engine command merges into the checkpoint above
+        // instead of taking its own: normalization + edit are
+        // a single undo step.
+        self.session.join_next_undo();
+        // Run the engine command directly, not through
+        // `run`: `run` lays out and bumps the scene revision
+        // immediately, while blocked items are still in
+        // their temporarily shifted state. The engine layout
+        // cache is keyed by session revision, so that layout
+        // was cached under the revision the restored
+        // document inherits — paint and hit-testing served
+        // the shifted (marker-less) geometry until the next
+        // edit (Dot PR #27 round 3 P2). The final state is
+        // reached first; only then does `finish_mutation`
+        // lay out and bump the revision, once.
+        match self
+            .session
+            .run(command, &serde_json::json!({}))
+            .map_err(|e| e.to_string())
+        {
+            Ok(_) => {
+                // Put blocked items back exactly as they were:
+                // the engine shifted them toward 8 (or below
+                // a marker-less level) and dropped their
+                // direct indents; neither may survive. This
+                // is inside the same undo step, so redo
+                // reapplies the corrected document.
+                if !blocked.is_empty() {
+                    for (path, numbering, indents) in &blocked {
+                        if let Ok(para) = self.session.doc.para_mut(story, path) {
+                            para.props.numbering = *numbering;
+                            para.props.indent_left = indents[0];
+                            para.props.indent_first = indents[1];
+                            para.props.indent_left_chars = indents[2];
+                            para.props.indent_first_chars = indents[3];
+                            para.touch();
+                        }
+                    }
+                    // The restore wrote outside an engine
+                    // command, so invalidate the engine's
+                    // revision-keyed layout cache explicitly:
+                    // anything the command itself laid out
+                    // describes the shifted document.
+                    self.session.touch();
+                }
+                self.finish_mutation();
+                Ok(())
+            }
+            Err(e) => {
+                // Refused (protected document, …): the
+                // normalization must not survive the failure.
+                self.session.restore(snapshot);
+                Err(e)
+            }
+        }
+    }
+
+    /// May normalization write direct numbering to these
+    /// paragraphs? Mirrors the engine's protected-edit guard
+    /// for the one write that happens outside its command:
+    /// formatting-restricted documents refuse direct
+    /// formatting outright, and in a read-only / comments /
+    /// forms document a paragraph's formatting may only
+    /// change when its mark is inside an editable exception
+    /// (the engine's outside-unchanged walk treats the mark
+    /// as protected unless an editable range is still open
+    /// at the end of the paragraph, or the innermost open
+    /// content control is fillable). Everything else the
+    /// command changes stays under the engine's own guard,
+    /// whose baseline then differs from the pre-command
+    /// document only inside those exceptions.
+    fn check_normalization_allowed(
+        &self,
+        command: &str,
+        story: StoryRef,
+        normalize: &[(
+            wordcraft_engine::doc::Path,
+            wordcraft_engine::doc::props::NumRef,
+        )],
+    ) -> Result<(), String> {
+        use wordcraft_engine::doc::InlineObject;
+
+        let settings = &self.session.doc.settings;
+        if settings.protect_formatting {
+            return Err(format!(
+                "{command}: formatting is limited to the document's styles"
+            ));
+        }
+        let mode = settings.protection.as_deref();
+        if !matches!(mode, Some("readOnly" | "comments" | "forms")) {
+            return Ok(());
+        }
+        let targets: HashSet<&wordcraft_engine::doc::Path> =
+            normalize.iter().map(|(path, _)| path).collect();
+        // Editable exception ids, as the engine computes
+        // them: for everyone, or for this author by name.
+        let editable: HashSet<u32> = self
+            .session
+            .doc
+            .perm_ranges()
+            .iter()
+            .filter(|r| {
+                r.everyone()
+                    || (!r.editor.is_empty()
+                        && r.editor.eq_ignore_ascii_case(self.session.author.trim()))
+            })
+            .map(|r| r.id)
+            .collect();
+        // Paired content-control markers (orphans open no
+        // hole), for forms mode.
+        let paired: HashSet<(wordcraft_engine::doc::Path, usize)> = if mode == Some("forms") {
+            self.session
+                .doc
+                .control_ranges(story)
+                .into_iter()
+                .flat_map(|r| [(r.start.path, r.start.off), (r.end.path, r.end.off)])
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
+        let mut open: Vec<u32> = Vec::new();
+        let mut fillable: Vec<bool> = Vec::new();
+        let mut allowed: HashSet<&wordcraft_engine::doc::Path> = HashSet::new();
+        for path in self.session.doc.para_paths(story) {
+            let Some(para) = self.session.doc.para(story, &path) else {
+                continue;
+            };
+            for (off, object) in para.objects_with_offsets() {
+                match object {
+                    InlineObject::PermStart { id, .. } if editable.contains(id) => {
+                        open.push(*id);
+                    }
+                    InlineObject::PermEnd { id } if editable.contains(id) => {
+                        if let Some(j) = open.iter().rposition(|x| x == id) {
+                            open.remove(j);
+                        }
+                    }
+                    InlineObject::ControlStart { control }
+                        if paired.contains(&(path.clone(), off)) =>
+                    {
+                        fillable.push(control.lock.can_edit());
+                    }
+                    InlineObject::ControlEnd if paired.contains(&(path.clone(), off)) => {
+                        fillable.pop();
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(target) = targets.get(&path) {
+                let mark_editable = if mode == Some("forms") {
+                    fillable.last() == Some(&true)
+                } else {
+                    !open.is_empty()
+                };
+                if mark_editable {
+                    allowed.insert(*target);
+                }
+                if allowed.len() == targets.len() {
+                    break;
+                }
+            }
+        }
+        if allowed.len() == targets.len() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{command}: only the editable regions of this protected document can change"
+            ))
+        }
     }
     pub fn can_undo(&self) -> bool {
         self.session.can_undo()
@@ -1072,6 +1574,12 @@ pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<()
 /// undo restore. Separate module so doc_view tests stay readable.
 #[cfg(test)]
 mod selection_tests;
+
+/// Batch 10 heading-style/list tests: H1–H3 + Normal, bullet/
+/// numbered toggle, indent/outdent levels, Enter continuation,
+/// active state, undo, save/reopen.
+#[cfg(test)]
+mod style_list_tests;
 
 #[cfg(test)]
 mod tests {
