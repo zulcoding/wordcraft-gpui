@@ -7320,6 +7320,7 @@ dependencies = [
  "image",
  "smallvec",
  "wc-bridge",
+ "wordcraft-engine",
 ]
 
 [[package]]

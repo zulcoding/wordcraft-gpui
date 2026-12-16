@@ -16,5 +16,10 @@ smallvec = "1"
 # Binding-level dispatch smoke tests (Dot PR #26 P3): real
 # GPUI mouse/keyboard/toolbar event dispatch via
 # TestAppContext. Same pinned GPUI; test-only feature.
+# The engine is test-only too: fixtures the shell cannot
+# build through its own panels (two inline TOC fields
+# sharing one paragraph, Dot PR #41 P2) are constructed
+# as engine documents and wrapped by the bridge.
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+wordcraft-engine.workspace = true
