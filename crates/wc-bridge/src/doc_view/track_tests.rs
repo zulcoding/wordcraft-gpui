@@ -520,3 +520,163 @@ fn style_revisions_at_doc_start_target_identity_and_accept_sequence() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn no_change_and_next_false_collapse_preserve_exact_state() {
+    // Dot PR #39 r2 P2: the engine collapses a ranged
+    // selection to its start even when it resolves
+    // nothing. That collapse is not navigation, and a
+    // NoChange outcome must preserve the exact state —
+    // backward selection, content revision, dirty flag,
+    // and undo/redo stacks — so a panel pinned to the
+    // selection stays current for the next click.
+    fn state(v: &DocumentView) -> ((usize, usize), u64, bool, bool, bool) {
+        (
+            v.paragraph_selection_bytes(),
+            v.content_revision(),
+            v.dirty(),
+            v.can_undo(),
+            v.can_redo(),
+        )
+    }
+
+    // No changes at all, backward selection, redo armed:
+    // every Accept/Reject/All flavour is an exact no-op,
+    // repeatedly, and redo still applies afterwards.
+    let mut v = view("Alpha beta gamma.");
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_text(" More.").unwrap();
+    v.undo().unwrap();
+    v.set_paragraph_selection_bytes(16, 6);
+    let before = state(&v);
+    assert!(before.4, "redo armed: {before:?}");
+    for outcome in [
+        v.resolve_change(true, true).unwrap(),
+        v.resolve_change(true, false).unwrap(),
+        v.resolve_change(false, true).unwrap(),
+        v.resolve_change(false, false).unwrap(),
+        v.resolve_all_changes(true).unwrap(),
+        v.resolve_all_changes(false).unwrap(),
+    ] {
+        assert_eq!(outcome, TrackedResolve::NoChange);
+        assert_eq!(state(&v), before, "no-change preserves exact state");
+    }
+    v.redo().unwrap();
+    assert!(body_text(&v).contains("More."), "redo still applies");
+
+    // Saved clean with an undo step standing: NoChange
+    // neither dirties nor eats the undo.
+    let dir = std::env::temp_dir().join(format!("wc-track22-r2-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = view("Alpha beta gamma.");
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_text(" More.").unwrap();
+    v.save_to(&dir.join("clean.docx")).unwrap();
+    v.set_paragraph_selection_bytes(16, 6);
+    let before = state(&v);
+    assert!(!before.2 && before.3, "clean, undo standing: {before:?}");
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::NoChange
+    );
+    assert_eq!(state(&v), before, "clean no-change preserves exact state");
+    v.undo().unwrap();
+    assert!(!body_text(&v).contains("More."), "undo still applies");
+
+    // A change exists elsewhere, but a ranged selection
+    // with no change inside it and next=false only
+    // collapses in the engine — that is NoChange with
+    // the selection (backward or forward) intact, never
+    // a claimed move. The same selection with next=true
+    // genuinely navigates onto the change, purely.
+    let mut v = view("Alpha beta gamma.");
+    v.set_track_changes(true).unwrap();
+    v.set_paragraph_selection_bytes(6, 6);
+    v.insert_text("new ").unwrap();
+    v.set_track_changes(false).unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_text(" Tail.").unwrap();
+    v.undo().unwrap();
+    v.save_to(&dir.join("ranged.docx")).unwrap();
+    for sel in [(5, 0), (0, 5), (16, 11)] {
+        v.set_paragraph_selection_bytes(sel.0, sel.1);
+        let before = state(&v);
+        assert!(!before.2 && before.4, "clean, redo armed: {before:?}");
+        for outcome in [
+            v.resolve_change(true, false).unwrap(),
+            v.resolve_change(false, false).unwrap(),
+        ] {
+            assert_eq!(
+                outcome,
+                TrackedResolve::NoChange,
+                "next=false collapse from {sel:?} is not navigation"
+            );
+            assert_eq!(state(&v), before, "collapse preserves exact state");
+            assert_eq!(v.tracked_changes().len(), 1, "nothing resolved");
+            assert_eq!(v.tracked_change_target(), None, "nothing targeted");
+        }
+    }
+    v.set_paragraph_selection_bytes(5, 0);
+    let content = v.content_revision();
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::MovedToChange,
+        "next=true from a ranged selection navigates"
+    );
+    assert_eq!(v.paragraph_selection_bytes(), (6, 10), "change selected");
+    assert_eq!(v.content_revision(), content, "move bumps nothing");
+    assert!(!v.dirty() && v.can_redo(), "move stays pure");
+
+    // next=false only suppresses the move after a
+    // resolution: a caret with no change around it
+    // still moves onto the next change (Word/engine),
+    // the following Accept resolves it and stays put
+    // instead of selecting the change after, and a
+    // style revision at a plain caret is armed in
+    // place then resolved alone, targeting nothing next.
+    let mut v = view("Alpha beta gamma.");
+    v.set_track_changes(true).unwrap();
+    v.set_paragraph_selection_bytes(6, 6);
+    v.insert_text("new ").unwrap();
+    v.set_paragraph_selection_bytes(14, 14);
+    v.insert_text("fresh ").unwrap();
+    v.set_track_changes(false).unwrap();
+    assert_eq!(v.tracked_changes().len(), 2);
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(
+        v.resolve_change(true, false).unwrap(),
+        TrackedResolve::MovedToChange,
+        "caret next=false still moves onto the change"
+    );
+    assert_eq!(v.paragraph_selection_bytes(), (6, 10));
+    assert_eq!(
+        v.resolve_change(true, false).unwrap(),
+        TrackedResolve::Resolved
+    );
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (6, 6),
+        "next=false stays put after resolving"
+    );
+    assert_eq!(v.tracked_changes().len(), 1, "second change not selected");
+
+    let mut v = two_style_revisions();
+    assert_eq!(
+        v.resolve_change(true, false).unwrap(),
+        TrackedResolve::MovedToChange,
+        "plain caret next=false arms the first revision"
+    );
+    assert_eq!(v.tracked_change_target(), Some(0), "Ana targeted");
+    assert_eq!(
+        v.resolve_change(true, false).unwrap(),
+        TrackedResolve::Resolved
+    );
+    assert_eq!(authors(&mut v), ["Bo"], "only Ana resolved");
+    assert_eq!(
+        v.tracked_change_target(),
+        None,
+        "next=false targets nothing after resolving"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

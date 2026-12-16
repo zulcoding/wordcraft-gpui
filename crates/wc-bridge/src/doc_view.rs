@@ -2856,10 +2856,20 @@ impl DocumentView {
     /// already there, where the selection does not move
     /// at all but the targeted revision is new (Dot
     /// PR #39 P2): re-running navigation there would
-    /// advance to the *next* revision instead. No
-    /// changes at all is [`TrackedResolve::NoChange`],
-    /// changing nothing. The protected guard is the
-    /// engine's.
+    /// advance to the *next* revision instead. `next`
+    /// only controls the move after a resolution: a
+    /// caret with no change around it moves to the next
+    /// change either way (the engine's Word behavior),
+    /// while a ranged selection with no change inside
+    /// it and `next = false` is not navigation at all —
+    /// the engine merely collapses it to its start.
+    /// That collapse, like resolving nothing at all, is
+    /// [`TrackedResolve::NoChange`] and changes
+    /// nothing: the exact selection (backward included),
+    /// targeted change, dirty flag, and undo/redo
+    /// stacks are restored, so a panel pinned to the
+    /// selection stays current (Dot PR #39 r2 P2). The
+    /// protected guard is the engine's.
     pub fn resolve_change(&mut self, accept: bool, next: bool) -> Result<TrackedResolve, String> {
         let command = if accept {
             "review.accept"
@@ -2895,8 +2905,10 @@ impl DocumentView {
     /// for Accept/Reject All. A run that changed the
     /// document content gets the normal mutation
     /// bookkeeping and records which change the engine
-    /// selected next; one that did not is rolled back,
-    /// keeping only its selection move and armed target.
+    /// selected next; one that did not is rolled back —
+    /// keeping only a genuine navigation onto a change
+    /// and the target it armed, and restoring the exact
+    /// prior state when it did not even navigate.
     fn resolve_tracked(
         &mut self,
         command: &str,
@@ -2904,6 +2916,7 @@ impl DocumentView {
         next: Option<bool>,
     ) -> Result<TrackedResolve, String> {
         let list = self.tracked_changes();
+        let prior_target = self.valid_change_target(&list);
         let snapshot = self.session.edit_snapshot();
         let before_doc = self.session.doc.clone();
         let before_sel = self.session.sel.clone();
@@ -2942,47 +2955,65 @@ impl DocumentView {
             }
             return Ok(TrackedResolve::Resolved);
         }
-        // Nothing resolved. Keep the move the command
-        // made, as pure navigation: roll history, dirty
-        // flag, and redo back to the snapshot, re-apply
-        // the selection, and record the targeted entry.
-        // The engine's navigated target is not part of
-        // the snapshot, so the one this run armed stays
-        // armed for the Accept that follows.
+        // Nothing resolved. That is navigation only if
+        // the command actually landed on a change: a
+        // caret with no change around it moves to the
+        // next one whatever `next` says (it only governs
+        // the move after a resolution), and a ranged
+        // selection with no change inside it collapses
+        // to its start and then selects the first change
+        // at or after it — but only with `next`. Without
+        // `next` that ranged run is a bare collapse, and
+        // with no changes at all (or All resolving
+        // nothing) the same collapse is all that
+        // happened. Reporting either as a move would
+        // claim navigation that never occurred while
+        // silently eating the selection — backward
+        // selections included — and stranding any panel
+        // pinned to it (Dot PR #39 r2 P2).
         let after_sel = self.session.sel.clone();
-        self.session.restore(snapshot);
-        self.session.sel = after_sel;
-        if list.is_empty() || next.is_none() {
-            // No body change to move to, or All resolved
-            // nothing anywhere: nothing happened, and no
-            // target stands.
-            self.change_target = None;
-            return Ok(TrackedResolve::NoChange);
-        }
-        // A single Accept/Reject that resolved nothing
-        // moved onto a change — even when the selection
-        // did not move, because the change it armed is
-        // collapsed at the caret (a style revision at
-        // the document start, Dot PR #39 P2). Reporting
-        // NoChange there would claim the click did
-        // nothing while the next click resolves a
-        // revision the user was never told was targeted.
-        let expected = if before_sel.is_collapsed() {
+        let expected = if list.is_empty() || next.is_none() {
+            None
+        } else if before_sel.is_collapsed() {
             Self::change_nav_pick(&list, &before_sel, true)
         } else if next == Some(true) {
-            // A ranged selection with no change inside:
-            // the engine collapses to its start and
-            // selects the first change at or after it.
             let start = before_sel.ordered().0;
             list.iter().position(|c| c.start >= start).or(Some(0))
         } else {
             None
         };
+        // The landing must be the expected entry's
+        // range, and something must actually have
+        // navigated: the selection moved onto it, or a
+        // change collapsed at the caret (a style
+        // revision at the document start, Dot PR #39 P2)
+        // was newly armed in place — reporting NoChange
+        // there would claim the click did nothing while
+        // the next click resolves a revision the user
+        // was never told was targeted. An unchanged
+        // selection already covering a ranged entry, or
+        // already targeting the collapsed one, navigated
+        // nowhere.
         let landed = expected.filter(|&index| {
             let entry = &list[index];
-            self.session.sel.ordered() == (entry.start.clone(), entry.end.clone())
+            after_sel.ordered() == (entry.start.clone(), entry.end.clone())
+                && (after_sel != before_sel
+                    || (entry.start == entry.end && prior_target != Some(index)))
         });
-        self.arm_change_target(&list, landed);
+        // Roll history, dirty flag, redo, and selection
+        // back to the snapshot either way. The engine's
+        // navigated target is not part of the snapshot,
+        // so the one a genuine move armed stays armed
+        // for the Accept that follows; a bare collapse
+        // armed none (the engine only arms on selecting
+        // a change), so restoring the prior selection
+        // and bridge target makes NoChange exact.
+        self.session.restore(snapshot);
+        let Some(landed) = landed else {
+            return Ok(TrackedResolve::NoChange);
+        };
+        self.session.sel = after_sel;
+        self.arm_change_target(&list, Some(landed));
         self.drag = None;
         self.session.close_typing();
         if let Some((page, _)) = self.caret_rect() {

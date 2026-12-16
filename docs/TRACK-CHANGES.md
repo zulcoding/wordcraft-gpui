@@ -50,7 +50,19 @@ round-trip are the engine's.
   keeping only the selection move and the navigated
   style/table target it armed). The status bar says
   it moved, names the targeted change, and says to
-  Accept again.
+  Accept again. A run that resolved nothing and did
+  not genuinely land on a change is not navigation:
+  with no changes at all, or a ranged selection with
+  no change inside it accepted without moving to the
+  next (`next = false` — the engine merely collapses
+  the range to its start), the outcome is no-change
+  and the exact prior state stands, backward
+  selection, dirty flag, and undo/redo stacks
+  included, so the panel pin stays current for the
+  next click (Dot PR #39 r2 P2). `next = false` only
+  suppresses the move after a resolution; a caret
+  with no change around it still moves onto the next
+  change, as Word does.
 - **Style revisions at the document start** (Dot
   PR #39 P2): every style-definition change anchors
   collapsed at the document start, so two revisions

@@ -13965,6 +13965,54 @@ mod tests {
             "no-change status"
         );
 
+        // Dot PR #39 r2 P2: a no-change Accept must not
+        // collapse the backward selection the panel
+        // pinned — the pin stays current, so the next
+        // click acts instead of refusing as stale.
+        click(cx, "toolbar-Changes");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(8, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Changes");
+        assert!(
+            cx.debug_bounds("changes-heading").is_some(),
+            "panel reopened"
+        );
+        click(cx, "change-accept");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .paragraph_selection_bytes()),
+            (8, 0),
+            "no-change accept preserves the backward selection"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("No tracked change at the selection"),
+            "no-change status from a backward selection"
+        );
+        // A second click acts on the same pin instead of
+        // refusing as stale. (Not Accept all: that
+        // resolves changes outside the body too, and the
+        // sample carries one.)
+        click(cx, "change-reject");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("No tracked change at the selection"),
+            "pin still current after no-change accept: {status}"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .paragraph_selection_bytes()),
+            (8, 0),
+            "no-change reject preserves the backward selection"
+        );
+
         // Stale pin: caret moves while the panel is
         // open, Accept all refuses and changes nothing.
         view.update(cx, |shell, cx| {
