@@ -402,6 +402,76 @@ pub struct CommentEntry {
     pub anchored: bool,
 }
 
+/// Kind of one tracked change (batch 22), as the
+/// engine's pure `review.changes` reports it: a tracked
+/// insertion or deletion, one end of a tracked move, a
+/// formatting change, or a tracked cell merge/split.
+/// `Other` keeps an engine kind this bridge does not
+/// know yet honest instead of dressing it as one of
+/// these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrackedChangeKind {
+    Insert,
+    Delete,
+    Format,
+    MoveFrom,
+    MoveTo,
+    CellMerge,
+    CellSplit,
+    Other(String),
+}
+
+impl TrackedChangeKind {
+    pub fn label(&self) -> &str {
+        match self {
+            TrackedChangeKind::Insert => "Inserted",
+            TrackedChangeKind::Delete => "Deleted",
+            TrackedChangeKind::Format => "Formatted",
+            TrackedChangeKind::MoveFrom => "Moved from",
+            TrackedChangeKind::MoveTo => "Moved to",
+            TrackedChangeKind::CellMerge => "Merged cells",
+            TrackedChangeKind::CellSplit => "Split cells",
+            TrackedChangeKind::Other(kind) => kind,
+        }
+    }
+}
+
+/// One tracked change in the body (batch 22), from the
+/// engine's pure `review.changes` in reading order —
+/// the Reviewing Pane list. Style-definition changes
+/// sit at the document start, as Word shows them.
+/// Changes in headers, footers, notes, and comments are
+/// not in this list (the engine list is body-anchored);
+/// Accept All / Reject All still resolve those, which
+/// the shell label must not claim the list covers.
+/// `text` is the changed range's plain text (empty for
+/// a paragraph-mark or cell change); `description` is
+/// the engine's own wording for a formatting or move
+/// change ("Bold", "Moved to"), `None` otherwise.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackedChange {
+    pub kind: TrackedChangeKind,
+    pub author: String,
+    pub date: String,
+    pub text: String,
+    pub description: Option<String>,
+}
+
+/// What one Accept/Reject did (batch 22). The engine
+/// command resolves the change at the selection — or,
+/// with no change there, only moves to the next one,
+/// like Word. Those are different outcomes and the
+/// shell must not claim a resolution for a move:
+/// `MovedToChange` is pure navigation (no dirty flag,
+/// no content-revision bump, no undo step, redo kept),
+/// and `NoChange` changed nothing at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackedResolve {
+    Resolved,
+    MovedToChange,
+    NoChange,
+}
+
 /// Word's margin presets (batch 20), exactly the engine's
 /// `layout.margins` presets: id and top / bottom / left /
 /// right in points. `Mirrored` also turns the document's
@@ -2443,6 +2513,216 @@ impl DocumentView {
             }
         }
         Ok(moved)
+    }
+
+    // --- Track changes (batch 22): the engine's
+    // `review.trackChanges` / `review.changes` /
+    // `review.nextChange` / `review.previousChange` /
+    // `review.accept` / `review.reject` /
+    // `review.acceptAll` / `review.rejectAll`. Recording
+    // insertions, deletions, moves, and formatting while
+    // tracking is on, the markup layout, the protected
+    // guard (a document protected for tracked changes
+    // refuses Accept/Reject and turning tracking off —
+    // its changes stay tracked), undo grouping, and
+    // `.docx` round-trip are the engine's.
+
+    /// Whether Track Changes is on for this document
+    /// (the document setting, saved with it). Read-only.
+    pub fn track_changes_enabled(&self) -> bool {
+        self.session.doc.settings.track_changes
+    }
+
+    /// Turn Track Changes on or off (engine
+    /// `review.trackChanges`, batch 22), returning the
+    /// new state. Re-applying the current state is a
+    /// no-op with no checkpoint — the engine command
+    /// would still count as a mutation here. A real
+    /// toggle is a document edit: dirty, undoable, and
+    /// refused by the protected guard like any other.
+    pub fn set_track_changes(&mut self, enabled: bool) -> Result<bool, String> {
+        if self.track_changes_enabled() == enabled {
+            return Ok(enabled);
+        }
+        self.run(
+            "review.trackChanges",
+            serde_json::json!({ "value": enabled }),
+        )?;
+        Ok(self.track_changes_enabled())
+    }
+
+    /// Every tracked change in the body (see
+    /// [`TrackedChange`]), from the engine's pure
+    /// `review.changes`. Read-only: no dirty flag, no
+    /// revision bump.
+    pub fn tracked_changes(&mut self) -> Vec<TrackedChange> {
+        let value = self
+            .run("review.changes", serde_json::json!({}))
+            .unwrap_or_default();
+        let Some(list) = value.as_array() else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|entry| {
+                let kind = match entry.get("kind")?.as_str()? {
+                    "insert" => TrackedChangeKind::Insert,
+                    "delete" => TrackedChangeKind::Delete,
+                    "format" => TrackedChangeKind::Format,
+                    "moveFrom" => TrackedChangeKind::MoveFrom,
+                    "moveTo" => TrackedChangeKind::MoveTo,
+                    "cellMerge" => TrackedChangeKind::CellMerge,
+                    "cellSplit" => TrackedChangeKind::CellSplit,
+                    other => TrackedChangeKind::Other(other.to_string()),
+                };
+                Some(TrackedChange {
+                    kind,
+                    author: entry
+                        .get("author")
+                        .and_then(|a| a.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    date: entry
+                        .get("date")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    text: entry
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    description: entry
+                        .get("description")
+                        .and_then(|d| d.as_str())
+                        .map(str::to_string),
+                })
+            })
+            .collect()
+    }
+
+    /// Select the next/previous tracked change in
+    /// reading order, wrapping (engine
+    /// `review.nextChange` / `review.previousChange`,
+    /// batch 22). Returns whether the selection actually
+    /// moved — with no changes, or already on the only
+    /// one, it stays and this is false. Pure navigation:
+    /// no dirty flag, no content-revision bump, no undo
+    /// step. The engine remembers a navigated style or
+    /// table change so the Accept/Reject that follows
+    /// resolves that one alone; any other selection move
+    /// forgets it, which is why this goes through the
+    /// engine command rather than setting a selection.
+    pub fn navigate_change(&mut self, forward: bool) -> Result<bool, String> {
+        let before = self.session.sel.clone();
+        let command = if forward {
+            "review.nextChange"
+        } else {
+            "review.previousChange"
+        };
+        self.run(command, serde_json::json!({}))?;
+        let moved = self.session.sel != before;
+        if moved {
+            self.drag = None;
+            self.session.close_typing();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Accept (`accept = true`) or reject the tracked
+    /// change at the selection (engine `review.accept` /
+    /// `review.reject`, batch 22); with `next`, the next
+    /// change is selected afterwards, as Word's Accept
+    /// and Move to Next. A ranged selection resolves
+    /// every change inside it; a collapsed caret
+    /// resolves the change around it. With no change at
+    /// the selection the engine only moves to the next
+    /// change — that move is reported as
+    /// [`TrackedResolve::MovedToChange`] and kept pure:
+    /// the engine command is mutating, so a move-only
+    /// run would checkpoint, dirty the document, and eat
+    /// the redo stack for a navigation. The bridge
+    /// snapshots first, and a run that left the document
+    /// content identical is rolled back to the snapshot
+    /// (history, dirty flag, and redo exactly as they
+    /// were) and redone as the pure navigation command,
+    /// which also re-arms the engine's navigated-change
+    /// target for the Accept that follows. No changes at
+    /// all is [`TrackedResolve::NoChange`], changing
+    /// nothing. The protected guard is the engine's.
+    pub fn resolve_change(&mut self, accept: bool, next: bool) -> Result<TrackedResolve, String> {
+        let command = if accept {
+            "review.accept"
+        } else {
+            "review.reject"
+        };
+        self.resolve_tracked(command, serde_json::json!({ "next": next }))
+    }
+
+    /// Accept or reject every tracked change in the
+    /// document (engine `review.acceptAll` /
+    /// `review.rejectAll`, batch 22) — every story, not
+    /// only the body changes [`Self::tracked_changes`]
+    /// lists. Tracking itself stays as it is (Word's
+    /// Accept All and Stop Tracking is a separate
+    /// choice this does not make silently). With nothing
+    /// to resolve anywhere this is
+    /// [`TrackedResolve::NoChange`] and changes nothing,
+    /// redo included (see [`Self::resolve_change`]).
+    pub fn resolve_all_changes(&mut self, accept: bool) -> Result<TrackedResolve, String> {
+        let command = if accept {
+            "review.acceptAll"
+        } else {
+            "review.rejectAll"
+        };
+        self.resolve_tracked(command, serde_json::json!({}))
+    }
+
+    /// Run one mutating resolve command, keeping a
+    /// move-only or empty run pure (see
+    /// [`Self::resolve_change`]). A run that changed the
+    /// document content gets the normal mutation
+    /// bookkeeping; one that did not is rolled back and,
+    /// when it had moved the selection to a change,
+    /// redone as pure next-change navigation from the
+    /// restored selection.
+    fn resolve_tracked(
+        &mut self,
+        command: &str,
+        params: serde_json::Value,
+    ) -> Result<TrackedResolve, String> {
+        let snapshot = self.session.edit_snapshot();
+        let before_doc = self.session.doc.clone();
+        let before_sel = self.session.sel.clone();
+        // Direct session run, not `run`: whether this is
+        // a mutation at all is exactly what is being
+        // judged, and `run` would bump the content
+        // revision before the judgement.
+        self.session
+            .run(command, &params)
+            .map_err(|e| e.to_string())?;
+        if !before_doc.same_content(&self.session.doc) {
+            self.finish_mutation();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+            return Ok(TrackedResolve::Resolved);
+        }
+        let moved = self.session.sel != before_sel;
+        self.session.restore(snapshot);
+        if !moved {
+            return Ok(TrackedResolve::NoChange);
+        }
+        // The move the command made, as pure navigation:
+        // same next change selected, navigated target
+        // armed, history and dirty flag untouched.
+        if self.navigate_change(true)? {
+            Ok(TrackedResolve::MovedToChange)
+        } else {
+            Ok(TrackedResolve::NoChange)
+        }
     }
 
     // --- Page setup (batch 20): margins, orientation,
@@ -5209,6 +5489,12 @@ mod page_setup_tests;
 /// refusal and protected honesty, .docx round-trips.
 #[cfg(test)]
 mod notes_tests;
+
+/// Batch 22 track-changes tests: toggle, recorded
+/// insert/delete/format, accept/reject/all honesty,
+/// protected guard, .docx round-trip.
+#[cfg(test)]
+mod track_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,96 @@
+# Track changes (batch 22)
+
+Track Changes and accept/reject in the GPUI frontend,
+on the engine's own commands (`review.trackChanges` /
+`review.changes` / `review.nextChange` /
+`review.previousChange` / `review.accept` /
+`review.reject` / `review.acceptAll` /
+`review.rejectAll`). No revision logic is
+reimplemented in the bridge or shell: recording
+insertions, deletions, moves, and formatting while
+tracking is on, the markup layout, the
+protected-document guard, undo grouping, and `.docx`
+round-trip are the engine's.
+
+## What shipped
+
+- **Track changes toolbar toggle** (Ctrl+Shift+E,
+  Word's shortcut; plain Ctrl+E stays Align Center):
+  edits are recorded as tracked insertions, deletions,
+  and formatting changes while it is on. The setting
+  is the document's own — it saves with the file,
+  toggling is a dirty, undoable edit, and re-applying
+  the current state is a no-op with no checkpoint.
+- **Changes panel** (toolbar Changes): heading with
+  the body change count and tracking state, one row
+  per tracked change in the body (first 50, the
+  remainder counted honestly) labelled by kind,
+  author, and changed text — or the engine's
+  description for a formatting/move change —
+  Previous/Next change navigation (wrapping, pure),
+  Accept/Reject this change and move to the next
+  (Word's default), and Accept all / Reject all. The
+  panel is pinned to document + content revision +
+  selection at open (same pin as the comments panel)
+  and re-pinned after each apply or navigation; a
+  stale apply refuses with the reason in the status
+  bar and changes nothing. While the panel is open,
+  typing and editing chords never edit behind it —
+  Esc closes it, then edit; Save, undo/redo (the pin
+  then reads stale), Track Changes itself, Find,
+  copy, and zoom still act.
+- **Accept/Reject honesty**: a ranged selection
+  resolves every change inside it; a collapsed caret
+  resolves the change around it. With no change at
+  the selection, Accept only moves to the next change
+  like Word — and the move is pure navigation: no
+  dirty flag, no content-revision bump, no undo step,
+  redo kept (the bridge rolls the mutating engine run
+  back when it left the document content identical
+  and redoes the move as the pure navigation command,
+  which also re-arms the engine's navigated
+  style/table target for the Accept that follows).
+  The status bar says it moved and to Accept again.
+  Resolving nothing at all — Accept/Reject/All with
+  no changes — changes nothing, redo included.
+  Accept all keeps tracking on; stopping tracking is
+  the separate toggle, never a silent side effect.
+- **Protection**: a document protected for tracked
+  changes refuses Accept/Reject and turning tracking
+  off through the engine guard — its changes stay
+  tracked — while typing is still recorded as tracked
+  insertions. A read-only document refuses the toggle
+  and Accept all. Refusals change nothing and surface
+  in the status bar.
+- **P3 (Dot PR #38)**: the legacy mixed comment
+  thread (resolved root, unresolved nested reply)
+  rendered in the real comments panel — the nested
+  row offers Reopen and clicking that same row's
+  button reopens the whole thread in one click
+  (`gpui_dispatch_mixed_thread_reopen_same_row`, a
+  hand-written legacy `.docx` fixture like the bridge
+  test, driven through GPUI dispatch).
+- **Screenshot fixture**: `WC_SHOT=1
+  WC_DEMO_BATCH22=1` scripts a sentence with a tracked
+  insertion, deletion, and bold on the sample with
+  the changes panel open (fixture-only harness, same
+  guards as every demo flag).
+
+## Known gaps
+
+- The change list is the engine's body-anchored
+  Reviewing Pane list: changes in headers, footers,
+  notes, and comments are not listed, and the heading
+  says "in the body" rather than claiming the
+  document has none. Accept all / Reject all still
+  resolve those stories too.
+- Rows carry no per-row Accept/Reject: changes have
+  no id, and a style-definition or table/cell change
+  can only be resolved as the navigated target, so
+  Previous/Next plus Accept is the honest path.
+- No Display for Review (markup on/off), Show Markup
+  filters, Track Changes Options (marks, colors,
+  balloons, track formatting/moves toggles), author
+  settings, or compare/combine yet; the engine
+  commands exist, the panel does not.
+- Screenshot is Xvfb/lavapipe, not real-display proof.
