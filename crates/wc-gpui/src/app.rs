@@ -13,15 +13,15 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui::{
-    App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
-    Pixels, Point, Render, ScrollEvent, UTF16Selection, Window, WindowBounds, WindowOptions, div,
-    fill, point, prelude::*, px, rgb, rgba, size,
+    AnyView, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    PathPromptOptions, Pixels, Point, Render, Role, ScrollEvent, Toggled, UTF16Selection, Window,
+    WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState,
-    ListKind, ParaStyle, SavedSelection, TableState, autosave_due,
+    ListKind, ParaStyle, SavedSelection, TableState, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -72,6 +72,193 @@ fn table_picker_label(hover: Option<(usize, usize)>) -> String {
 use crate::painter::{PaintTarget, Painter, SlotRaster};
 
 pub const ZOOM_STEPS: [f32; 7] = [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0];
+/// Chrome palette (batch 15 a11y): every text/background pair
+/// the shell paints is named here and contrast-tested below
+/// (WCAG AA, >= 4.5:1 for text). The audit found two failing
+/// pairs — disabled text 0x777777 on 0x2d2d2d (3.1:1) and the
+/// find placeholder 0x999999 on 0x3c3c3c (3.9:1) — both
+/// lightened; disabled still reads dimmer than enabled and
+/// also says "(unavailable)" to assistive technology.
+mod palette {
+    pub const APP_BG: u32 = 0x1e1e1e;
+    pub const TOOLBAR_BG: u32 = 0x252526;
+    pub const PANEL_BG: u32 = 0x2a2d2e;
+    pub const CONTROL_BG: u32 = 0x2d2d2d;
+    pub const CONTROL_HOVER_BG: u32 = 0x3d3d3d;
+    pub const CONTROL_ACTIVE_BG: u32 = 0x0e639c;
+    pub const TEXT: u32 = 0xeeeeee;
+    pub const TEXT_DIM: u32 = 0xcccccc;
+    pub const TEXT_DISABLED: u32 = 0xa8a8a8;
+    pub const TEXT_HEADING: u32 = 0xb5b5b5;
+    pub const BANNER_BG: u32 = 0x3a2d00;
+    pub const BANNER_TEXT: u32 = 0xffcc66;
+    pub const ALERT_BG: u32 = 0x402020;
+    pub const ALERT_TEXT: u32 = 0xffbbbb;
+    pub const FIELD_BG: u32 = 0x3c3c3c;
+    pub const FIELD_TEXT: u32 = 0xffffff;
+    pub const PLACEHOLDER: u32 = 0xbdbdbd;
+    pub const ALPHA_BADGE: u32 = 0xffaa00;
+    /// Keyboard focus ring: bright on every chrome background
+    /// (7.6:1 on the toolbar), 2px, layout space reserved by a
+    /// transparent border so focus never shifts the toolbar.
+    pub const FOCUS_RING: u32 = 0x4fc3f7;
+}
+
+/// WCAG relative-luminance contrast ratio for two 0xRRGGBB
+/// colors. Used by the palette test; kept in the shell so a
+/// future color tweak cannot silently drop below AA.
+#[cfg(test)]
+fn contrast_ratio(a: u32, b: u32) -> f32 {
+    fn luminance(c: u32) -> f32 {
+        let channel = |v: u32| {
+            let v = v as f32 / 255.0;
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * channel((c >> 16) & 0xff)
+            + 0.7152 * channel((c >> 8) & 0xff)
+            + 0.0722 * channel(c & 0xff)
+    }
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+/// Accessible name, tooltip, and keyboard shortcut for a
+/// toolbar/find/table control, keyed by its visible label
+/// (batch 15). Glyph-only labels (B, I, U, A−, −, +, Aa) get
+/// real names here — a screen reader must never announce
+/// "B button" for Bold — and every control explains itself
+/// on hover with its shortcut where one exists. Unknown
+/// labels fall back to themselves, never to empty.
+fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
+    let (name, tip, shortcut): (&str, &str, Option<&'static str>) = match label {
+        "Open" => ("Open document", "Open a .docx or .md document", None),
+        "Save" => (
+            "Save",
+            "Save (.docx primary; Markdown asks first)",
+            Some("Ctrl+S"),
+        ),
+        "Save As" => (
+            "Save As",
+            "Save As .docx, .md, or PDF export",
+            Some("Ctrl+Shift+S"),
+        ),
+        "Export PDF" => (
+            "Export PDF",
+            "Export a fixed-layout PDF copy (does not save)",
+            None,
+        ),
+        "B" => ("Bold", "Bold", Some("Ctrl+B")),
+        "I" => ("Italic", "Italic", Some("Ctrl+I")),
+        "U" => ("Underline", "Underline", Some("Ctrl+U")),
+        "A−" => (
+            "Decrease font size",
+            "Decrease font size",
+            Some("Ctrl+Shift+,"),
+        ),
+        "A+" => (
+            "Increase font size",
+            "Increase font size",
+            Some("Ctrl+Shift+."),
+        ),
+        "Left" => ("Align left", "Align left", Some("Ctrl+L")),
+        "Center" => ("Align center", "Align center", Some("Ctrl+E")),
+        "Right" => ("Align right", "Align right", Some("Ctrl+R")),
+        "Justify" => ("Justify", "Justify", Some("Ctrl+J")),
+        "Normal" => (
+            "Normal style",
+            "Normal paragraph style",
+            Some("Ctrl+Shift+N"),
+        ),
+        "H1" => ("Heading 1", "Heading 1 style", Some("Ctrl+Alt+1")),
+        "H2" => ("Heading 2", "Heading 2 style", Some("Ctrl+Alt+2")),
+        "H3" => ("Heading 3", "Heading 3 style", Some("Ctrl+Alt+3")),
+        "Bullets" => ("Bulleted list", "Bulleted list", Some("Ctrl+Shift+L")),
+        "Numbered" => ("Numbered list", "Numbered list", None),
+        "Indent" => (
+            "Increase indent",
+            "Increase indent / list level",
+            Some("Ctrl+M"),
+        ),
+        "Outdent" => (
+            "Decrease indent",
+            "Decrease indent / list level",
+            Some("Ctrl+Shift+M"),
+        ),
+        "Table" => ("Table panel", "Insert table, edit rows and columns", None),
+        "Undo" => ("Undo", "Undo", Some("Ctrl+Z")),
+        "Redo" => ("Redo", "Redo", Some("Ctrl+Y")),
+        "Find" => ("Find and replace", "Find and replace", Some("Ctrl+F")),
+        "−" => ("Zoom out", "Zoom out", Some("Ctrl+-")),
+        "+" => ("Zoom in", "Zoom in", Some("Ctrl+=")),
+        "Fit width" => ("Fit page width", "Fit page width", Some("Ctrl+0")),
+        "Prev" => ("Previous match", "Previous match", Some("Shift+Enter")),
+        "Next" => ("Next match", "Next match", Some("Enter")),
+        "Aa" => ("Match case", "Match case", None),
+        "Replace" => ("Replace", "Replace current match", None),
+        "All" => ("Replace all", "Replace all matches (one undo step)", None),
+        "Replace…" => ("Show replace", "Show replace fields", Some("Ctrl+H")),
+        "Close" => ("Close find bar", "Close find bar", Some("Esc")),
+        "Row Above" => ("Insert row above", "Insert row above the caret row", None),
+        "Row Below" => ("Insert row below", "Insert row below the caret row", None),
+        "Column Left" => (
+            "Insert column left",
+            "Insert column left of the caret column",
+            None,
+        ),
+        "Column Right" => (
+            "Insert column right",
+            "Insert column right of the caret column",
+            None,
+        ),
+        "Delete Row" => ("Delete row", "Delete the caret row", None),
+        "Delete Column" => ("Delete column", "Delete the caret column", None),
+        "Select Cell" => ("Select cell", "Select the caret cell", None),
+        "Select Row" => ("Select row", "Select the caret row", None),
+        "Select Column" => ("Select column", "Select the caret column", None),
+        "Select Table" => ("Select table", "Select the whole table", None),
+        "Recover" => (
+            "Recover autosave copy",
+            "Replace the document with the recovery copy",
+            None,
+        ),
+        "Discard recovery" => ("Discard recovery copy", "Discard the recovery copy", None),
+        "Cancel lossy write" => ("Cancel lossy write", "Cancel — nothing is written", None),
+        other => return (other.to_string(), other.to_string(), None),
+    };
+    let tooltip = match shortcut {
+        Some(shortcut) => format!("{tip} ({shortcut})"),
+        None => tip.to_string(),
+    };
+    (name.to_string(), tooltip, shortcut)
+}
+
+/// Hover tooltip view (batch 15): one line, high contrast,
+/// same text assistive technology gets as the description.
+struct Tooltip(String);
+
+impl Render for Tooltip {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(rgb(palette::FOCUS_RING))
+            .bg(rgb(palette::APP_BG))
+            .text_color(rgb(palette::TEXT))
+            .child(self.0.clone())
+    }
+}
+
+fn tooltip(text: String) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |_, cx| cx.new(|_| Tooltip(text.clone())).into()
+}
+
 const PAGE_GAP: f32 = 24.0;
 
 /// Toolbar color palette (batch 12): Auto plus the standard
@@ -365,6 +552,7 @@ struct DemoFixture {
     batch12: bool,
     batch13: bool,
     batch14: bool,
+    batch15: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -384,6 +572,7 @@ fn demo_fixture(
     demo_batch12: bool,
     demo_batch13: bool,
     demo_batch14: bool,
+    demo_batch15: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -393,7 +582,8 @@ fn demo_fixture(
             || demo_batch11
             || demo_batch12
             || demo_batch13
-            || demo_batch14)
+            || demo_batch14
+            || demo_batch15)
     {
         return None;
     }
@@ -405,6 +595,7 @@ fn demo_fixture(
         batch12: demo_batch12,
         batch13: demo_batch13,
         batch14: demo_batch14,
+        batch15: demo_batch15,
     })
 }
 
@@ -1463,6 +1654,16 @@ struct Shell {
     last_revision: u64,
     last_edit_at: std::time::Instant,
     last_autosave_at: std::time::Instant,
+    /// Batch 15 idle tracking for deferred work (unsupported
+    /// scan, word recount): revision last seen by render and
+    /// when it last changed. Deferred work runs only after
+    /// the document has been quiet briefly, never mid-burst.
+    render_revision: u64,
+    last_change_at: std::time::Instant,
+    /// Batch 15 screenshot fixture: focus the first toolbar
+    /// control on first paint so the focus ring is evidence,
+    /// not a claim. Fixture-only, like every demo flag.
+    fixture_focus_toolbar: bool,
 }
 
 impl Shell {
@@ -1535,6 +1736,9 @@ impl Shell {
             last_revision,
             last_edit_at: std::time::Instant::now(),
             last_autosave_at: std::time::Instant::now(),
+            render_revision: last_revision,
+            last_change_at: std::time::Instant::now(),
+            fixture_focus_toolbar: fixture.is_some_and(|f| f.batch15),
             doc,
             focus: cx.focus_handle(),
             find_bar,
@@ -1549,12 +1753,20 @@ impl Shell {
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
-            zoom: 1.0,
+            zoom: if fixture.is_some_and(|f| f.batch15) {
+                1.25
+            } else {
+                1.0
+            },
             fit: false,
             scroll_y: 0.0,
             viewport: Rc::new(Cell::new((900.0, 700.0))),
             painter: Rc::new(RefCell::new(Painter::new())),
-            status: "Alpha — editing shell".into(),
+            status: if fixture.is_some_and(|f| f.batch15) {
+                "Accessibility: F6 toolbar focus · Tab moves · Enter activates · Esc back to document · Ctrl+= zoom".into()
+            } else {
+                "Alpha — editing shell".into()
+            },
             painted_once: false,
             confirm_discard: Rc::new(RefCell::new(None)),
         }
@@ -2105,6 +2317,63 @@ impl Shell {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        // Batch 15 keyboard focus model: F6 moves focus from
+        // the document into the toolbar (Shift+F6 backwards),
+        // Tab / Shift+Tab move between controls, Enter /
+        // Space activates (GPUI built-in click), Esc returns
+        // to the document. While a control holds focus, keys
+        // must never type into the document — only the focus
+        // keys above and global shortcuts below the gate act.
+        let doc_focused = self.focus.is_focused(window);
+        let find_focused = self.find_focus.is_focused(window);
+        if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt {
+            if ks.modifiers.shift {
+                window.focus_prev(cx);
+            } else {
+                window.focus_next(cx);
+            }
+            cx.notify();
+            return;
+        }
+        if !doc_focused && !find_focused {
+            match ks.key.as_str() {
+                "tab" if ks.modifiers.shift => {
+                    window.focus_prev(cx);
+                    cx.notify();
+                    return;
+                }
+                "tab" => {
+                    window.focus_next(cx);
+                    cx.notify();
+                    return;
+                }
+                "escape" => {
+                    // Close an open panel first, like document
+                    // Esc; otherwise return focus to the page.
+                    if self.font_menu.is_some() {
+                        self.font_menu = None;
+                        window.focus(&self.focus, cx);
+                    } else if self.table_menu {
+                        self.table_menu = false;
+                        self.table_hover = None;
+                        window.focus(&self.focus, cx);
+                    } else {
+                        window.focus(&self.focus, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+                // Enter/Space activation is GPUI's built-in
+                // focused-click; swallow here so it can never
+                // also insert a paragraph/space in the document.
+                "enter" | "space" => return,
+                _ if ks.modifiers.control || ks.modifiers.platform => {
+                    // Global shortcuts (Ctrl+S, Ctrl+F, zoom)
+                    // still work from the toolbar: fall through.
+                }
+                _ => return,
+            }
+        }
         // Editing/navigation key while the mouse button is
         // held cancels the drag gesture first (Dot PR #26
         // P2): the key then acts on the current selection,
@@ -2124,6 +2393,40 @@ impl Shell {
         // below; composition is disabled at the boundary (#11).
         if cmd_mod {
             match ks.key.as_str() {
+                // Zoom text (batch 15): Ctrl+= / Ctrl+- step
+                // the discrete zoom, Ctrl+0 fits page width —
+                // the toolbar buttons' keyboard equivalents.
+                "=" | "+" if !ks.modifiers.alt => {
+                    let current = self.effective_zoom();
+                    self.fit = false;
+                    self.zoom = ZOOM_STEPS
+                        .iter()
+                        .find(|z| **z > current + 0.01)
+                        .copied()
+                        .unwrap_or(2.0);
+                    self.status = format!("Zoom {:.0}%", self.zoom * 100.0);
+                    cx.notify();
+                    return;
+                }
+                "-" if !ks.modifiers.alt => {
+                    let current = self.effective_zoom();
+                    self.fit = false;
+                    self.zoom = ZOOM_STEPS
+                        .iter()
+                        .rev()
+                        .find(|z| **z < current - 0.01)
+                        .copied()
+                        .unwrap_or(0.5);
+                    self.status = format!("Zoom {:.0}%", self.zoom * 100.0);
+                    cx.notify();
+                    return;
+                }
+                "0" if !extend && !ks.modifiers.alt => {
+                    self.fit = true;
+                    self.status = "Zoom fit page width".into();
+                    cx.notify();
+                    return;
+                }
                 "f" if !extend && !ks.modifiers.alt => {
                     self.open_find_bar(false, window, cx);
                     return;
@@ -2813,8 +3116,17 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.painted_once && self.fixture_focus_toolbar {
+            // Batch 15 screenshot evidence: real keyboard
+            // focus on the first toolbar control, ring and
+            // all — the same state F6 produces. Second render,
+            // because tab stops register during the first paint.
+            self.fixture_focus_toolbar = false;
+            window.focus_next(cx);
+        }
         if !self.painted_once {
             self.painted_once = true;
+
             // Unsaved close guard: first close attempt with a
             // dirty doc is refused and arms confirmation; a
             // second attempt discards. Never silent data loss.
@@ -2919,6 +3231,18 @@ impl Render for Shell {
                 .detach();
             }
         }
+        // Batch 15 deferred work: the unsupported scan and the
+        // word recount run only once the document has been
+        // quiet for a beat (caret-blink repaints drive them);
+        // mid-typing they would restart on every revision.
+        {
+            let revision = self.doc.borrow().revision();
+            if revision != self.render_revision {
+                self.render_revision = revision;
+                self.last_change_at = std::time::Instant::now();
+            }
+        }
+        let idle = self.last_change_at.elapsed() >= std::time::Duration::from_millis(700);
         let zoom = self.effective_zoom();
         let (offsets, heights, total_h) = self.page_offsets(zoom);
         let viewport_h = self.viewport.get().1;
@@ -2946,13 +3270,23 @@ impl Render for Shell {
             table_state,
         ) = {
             let mut d = self.doc.borrow_mut();
+            let (fmt, font) = d.toolbar_state();
+            // Exact count when cached or idle; otherwise the
+            // last count, stale-marked in the status bar.
+            let words = match d.word_count_if_cached() {
+                Some(count) => format!("{count} words"),
+                None if idle || d.last_word_count().is_none() => {
+                    format!("{} words", d.word_count())
+                }
+                None => format!("~{} words", d.last_word_count().unwrap_or(0)),
+            };
             (
                 d.name.clone(),
                 d.page_count(),
-                d.word_count(),
+                words,
                 d.dirty(),
-                d.format_state(),
-                d.font_state(),
+                fmt,
+                font,
                 d.alignment(),
                 d.para_style(),
                 d.list_kind(),
@@ -2962,7 +3296,7 @@ impl Render for Shell {
             )
         };
         let status = format!(
-            "{}{} · page {}/{} · {} words · {} · slot cache {} slots {:.1}MB",
+            "{}{} · page {}/{} · {} · {} · slot cache {} slots {:.1}MB",
             doc_name,
             if doc_dirty { " ●" } else { "" },
             (first_visible + 1).min(doc_pages),
@@ -3005,6 +3339,10 @@ impl Render for Shell {
         let find_current_active = find_rects.iter().any(|(_, _, current)| *current);
         let caret_rect = self.doc.borrow().caret_rect();
         let caret_visible = self.caret_on.get();
+        // Screen-reader document description (batch 15): the
+        // caret paragraph is the text a reader lands on; the
+        // canvas itself is painted glyphs accesskit cannot see.
+        let caret_paragraph = self.doc.borrow().paragraph_text();
         let canvas_bounds = self.canvas_bounds.clone();
         let entity = cx.entity();
         let focus = self.focus.clone();
@@ -3013,21 +3351,44 @@ impl Render for Shell {
         let scroll_y = self.scroll_y;
         let doc = self.doc.clone();
 
+        // Every control is a real accessible button (batch
+        // 15): role + name + tooltip + shortcut for assistive
+        // technology, focusable with a visible ring, Enter /
+        // Space activates (GPUI built-in). F6 enters the
+        // toolbar, Tab moves, Esc returns to the document.
         let button = |label: &'static str| {
-            div()
+            let (name, tip, shortcut) = control_spec(label);
+            let mut el = div()
                 .id(label)
                 .debug_selector(move || format!("toolbar-{label}"))
+                .role(Role::Button)
+                .aria_label(name)
+                .aria_description(tip.clone())
+                .focusable()
+                .tab_stop(true)
+                .tooltip(tooltip(tip))
                 .px_3()
                 .py_1()
                 .rounded_md()
-                .bg(rgb(0x2d2d2d))
-                .text_color(rgb(0xeeeeee))
+                .border_2()
+                .border_color(gpui::transparent_black())
+                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                .bg(rgb(palette::CONTROL_BG))
+                .text_color(rgb(palette::TEXT))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x3d3d3d)))
-                .child(label)
+                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                .child(label);
+            if let Some(shortcut) = shortcut {
+                el = el.aria_keyshortcuts(shortcut);
+            }
+            el
         };
 
-        let unsupported = self.doc.borrow_mut().unsupported_elements();
+        let unsupported = self
+            .doc
+            .borrow_mut()
+            .unsupported_elements_with_budget(if idle { UNSUPPORTED_SCAN_BUDGET } else { 0 });
         // A Markdown working document keeps its lossy
         // nature in the banner, not only in the warning
         // row: every Ctrl+S revision needs consent first.
@@ -3036,39 +3397,95 @@ impl Render for Shell {
         } else {
             ""
         };
-        let banner = if unsupported.is_empty() {
+        // Banner honesty (batch 15): "all elements native" is
+        // claimed only once the scan completed; while it is
+        // still walking pages the banner says so, with the
+        // counts found so far never dressed as final.
+        let scan_note = if unsupported.complete {
+            String::new()
+        } else {
+            format!(
+                " · scanning hybrid elements… ({}/{} pages)",
+                unsupported.scanned_pages, unsupported.total_pages
+            )
+        };
+        let banner = if unsupported.counts.is_empty() && unsupported.complete {
             format!(
                 "ALPHA v0.1.0-alpha — IME composition deferred (#11) · {format_note}Save atomic .docx (primary) / .md · Export PDF · all elements native"
             )
+        } else if unsupported.counts.is_empty() {
+            format!(
+                "ALPHA v0.1.0-alpha — IME composition deferred (#11) · {format_note}Save atomic .docx (primary) / .md · Export PDF{scan_note}"
+            )
         } else {
             let parts: Vec<String> = unsupported
+                .counts
                 .iter()
                 .map(|(l, n)| format!("{l} ×{n}"))
                 .collect();
             format!(
-                "ALPHA v0.1.0-alpha — IME composition deferred (#11) · {format_note}Save atomic .docx (primary) / .md · Export PDF · hybrid raster: {}",
+                "ALPHA v0.1.0-alpha — IME composition deferred (#11) · {format_note}Save atomic .docx (primary) / .md · Export PDF · hybrid raster: {}{scan_note}",
                 parts.join(", ")
             )
         };
         let toggle = |label: &'static str, active: bool, enabled: bool| {
-            div()
+            let (name, tip, shortcut) = control_spec(label);
+            // GPUI/accesskit has no disabled flag on divs, so
+            // unavailable is part of the accessible name.
+            let name = if enabled {
+                name
+            } else {
+                format!("{name} (unavailable)")
+            };
+            let mut el = div()
                 .id(label)
                 .debug_selector(move || format!("toolbar-{label}"))
+                .role(Role::Button)
+                .aria_label(name)
+                .aria_description(tip.clone())
+                .focusable()
+                .tab_stop(true)
+                .tooltip(tooltip(tip))
                 .px_3()
                 .py_1()
                 .rounded_md()
-                .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
-                .text_color(if enabled {
-                    rgb(0xeeeeee)
+                .border_2()
+                .border_color(gpui::transparent_black())
+                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                .bg(if active {
+                    rgb(palette::CONTROL_ACTIVE_BG)
                 } else {
-                    rgb(0x777777)
+                    rgb(palette::CONTROL_BG)
+                })
+                .text_color(if enabled {
+                    rgb(palette::TEXT)
+                } else {
+                    rgb(palette::TEXT_DISABLED)
                 })
                 // Disabled (Undo/Redo with empty history) is truly
                 // non-interactive: default cursor, no hover affordance.
                 .when(enabled, |s| {
-                    s.cursor_pointer().hover(|s| s.bg(rgb(0x3d3d3d)))
+                    s.cursor_pointer()
+                        .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                 })
-                .child(label)
+                .child(label);
+            if let Some(shortcut) = shortcut {
+                el = el.aria_keyshortcuts(shortcut);
+            }
+            // Honest state semantics: formatting/list/style
+            // controls are toggles, Table/Find open a panel
+            // (expanded), Undo/Redo are plain buttons.
+            el = match label {
+                "Table" | "Find" => el.aria_expanded(active),
+                "Undo" | "Redo" => el,
+                _ => el.aria_toggled(if active {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                }),
+            };
+            el
         };
 
         // Font menu row (batch 12), built only when a menu is
@@ -3086,8 +3503,8 @@ impl Render for Shell {
                 .flex()
                 .px_3()
                 .py_2()
-                .bg(rgb(0x2a2d2e))
-                .text_color(rgb(0xeeeeee));
+                .bg(rgb(palette::PANEL_BG))
+                .text_color(rgb(palette::TEXT));
             match menu {
                 FontMenu::Family | FontMenu::EastAsianFamily => {
                     let east_asian = menu == FontMenu::EastAsianFamily;
@@ -3115,12 +3532,29 @@ impl Render for Shell {
                                 if east_asian { "ea" } else { "latin" }
                             ))
                             .debug_selector(move || selector.clone())
+                            .role(Role::MenuItem)
+                            .aria_label(if east_asian {
+                                format!("East Asian font {family}")
+                            } else {
+                                format!("Latin font {family}")
+                            })
+                            .aria_selected(active)
+                            .focusable()
+                            .tab_stop(true)
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .bg(if active {
+                                rgb(palette::CONTROL_ACTIVE_BG)
+                            } else {
+                                rgb(palette::CONTROL_BG)
+                            })
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(if active {
                                 format!("✓ {family}")
                             } else {
@@ -3161,11 +3595,15 @@ impl Render for Shell {
                         .w_72()
                         .max_h(px(260.0))
                         .overflow_y_scroll()
-                        .child(div().text_color(rgb(0x999999)).child(heading));
+                        .child(div().text_color(rgb(palette::TEXT_HEADING)).child(heading));
                     for family in document {
                         list = list.child(row(family, "doc"));
                     }
-                    list = list.child(div().text_color(rgb(0x999999)).child("All fonts"));
+                    list = list.child(
+                        div()
+                            .text_color(rgb(palette::TEXT_HEADING))
+                            .child("All fonts"),
+                    );
                     for family in available {
                         list = list.child(row(family, "all"));
                     }
@@ -3181,12 +3619,25 @@ impl Render for Shell {
                             div()
                                 .id(selector.clone())
                                 .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Font size {label} points"))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
                                 .px_3()
                                 .py_1()
                                 .rounded_md()
-                                .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                                .border_2()
+                                .border_color(gpui::transparent_black())
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .bg(if active {
+                                    rgb(palette::CONTROL_ACTIVE_BG)
+                                } else {
+                                    rgb(palette::CONTROL_BG)
+                                })
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgb(0x3d3d3d)))
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                                 .child(label)
                                 .on_click(cx.listener(move |s, _, window, cx| {
                                     let result = s.doc.borrow_mut().set_font_size(size);
@@ -3211,6 +3662,13 @@ impl Render for Shell {
                             div()
                                 .id(selector.clone())
                                 .debug_selector(move || selector.clone())
+                                .role(Role::MenuItem)
+                                .aria_label(format!("Font color {name}"))
+                                .aria_selected(active)
+                                .focusable()
+                                .tab_stop(true)
+                                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                                 .flex()
                                 .flex_row()
                                 .items_center()
@@ -3220,9 +3678,9 @@ impl Render for Shell {
                                 .rounded_md()
                                 .border_2()
                                 .border_color(if active { rgb(0xffffff) } else { rgb(0x555555) })
-                                .bg(rgb(0x2d2d2d))
+                                .bg(rgb(palette::CONTROL_BG))
                                 .cursor_pointer()
-                                .hover(|s| s.bg(rgb(0x3d3d3d)))
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                                 .child(div().w_4().h_4().rounded_sm().bg(swatch))
                                 .child(if active {
                                     format!("✓ {name}")
@@ -3252,7 +3710,7 @@ impl Render for Shell {
             let mut picker = div().flex().flex_col().gap_1().child(
                 div()
                     .debug_selector(|| "table-picker-label".to_string())
-                    .text_color(rgb(0xcccccc))
+                    .text_color(rgb(palette::TEXT_DIM))
                     .child(table_picker_label(self.table_hover)),
             );
             for row in 1..=TABLE_PICKER_ROWS {
@@ -3266,6 +3724,13 @@ impl Render for Shell {
                         div()
                             .id(selector.clone())
                             .debug_selector(move || selector.clone())
+                            .role(Role::Button)
+                            .aria_label(format!("Insert table {row} rows by {col} columns"))
+                            .tooltip(tooltip(format!("Insert table: {row} rows × {col} columns")))
+                            .focusable()
+                            .tab_stop(true)
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .w(px(22.0))
                             .h(px(22.0))
                             .rounded_sm()
@@ -3276,9 +3741,9 @@ impl Render for Shell {
                                 rgb(0x555555)
                             })
                             .bg(if highlighted {
-                                rgb(0x0e639c)
+                                rgb(palette::CONTROL_ACTIVE_BG)
                             } else {
-                                rgb(0x2d2d2d)
+                                rgb(palette::CONTROL_BG)
                             })
                             .cursor_pointer()
                             .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
@@ -3298,20 +3763,37 @@ impl Render for Shell {
                 picker = picker.child(cells);
             }
             let action = |label: &'static str| {
+                let (name, tip, _) = control_spec(label);
+                let name = if in_table {
+                    name
+                } else {
+                    format!("{name} (unavailable — caret is not in a table)")
+                };
                 div()
                     .id(label)
                     .debug_selector(move || format!("toolbar-{label}"))
+                    .role(Role::Button)
+                    .aria_label(name)
+                    .aria_description(tip.clone())
+                    .focusable()
+                    .tab_stop(true)
+                    .tooltip(tooltip(tip))
                     .px_3()
                     .py_1()
                     .rounded_md()
-                    .bg(rgb(0x2d2d2d))
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .bg(rgb(palette::CONTROL_BG))
                     .text_color(if in_table {
-                        rgb(0xeeeeee)
+                        rgb(palette::TEXT)
                     } else {
-                        rgb(0x777777)
+                        rgb(palette::TEXT_DISABLED)
                     })
                     .when(in_table, |s| {
-                        s.cursor_pointer().hover(|s| s.bg(rgb(0x3d3d3d)))
+                        s.cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                     })
                     .child(label)
             };
@@ -3323,7 +3805,7 @@ impl Render for Shell {
                 .child(
                     div()
                         .debug_selector(|| "table-state".to_string())
-                        .text_color(rgb(0xcccccc))
+                        .text_color(rgb(palette::TEXT_DIM))
                         .child(table_state_label(table_state)),
                 )
                 .child(
@@ -3448,8 +3930,8 @@ impl Render for Shell {
                     .gap_4()
                     .px_3()
                     .py_2()
-                    .bg(rgb(0x2a2d2e))
-                    .text_color(rgb(0xeeeeee))
+                    .bg(rgb(palette::PANEL_BG))
+                    .text_color(rgb(palette::TEXT))
                     .child(picker)
                     .child(controls),
             )
@@ -3459,17 +3941,43 @@ impl Render for Shell {
 
         // Find bar row (batch 11), built only when open.
         let find_button = |label: &'static str, active: bool| {
-            div()
+            let (name, tip, shortcut) = control_spec(label);
+            let mut el = div()
                 .id(label)
                 .debug_selector(move || format!("find-{label}"))
+                .role(Role::Button)
+                .aria_label(name)
+                .aria_description(tip.clone())
+                .focusable()
+                .tab_stop(true)
+                .tooltip(tooltip(tip))
                 .px_2()
                 .py_1()
                 .rounded_md()
-                .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
-                .text_color(rgb(0xeeeeee))
+                .border_2()
+                .border_color(gpui::transparent_black())
+                .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                .bg(if active {
+                    rgb(palette::CONTROL_ACTIVE_BG)
+                } else {
+                    rgb(palette::CONTROL_BG)
+                })
+                .text_color(rgb(palette::TEXT))
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(0x3d3d3d)))
-                .child(label)
+                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                .child(label);
+            if let Some(shortcut) = shortcut {
+                el = el.aria_keyshortcuts(shortcut);
+            }
+            if label == "Aa" {
+                el = el.aria_toggled(if active {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                });
+            }
+            el
         };
         let field_el =
             |field: &TextField, placeholder: &'static str, active: bool, selector: &'static str| {
@@ -3479,31 +3987,43 @@ impl Render for Shell {
                 let mut el = div()
                     .id(selector)
                     .debug_selector(move || selector.to_string())
+                    .role(Role::TextInput)
+                    .aria_label(placeholder)
+                    .aria_value(field.text.clone())
+                    .aria_placeholder(placeholder)
                     .w_56()
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .bg(rgb(0x3c3c3c))
+                    .bg(rgb(palette::FIELD_BG))
                     .border_1()
-                    .border_color(if active { rgb(0x0e639c) } else { rgb(0x555555) })
-                    .text_color(rgb(0xffffff))
+                    .border_color(if active {
+                        rgb(palette::CONTROL_ACTIVE_BG)
+                    } else {
+                        rgb(0x555555)
+                    })
+                    .text_color(rgb(palette::FIELD_TEXT))
                     .cursor_text()
                     .flex()
                     .flex_row()
                     .items_center()
                     .overflow_hidden();
                 if field.text.is_empty() {
-                    el = el.child(div().text_color(rgb(0x999999)).child(if active {
-                        format!("│{placeholder}")
-                    } else {
-                        placeholder.to_string()
-                    }));
+                    el = el.child(
+                        div()
+                            .text_color(rgb(palette::PLACEHOLDER))
+                            .child(if active {
+                                format!("│{placeholder}")
+                            } else {
+                                placeholder.to_string()
+                            }),
+                    );
                 } else if let Some(range) = field.selected_range() {
                     el = el
                         .child(show(&field.text[..range.start]))
                         .child(
                             div()
-                                .bg(rgb(0x0e639c))
+                                .bg(rgb(palette::CONTROL_ACTIVE_BG))
                                 .child(show(&field.text[range.clone()])),
                         )
                         .child(show(&field.text[range.end..]));
@@ -3528,7 +4048,7 @@ impl Render for Shell {
                 .gap_2()
                 .px_3()
                 .py_2()
-                .bg(rgb(0x2a2d2e))
+                .bg(rgb(palette::PANEL_BG))
                 .track_focus(&self.find_focus)
                 .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                     // Bar keys never reach the document handler.
@@ -3553,7 +4073,7 @@ impl Render for Shell {
                 .child(
                     div()
                         .debug_selector(|| "find-count".to_string())
-                        .text_color(rgb(0xcccccc))
+                        .text_color(rgb(palette::TEXT_DIM))
                         .child(count_label),
                 )
                 .child(
@@ -3622,7 +4142,7 @@ impl Render for Shell {
                 row = row.child(
                     div()
                         .debug_selector(|| "find-message".to_string())
-                        .text_color(rgb(0xffcc66))
+                        .text_color(rgb(palette::BANNER_TEXT))
                         .child(message.clone()),
                 );
             }
@@ -3634,10 +4154,13 @@ impl Render for Shell {
         });
 
         div()
+            .id("wordcraft-root")
+            .role(Role::Application)
+            .aria_label(format!("Wordcraft GPUI — {doc_name}"))
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x1e1e1e))
+            .bg(rgb(palette::APP_BG))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                 s.on_key_down(ev, window, cx)
@@ -3651,6 +4174,9 @@ impl Render for Shell {
             )
             .child(
                 div()
+                    .id("toolbar")
+                    .role(Role::Toolbar)
+                    .aria_label("Formatting toolbar — F6 to focus, Tab to move, Esc to return to document")
                     .flex()
                     .flex_row()
                     .flex_wrap()
@@ -3658,7 +4184,22 @@ impl Render for Shell {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .bg(rgb(0x252526))
+                    .bg(rgb(palette::TOOLBAR_BG))
+                    // Mouse activation returns focus to the
+                    // document (batch 15): clicking Bold then
+                    // typing must keep editing, and a clicked
+                    // control that disappears (warning row)
+                    // must never orphan keyboard focus. Pure
+                    // keyboard focus (F6/Tab) is unaffected —
+                    // no mouse-up fires. Click handlers that
+                    // move focus themselves (Find, menus) run
+                    // after mouse-up and win.
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _: &MouseUpEvent, window, cx| {
+                            window.focus(&s.focus, cx);
+                        }),
+                    )
                     .child(button("Open").on_click(cx.listener(|s, _, _, cx| s.open_dialog(cx))))
                     .child(button("Save").on_click(cx.listener(|s, _, _, cx| s.save(cx))))
                     .child(button("Save As").on_click(cx.listener(|s, _, _, cx| s.save_as_dialog(cx))))
@@ -3670,15 +4211,28 @@ impl Render for Shell {
                         div()
                             .id("FontFamily")
                             .debug_selector(|| "toolbar-FontFamily".to_string())
+                            .aria_label(format!(
+                                "Latin font family, currently {}",
+                                font_family_label(&font)
+                            ))
+                            .aria_expanded(self.font_menu == Some(FontMenu::Family))
+                            .tooltip(tooltip("Latin / complex-script font family".into()))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .w(px(176.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
                             .overflow_hidden()
-                            .bg(if self.font_menu == Some(FontMenu::Family) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
-                            .text_color(rgb(0xeeeeee))
+                            .bg(if self.font_menu == Some(FontMenu::Family) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(format!("{} ▾", font_family_label(&font)))
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.toggle_font_menu(FontMenu::Family, window, cx);
@@ -3688,15 +4242,28 @@ impl Render for Shell {
                         div()
                             .id("EastAsianFontFamily")
                             .debug_selector(|| "toolbar-EastAsianFontFamily".to_string())
+                            .aria_label(format!(
+                                "East Asian font family, currently {}",
+                                east_asian_family_label(&font)
+                            ))
+                            .aria_expanded(self.font_menu == Some(FontMenu::EastAsianFamily))
+                            .tooltip(tooltip("East Asian font family".into()))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .w(px(176.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
                             .overflow_hidden()
-                            .bg(if self.font_menu == Some(FontMenu::EastAsianFamily) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
-                            .text_color(rgb(0xeeeeee))
+                            .bg(if self.font_menu == Some(FontMenu::EastAsianFamily) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(format!("{} ▾", east_asian_family_label(&font)))
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.toggle_font_menu(FontMenu::EastAsianFamily, window, cx);
@@ -3706,15 +4273,28 @@ impl Render for Shell {
                         div()
                             .id("FontSize")
                             .debug_selector(|| "toolbar-FontSize".to_string())
+                            .aria_label(format!(
+                                "Font size, currently {} points",
+                                font_size_button_label(&font)
+                            ))
+                            .aria_expanded(self.font_menu == Some(FontMenu::Size))
+                            .tooltip(tooltip("Font size".into()))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .w_20()
                             .px_3()
                             .py_1()
                             .rounded_md()
                             .overflow_hidden()
-                            .bg(if self.font_menu == Some(FontMenu::Size) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
-                            .text_color(rgb(0xeeeeee))
+                            .bg(if self.font_menu == Some(FontMenu::Size) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(format!("{} ▾", font_size_button_label(&font)))
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.toggle_font_menu(FontMenu::Size, window, cx);
@@ -3724,13 +4304,23 @@ impl Render for Shell {
                         div()
                             .id("FontShrink")
                             .debug_selector(|| "toolbar-FontShrink".to_string())
+                            .aria_label(control_spec("A−").0)
+                            .aria_keyshortcuts("Ctrl+Shift+,")
+                            .tooltip(tooltip(control_spec("A−").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(rgb(0x2d2d2d))
-                            .text_color(rgb(0xeeeeee))
+                            .bg(rgb(palette::CONTROL_BG))
+                            .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child("A−")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 let result = s.doc.borrow_mut().shrink_font();
@@ -3743,13 +4333,23 @@ impl Render for Shell {
                         div()
                             .id("FontGrow")
                             .debug_selector(|| "toolbar-FontGrow".to_string())
+                            .aria_label(control_spec("A+").0)
+                            .aria_keyshortcuts("Ctrl+Shift+.")
+                            .tooltip(tooltip(control_spec("A+").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(rgb(0x2d2d2d))
-                            .text_color(rgb(0xeeeeee))
+                            .bg(rgb(palette::CONTROL_BG))
+                            .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child("A+")
                             .on_click(cx.listener(|s, _, window, cx| {
                                 let result = s.doc.borrow_mut().grow_font();
@@ -3762,6 +4362,16 @@ impl Render for Shell {
                         div()
                             .id("FontColor")
                             .debug_selector(|| "toolbar-FontColor".to_string())
+                            .aria_label("Font color")
+                            .aria_expanded(self.font_menu == Some(FontMenu::Color))
+                            .tooltip(tooltip("Font color".into()))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -3769,10 +4379,10 @@ impl Render for Shell {
                             .px_2()
                             .py_1()
                             .rounded_md()
-                            .bg(if self.font_menu == Some(FontMenu::Color) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
-                            .text_color(rgb(0xeeeeee))
+                            .bg(if self.font_menu == Some(FontMenu::Color) { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
                             .cursor_pointer()
-                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(
                                 div()
                                     .flex()
@@ -3826,25 +4436,30 @@ impl Render for Shell {
                         }
                     })))
                     .child(button("−").on_click(cx.listener(|s, _, _, cx| {
+                        let current = s.effective_zoom();
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
                             .iter()
                             .rev()
-                            .find(|z| **z < s.zoom - 0.01)
+                            .find(|z| **z < current - 0.01)
                             .copied()
                             .unwrap_or(0.5);
                         cx.notify();
                     })))
                     .child(
                         div()
-                            .text_color(rgb(0xeeeeee))
+                            .id("zoom-label")
+                            .role(Role::Status)
+                            .aria_label(format!("Zoom {zoom_label}"))
+                            .text_color(rgb(palette::TEXT))
                             .child(zoom_label.clone()),
                     )
                     .child(button("+").on_click(cx.listener(|s, _, _, cx| {
+                        let current = s.effective_zoom();
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
                             .iter()
-                            .find(|z| **z > s.zoom + 0.01)
+                            .find(|z| **z > current + 0.01)
                             .copied()
                             .unwrap_or(2.0);
                         cx.notify();
@@ -3855,15 +4470,29 @@ impl Render for Shell {
                     })))
                     .child(
                         div()
-                            .text_color(rgb(0xffaa00))
+                            .text_color(rgb(palette::ALPHA_BADGE))
                             .child("ALPHA"),
                     ),
             )
             .child(
-                div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
+                div()
+                    .id("alpha-banner")
+                    .role(Role::Note)
+                    .aria_label(banner.clone())
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(palette::BANNER_BG))
+                    .text_color(rgb(palette::BANNER_TEXT))
+                    .child(banner),
             )
             .children(self.pending_lossy.as_ref().map(|pending| {
                 div()
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _: &MouseUpEvent, window, cx| {
+                            window.focus(&s.focus, cx);
+                        }),
+                    )
                     .flex()
                     .flex_row()
                     .flex_wrap()
@@ -3871,18 +4500,20 @@ impl Render for Shell {
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .bg(rgb(0x402020))
-                    .text_color(rgb(0xffbbbb))
+                    .bg(rgb(palette::ALERT_BG))
+                    .text_color(rgb(palette::ALERT_TEXT))
                     .child(div().w_full().child(pending.warning()))
                     .child(button(pending.confirm_label()).on_click(cx.listener(
-                        |s, _, _, cx| {
+                        |s, _, window, cx| {
                             s.confirm_pending_lossy();
+                            window.focus(&s.focus, cx);
                             cx.notify();
                         },
                     )))
                     .child(button("Cancel lossy write").on_click(cx.listener(
-                        |s, _, _, cx| {
+                        |s, _, window, cx| {
                             s.cancel_pending_lossy();
+                            window.focus(&s.focus, cx);
                             cx.notify();
                         },
                     )))
@@ -3894,14 +4525,20 @@ impl Render for Shell {
                 let recover_path = recovery.clone();
                 let discard_path = recovery.clone();
                 div()
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        cx.listener(|s, _: &MouseUpEvent, window, cx| {
+                            window.focus(&s.focus, cx);
+                        }),
+                    )
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
                     .px_3()
                     .py_1()
-                    .bg(rgb(0x402020))
-                    .text_color(rgb(0xffbbbb))
+                    .bg(rgb(palette::ALERT_BG))
+                    .text_color(rgb(palette::ALERT_TEXT))
                     .child(format!(
                         "Recovery copy found ({}) — recovered content is unsaved until you Save.",
                         recovery.display()
@@ -3937,6 +4574,13 @@ impl Render for Shell {
             }))
             .child(
                 div()
+                    .id("document-canvas")
+                    .role(Role::Document)
+                    .aria_label(format!(
+                        "Document {doc_name}, page {} of {doc_pages}",
+                        (first_visible + 1).min(doc_pages)
+                    ))
+                    .aria_description(format!("Caret paragraph: {caret_paragraph}"))
                     .flex_1()
                     .overflow_hidden()
                     .on_mouse_down(
@@ -4106,10 +4750,13 @@ impl Render for Shell {
             )
             .child(
                 div()
+                    .id("status-bar")
+                    .role(Role::Status)
+                    .aria_label(status.clone())
                     .px_3()
                     .py_1()
-                    .bg(rgb(0x252526))
-                    .text_color(rgb(0xcccccc))
+                    .bg(rgb(palette::TOOLBAR_BG))
+                    .text_color(rgb(palette::TEXT_DIM))
                     .child(status),
             )
     }
@@ -4259,6 +4906,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH12"),
         env_flag_named("WC_DEMO_BATCH13"),
         env_flag_named("WC_DEMO_BATCH14"),
+        env_flag_named("WC_DEMO_BATCH15"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -4267,25 +4915,22 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH11")
             || env_flag_named("WC_DEMO_BATCH12")
             || env_flag_named("WC_DEMO_BATCH13")
-            || env_flag_named("WC_DEMO_BATCH14"))
+            || env_flag_named("WC_DEMO_BATCH14")
+            || env_flag_named("WC_DEMO_BATCH15"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
         );
     }
-    let doc = match &path {
+    let mut doc = match &path {
         Some(p) => DocumentView::open_path(p).unwrap_or_else(|e| {
             eprintln!("open {} failed: {e}; falling back to sample", p.display());
             DocumentView::sample()
         }),
         None => DocumentView::sample(),
     };
-    println!(
-        "wordcraft-gpui alpha: {} pages={} words={}",
-        doc.name,
-        doc.page_count(),
-        doc.word_count()
-    );
+    let (doc_name, doc_pages, doc_words) = (doc.name.clone(), doc.page_count(), doc.word_count());
+    println!("wordcraft-gpui alpha: {doc_name} pages={doc_pages} words={doc_words}");
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(980.0), px(860.0)), cx);
         cx.open_window(
@@ -5464,22 +6109,28 @@ mod tests {
     fn demo_fixture_requires_shot_and_no_supplied_document() {
         // Supplied document: never, whatever the flags say.
         assert_eq!(
-            demo_fixture(true, true, true, true, true, true, true, true, true),
+            demo_fixture(true, true, true, true, true, true, true, true, true, false),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
         assert_eq!(
-            demo_fixture(false, false, true, true, true, true, true, true, true),
+            demo_fixture(
+                false, false, true, true, true, true, true, true, true, false
+            ),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
         assert_eq!(
-            demo_fixture(false, true, false, false, false, false, false, false, false),
+            demo_fixture(
+                false, true, false, false, false, false, false, false, false, false
+            ),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
-            demo_fixture(false, true, false, true, false, false, false, false, false),
+            demo_fixture(
+                false, true, false, true, false, false, false, false, false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
@@ -5487,11 +6138,14 @@ mod tests {
                 batch11: false,
                 batch12: false,
                 batch13: false,
-                batch14: false
+                batch14: false,
+                batch15: false,
             })
         );
         assert_eq!(
-            demo_fixture(false, true, true, false, false, false, false, false, false),
+            demo_fixture(
+                false, true, true, false, false, false, false, false, false, false
+            ),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
@@ -5499,11 +6153,14 @@ mod tests {
                 batch11: false,
                 batch12: false,
                 batch13: false,
-                batch14: false
+                batch14: false,
+                batch15: false,
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, true, false, false, false, false),
+            demo_fixture(
+                false, true, false, false, true, false, false, false, false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -5511,11 +6168,14 @@ mod tests {
                 batch11: false,
                 batch12: false,
                 batch13: false,
-                batch14: false
+                batch14: false,
+                batch15: false,
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, false, true, false, false, false),
+            demo_fixture(
+                false, true, false, false, false, true, false, false, false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -5523,11 +6183,14 @@ mod tests {
                 batch11: true,
                 batch12: false,
                 batch13: false,
-                batch14: false
+                batch14: false,
+                batch15: false,
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, false, false, false, true, false),
+            demo_fixture(
+                false, true, false, false, false, false, false, true, false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -5535,7 +6198,8 @@ mod tests {
                 batch11: false,
                 batch12: false,
                 batch13: true,
-                batch14: false
+                batch14: false,
+                batch15: false,
             })
         );
     }
@@ -5614,6 +6278,7 @@ mod tests {
                 batch12: false,
                 batch13: false,
                 batch14: false,
+                batch15: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -5639,6 +6304,7 @@ mod tests {
                 batch12: false,
                 batch13: false,
                 batch14: false,
+                batch15: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -5702,6 +6368,7 @@ mod tests {
                 batch12: true,
                 batch13: false,
                 batch14: false,
+                batch15: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -6089,6 +6756,7 @@ mod tests {
                 batch12: false,
                 batch13: true,
                 batch14: false,
+                batch15: false,
             },
         );
         assert_eq!(
@@ -7020,7 +7688,9 @@ mod tests {
     #[test]
     fn batch14_fixture_arms_lossy_confirmation() {
         assert_eq!(
-            demo_fixture(false, true, false, false, false, false, false, false, true),
+            demo_fixture(
+                false, true, false, false, false, false, false, false, true, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -7029,6 +7699,7 @@ mod tests {
                 batch12: false,
                 batch13: false,
                 batch14: true,
+                batch15: false,
             })
         );
     }
@@ -7297,6 +7968,260 @@ mod tests {
         );
         assert!(!view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
         assert!(!recovery.exists(), "recovery cleared after second consent");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Batch 15: every chrome text/background pair meets
+    /// WCAG AA (>= 4.5:1). The two pairs the audit found
+    /// failing (disabled, placeholder) are pinned at their
+    /// fixed values by this test.
+    #[test]
+    fn palette_contrast_meets_wcag_aa() {
+        use palette::*;
+        let pairs = [
+            ("toolbar text", TEXT, CONTROL_BG),
+            ("toolbar hover", TEXT, CONTROL_HOVER_BG),
+            ("active toggle", TEXT, CONTROL_ACTIVE_BG),
+            ("disabled", TEXT_DISABLED, CONTROL_BG),
+            ("panel heading", TEXT_HEADING, PANEL_BG),
+            ("panel text", TEXT, PANEL_BG),
+            ("banner", BANNER_TEXT, BANNER_BG),
+            ("alert row", ALERT_TEXT, ALERT_BG),
+            ("status bar", TEXT_DIM, TOOLBAR_BG),
+            ("alpha badge", ALPHA_BADGE, TOOLBAR_BG),
+            ("find field", FIELD_TEXT, FIELD_BG),
+            ("find placeholder", PLACEHOLDER, FIELD_BG),
+            ("tooltip", TEXT, APP_BG),
+            ("focus ring on toolbar", FOCUS_RING, TOOLBAR_BG),
+            ("focus ring on panel", FOCUS_RING, PANEL_BG),
+        ];
+        for (name, fg, bg) in pairs {
+            let ratio = contrast_ratio(fg, bg);
+            assert!(ratio >= 4.5, "{name}: {ratio:.2}:1 < 4.5:1");
+        }
+        // The pre-batch-15 failing values really did fail.
+        assert!(contrast_ratio(0x777777, CONTROL_BG) < 4.5);
+        assert!(contrast_ratio(0x999999, FIELD_BG) < 4.5);
+    }
+
+    /// Batch 15: glyph-only controls have real accessible
+    /// names, tooltips carry shortcuts, and unknown labels
+    /// fall back to themselves (never empty).
+    #[test]
+    fn control_spec_names_glyph_controls() {
+        assert_eq!(control_spec("B").0, "Bold");
+        assert_eq!(control_spec("I").0, "Italic");
+        assert_eq!(control_spec("U").0, "Underline");
+        assert_eq!(control_spec("A−").0, "Decrease font size");
+        assert_eq!(control_spec("−").0, "Zoom out");
+        assert_eq!(control_spec("+").0, "Zoom in");
+        assert_eq!(control_spec("Aa").0, "Match case");
+        assert_eq!(control_spec("H1").0, "Heading 1");
+        let (_, tip, shortcut) = control_spec("Save");
+        assert!(tip.contains("Ctrl+S"), "{tip}");
+        assert_eq!(shortcut, Some("Ctrl+S"));
+        let (name, tip, shortcut) = control_spec("Save Markdown anyway");
+        assert_eq!(name, "Save Markdown anyway");
+        assert_eq!(tip, "Save Markdown anyway");
+        assert_eq!(shortcut, None);
+    }
+
+    #[test]
+    fn batch15_fixture_arms_toolbar_focus() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch15 fixture");
+        assert!(fixture.batch15);
+    }
+
+    /// Batch 15 keyboard focus through real GPUI dispatch:
+    /// F6 enters the toolbar, Tab moves to Bold, Enter
+    /// activates it, typing while a control holds focus
+    /// never reaches the document, Esc returns focus to the
+    /// page, and Ctrl+= / Ctrl+- / Ctrl+0 drive zoom.
+    #[gpui::test]
+    fn gpui_dispatch_keyboard_focus_and_zoom(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Focus the document canvas, as a user would.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let text_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        let bold_before = view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state().bold);
+
+        // F6 -> first toolbar control (Open); Tab x4 -> Bold.
+        // GPUI registers the focused element's Enter/Space
+        // activation handler at paint time and fires it on
+        // key-UP; simulate_keystrokes sends only key-down, so
+        // flush a draw after focus moves and dispatch the
+        // key-up explicitly, as a real platform would.
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        cx.simulate_keystrokes("f6");
+        draw(cx);
+        for _ in 0..4 {
+            cx.simulate_keystrokes("tab");
+            draw(cx);
+        }
+        // Typing while Bold holds focus must not edit.
+        cx.simulate_keystrokes("xyz");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            text_before,
+            "toolbar focus swallows typing"
+        );
+        // Enter activates the focused Bold toggle (key-down
+        // records, key-up fires the synthesized click).
+        cx.simulate_keystrokes("enter");
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_ne!(
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state().bold),
+            bold_before,
+            "Enter on focused Bold toggles bold"
+        );
+        // Shift+Tab moves back; Esc returns to the document,
+        // and typing edits again.
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("q");
+        cx.run_until_parked();
+        assert_ne!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            text_before,
+            "Esc returns focus to the document"
+        );
+
+        // Zoom keys: Ctrl+= steps up, Ctrl+- steps down,
+        // Ctrl+0 fits width.
+        let zoom0 = view.read_with(cx, |shell, _| shell.zoom);
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        let zoom1 = view.read_with(cx, |shell, _| shell.zoom);
+        assert!(zoom1 > zoom0, "Ctrl+= zooms in: {zoom0} -> {zoom1}");
+        cx.simulate_keystrokes("ctrl--");
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |shell, _| shell.zoom), zoom0);
+        cx.simulate_keystrokes("ctrl-0");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.fit),
+            "Ctrl+0 fits width"
+        );
+    }
+
+    /// Dot PR #31 P3: a confirmed Markdown write that FAILS
+    /// (target directory does not exist) must not record
+    /// consent, must not clear recovery, must not switch the
+    /// working path/format, and must leave the document
+    /// dirty — a later successful write still needs its own
+    /// explicit confirmation.
+    #[gpui::test]
+    fn gpui_dispatch_failed_markdown_write_keeps_consent_unrecorded(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-shell-md-fail-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("notes.md");
+        std::fs::write(&md, "Hello plain.\n").unwrap();
+        let doc = DocumentView::open_path(&md).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, None, cx));
+        cx.run_until_parked();
+        // Dirty edit + autosaved recovery copy.
+        let recovery = view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.doc.borrow_mut().insert_text("Edited. ").unwrap();
+            let target = shell
+                .recovery
+                .autosave_target(&mut shell.doc.borrow_mut())
+                .expect("session recovery slot");
+            shell
+                .doc
+                .borrow_mut()
+                .autosave_recovery_to(&target)
+                .unwrap();
+            shell.recovery.note_autosave_written(&target);
+            cx.notify();
+            target
+        });
+        cx.run_until_parked();
+        let md_before = std::fs::read(&md).unwrap();
+        let recovery_before = std::fs::read(&recovery).unwrap();
+
+        // Save As into a nonexistent directory: arm + confirm
+        // -> the write fails.
+        let bad = dir.join("no-such-dir").join("notes.md");
+        view.update(cx, |shell, cx| {
+            shell.request_save_as(bad.clone());
+            assert!(shell.pending_lossy.is_some(), "warning armed");
+            shell.confirm_pending_lossy();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (status, confirmed, pending, dirty, path) = view.read_with(cx, |shell, _| {
+            (
+                shell.status.clone(),
+                shell.markdown_confirmed.clone(),
+                shell.pending_lossy.is_some(),
+                shell.doc.borrow().dirty(),
+                shell.doc.borrow().path().map(|p| p.to_path_buf()),
+            )
+        });
+        assert!(status.starts_with("Save failed"), "status: {status}");
+        assert!(confirmed.is_none(), "failed write records no consent");
+        assert!(!pending, "confirmation consumed by the attempt");
+        assert!(dirty, "still dirty after failed write");
+        assert_eq!(
+            path.as_deref(),
+            Some(md.as_path()),
+            "working path unchanged"
+        );
+        assert!(!bad.exists(), "nothing written to the bad target");
+        assert_eq!(std::fs::read(&md).unwrap(), md_before, "original untouched");
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            recovery_before,
+            "recovery intact after failed write"
+        );
+
+        // Ctrl+S still needs fresh consent (none was recorded
+        // by the failed attempt), and confirming it succeeds.
+        view.update(cx, |shell, cx| {
+            shell.save(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.pending_lossy.is_some()),
+            "Ctrl+S re-arms: failed write granted no consent"
+        );
+        view.update(cx, |shell, cx| {
+            shell.confirm_pending_lossy();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            std::fs::read_to_string(&md).unwrap().contains("Edited."),
+            "confirmed retry writes"
+        );
+        assert!(!view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
+        assert!(!recovery.exists(), "recovery cleared only after success");
         std::fs::remove_dir_all(&dir).ok();
     }
 }

@@ -18,7 +18,7 @@ use wordcraft_engine::render::{RenderOptions, render_page};
 use wordcraft_engine::{Selection, Session, io, sample};
 
 use crate::font_bridge::FontBridge;
-use crate::page_scene::{PageScene, Rect, SceneCache, SlotKind};
+use crate::page_scene::{PageScene, Rect, SceneCache, SceneCacheStats, SlotKind};
 
 /// Toolbar format state from engine `format.state`
 /// (selection, the word at a caret inside one, or the
@@ -379,6 +379,29 @@ fn recovery_identity(path: &Path) -> Option<RecoveryIdentity> {
     })
 }
 
+/// Uncached pages the unsupported-element scan may extract per
+/// call (batch 15). Visible pages are already cached by the
+/// paint path, so this bounds only off-screen work per repaint.
+pub const UNSUPPORTED_SCAN_BUDGET: usize = 4;
+
+/// Result of one incremental unsupported-element scan step.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct UnsupportedScan {
+    /// (label, count) over the pages scanned so far at the
+    /// current revision. Exact document-wide only when
+    /// `complete` is true.
+    pub counts: Vec<(String, usize)>,
+    pub scanned_pages: usize,
+    pub total_pages: usize,
+    pub complete: bool,
+}
+
+struct UnsupportedScanState {
+    revision: u64,
+    next_page: usize,
+    counts: Vec<(String, usize)>,
+}
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -389,7 +412,17 @@ pub struct DocumentView {
     bridge: FontBridge,
     cache: SceneCache,
     revision: u64,
-    unsupported_cache: Option<(u64, Vec<(String, usize)>)>,
+    /// Incremental unsupported-element scan (batch 15): the
+    /// banner counts hybrid slots document-wide, but extracting
+    /// every page on every keystroke made typing pay for pages
+    /// nobody is looking at. The scan walks pages across
+    /// repaints with a per-call extract budget; counts are
+    /// exact once `complete`, and honestly partial before that.
+    unsupported_scan: Option<UnsupportedScanState>,
+    /// Word count cached per revision (batch 15): the engine
+    /// recounts the whole body, and the shell asks on every
+    /// repaint (caret blink included).
+    word_count_cache: Option<(u64, usize)>,
     pub name: String,
     path: Option<PathBuf>,
     /// Targets already backed up this session: first overwrite
@@ -438,6 +471,14 @@ impl DocumentView {
         Self::from_session(Session::new(sample::sample_document()), "Sample".into())
     }
 
+    /// Wrap an already-built engine document (bench harness,
+    /// batch 15: the 46-page fixture is constructed as a
+    /// `Document`, and the bench must measure this view's
+    /// typing/scroll path, not a reimplementation of it).
+    pub fn from_document(doc: wordcraft_engine::doc::Document, name: String) -> Self {
+        Self::from_session(Session::new(doc), name)
+    }
+
     /// Open a `.docx` (primary) or Markdown file. PDF is
     /// export-only and every other extension is refused
     /// before the engine sees it, so what the Open dialog
@@ -479,7 +520,8 @@ impl DocumentView {
             bridge: FontBridge::new(),
             cache: SceneCache::new(),
             revision: 1,
-            unsupported_cache: None,
+            unsupported_scan: None,
+            word_count_cache: None,
             name,
             path: None,
             backed_up: HashSet::new(),
@@ -524,14 +566,51 @@ impl DocumentView {
             .unwrap_or((612.0, 792.0))
     }
 
-    pub fn word_count(&self) -> usize {
-        self.session.word_count()
+    pub fn word_count(&mut self) -> usize {
+        if let Some((rev, count)) = self.word_count_cache
+            && rev == self.revision
+        {
+            return count;
+        }
+        let count = self.session.word_count();
+        self.word_count_cache = Some((self.revision, count));
+        count
+    }
+
+    /// Exact word count only if already computed for the
+    /// current revision (batch 15): recounting a 46-page
+    /// document costs ~1.5ms, so the shell defers the recount
+    /// to idle and marks the status-bar count stale (`~`)
+    /// instead of paying it per keystroke or showing a stale
+    /// number as exact.
+    pub fn word_count_if_cached(&self) -> Option<usize> {
+        match self.word_count_cache {
+            Some((rev, count)) if rev == self.revision => Some(count),
+            _ => None,
+        }
+    }
+
+    /// Most recent computed word count, whatever revision it
+    /// describes — for the shell's stale-marked display while
+    /// a recount is deferred. `None` before the first count.
+    pub fn last_word_count(&self) -> Option<usize> {
+        self.word_count_cache.map(|(_, count)| count)
     }
 
     /// Extracted scene for a page (Arc-cached per revision; every
     /// mutating command bumps the revision, invalidating stale scenes).
+    /// The cache is checked BEFORE `page_display` (batch 15):
+    /// building the draw list first made every repaint — scroll,
+    /// caret blink, pure navigation — pay display extraction
+    /// for pages whose scene was already cached.
     pub fn scene(&mut self, page: usize) -> Option<Arc<PageScene>> {
-        let page_layout = self.layout.pages.get(page)?;
+        if page >= self.layout.pages.len() {
+            return None;
+        }
+        if let Some(scene) = self.cache.get(page, self.revision) {
+            return Some(scene);
+        }
+        let page_layout = &self.layout.pages[page];
         let draws = page_display(&self.session.doc, page_layout, &DisplayOptions::default());
         Some(
             self.cache
@@ -539,39 +618,94 @@ impl DocumentView {
         )
     }
 
+    /// Scene-cache hit/miss accounting (bench + tests).
+    pub fn scene_cache_stats(&self) -> SceneCacheStats {
+        self.cache.stats()
+    }
+
     /// Unsupported/hybrid elements across all pages (#13): raster
-    /// slot kinds GPUI cannot paint natively, counted. Cached per
-    /// revision; empty means fully native.
-    pub fn unsupported_elements(&mut self) -> Vec<(String, usize)> {
-        if let Some((rev, v)) = &self.unsupported_cache
-            && *rev == self.revision
-        {
-            return v.clone();
+    /// slot kinds GPUI cannot paint natively, counted. Empty +
+    /// complete means fully native; empty + incomplete means
+    /// "not known yet" and the banner must say so.
+    ///
+    /// Batch 15: the scan is incremental. Pages whose scene is
+    /// already cached are counted for free; at most
+    /// [`UNSUPPORTED_SCAN_BUDGET`] uncached pages are extracted
+    /// per call, so a keystroke on page 20 of 46 never extracts
+    /// the other 45 just to refresh the banner. A revision bump
+    /// restarts the scan — partial counts from a stale revision
+    /// are never reported.
+    pub fn unsupported_elements(&mut self) -> UnsupportedScan {
+        self.unsupported_elements_with_budget(UNSUPPORTED_SCAN_BUDGET)
+    }
+
+    /// Scan step with an explicit extract budget. The shell
+    /// passes 0 while the user is actively typing (the scan
+    /// restarts on every revision, so extracting off-screen
+    /// pages mid-burst is pure waste) and the default budget
+    /// once typing pauses; the banner reports the partial
+    /// state honestly either way.
+    pub fn unsupported_elements_with_budget(&mut self, budget: usize) -> UnsupportedScan {
+        let total_pages = self.page_count();
+        let stale = self
+            .unsupported_scan
+            .as_ref()
+            .is_none_or(|scan| scan.revision != self.revision);
+        if stale {
+            self.unsupported_scan = Some(UnsupportedScanState {
+                revision: self.revision,
+                next_page: 0,
+                counts: Vec::new(),
+            });
         }
-        let mut counts: Vec<(String, usize)> = Vec::new();
-        for page in 0..self.page_count() {
-            if let Some(scene) = self.scene(page) {
-                for slot in scene.raster_slots() {
-                    let label = match slot.kind {
-                        SlotKind::FallbackRun => "fallback text runs",
-                        SlotKind::Rotated => "rotated content",
-                        SlotKind::Image => "images",
-                        SlotKind::Shape => "shapes",
-                        SlotKind::Ink => "ink",
-                        SlotKind::Path => "paths",
-                        SlotKind::Art => "art",
-                        SlotKind::Mark => "marks",
-                    };
-                    if let Some(e) = counts.iter_mut().find(|(l, _)| l == label) {
-                        e.1 += 1;
-                    } else {
-                        counts.push((label.into(), 1));
-                    }
+        let mut extracts = 0usize;
+        loop {
+            let (next_page, done) = {
+                let scan = self.unsupported_scan.as_ref().expect("scan state");
+                (scan.next_page, scan.next_page >= total_pages)
+            };
+            if done {
+                break;
+            }
+            let cached = self.cache.peek(next_page, self.revision);
+            let scene = match cached {
+                Some(scene) => Some(scene),
+                None if extracts < budget => {
+                    extracts += 1;
+                    self.scene(next_page)
+                }
+                None => None,
+            };
+            let Some(scene) = scene else {
+                break; // budget spent; resume next repaint
+            };
+            let scan = self.unsupported_scan.as_mut().expect("scan state");
+            for slot in scene.raster_slots() {
+                let label = match slot.kind {
+                    SlotKind::FallbackRun => "fallback text runs",
+                    SlotKind::Rotated => "rotated content",
+                    SlotKind::Image => "images",
+                    SlotKind::Shape => "shapes",
+                    SlotKind::Ink => "ink",
+                    SlotKind::Path => "paths",
+                    SlotKind::Art => "art",
+                    SlotKind::Mark => "marks",
+                };
+                if let Some(e) = scan.counts.iter_mut().find(|(l, _)| l == label) {
+                    e.1 += 1;
+                } else {
+                    scan.counts.push((label.into(), 1));
                 }
             }
+            scan.next_page += 1;
         }
-        self.unsupported_cache = Some((self.revision, counts.clone()));
-        counts
+        let scan = self.unsupported_scan.as_ref().expect("scan state");
+        UnsupportedScan {
+            counts: scan.counts.clone(),
+            scanned_pages: scan.next_page.min(total_pages),
+            total_pages,
+            complete: scan.next_page >= total_pages,
+        }
     }
 
     pub fn revision(&self) -> u64 {
@@ -1132,15 +1266,38 @@ impl DocumentView {
     }
 
     pub fn format_state(&mut self) -> FormatState {
+        self.toolbar_state().0
+    }
+
+    /// B/I/U + rich font state from ONE engine `format.state`
+    /// run (batch 15): the shell reads both on every repaint,
+    /// and running the command twice per frame was waste the
+    /// typing bench could see.
+    pub fn toolbar_state(&mut self) -> (FormatState, FontState) {
         let v = self
             .run("format.state", serde_json::json!({}))
             .unwrap_or_default();
         let get = |k: &str| v.get(k).and_then(|x| x.as_bool()).unwrap_or(false);
-        FormatState {
+        let format = FormatState {
             bold: get("bold"),
             italic: get("italic"),
             underline: get("underline"),
-        }
+        };
+        let font = FontState {
+            family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
+            east_asian_family: v
+                .get("fontEastAsia")
+                .and_then(|x| x.as_str())
+                .map(str::to_string),
+            east_asian_named: get("namedEastAsianFont"),
+            size: v.get("size").and_then(|x| x.as_f64()).map(|x| x as f32),
+            color: match v.get("color").and_then(|x| x.as_str()) {
+                Some("auto") => Some(FontColor::Auto),
+                Some(hex) => u32::from_str_radix(hex, 16).ok().map(FontColor::Rgb),
+                None => None,
+            },
+        };
+        (format, font)
     }
     pub fn toggle_bold(&mut self) -> Result<(), String> {
         self.run("format.bold", serde_json::json!({}))?;
@@ -1165,26 +1322,7 @@ impl DocumentView {
     /// paragraph — the pending format the next typed text
     /// inherits, exactly as the toolbar must show it.
     pub fn font_state(&mut self) -> FontState {
-        let v = self
-            .run("format.state", serde_json::json!({}))
-            .unwrap_or_default();
-        FontState {
-            family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
-            east_asian_family: v
-                .get("fontEastAsia")
-                .and_then(|x| x.as_str())
-                .map(str::to_string),
-            east_asian_named: v
-                .get("namedEastAsianFont")
-                .and_then(|x| x.as_bool())
-                .unwrap_or(false),
-            size: v.get("size").and_then(|x| x.as_f64()).map(|x| x as f32),
-            color: match v.get("color").and_then(|x| x.as_str()) {
-                Some("auto") => Some(FontColor::Auto),
-                Some(hex) => u32::from_str_radix(hex, 16).ok().map(FontColor::Rgb),
-                None => None,
-            },
-        }
+        self.toolbar_state().1
     }
 
     fn checked_family(family: &str) -> Result<&str, String> {
@@ -2755,6 +2893,13 @@ mod table_tests;
 #[cfg(test)]
 mod interop_tests;
 
+/// Batch 15 perf tests: pure navigation never relayouts or
+/// bumps the scene revision, scene-cache hits skip draw
+/// extraction, word count is cached per revision, and the
+/// unsupported-element scan is budget-bounded per call.
+#[cfg(test)]
+mod perf_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3053,9 +3198,14 @@ mod tests {
     #[test]
     fn unsupported_detector_cached_per_revision() {
         let mut v = DocumentView::sample();
-        let a = v.unsupported_elements();
+        // Incremental scan: drive it to completion, then the
+        // completed result is stable across calls.
+        let mut a = v.unsupported_elements();
+        while !a.complete {
+            a = v.unsupported_elements();
+        }
         assert_eq!(a, v.unsupported_elements());
-        for (_, n) in &a {
+        for (_, n) in &a.counts {
             assert!(*n > 0);
         }
         v.nav("caret.docStart", false).unwrap();
@@ -3092,8 +3242,12 @@ mod tests {
         .expect("insert image object");
         let mut v = DocumentView::from_session(Session::new(doc), "image-fixture".into());
         let found = v.unsupported_elements();
+        assert!(found.complete, "one-page fixture scans in one call");
         assert!(
-            found.iter().any(|(label, n)| label == "images" && *n >= 1),
+            found
+                .counts
+                .iter()
+                .any(|(label, n)| label == "images" && *n >= 1),
             "detector must report the real image, got {found:?}"
         );
     }
@@ -3103,15 +3257,17 @@ mod tests {
         use wordcraft_engine::doc::Document;
         let doc = Document::from_text("plain clean text\nsecond clean line\nthird clean line");
         let mut v = DocumentView::from_session(Session::new(doc), "clean".into());
+        let scan = v.unsupported_elements();
+        assert!(scan.complete);
         assert_eq!(
-            v.unsupported_elements(),
+            scan.counts,
             Vec::<(String, usize)>::new(),
             "fully native text document must report no unsupported elements"
         );
         // Still clean after an ordinary edit + revision bump.
         v.nav("caret.docStart", false).unwrap();
         v.insert_text("still clean ").unwrap();
-        assert!(v.unsupported_elements().is_empty());
+        assert!(v.unsupported_elements().counts.is_empty());
     }
 
     #[test]
@@ -3278,7 +3434,7 @@ mod tests {
         .unwrap();
         let mut v = DocumentView::from_session(Session::new(doc), "unsupported".into());
         let before = v.unsupported_elements();
-        assert!(before.iter().any(|(l, n)| l == "images" && *n >= 1));
+        assert!(before.counts.iter().any(|(l, n)| l == "images" && *n >= 1));
         v.save_to(&target).unwrap();
 
         let mut reopened = DocumentView::open_path(&target).unwrap();

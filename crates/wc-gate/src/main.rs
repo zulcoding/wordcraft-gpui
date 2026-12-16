@@ -552,6 +552,182 @@ fn bench_csv_lines(
     lines
 }
 
+/// Batch 15 headless shell-path bench: the exact bridge calls
+/// the GPUI shell makes per keystroke / scroll step / repaint,
+/// on the same 46-page fixture as `bench-native`, through
+/// `DocumentView` (scene cache, incremental unsupported scan,
+/// cached word count) instead of raw engine calls. CPU only —
+/// no window, no GPU paint, no input-to-photon claim; the
+/// shared-VM load average is printed so numbers are never
+/// read as clean-machine results.
+fn bench_bridge() {
+    use wc_bridge::doc_view::DocumentView;
+    let load = std::fs::read_to_string("/proc/loadavg")
+        .map(|t| t.split_whitespace().take(3).collect::<Vec<_>>().join(" "))
+        .unwrap_or_else(|_| "unknown".into());
+    let mut view = DocumentView::from_document(fixture(25, true), "bench-46pp".into());
+    let pages = view.page_count();
+    // Caret near the middle, like bench-native's caret_page.
+    view.nav("caret.docStart", false).expect("docStart");
+    for _ in 0..20 {
+        view.nav("caret.pageDown", false).expect("pageDown");
+    }
+    let caret_page = view.caret_rect().map(|(p, _)| p).unwrap_or(0);
+    println!(
+        "bench-bridge fixture pages={pages} words={} caret_page={caret_page} loadavg={load}",
+        view.word_count()
+    );
+    println!("bench-bridge scope=headless-cpu-only no-gpu-paint shared-vm");
+    let row = |name: &str, v: &[f64]| {
+        println!(
+            "CSV,{name},{pages},2,p50_p95,{:.3},{:.3}",
+            pct(v, 0.5),
+            pct(v, 0.95)
+        );
+    };
+    let visible = |view: &mut DocumentView, center: usize| {
+        for page in center.saturating_sub(1)..=(center + 1).min(pages - 1) {
+            std::hint::black_box(view.scene(page).map(|s| s.stats.native_glyphs));
+        }
+    };
+    // Warm: first paint of the caret window + scan progress.
+    visible(&mut view, caret_page);
+    let _ = view.unsupported_elements();
+
+    // Typing: insert + the shell's per-render bridge reads.
+    let mut typing = Vec::new();
+    for _ in 0..60 {
+        let t0 = Instant::now();
+        view.insert_text("x").expect("insert");
+        visible(&mut view, caret_page);
+        // Shell passes budget 0 mid-typing-burst; the scan
+        // resumes on idle repaints (measured below).
+        let _ = view.unsupported_elements_with_budget(0);
+        // Shell defers the word recount to idle too, showing
+        // the last count stale-marked meanwhile.
+        std::hint::black_box(view.word_count_if_cached().or(view.last_word_count()));
+        std::hint::black_box(view.toolbar_state());
+        std::hint::black_box(view.caret_rect());
+        std::hint::black_box(view.selection_rects().len());
+        typing.push(t0.elapsed().as_secs_f64() * 1e3);
+        view.backspace().expect("backspace");
+        visible(&mut view, caret_page);
+    }
+    row("bridge_typing_render_cpu", &typing);
+
+    // Component rows: where the typing millisecond goes.
+    // Each loop edits (revision bump) outside the timed
+    // segment, then times exactly one shell read.
+    let mut insert_only = Vec::new();
+    let mut visible_only = Vec::new();
+    let mut words_only = Vec::new();
+    let mut toolbar_only = Vec::new();
+    for _ in 0..60 {
+        let t0 = Instant::now();
+        view.insert_text("x").expect("insert");
+        insert_only.push(t0.elapsed().as_secs_f64() * 1e3);
+        let t0 = Instant::now();
+        visible(&mut view, caret_page);
+        visible_only.push(t0.elapsed().as_secs_f64() * 1e3);
+        let t0 = Instant::now();
+        std::hint::black_box(view.word_count());
+        words_only.push(t0.elapsed().as_secs_f64() * 1e3);
+        let t0 = Instant::now();
+        std::hint::black_box(view.toolbar_state());
+        toolbar_only.push(t0.elapsed().as_secs_f64() * 1e3);
+        view.backspace().expect("backspace");
+        visible(&mut view, caret_page);
+        let _ = view.word_count();
+    }
+    row("bridge_insert_layout_cpu", &insert_only);
+    row("bridge_visible_scenes_cpu", &visible_only);
+    row("bridge_word_recount_cpu", &words_only);
+    row("bridge_toolbar_state_cpu", &toolbar_only);
+    let stats = view.scene_cache_stats();
+    println!(
+        "bench-bridge after-typing cache hits={} misses={} entries={}",
+        stats.hits, stats.misses, stats.entries
+    );
+
+    // Repaint with no edit (caret blink / hover): everything
+    // must be a cache hit or a completed-scan no-op.
+    let mut repaint = Vec::new();
+    for _ in 0..60 {
+        let t0 = Instant::now();
+        visible(&mut view, caret_page);
+        let _ = view.unsupported_elements();
+        std::hint::black_box(view.word_count());
+        std::hint::black_box(view.caret_rect());
+        repaint.push(t0.elapsed().as_secs_f64() * 1e3);
+    }
+    row("bridge_repaint_cpu", &repaint);
+    // Idle scan completion: how many budgeted steps (one per
+    // idle repaint, caret blink included) until the banner
+    // counts are exact document-wide.
+    let t0 = Instant::now();
+    let mut scan = view.unsupported_elements();
+    let mut scan_calls = 1;
+    while !scan.complete {
+        scan = view.unsupported_elements();
+        scan_calls += 1;
+    }
+    println!(
+        "bench-bridge unsupported scan complete calls={scan_calls} total_ms={:.3} counts={:?}",
+        t0.elapsed().as_secs_f64() * 1e3,
+        scan.counts
+    );
+
+    // Scene-cache hit alone.
+    let mut hit = Vec::new();
+    for _ in 0..200 {
+        let t0 = Instant::now();
+        std::hint::black_box(view.scene(caret_page).map(|s| s.stats.native_glyphs));
+        hit.push(t0.elapsed().as_secs_f64() * 1e3);
+    }
+    row("bridge_scene_hit_cpu", &hit);
+
+    // Pure navigation: caret move + geometry + visible scenes.
+    // Must never relayout (asserted in bridge perf tests);
+    // here its CPU cost is measured.
+    let mut nav = Vec::new();
+    for i in 0..120 {
+        let id = if i % 2 == 0 {
+            "caret.right"
+        } else {
+            "caret.left"
+        };
+        let t0 = Instant::now();
+        view.nav(id, false).expect("nav");
+        std::hint::black_box(view.caret_rect());
+        std::hint::black_box(view.selection_rects().len());
+        visible(&mut view, caret_page);
+        nav.push(t0.elapsed().as_secs_f64() * 1e3);
+    }
+    row("bridge_nav_cpu", &nav);
+
+    // Scroll: step the ±1 window one page at a time through
+    // the whole document and back; new pages extract, pages
+    // inside the LRU window hit.
+    let before = view.scene_cache_stats();
+    let mut scroll = Vec::new();
+    let centers: Vec<usize> = (0..pages).chain((0..pages).rev()).collect();
+    for center in centers {
+        let t0 = Instant::now();
+        visible(&mut view, center);
+        scroll.push(t0.elapsed().as_secs_f64() * 1e3);
+    }
+    row("bridge_scroll_step_cpu", &scroll);
+    let after = view.scene_cache_stats();
+    println!(
+        "bench-bridge scroll cache hits={} misses={} entries={} (delta hits={} misses={})",
+        after.hits,
+        after.misses,
+        after.entries,
+        after.hits - before.hits,
+        after.misses - before.misses
+    );
+}
+
 /// Issue #5 smoke: twin-family collision end-to-end through GPUI.
 /// Two different face byte sets claiming one family: first registers
 /// under the real family, second via FontBridge::registration_bytes
@@ -1536,6 +1712,10 @@ fn main() {
         }
         Some("bench-raster") => {
             bench("raster");
+            return;
+        }
+        Some("bench-bridge") => {
+            bench_bridge();
             return;
         }
         Some("real-display") => {
