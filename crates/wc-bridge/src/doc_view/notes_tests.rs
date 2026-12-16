@@ -29,10 +29,11 @@ fn footnote_insert_type_return_next_undo_and_round_trip() {
     assert!(!v.return_to_body(), "not in a note: no-op");
     assert!(!v.dirty() && !v.can_undo(), "reading notes edits nothing");
 
-    // Insert with "beta" selected: the selected text
-    // stays, the mark lands after it, and the caret
-    // moves into the note like Word.
-    v.set_paragraph_selection_bytes(6, 10);
+    // Insert with "beta" selected backward (anchor
+    // after focus): the selected text stays, the mark
+    // lands after it, and the caret moves into the
+    // note like Word.
+    v.set_paragraph_selection_bytes(10, 6);
     v.insert_note(NoteKind::Footnote).unwrap();
     assert_eq!(v.note_kind_at_caret(), Some(NoteKind::Footnote));
     assert!(
@@ -266,21 +267,168 @@ fn notes_and_comments_protected_honesty() {
     doc.settings.protection = Some("readOnly".into());
     let mut v = DocumentView::from_session(Session::new(doc), "b21".into());
     v.nav("caret.docStart", false).unwrap();
+    // Dot PR #38 P2: the bridge collapses the
+    // selection before the insert, so a protected
+    // refusal must restore it exactly — backward
+    // (anchor 9, focus 2) included, not collapsed to
+    // its end.
+    v.set_paragraph_selection_bytes(9, 2);
+    let content = v.content_revision();
     assert!(v.insert_note(NoteKind::Footnote).is_err());
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (9, 2),
+        "refused footnote preserves the backward selection"
+    );
+    assert!(v.insert_note(NoteKind::Endnote).is_err());
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (9, 2),
+        "refused endnote preserves the backward selection"
+    );
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
     assert!(v.add_comment("No.").is_err());
     assert!(v.notes().is_empty() && v.comments().is_empty());
     assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
 
     // Comments-only protection: comments are exactly
-    // what it allows; a footnote is still refused.
+    // what it allows; a footnote is still refused —
+    // and its refusal preserves the backward
+    // selection the comment then anchors on.
     let mut doc = Document::from_text("Comment please.");
     doc.settings.protection = Some("comments".into());
     let mut v = DocumentView::from_session(Session::new(doc), "b21".into());
     v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(7, 0);
     assert!(v.insert_note(NoteKind::Footnote).is_err());
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (7, 0),
+        "comments-only refusal preserves the backward selection"
+    );
     let id = v.add_comment("Allowed.").unwrap();
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (7, 0),
+        "the preserved selection is what the comment anchored"
+    );
     assert_eq!(v.comments().len(), 1);
     v.reply_comment(id, "Also allowed.").unwrap();
     assert_eq!(v.comments().len(), 2);
     assert!(v.notes().is_empty(), "footnote refusal left no note");
+
+    // The refusal also preserves history: an undone
+    // edit stays redoable across a refused insert.
+    let mut v = view("Redo me.");
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_text(" More.").unwrap();
+    v.undo().unwrap();
+    assert!(v.can_redo(), "edit undone, redo armed");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    v.set_paragraph_selection_bytes(7, 0);
+    assert!(v.insert_note(NoteKind::Footnote).is_err());
+    assert_eq!(v.paragraph_selection_bytes(), (7, 0));
+    assert!(v.can_redo(), "refusal does not consume redo");
+    // Redo itself is protection-blocked; lift it and
+    // the preserved redo still applies.
+    v.session.doc.settings.protection = None;
+    v.redo().unwrap();
+    assert!(body_text(&v).contains("More."), "redo still applies");
+}
+
+#[test]
+fn resolved_thread_refuses_reply_and_edit_until_reopened() {
+    // Dot PR #38 P2: replying to a resolved thread
+    // used to add an unresolved reply under a resolved
+    // root — a mixed thread the heading counted
+    // resolved, the rows disagreed on, and save/reopen
+    // preserved. Policy: a resolved thread refuses
+    // replies and edits until reopened, judged on the
+    // branch (nested replies included), before any
+    // command runs.
+    let dir = std::env::temp_dir().join(format!("wc-resolved21-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut v = view("Alpha beta gamma.");
+    v.set_paragraph_selection_bytes(6, 10);
+    let root = v.add_comment("Root.").unwrap();
+    let reply = v.reply_comment(root, "Reply.").unwrap();
+    let nested = v.reply_comment(reply, "Nested.").unwrap();
+    assert_eq!(
+        v.comments().iter().find(|c| c.id == nested).unwrap().parent,
+        Some(reply),
+        "reply to a reply nests under it"
+    );
+    assert!(v.toggle_comment_resolved(root).unwrap());
+    assert!(v.comments().iter().all(|c| c.resolved), "thread resolved");
+
+    // Reply to the root, reply to the nested reply,
+    // and edit of the nested reply all refuse and
+    // change nothing.
+    let content = v.content_revision();
+    let before = v.comments();
+    for result in [
+        v.reply_comment(root, "Late.").map(|_| ()),
+        v.reply_comment(nested, "Late nested.").map(|_| ()),
+        v.edit_comment(nested, "Edited while resolved."),
+    ] {
+        let err = result.expect_err("resolved thread refuses");
+        assert!(err.contains("reopen"), "{err}");
+    }
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.comments(), before, "refusals change no comment");
+
+    // Save/reopen preserves the resolved nested
+    // thread exactly, and the policy still applies to
+    // the reopened document.
+    let target = dir.join("resolved.docx");
+    v.save_to(&target).unwrap();
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    let comments = reopened.comments();
+    assert_eq!(comments.len(), 3, "{comments:?}");
+    assert!(comments.iter().all(|c| c.resolved), "{comments:?}");
+    assert_eq!(
+        comments.iter().find(|c| c.id == reply).unwrap().parent,
+        Some(root)
+    );
+    assert_eq!(
+        comments.iter().find(|c| c.id == nested).unwrap().parent,
+        Some(reply),
+        "nested parent survives save/reopen"
+    );
+    assert!(reopened.reply_comment(nested, "Still late.").is_err());
+    assert_eq!(reopened.comments().len(), 3);
+
+    // Reopening from the nested reply reopens the
+    // whole thread; then reply and edit work again,
+    // and the new nested reply round-trips unresolved
+    // with the rest of the thread.
+    assert!(!reopened.toggle_comment_resolved(nested).unwrap());
+    assert!(reopened.comments().iter().all(|c| !c.resolved));
+    let late = reopened.reply_comment(nested, "After reopen.").unwrap();
+    reopened.edit_comment(nested, "Nested, edited.").unwrap();
+    let comments = reopened.comments();
+    assert_eq!(comments.len(), 4, "{comments:?}");
+    assert!(comments.iter().all(|c| !c.resolved), "{comments:?}");
+    assert_eq!(
+        comments.iter().find(|c| c.id == late).unwrap().parent,
+        Some(nested)
+    );
+    let target = dir.join("reopened.docx");
+    reopened.save_to(&target).unwrap();
+    let mut again = DocumentView::open_path(&target).unwrap();
+    let comments = again.comments();
+    assert_eq!(comments.len(), 4, "{comments:?}");
+    assert!(comments.iter().all(|c| !c.resolved), "{comments:?}");
+    assert_eq!(
+        comments.iter().find(|c| c.id == late).unwrap().parent,
+        Some(nested),
+        "post-reopen nested reply survives save/reopen"
+    );
+    assert_eq!(
+        comments.iter().find(|c| c.id == nested).unwrap().text,
+        "Nested, edited."
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
 }

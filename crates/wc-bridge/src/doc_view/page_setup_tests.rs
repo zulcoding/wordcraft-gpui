@@ -922,3 +922,92 @@ fn orientation_asymmetric_margins_and_gutter() {
         "portrait now fits, margins rotated back: {state:?}"
     );
 }
+
+#[test]
+fn orientation_preflight_uses_rotated_margin_sum_at_boundary() {
+    // Dot PR #38 P3: the asymmetric test above has
+    // top+bottom == left+right (144 pt both ways), so
+    // a preflight that judged the turned width by the
+    // wrong margin pair would still pass it. Here the
+    // sums differ in both directions, at the exact
+    // fit boundary, gutter included.
+    //
+    // Direction 1 — top+bottom (216) far above
+    // left+right (72): landscape text is
+    // 792 - 72 - 36 gutter = 684 pt, turned portrait
+    // text is 612 - 216 - 36 = 360 pt. Three columns
+    // need 54 + 2*space: space 154 needs 362 pt and
+    // refuses (judging by left+right would give
+    // 504 pt and wrongly allow; ignoring the gutter
+    // would give 396 pt and also allow), space 153
+    // needs exactly 360 pt and turns.
+    let mut doc = Document::from_text("Rotated sum decides.");
+    doc.last_section.landscape = true;
+    doc.last_section.page_w = 792.0;
+    doc.last_section.page_h = 612.0;
+    doc.last_section.margin_top = 108.0;
+    doc.last_section.margin_bottom = 108.0;
+    doc.last_section.margin_left = 36.0;
+    doc.last_section.margin_right = 36.0;
+    doc.last_section.gutter = 36.0;
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 154.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_orientation(false).is_err(),
+        "2 pt over the rotated-sum boundary refuses"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusal records nothing");
+    assert_eq!(page_of(&v), page, "still landscape, margins unrotated");
+    assert_eq!(columns_of(&v), columns, "refusal moves no column");
+    v.set_column_space(153.0).unwrap();
+    v.set_orientation(false).unwrap();
+    let state = v.page_setup_state();
+    assert!(
+        !state.landscape
+            && approx(state.margin_top_pt, 36.0)
+            && approx(state.margin_bottom_pt, 36.0)
+            && approx(state.margin_left_pt, 108.0)
+            && approx(state.margin_right_pt, 108.0)
+            && approx(state.gutter_pt, 36.0)
+            && approx(state.column_space_pt, 153.0),
+        "exact-fit turn lands with rotated margins: {state:?}"
+    );
+
+    // Direction 2 — top+bottom (108) far below
+    // left+right (288): landscape text is
+    // 792 - 288 - 36 = 468 pt and turned portrait
+    // text is 612 - 108 - 36 = 468 pt, so three
+    // columns at space 207 (needing exactly 468 pt)
+    // turn cleanly; judging by left+right would give
+    // 288 pt and wrongly refuse.
+    let mut doc = Document::from_text("Rotated sum allows.");
+    doc.last_section.landscape = true;
+    doc.last_section.page_w = 792.0;
+    doc.last_section.page_h = 612.0;
+    doc.last_section.margin_top = 36.0;
+    doc.last_section.margin_bottom = 72.0;
+    doc.last_section.margin_left = 144.0;
+    doc.last_section.margin_right = 144.0;
+    doc.last_section.gutter = 36.0;
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 207.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    v.set_orientation(false).unwrap();
+    let state = v.page_setup_state();
+    assert!(
+        !state.landscape
+            && approx(state.margin_top_pt, 144.0)
+            && approx(state.margin_bottom_pt, 144.0)
+            && approx(state.margin_left_pt, 36.0)
+            && approx(state.margin_right_pt, 72.0)
+            && approx(state.gutter_pt, 36.0)
+            && approx(state.column_space_pt, 207.0),
+        "exact-fit turn the wrong sum would refuse: {state:?}"
+    );
+}

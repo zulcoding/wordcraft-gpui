@@ -27,7 +27,10 @@ engine's.
   note, comment, or text box refuses before any
   command runs (the engine's note numbering and
   navigation are body-anchored) with the reason in the
-  status bar.
+  status bar. A protected refusal also changes
+  nothing: the selection collapsed for the insert is
+  restored exactly, backward selections included
+  (Dot PR #38 P2).
 - **Back to body** (toolbar, enabled in a note; Esc
   does the same): the caret lands just after this
   note's reference mark in the body, found by scanning
@@ -61,8 +64,15 @@ engine's.
   engine would checkpoint a no-op delete); editing to
   the same text is a no-op with no checkpoint;
   resolve/reopen toggles the whole thread judged on
-  the target's own state; delete removes the comment
-  with its replies and anchor marks, the anchored
+  the target's own state; a resolved thread refuses
+  replies and edits until it is reopened — judged on
+  the branch, nested replies included — because the
+  engine would otherwise add an unresolved reply
+  under a resolved root, a mixed thread that
+  save/reopen preserves (Dot PR #38 P2; reopen first,
+  then reply, the typed field survives); delete
+  removes the comment with its replies and anchor
+  marks, the anchored
   text stays. A comment whose anchor sits in a story
   nothing shows is labelled "anchor not shown" —
   Previous/Next cannot land on it, but it can still be
@@ -72,14 +82,18 @@ engine's.
   accepts comments and replies and still refuses
   footnotes; a read-only document refuses both —
   the engine guard, surfaced in the status bar.
-- **P3 (Dot PR #37)**: orientation test with
+- **P3 (Dot PR #37, PR #38)**: orientation tests with
   asymmetric margins and a gutter
-  (`orientation_asymmetric_margins_and_gutter`) —
-  margins rotate with the paper and round-trip
-  exactly, the gutter is preserved, and a turn that
-  only strands the columns because the gutter counts
-  in the turned text width refuses and changes
-  nothing.
+  (`orientation_asymmetric_margins_and_gutter`,
+  `orientation_preflight_uses_rotated_margin_sum_at_boundary`)
+  — margins rotate with the paper and round-trip
+  exactly, the gutter is preserved, a turn that only
+  strands the columns because the gutter counts in
+  the turned text width refuses and changes nothing,
+  and with top+bottom ≠ left+right in both directions
+  the preflight judges the rotated (top+bottom) sum
+  at the exact fit boundary: 2 pt over refuses,
+  exact fit turns.
 - **Screenshot fixture**: `WC_SHOT=1 WC_DEMO_BATCH21=1`
   scripts a sentence with a typed footnote and a
   comment thread on the sample with the comments

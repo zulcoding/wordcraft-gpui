@@ -2023,7 +2023,13 @@ impl DocumentView {
     /// box is refused before any command runs (the
     /// engine's note navigation and numbering are
     /// body-anchored), and the refusal changes nothing.
-    /// Undoable; the protected guard applies.
+    /// A refusal by the protected guard also changes
+    /// nothing — in particular the selection the bridge
+    /// collapsed for the insert is restored exactly,
+    /// backward selections included (Dot PR #38 P2:
+    /// collapsing first and then refusing silently ate
+    /// the user's selection). Undoable; the protected
+    /// guard applies.
     pub fn insert_note(&mut self, kind: NoteKind) -> Result<(), String> {
         if self.session.sel.focus.story != StoryRef::Body {
             return Err(format!(
@@ -2031,13 +2037,21 @@ impl DocumentView {
                 kind.label()
             ));
         }
+        // Snapshot before collapsing: a refused insert
+        // restores document, history, dirty flag, and
+        // the exact selection (anchor and focus, so a
+        // backward selection stays backward).
+        let snapshot = self.session.edit_snapshot();
         let (_, end) = self.session.sel.ordered();
         self.session.sel = Selection::caret(end);
         let command = match kind {
             NoteKind::Footnote => "references.footnote",
             NoteKind::Endnote => "references.endnote",
         };
-        self.run(command, serde_json::json!({}))?;
+        if let Err(e) = self.run(command, serde_json::json!({})) {
+            self.session.restore(snapshot);
+            return Err(e);
+        }
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;
         }
@@ -2250,12 +2264,55 @@ impl DocumentView {
             .ok_or_else(|| "the engine added the comment without an id".to_string())
     }
 
+    /// Whether comment `id` or any ancestor above it
+    /// is resolved, walking the parent chain (a cycle
+    /// or a missing parent in a hostile file ends the
+    /// walk). The resolved policy judges the branch,
+    /// not just the target row: in a mixed-state file
+    /// whose root is resolved, replying to its one
+    /// unresolved reply would still add to a resolved
+    /// thread.
+    fn comment_branch_resolved(entries: &[CommentEntry], id: u32) -> bool {
+        let mut seen = HashSet::new();
+        let mut at = Some(id);
+        while let Some(current) = at {
+            if !seen.insert(current) {
+                break;
+            }
+            let Some(entry) = entries.iter().find(|entry| entry.id == current) else {
+                break;
+            };
+            if entry.resolved {
+                return true;
+            }
+            at = entry.parent;
+        }
+        false
+    }
+
     /// Reply to a comment (engine `review.reply`,
     /// batch 21), returning the reply's id. The reply
     /// joins the target's thread; replying to a reply
-    /// nests under it, as the engine records it.
+    /// nests under it, as the engine records it. A
+    /// resolved thread refuses replies until it is
+    /// reopened (Dot PR #38 P2): the engine would add
+    /// the reply unresolved under a resolved root —
+    /// a mixed thread whose heading counts it
+    /// resolved, whose rows disagree, and which
+    /// save/reopen preserves exactly — so the bridge
+    /// refuses before any command runs and changes
+    /// nothing, the same policy as editing a resolved
+    /// comment. Reopen first, then reply; the panel
+    /// keeps the typed field across the reopen.
     pub fn reply_comment(&mut self, id: u32, text: &str) -> Result<u32, String> {
         let text = Self::comment_text(text)?;
+        let entries = self.comments();
+        if !entries.iter().any(|entry| entry.id == id) {
+            return Err(format!("no comment {id} — it may have been deleted"));
+        }
+        if Self::comment_branch_resolved(&entries, id) {
+            return Err("comment thread is resolved — reopen it before replying".into());
+        }
         let value = self.run(
             "review.reply",
             serde_json::json!({ "id": id, "text": text }),
@@ -2272,16 +2329,22 @@ impl DocumentView {
     /// text it already holds is a no-op with no
     /// checkpoint, judged on the entry the engine
     /// reports — the same honesty as the picture alt
-    /// text. An unknown id refuses before any command.
+    /// text. An unknown id refuses before any command,
+    /// and a resolved thread refuses edits until it is
+    /// reopened, the same policy as replies (see
+    /// [`Self::reply_comment`]).
     pub fn edit_comment(&mut self, id: u32, text: &str) -> Result<(), String> {
         let text = Self::comment_text(text)?;
-        let current = self
-            .comments()
-            .into_iter()
+        let entries = self.comments();
+        let current = entries
+            .iter()
             .find(|entry| entry.id == id)
             .ok_or_else(|| format!("no comment {id} — it may have been deleted"))?;
         if current.text.trim() == text {
             return Ok(());
+        }
+        if Self::comment_branch_resolved(&entries, id) {
+            return Err("comment thread is resolved — reopen it before editing".into());
         }
         self.run(
             "review.editComment",

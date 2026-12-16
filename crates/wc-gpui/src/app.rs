@@ -3796,9 +3796,50 @@ impl Shell {
 
     /// Reply/Edit row buttons: arm the field for that
     /// comment — Edit loads its current text, selected,
-    /// so typing replaces it.
+    /// so typing replaces it. A resolved row refuses
+    /// both until the thread is reopened (the bridge
+    /// policy, Dot PR #38 P2): the field and its mode
+    /// are left exactly as they were, so typed text is
+    /// never cleared by clicking Reply on a resolved
+    /// thread — reopen, then reply.
     fn comment_mode_click(&mut self, mode: CommentFieldMode) {
         if !self.comments_pin_current() {
+            return;
+        }
+        // Judged on the branch, like the bridge: a
+        // resolved ancestor (a mixed-state file's
+        // resolved root over an unresolved reply)
+        // refuses too, before any typing is spent.
+        let branch_resolved = match mode {
+            CommentFieldMode::Reply(id) | CommentFieldMode::Edit(id) => {
+                self.comments_panel.as_ref().is_some_and(|panel| {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut at = Some(id);
+                    while let Some(current) = at {
+                        if !seen.insert(current) {
+                            break;
+                        }
+                        let Some(entry) = panel.entries.iter().find(|entry| entry.id == current)
+                        else {
+                            break;
+                        };
+                        if entry.resolved {
+                            return true;
+                        }
+                        at = entry.parent;
+                    }
+                    false
+                })
+            }
+            CommentFieldMode::Add => false,
+        };
+        if branch_resolved {
+            self.status = match mode {
+                CommentFieldMode::Reply(_) => {
+                    "Comment thread is resolved — reopen it before replying".into()
+                }
+                _ => "Comment thread is resolved — reopen it before editing".into(),
+            };
             return;
         }
         if let Some(panel) = &mut self.comments_panel {
@@ -12911,6 +12952,44 @@ mod tests {
                 .all(|c| c.resolved)),
             "thread resolved from the panel"
         );
+
+        // Dot PR #38 P2: Reply/Edit on a resolved
+        // thread refuse until reopened — status says
+        // so, the field mode is not armed, and no
+        // mixed unresolved reply is added.
+        click(cx, &format!("comment-reply-{id}"));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("reopen it before replying"),
+            "resolved reply refusal is the status"
+        );
+        click(cx, &format!("comment-edit-{id}"));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("reopen it before editing"),
+            "resolved edit refusal is the status"
+        );
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().comments().len()),
+            2,
+            "refusals added nothing"
+        );
+
+        // Reopen, then reply works again and the whole
+        // thread is unresolved together.
+        click(cx, &format!("comment-resolve-{id}"));
+        click(cx, &format!("comment-reply-{id}"));
+        cx.simulate_keystrokes("after space reopen");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        assert_eq!(comments.len(), 3, "{comments:?}");
+        assert!(
+            comments.iter().all(|c| !c.resolved),
+            "reopened thread replies unresolved together: {comments:?}"
+        );
+        assert_eq!(comments[2].parent, Some(id));
+
         click(cx, "comment-next");
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
