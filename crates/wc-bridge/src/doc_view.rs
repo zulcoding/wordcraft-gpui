@@ -338,6 +338,262 @@ impl HeaderFooterKind {
     }
 }
 
+/// Word's margin presets (batch 20), exactly the engine's
+/// `layout.margins` presets: id and top / bottom / left /
+/// right in points. `Mirrored` also turns the document's
+/// mirror-margins setting on; every other preset turns it
+/// off — that is the engine command's own behavior, and
+/// the panel label says so for Mirrored.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarginPreset {
+    Normal,
+    Narrow,
+    Moderate,
+    Wide,
+    Mirrored,
+    Office2003,
+}
+
+impl MarginPreset {
+    pub const ALL: [MarginPreset; 6] = [
+        MarginPreset::Normal,
+        MarginPreset::Narrow,
+        MarginPreset::Moderate,
+        MarginPreset::Wide,
+        MarginPreset::Mirrored,
+        MarginPreset::Office2003,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MarginPreset::Normal => "Normal",
+            MarginPreset::Narrow => "Narrow",
+            MarginPreset::Moderate => "Moderate",
+            MarginPreset::Wide => "Wide",
+            MarginPreset::Mirrored => "Mirrored",
+            MarginPreset::Office2003 => "Office 2003",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            MarginPreset::Normal => "normal",
+            MarginPreset::Narrow => "narrow",
+            MarginPreset::Moderate => "moderate",
+            MarginPreset::Wide => "wide",
+            MarginPreset::Mirrored => "mirrored",
+            MarginPreset::Office2003 => "office2003",
+        }
+    }
+
+    /// Top, bottom, left, right in points (engine
+    /// `MARGIN_PRESETS`).
+    pub fn margins_pt(self) -> [f32; 4] {
+        match self {
+            MarginPreset::Normal => [72.0, 72.0, 72.0, 72.0],
+            MarginPreset::Narrow => [36.0, 36.0, 36.0, 36.0],
+            MarginPreset::Moderate => [72.0, 72.0, 54.0, 54.0],
+            MarginPreset::Wide => [72.0, 72.0, 144.0, 144.0],
+            MarginPreset::Mirrored => [72.0, 72.0, 90.0, 72.0],
+            MarginPreset::Office2003 => [72.0, 72.0, 90.0, 90.0],
+        }
+    }
+}
+
+/// Page setup of the caret's section (batch 20), from
+/// engine `layout.section` — the exact section the
+/// `layout.margins` / `layout.orientation` /
+/// `layout.columns` commands act on, header/footer caret
+/// included (the engine resolves which section a shown
+/// header/footer belongs to; this state never guesses a
+/// different one). Margins are points; a negative top or
+/// bottom is Word's exact margin from the file, reported
+/// signed so the panel shows what the document holds.
+/// `columns_unequal` means stored per-column widths
+/// that differ; equal columns store no widths.
+/// `columns_narrow_left` is stricter: `Some` only for
+/// the exact Left/Right gallery geometry (narrow column
+/// one third of the text width after the space, wide
+/// column two thirds — the widths the engine preset
+/// stores), so a custom unequal split from a file is
+/// never checked as Left/Right and clicking Left/Right
+/// really does replace it. `section_index` is
+/// 0-based and only claimed for a body caret, where it is exact; in a
+/// header/footer the engine owns the resolution and the
+/// index is `None` rather than a guess. When a body
+/// selection spans sections, the commands apply to every
+/// touched section (`selected_sections` > 1) while the
+/// values above describe the caret's — the panel must
+/// say so before the click.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageSetupState {
+    pub page_w_pt: f32,
+    pub page_h_pt: f32,
+    pub landscape: bool,
+    pub margin_top_pt: f32,
+    pub margin_bottom_pt: f32,
+    pub margin_left_pt: f32,
+    pub margin_right_pt: f32,
+    pub gutter_pt: f32,
+    pub mirror_margins: bool,
+    pub columns: u32,
+    pub column_space_pt: f32,
+    pub column_separator: bool,
+    pub columns_unequal: bool,
+    /// Stored per-column `[width, space after]` in
+    /// points; empty for equal columns. The exact
+    /// geometry a separator toggle must preserve and
+    /// the Left/Right check is judged against.
+    pub column_widths: Vec<[f32; 2]>,
+    /// For the exact Left/Right gallery geometry,
+    /// whether the narrow column is on the left
+    /// (`None` for equal columns and for custom unequal
+    /// splits), so the panel checks Left vs Right only
+    /// when a click would change nothing.
+    pub columns_narrow_left: Option<bool>,
+    pub section_index: Option<usize>,
+    pub section_count: usize,
+    pub selected_sections: usize,
+}
+
+impl PageSetupState {
+    /// The margin preset this section is set to, if any:
+    /// margins within half a point of the preset and the
+    /// mirror setting the preset would pick (Mirrored
+    /// only with mirror margins on, the others only with
+    /// it off) — the engine's own `margins_preset_at`
+    /// rule, so the panel checkmark never claims a preset
+    /// a click would still change.
+    pub fn margin_preset(&self) -> Option<MarginPreset> {
+        let margins = [
+            self.margin_top_pt,
+            self.margin_bottom_pt,
+            self.margin_left_pt,
+            self.margin_right_pt,
+        ];
+        MarginPreset::ALL.into_iter().find(|preset| {
+            (*preset == MarginPreset::Mirrored) == self.mirror_margins
+                && preset
+                    .margins_pt()
+                    .iter()
+                    .zip(margins)
+                    .all(|(want, have)| (want - have).abs() < 0.5)
+        })
+    }
+
+    /// Width available to text and columns: page width
+    /// less left/right margins and gutter, as the
+    /// engine's `text_width` computes it (floored at
+    /// 18 pt there; the fit checks use the raw value
+    /// so an over-margined file section cannot pass).
+    fn text_width_pt(&self) -> f32 {
+        self.page_w_pt - self.margin_left_pt - self.margin_right_pt - self.gutter_pt
+    }
+
+    /// Whether this section's existing columns still
+    /// fit a new text width — the preflight a margin or
+    /// orientation change runs on every touched section
+    /// before any command, so narrowing the text can
+    /// never strand columns that no longer fit (the
+    /// engine checks neither). Equal columns are
+    /// derived from the text width, so each must keep
+    /// the 18 pt minimum at the new width, space
+    /// included. Stored widths are absolute geometry:
+    /// they fit while each column keeps 18 pt, no gap
+    /// is negative, and the whole row fits inside the
+    /// new width (the
+    /// engine's own 1 pt slack for stored widths) —
+    /// shrinking the margins so the text widens past
+    /// the stored row is fine, the row need not fill
+    /// the width. The last column's stored space
+    /// after is not geometry (the engine zeroes it),
+    /// so it is neither counted nor judged.
+    fn existing_columns_fit(&self, new_text_width_pt: f32) -> bool {
+        if !new_text_width_pt.is_finite() {
+            return false;
+        }
+        if !self.column_widths.is_empty() {
+            let last = self.column_widths.len() - 1;
+            let mut total = 0.0;
+            for (i, [width, space_after]) in self.column_widths.iter().enumerate() {
+                if !width.is_finite() || *width < 18.0 - 0.01 {
+                    return false;
+                }
+                total += width;
+                if i != last {
+                    if !space_after.is_finite() || *space_after < 0.0 {
+                        return false;
+                    }
+                    total += space_after;
+                }
+            }
+            return total <= new_text_width_pt + 1.0;
+        }
+        let count = self.columns.max(1);
+        if count > 1 && (!self.column_space_pt.is_finite() || self.column_space_pt < 0.0) {
+            return false;
+        }
+        new_text_width_pt - (count - 1) as f32 * self.column_space_pt >= 18.0 * count as f32 - 0.01
+    }
+
+    /// Whether the stored widths are exactly the
+    /// engine's Left/Right preset geometry for this
+    /// section: narrow column `(text − space) / 3`,
+    /// wide column twice that, the space after the
+    /// first column and none after the second. Half a
+    /// point of slack, the margin-preset rule, covers
+    /// `.docx` twip rounding; a custom split differs
+    /// by far more and matches neither side.
+    fn unequal_preset(&self, narrow_left: bool) -> bool {
+        if self.columns != 2 || !self.column_space_pt.is_finite() {
+            return false;
+        }
+        let usable = self.text_width_pt().max(18.0) - self.column_space_pt;
+        let (narrow, wide) = (usable / 3.0, usable * 2.0 / 3.0);
+        let want = if narrow_left {
+            [[narrow, self.column_space_pt], [wide, 0.0]]
+        } else {
+            [[wide, self.column_space_pt], [narrow, 0.0]]
+        };
+        self.column_widths.len() == 2
+            && self.column_widths.iter().zip(want).all(|(have, want)| {
+                (have[0] - want[0]).abs() < 0.5 && (have[1] - want[1]).abs() < 0.5
+            })
+    }
+
+    /// The exact Left/Right side, if this section is
+    /// set to one of those presets (see
+    /// [`Self::unequal_preset`]).
+    fn unequal_preset_side(&self) -> Option<bool> {
+        if self.unequal_preset(true) {
+            Some(true)
+        } else if self.unequal_preset(false) {
+            Some(false)
+        } else {
+            None
+        }
+    }
+
+    /// Whether two sections share the exact column
+    /// geometry a separator/space apply must preserve
+    /// (count, stored widths, and — per the flags —
+    /// space and separator). The engine clones one
+    /// columns value onto every touched section, so a
+    /// mixed selection can only be refused, never
+    /// silently homogenized to the caret section's.
+    fn same_column_geometry(&self, other: &PageSetupState, space: bool, separator: bool) -> bool {
+        self.columns == other.columns
+            && self.column_widths.len() == other.column_widths.len()
+            && self
+                .column_widths
+                .iter()
+                .zip(&other.column_widths)
+                .all(|(a, b)| (a[0] - b[0]).abs() < 0.01 && (a[1] - b[1]).abs() < 0.01)
+            && (!space || (self.column_space_pt - other.column_space_pt).abs() < 0.01)
+            && (!separator || self.column_separator == other.column_separator)
+    }
+}
+
 /// Interop format of a file name (batch 14). `.docx` stays
 /// the primary, lossless working format: it is the Save As
 /// default, the autosave/recovery format, and the only
@@ -1663,6 +1919,607 @@ impl DocumentView {
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;
         }
+        Ok(())
+    }
+
+    // --- Page setup (batch 20): margins, orientation,
+    // and columns are engine commands (`layout.margins`,
+    // `layout.orientation`, `layout.columns`), so undo
+    // grouping, the protected guard, margin rotation on
+    // orientation change, and .docx round-trip are the
+    // engine's own. Columns always pass `apply:
+    // "section"`: the engine default would turn a text
+    // selection into its own section(s) with new section
+    // breaks, which this panel never does silently.
+
+    /// Page setup of the caret's section (see
+    /// [`PageSetupState`]). The values come from the
+    /// engine's pure `layout.section`, so a header/footer
+    /// caret reports the section its commands would
+    /// change; section counts are read from the document.
+    pub fn page_setup_state(&mut self) -> PageSetupState {
+        let v = self
+            .run("layout.section", serde_json::json!({}))
+            .unwrap_or_default();
+        let pt = |k: &str, fallback: f32| {
+            v.get(k)
+                .and_then(|x| x.as_f64())
+                .map(|x| x as f32)
+                .unwrap_or(fallback)
+        };
+        let columns = v.get("columns").cloned().unwrap_or_default();
+        // Stored [width, space after] pairs, exactly as
+        // the engine-resolved section holds them — a
+        // header/footer caret included, since
+        // `layout.section` resolves its section.
+        let widths: Vec<[f32; 2]> = columns
+            .get("widths")
+            .and_then(|w| w.as_array())
+            .map(|pairs| {
+                pairs
+                    .iter()
+                    .filter_map(|pair| {
+                        Some([
+                            pair.get(0).and_then(|x| x.as_f64())? as f32,
+                            pair.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0) as f32,
+                        ])
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let columns_unequal = widths
+            .first()
+            .is_some_and(|first| widths.iter().any(|w| (w[0] - first[0]).abs() >= 0.5));
+        let (section_index, selected_sections) = self.selected_section_range();
+        let mut state = PageSetupState {
+            page_w_pt: pt("pageW", 612.0),
+            page_h_pt: pt("pageH", 792.0),
+            landscape: v
+                .get("landscape")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            margin_top_pt: pt("marginTop", 72.0),
+            margin_bottom_pt: pt("marginBottom", 72.0),
+            margin_left_pt: pt("marginLeft", 72.0),
+            margin_right_pt: pt("marginRight", 72.0),
+            gutter_pt: pt("gutter", 0.0),
+            mirror_margins: self.session.doc.settings.mirror_margins,
+            columns: columns
+                .get("count")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(1)
+                .clamp(1, 12) as u32,
+            column_space_pt: columns
+                .get("space")
+                .and_then(|x| x.as_f64())
+                .map(|x| x as f32)
+                .unwrap_or(36.0),
+            column_separator: columns
+                .get("separator")
+                .and_then(|x| x.as_bool())
+                .unwrap_or(false),
+            columns_unequal,
+            column_widths: widths,
+            columns_narrow_left: None,
+            section_index,
+            section_count: self.session.doc.sections().len(),
+            selected_sections,
+        };
+        state.columns_narrow_left = state.unequal_preset_side();
+        state
+    }
+
+    /// (caret section index, sections the selection
+    /// touches) for a body selection, mirroring the
+    /// engine's `selected_section_ends`: the sections
+    /// between the ordered selection ends, inclusive.
+    /// Outside the body the commands act on the one
+    /// section the engine resolves for the story, whose
+    /// index this bridge does not claim (`None`, 1).
+    fn selected_section_range(&self) -> (Option<usize>, usize) {
+        let (a, b) = self.session.sel.ordered();
+        if a.story != StoryRef::Body || b.story != StoryRef::Body {
+            return (None, 1);
+        }
+        let ends: Vec<usize> = self
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(end, _)| *end)
+            .collect();
+        let block = |pos: &Pos| pos.path.0.first().copied().unwrap_or(0) as usize;
+        let first = ends.iter().position(|end| block(&a) <= *end).unwrap_or(0);
+        let last = ends
+            .iter()
+            .position(|end| block(&b) <= *end)
+            .unwrap_or(first);
+        let focus = self
+            .session
+            .doc
+            .section_index_of(block(&self.session.sel.focus));
+        (Some(focus), last + 1 - first)
+    }
+
+    /// Whether every section the commands would touch
+    /// already satisfies `check` — the no-op test, so
+    /// re-applying the current setup checkpoints
+    /// nothing. A body selection checks each touched
+    /// section in the document; outside the body it
+    /// checks the engine-resolved caret section.
+    fn page_setup_all(&mut self, check: impl Fn(&PageSetupState) -> bool) -> bool {
+        let (a, b) = self.session.sel.ordered();
+        if a.story != StoryRef::Body || b.story != StoryRef::Body {
+            return check(&self.page_setup_state());
+        }
+        let ends: Vec<usize> = self
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(end, _)| *end)
+            .collect();
+        let block = |pos: &Pos| pos.path.0.first().copied().unwrap_or(0) as usize;
+        let first = ends.iter().position(|end| block(&a) <= *end).unwrap_or(0);
+        let last = ends
+            .iter()
+            .position(|end| block(&b) <= *end)
+            .unwrap_or(first);
+        let mirror_margins = self.session.doc.settings.mirror_margins;
+        self.session.doc.sections()[first..=last]
+            .iter()
+            .all(|(_, section)| {
+                let widths = &section.columns.widths;
+                let mut state = PageSetupState {
+                    page_w_pt: section.page_w,
+                    page_h_pt: section.page_h,
+                    landscape: section.landscape,
+                    margin_top_pt: section.margin_top,
+                    margin_bottom_pt: section.margin_bottom,
+                    margin_left_pt: section.margin_left,
+                    margin_right_pt: section.margin_right,
+                    gutter_pt: section.gutter,
+                    mirror_margins,
+                    columns: section.columns.count,
+                    column_space_pt: section.columns.space,
+                    column_separator: section.columns.separator,
+                    columns_unequal: widths.first().is_some_and(|(first, _)| {
+                        widths.iter().any(|(w, _)| (w - first).abs() >= 0.5)
+                    }),
+                    column_widths: widths.iter().map(|(w, space)| [*w, *space]).collect(),
+                    columns_narrow_left: None,
+                    section_index: None,
+                    section_count: ends.len(),
+                    selected_sections: last + 1 - first,
+                };
+                state.columns_narrow_left = state.unequal_preset_side();
+                check(&state)
+            })
+    }
+
+    /// Apply a margin preset (engine `layout.margins`
+    /// `preset`, batch 20) to the caret's section — or
+    /// every section a body selection touches. Mirrored
+    /// turns mirror margins on, the others turn it off
+    /// (engine behavior). Already being on the preset,
+    /// mirror setting included, is a no-op with no
+    /// checkpoint. Refused before any command runs
+    /// when the preset would leave under 36 pt of text
+    /// room, or strand the existing columns at the new
+    /// text width, on any touched section. Undoable;
+    /// protected guard applies.
+    pub fn set_margin_preset(&mut self, preset: MarginPreset) -> Result<(), String> {
+        if self.page_setup_all(|state| state.margin_preset() == Some(preset)) {
+            return Ok(());
+        }
+        // The engine checks the fit only on the caret
+        // section; a smaller touched section must not
+        // end up with no text room (same rule as exact
+        // margins).
+        let [top, bottom, left, right] = preset.margins_pt();
+        if !self.page_setup_all(|state| {
+            left + right + state.gutter_pt <= state.page_w_pt - 36.0
+                && top + bottom <= state.page_h_pt - 36.0
+        }) {
+            return Err("margins leave no room for text".into());
+        }
+        if !self.page_setup_all(|state| {
+            state.existing_columns_fit(state.page_w_pt - left - right - state.gutter_pt)
+        }) {
+            return Err(
+                "those margins leave no room for the existing columns — each \
+                 column needs at least 18 pt in every selected section; reduce \
+                 the columns or space, or keep wider text"
+                    .into(),
+            );
+        }
+        self.run(
+            "layout.margins",
+            serde_json::json!({ "preset": preset.value() }),
+        )?;
+        Ok(())
+    }
+
+    /// Set exact margins in points (engine
+    /// `layout.margins`, batch 20). Refused before any
+    /// command runs — no dirty flag, revision bump, or
+    /// undo step — when a margin is not finite or is
+    /// negative (the engine would silently count a
+    /// negative as zero; Word's exact negative top /
+    /// bottom from a file stays untouched only by
+    /// re-applying the current values, which is a
+    /// no-op), or when the margins would leave under
+    /// 36 pt of text room on any touched section (the
+    /// engine checks only the caret section; a smaller
+    /// selected section must not end up with no room),
+    /// or when the existing columns would no longer
+    /// fit the new text width on any touched section.
+    /// The gutter and mirror setting are preserved.
+    /// Undoable; protected guard applies.
+    pub fn set_margins(
+        &mut self,
+        top_pt: f32,
+        bottom_pt: f32,
+        left_pt: f32,
+        right_pt: f32,
+    ) -> Result<(), String> {
+        let wanted = [top_pt, bottom_pt, left_pt, right_pt];
+        if self.page_setup_all(|state| {
+            [
+                state.margin_top_pt,
+                state.margin_bottom_pt,
+                state.margin_left_pt,
+                state.margin_right_pt,
+            ]
+            .iter()
+            .zip(wanted)
+            .all(|(have, want)| (have - want).abs() < 0.01)
+        }) {
+            return Ok(());
+        }
+        if wanted
+            .iter()
+            .any(|margin| !margin.is_finite() || *margin < 0.0)
+        {
+            return Err(
+                "margins must be numbers of points, 0 or more — exact (negative) \
+                 margins from a file are kept only unchanged"
+                    .into(),
+            );
+        }
+        if !self.page_setup_all(|state| {
+            left_pt + right_pt + state.gutter_pt <= state.page_w_pt - 36.0
+                && top_pt + bottom_pt <= state.page_h_pt - 36.0
+        }) {
+            return Err("margins leave no room for text".into());
+        }
+        if !self.page_setup_all(|state| {
+            state.existing_columns_fit(state.page_w_pt - left_pt - right_pt - state.gutter_pt)
+        }) {
+            return Err(
+                "those margins leave no room for the existing columns — each \
+                 column needs at least 18 pt in every selected section; reduce \
+                 the columns or space, or keep wider text"
+                    .into(),
+            );
+        }
+        self.run(
+            "layout.margins",
+            serde_json::json!({
+                "top": top_pt,
+                "bottom": bottom_pt,
+                "left": left_pt,
+                "right": right_pt,
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Portrait / landscape (engine
+    /// `layout.orientation`, batch 20): the engine
+    /// swaps the page sides and rotates the margins
+    /// with the paper, as Word does. Already being in
+    /// that orientation on every touched section is a
+    /// no-op with no checkpoint. Refused before any
+    /// command runs when the existing columns would
+    /// no longer fit the turned page's text width on
+    /// any touched section: a section that actually
+    /// turns gets the other page side less the rotated
+    /// margins (the old top/bottom, exact margins at
+    /// their size, become the sides) and the gutter; a
+    /// section already in the target orientation keeps
+    /// its width and is judged at it. Undoable;
+    /// protected guard applies.
+    pub fn set_orientation(&mut self, landscape: bool) -> Result<(), String> {
+        if self.page_setup_all(|state| state.landscape == landscape) {
+            return Ok(());
+        }
+        if !self.page_setup_all(|state| {
+            let new_text_width = if state.landscape == landscape {
+                state.text_width_pt()
+            } else {
+                state.page_h_pt
+                    - state.margin_top_pt.abs()
+                    - state.margin_bottom_pt.abs()
+                    - state.gutter_pt
+            };
+            state.existing_columns_fit(new_text_width)
+        }) {
+            return Err(
+                "that orientation leaves no room for the existing columns — \
+                 each column needs at least 18 pt in every selected section; \
+                 reduce the columns or space first"
+                    .into(),
+            );
+        }
+        self.run(
+            "layout.orientation",
+            serde_json::json!({
+                "value": if landscape { "landscape" } else { "portrait" }
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Whether `count` equal columns with `space`
+    /// between them fit every touched section, each
+    /// column at least 18 pt (0.25″, the engine's own
+    /// minimum for custom column widths). The engine
+    /// clones one columns value onto every touched
+    /// section and checks fit on none of them, so a
+    /// narrower selected section would silently get
+    /// columns too narrow — or, with a large space,
+    /// no width at all. Checked before any command
+    /// runs; a refusal changes nothing.
+    fn columns_fit(&mut self, count: u32, space_pt: f32) -> bool {
+        self.page_setup_all(|section| {
+            section.text_width_pt() - (count - 1) as f32 * space_pt >= 18.0 * count as f32 - 0.01
+        })
+    }
+
+    /// The caret section's stored column space, when
+    /// an apply would carry it over: outside the
+    /// engine's 0–300 pt it refuses instead of letting
+    /// the engine clamp it to a different space.
+    fn carried_column_space(state: &PageSetupState) -> Result<f32, String> {
+        if state.column_space_pt.is_finite() && (0.0..=300.0).contains(&state.column_space_pt) {
+            Ok(state.column_space_pt)
+        } else {
+            Err("column space is outside 0–300 pt — set a space in range first".into())
+        }
+    }
+
+    /// Equal columns (engine `layout.columns` `count`,
+    /// batch 20), keeping the caret section's column
+    /// space and separator. `apply: "section"` always:
+    /// a text selection never gains section breaks from
+    /// this panel. Counts outside the engine's 1–12 are
+    /// refused before any command runs, never clamped.
+    /// Already having that many equal columns (space
+    /// and separator included) on every touched section
+    /// is a no-op; unequal Left/Right columns are
+    /// equalized, which is a real change. Refused
+    /// before any command runs when the columns would
+    /// not fit every touched section at 18 pt each.
+    /// Undoable; protected guard applies.
+    pub fn set_columns(&mut self, count: u32) -> Result<(), String> {
+        if !(1..=12).contains(&count) {
+            return Err("columns must be 1–12".into());
+        }
+        let state = self.page_setup_state();
+        if self.page_setup_all(|section| {
+            section.columns == count
+                && section.column_widths.is_empty()
+                && (section.column_space_pt - state.column_space_pt).abs() < 0.01
+                && section.column_separator == state.column_separator
+        }) {
+            return Ok(());
+        }
+        let space = Self::carried_column_space(&state)?;
+        if !self.columns_fit(count, space) {
+            return Err(
+                "columns don't fit — each column needs at least 18 pt in every \
+                 selected section; reduce the count or space, or widen the text"
+                    .into(),
+            );
+        }
+        self.run(
+            "layout.columns",
+            serde_json::json!({
+                "count": count,
+                "space": state.column_space_pt,
+                "separator": state.column_separator,
+                "apply": "section",
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Unequal two columns (engine `layout.columns`
+    /// `preset` `left` / `right`, batch 20): the
+    /// narrower column on that side, one third of the
+    /// text width after the space, keeping the caret
+    /// section's space and separator. Already being
+    /// exactly that geometry (space and separator
+    /// included) on every touched section is a no-op —
+    /// in the body and from a header/footer alike,
+    /// since the state carries the engine-resolved
+    /// section's stored widths. A custom unequal split
+    /// is not the preset: Left/Right replaces it,
+    /// which is a real change. The engine computes the
+    /// preset widths from the caret section's text
+    /// width and clones them onto every touched
+    /// section, so a selection spanning sections of
+    /// different text widths refuses rather than
+    /// storing one section's widths in another, and
+    /// the narrow column must fit every touched
+    /// section at 18 pt. Refusals change nothing.
+    /// Undoable; protected guard applies.
+    pub fn set_columns_unequal(&mut self, narrow_left: bool) -> Result<(), String> {
+        let state = self.page_setup_state();
+        if self.page_setup_all(|section| {
+            section.unequal_preset(narrow_left) && section.same_column_geometry(&state, true, true)
+        }) {
+            return Ok(());
+        }
+        let space = Self::carried_column_space(&state)?;
+        if !self.page_setup_all(|section| {
+            (section.text_width_pt() - state.text_width_pt()).abs() < 0.01
+        }) {
+            return Err(
+                "selected sections have different text widths — apply Left/Right \
+                 in one section at a time so each section gets its own column widths"
+                    .into(),
+            );
+        }
+        // The narrow column is a third of the text
+        // width after the space; it needs the same
+        // 18 pt minimum as any column, in every
+        // touched section.
+        if !self.page_setup_all(|section| section.text_width_pt() - space >= 54.0 - 0.01) {
+            return Err(
+                "columns don't fit — the narrow column needs at least 18 pt in \
+                 every selected section; reduce the space or widen the text"
+                    .into(),
+            );
+        }
+        self.run(
+            "layout.columns",
+            serde_json::json!({
+                "preset": if narrow_left { "left" } else { "right" },
+                "space": space,
+                "separator": state.column_separator,
+                "apply": "section",
+            }),
+        )?;
+        Ok(())
+    }
+
+    /// Line between columns on/off (engine
+    /// `layout.columns` `separator`, batch 20),
+    /// preserving each touched section's column count,
+    /// space, and stored widths exactly: the widths
+    /// are sent back so toggling the line never
+    /// equalizes Left/Right or custom columns, from
+    /// the body or a header/footer alike (the state
+    /// carries the engine-resolved section's widths).
+    /// The engine clones one columns value onto every
+    /// touched section, so when a selection spans
+    /// sections with different column layouts the
+    /// toggle refuses and changes nothing rather than
+    /// homogenizing them to the caret section's
+    /// layout. Already being in that state on every
+    /// touched section is a no-op. Undoable; protected
+    /// guard applies.
+    pub fn set_column_separator(&mut self, separator: bool) -> Result<(), String> {
+        if self.page_setup_all(|state| state.column_separator == separator) {
+            return Ok(());
+        }
+        let state = self.page_setup_state();
+        if !self.page_setup_all(|section| section.same_column_geometry(&state, true, false)) {
+            return Err(
+                "selected sections have different column layouts — toggle the \
+                 separator in one section at a time so each layout is kept"
+                    .into(),
+            );
+        }
+        // Stored widths the engine cannot send back
+        // unchanged — a single width (it clears those)
+        // or a count that disagrees with them (it
+        // recounts from the widths) — refuse rather
+        // than normalizing the layout under a
+        // separator toggle.
+        if !state.column_widths.is_empty()
+            && (state.column_widths.len() < 2
+                || state.column_widths.len() != state.columns as usize)
+        {
+            return Err(
+                "stored column widths don't match the column count — pick One, \
+                 Two, Three, Left or Right before toggling the separator"
+                    .into(),
+            );
+        }
+        // With stored widths the engine keeps their
+        // own gaps; without them the carried space
+        // must be in range rather than clamped.
+        let space = if state.column_widths.is_empty() {
+            Self::carried_column_space(&state)?
+        } else {
+            state.column_space_pt
+        };
+        let mut params = serde_json::json!({
+            "count": state.columns,
+            "space": space,
+            "separator": separator,
+            "apply": "section",
+        });
+        if !state.column_widths.is_empty() {
+            params["widths"] = serde_json::json!(state.column_widths);
+        }
+        self.run("layout.columns", params)?;
+        Ok(())
+    }
+
+    /// Space between equal columns in points (engine
+    /// `layout.columns` `space`, batch 20), keeping the
+    /// count and separator of every touched section.
+    /// Outside the engine's 0–300 pt is refused before
+    /// any command runs, never clamped to a different
+    /// space than typed. Stored column widths on any
+    /// touched section refuse: their gaps are per
+    /// column, and rewriting them from one number
+    /// would resize the columns — pick an equal count
+    /// or Left/Right again first. A selection spanning
+    /// sections with different counts or separators
+    /// refuses and changes nothing rather than
+    /// homogenizing them to the caret section's
+    /// layout (the engine clones one columns value
+    /// onto every touched section), and the new space
+    /// must leave every column at least 18 pt in every
+    /// touched section. Already being that space is a
+    /// no-op. Undoable; protected guard applies.
+    pub fn set_column_space(&mut self, space_pt: f32) -> Result<(), String> {
+        if !space_pt.is_finite() || !(0.0..=300.0).contains(&space_pt) {
+            return Err("column space must be 0–300 pt".into());
+        }
+        let state = self.page_setup_state();
+        if !self.page_setup_all(|section| section.column_widths.is_empty()) {
+            return Err(
+                "unequal columns keep their own gaps — pick One, Two, Three, \
+                 Left or Right before setting the space"
+                    .into(),
+            );
+        }
+        if self.page_setup_all(|section| {
+            section.columns == state.columns
+                && (section.column_space_pt - space_pt).abs() < 0.01
+                && section.column_separator == state.column_separator
+        }) {
+            return Ok(());
+        }
+        if !self.page_setup_all(|section| section.same_column_geometry(&state, false, true)) {
+            return Err(
+                "selected sections have different column layouts — set the space \
+                 in one section at a time so each layout is kept"
+                    .into(),
+            );
+        }
+        if !self.columns_fit(state.columns, space_pt) {
+            return Err(
+                "columns don't fit — each column needs at least 18 pt in every \
+                 selected section; reduce the space or widen the text"
+                    .into(),
+            );
+        }
+        self.run(
+            "layout.columns",
+            serde_json::json!({
+                "count": state.columns,
+                "space": space_pt,
+                "separator": state.column_separator,
+                "apply": "section",
+            }),
+        )?;
         Ok(())
     }
 
@@ -3818,6 +4675,11 @@ mod image_tests;
 /// .docx round-trips.
 #[cfg(test)]
 mod picture_header_tests;
+
+/// Batch 20 page-setup tests: margins, orientation,
+/// columns, multi-section and protected honesty.
+#[cfg(test)]
+mod page_setup_tests;
 
 #[cfg(test)]
 mod tests {

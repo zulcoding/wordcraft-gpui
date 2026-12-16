@@ -1,0 +1,830 @@
+//! Batch 20 tests: page setup — margins (presets and
+//! exact), orientation, and columns (engine
+//! `layout.margins` / `layout.orientation` /
+//! `layout.columns`, state from `layout.section`)
+//! through the bridge API the shell uses. Refusals and
+//! no-ops change nothing; columns never turn a text
+//! selection into new sections.
+
+use super::*;
+use wordcraft_engine::doc::Document;
+
+fn view(text: &str) -> DocumentView {
+    let mut v = DocumentView::from_session(Session::new(Document::from_text(text)), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+fn approx(a: f32, b: f32) -> bool {
+    (a - b).abs() < 0.6
+}
+
+#[test]
+fn margins_preset_exact_orientation_undo_and_round_trip() {
+    let dir = std::env::temp_dir().join(format!("wc-page20-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut v = view("Page setup body.");
+    let state = v.page_setup_state();
+    assert!(approx(state.page_w_pt, 612.0) && approx(state.page_h_pt, 792.0));
+    assert!(!state.landscape);
+    assert_eq!(state.margin_preset(), Some(MarginPreset::Normal));
+    assert_eq!(state.section_index, Some(0));
+    assert_eq!(state.section_count, 1);
+    assert_eq!(state.selected_sections, 1);
+    assert_eq!(state.columns, 1);
+    assert!(!v.dirty() && !v.can_undo(), "reading state edits nothing");
+
+    // No-ops checkpoint nothing.
+    let content = v.content_revision();
+    v.set_margin_preset(MarginPreset::Normal).unwrap();
+    v.set_margins(72.0, 72.0, 72.0, 72.0).unwrap();
+    v.set_orientation(false).unwrap();
+    v.set_columns(1).unwrap();
+    assert_eq!(v.content_revision(), content, "no-ops bump nothing");
+    assert!(!v.dirty() && !v.can_undo());
+
+    // Preset, then exact margins (fractional kept).
+    v.set_margin_preset(MarginPreset::Narrow).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.margin_preset(), Some(MarginPreset::Narrow));
+    assert!(approx(state.margin_left_pt, 36.0));
+    v.set_margins(54.5, 54.0, 63.25, 63.0).unwrap();
+    let state = v.page_setup_state();
+    assert!(approx(state.margin_top_pt, 54.5), "{state:?}");
+    assert!(approx(state.margin_left_pt, 63.25), "{state:?}");
+    assert_eq!(state.margin_preset(), None, "exact margins are no preset");
+
+    // Mirrored preset turns mirror margins on; Normal off.
+    v.set_margin_preset(MarginPreset::Mirrored).unwrap();
+    let state = v.page_setup_state();
+    assert!(state.mirror_margins);
+    assert_eq!(state.margin_preset(), Some(MarginPreset::Mirrored));
+    v.set_margin_preset(MarginPreset::Normal).unwrap();
+    assert!(!v.page_setup_state().mirror_margins);
+
+    // Orientation swaps the sides and rotates margins
+    // with the paper (engine/Word behavior): set
+    // distinct margins first so rotation is visible.
+    v.set_margins(36.0, 54.0, 72.0, 90.0).unwrap();
+    v.set_orientation(true).unwrap();
+    let state = v.page_setup_state();
+    assert!(state.landscape);
+    assert!(approx(state.page_w_pt, 792.0) && approx(state.page_h_pt, 612.0));
+    assert!(
+        approx(state.margin_top_pt, 72.0)
+            && approx(state.margin_bottom_pt, 90.0)
+            && approx(state.margin_left_pt, 54.0)
+            && approx(state.margin_right_pt, 36.0),
+        "margins rotate with the paper: {state:?}"
+    );
+    v.undo().unwrap();
+    let state = v.page_setup_state();
+    assert!(!state.landscape && approx(state.margin_top_pt, 36.0));
+    v.redo().unwrap();
+    assert!(v.page_setup_state().landscape);
+
+    // Invalid margins refuse before any command runs.
+    let content = v.content_revision();
+    for bad in [
+        (-1.0, 36.0, 36.0, 36.0),
+        (f32::NAN, 36.0, 36.0, 36.0),
+        (36.0, f32::INFINITY, 36.0, 36.0),
+        // Leave under 36 pt of text room on the
+        // landscape page (792 wide, 612 tall).
+        (36.0, 36.0, 400.0, 400.0),
+        (300.0, 300.0, 36.0, 36.0),
+    ] {
+        assert!(
+            v.set_margins(bad.0, bad.1, bad.2, bad.3).is_err(),
+            "{bad:?}"
+        );
+    }
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+
+    // .docx round-trip: landscape + rotated margins.
+    let target = dir.join("page-setup.docx");
+    v.save_to(&target).unwrap();
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    let state = reopened.page_setup_state();
+    assert!(state.landscape, "orientation round-trips: {state:?}");
+    assert!(approx(state.margin_top_pt, 72.0), "{state:?}");
+    assert!(approx(state.margin_left_pt, 54.0), "{state:?}");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn columns_equal_unequal_separator_space_and_selection_honesty() {
+    let mut v = view("Alpha beta gamma delta epsilon zeta eta theta iota kappa.");
+    // A text selection must not gain section breaks:
+    // the bridge always applies columns to the section.
+    v.set_paragraph_selection_bytes(0, 20);
+    v.set_columns(2).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns, 2);
+    assert!(!state.columns_unequal);
+    assert_eq!(state.section_count, 1, "no section breaks inserted");
+
+    v.set_columns(3).unwrap();
+    assert_eq!(v.page_setup_state().columns, 3);
+    let content = v.content_revision();
+    v.set_columns(3).unwrap();
+    assert_eq!(v.content_revision(), content, "same count is a no-op");
+
+    // Space and separator keep the count.
+    v.set_column_space(18.0).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns, 3);
+    assert!(approx(state.column_space_pt, 18.0));
+    v.set_column_separator(true).unwrap();
+    assert!(v.page_setup_state().column_separator);
+
+    // Left: unequal, narrow on the left; separator and
+    // space survive, and Left again is a no-op while
+    // Right is a real change.
+    v.set_columns_unequal(true).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns, 2);
+    assert!(state.columns_unequal, "{state:?}");
+    assert_eq!(state.columns_narrow_left, Some(true));
+    assert!(state.column_separator, "separator kept: {state:?}");
+    assert!(approx(state.column_space_pt, 18.0), "space kept: {state:?}");
+    let content = v.content_revision();
+    v.set_columns_unequal(true).unwrap();
+    assert_eq!(v.content_revision(), content, "Left again is a no-op");
+
+    // Separator toggle preserves the unequal widths.
+    v.set_column_separator(false).unwrap();
+    let state = v.page_setup_state();
+    assert!(!state.column_separator);
+    assert!(state.columns_unequal, "widths preserved: {state:?}");
+
+    // Space refuses on unequal columns instead of
+    // resizing them from one number.
+    assert!(v.set_column_space(24.0).is_err());
+    assert!(v.page_setup_state().columns_unequal);
+
+    v.set_columns_unequal(false).unwrap();
+    assert!(v.page_setup_state().columns_unequal);
+    assert_eq!(v.page_setup_state().columns_narrow_left, Some(false));
+    // Back to equal: Two equalizes the Right shape.
+    v.set_columns(2).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns, 2);
+    assert!(!state.columns_unequal);
+
+    // Invalid input refuses before any command runs.
+    let content = v.content_revision();
+    for bad in [0, 13] {
+        assert!(v.set_columns(bad).is_err(), "count {bad}");
+    }
+    for bad in [-1.0, 300.1, f32::NAN, f32::INFINITY] {
+        assert!(v.set_column_space(bad).is_err(), "space {bad}");
+    }
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+
+    // Undo walks the column changes back.
+    v.undo().unwrap();
+    assert!(v.page_setup_state().columns_unequal, "undo to Right shape");
+}
+
+#[test]
+fn page_setup_multi_section_and_header_caret() {
+    let mut v = view("Front section.\nBody section.");
+    // Section break after the first paragraph.
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.section_count, 2, "{state:?}");
+
+    // Caret in the second section: narrow applies
+    // there only.
+    v.nav("caret.docEnd", false).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.section_index, Some(1), "{state:?}");
+    v.set_margin_preset(MarginPreset::Narrow).unwrap();
+    let sections = v.session.doc.sections();
+    assert!(
+        approx(sections[0].1.margin_left, 72.0),
+        "first section kept"
+    );
+    assert!(approx(sections[1].1.margin_left, 36.0), "second narrowed");
+
+    // Selection spanning both sections: the state says
+    // so, and the apply reaches both.
+    v.nav("caret.docStart", false).unwrap();
+    v.nav("caret.docEnd", true).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.selected_sections, 2, "{state:?}");
+    v.set_orientation(true).unwrap();
+    assert!(
+        v.session.doc.sections().iter().all(|(_, s)| s.landscape),
+        "both sections landscape"
+    );
+
+    // Header caret: state reports the engine-resolved
+    // section without claiming an index, and applies
+    // still work from there.
+    v.nav("caret.docStart", false).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.section_index, None, "no guessed index: {state:?}");
+    assert_eq!(state.selected_sections, 1);
+    v.set_columns(2).unwrap();
+    assert_eq!(v.page_setup_state().columns, 2);
+    v.close_header_footer().unwrap();
+}
+
+#[test]
+fn page_setup_exact_margin_and_protected_refusal() {
+    // Word's exact (negative) top margin from a file:
+    // reported signed, kept by re-applying unchanged,
+    // never silently clamped to zero by a new value.
+    let mut doc = Document::from_text("Exact margin.");
+    doc.last_section.margin_top = -72.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let state = v.page_setup_state();
+    assert!(approx(state.margin_top_pt, -72.0), "{state:?}");
+    let content = v.content_revision();
+    v.set_margins(-72.0, 72.0, 72.0, 72.0).unwrap();
+    assert_eq!(v.content_revision(), content, "unchanged exact is a no-op");
+    assert!(v.set_margins(-36.0, 72.0, 72.0, 72.0).is_err());
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(approx(v.page_setup_state().margin_top_pt, -72.0));
+    v.set_margins(36.0, 72.0, 72.0, 72.0).unwrap();
+    assert!(approx(v.page_setup_state().margin_top_pt, 36.0));
+
+    // A preset that leaves no text room on a small page
+    // refuses like exact margins do.
+    let mut doc = Document::from_text("Small page.");
+    doc.last_section.page_w = 200.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    assert!(v.set_margin_preset(MarginPreset::Wide).is_err());
+    assert_eq!(
+        v.page_setup_state().margin_preset(),
+        Some(MarginPreset::Normal),
+        "refused preset changes nothing"
+    );
+    assert!(!v.dirty() && !v.can_undo());
+
+    // Protected (read-only, no exceptions): every page
+    // setup apply refuses through the engine guard and
+    // changes nothing.
+    let mut doc = Document::from_text("Protected.");
+    doc.settings.protection = Some("readOnly".into());
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    for (name, result) in [
+        ("preset", v.set_margin_preset(MarginPreset::Narrow)),
+        ("exact", v.set_margins(36.0, 36.0, 36.0, 36.0)),
+        ("orientation", v.set_orientation(true)),
+        ("columns", v.set_columns(2)),
+        ("unequal", v.set_columns_unequal(true)),
+        ("separator", v.set_column_separator(true)),
+        ("space", v.set_column_space(18.0)),
+    ] {
+        assert!(result.is_err(), "{name} refused in protected document");
+    }
+    let state = v.page_setup_state();
+    assert_eq!(state.margin_preset(), Some(MarginPreset::Normal));
+    assert!(!state.landscape && state.columns == 1);
+    assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
+}
+
+/// Two sections (break after the first paragraph),
+/// caret at the document start.
+fn two_sections() -> DocumentView {
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+/// (count, space, separator, widths) of one section.
+type ColumnsSnapshot = (u32, f32, bool, Vec<(f32, f32)>);
+
+/// Column layout of every section, for no-mutation
+/// snapshots.
+fn columns_of(v: &DocumentView) -> Vec<ColumnsSnapshot> {
+    v.session
+        .doc
+        .sections()
+        .iter()
+        .map(|(_, s)| {
+            (
+                s.columns.count,
+                s.columns.space,
+                s.columns.separator,
+                s.columns.widths.clone(),
+            )
+        })
+        .collect()
+}
+
+fn set_section_columns(
+    v: &mut DocumentView,
+    index: usize,
+    count: u32,
+    space: f32,
+    separator: bool,
+    widths: Vec<(f32, f32)>,
+) {
+    let end = v.session.doc.sections()[index].0;
+    let section = v.session.doc.section_mut(end);
+    section.columns.count = count;
+    section.columns.space = space;
+    section.columns.separator = separator;
+    section.columns.widths = widths;
+}
+
+fn set_section_margins_lr(v: &mut DocumentView, index: usize, margin: f32) {
+    let end = v.session.doc.sections()[index].0;
+    let section = v.session.doc.section_mut(end);
+    section.margin_left = margin;
+    section.margin_right = margin;
+}
+
+fn select_both_sections(v: &mut DocumentView) {
+    v.nav("caret.docStart", false).unwrap();
+    v.nav("caret.docEnd", true).unwrap();
+    assert_eq!(v.page_setup_state().selected_sections, 2);
+}
+
+#[test]
+fn columns_custom_split_is_not_the_left_right_preset() {
+    // A custom unequal split from a file (180/252 on a
+    // 468 pt text width; the Left preset is 144/288):
+    // unequal, but neither Left nor Right is checked,
+    // and clicking Left really replaces it.
+    let mut doc = Document::from_text("Custom split.");
+    doc.last_section.columns.count = 2;
+    doc.last_section.columns.space = 36.0;
+    doc.last_section.columns.widths = vec![(180.0, 36.0), (252.0, 0.0)];
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let state = v.page_setup_state();
+    assert!(state.columns_unequal, "{state:?}");
+    assert_eq!(
+        state.columns_narrow_left, None,
+        "custom is not Left: {state:?}"
+    );
+    assert_eq!(state.column_widths, vec![[180.0, 36.0], [252.0, 0.0]]);
+
+    let content = v.content_revision();
+    v.set_columns_unequal(true).unwrap();
+    assert_ne!(
+        v.content_revision(),
+        content,
+        "Left replaces the custom split"
+    );
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(true), "{state:?}");
+    assert_eq!(state.column_widths, vec![[144.0, 36.0], [288.0, 0.0]]);
+    let content = v.content_revision();
+    v.set_columns_unequal(true).unwrap();
+    assert_eq!(v.content_revision(), content, "exact Left again is a no-op");
+
+    // Same on the right: a custom 252/180 split is not
+    // Right (288/144), and Right replaces it exactly.
+    v.run(
+        "layout.columns",
+        serde_json::json!({ "widths": [[252.0, 36.0], [180.0, 0.0]], "apply": "section" }),
+    )
+    .unwrap();
+    assert_eq!(v.page_setup_state().columns_narrow_left, None);
+    v.set_columns_unequal(false).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(false), "{state:?}");
+    assert_eq!(state.column_widths, vec![[288.0, 36.0], [144.0, 0.0]]);
+    let content = v.content_revision();
+    v.set_columns_unequal(false).unwrap();
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "exact Right again is a no-op"
+    );
+}
+
+#[test]
+fn columns_separator_and_space_reject_mixed_sections() {
+    // Different layouts per section: separator and
+    // space refuse over a spanning selection and
+    // change nothing, instead of homogenizing both
+    // sections to the caret section's layout.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 0, 2, 36.0, false, vec![]);
+    set_section_columns(&mut v, 1, 3, 18.0, false, vec![]);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(v.set_column_separator(true).is_err(), "mixed counts refuse");
+    assert!(v.set_column_space(24.0).is_err(), "mixed counts refuse");
+    assert_eq!(columns_of(&v), before, "refusals change no layout");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+
+    // Same layout, separator differing: the toggle
+    // preserves the layout in both sections.
+    set_section_columns(&mut v, 1, 2, 36.0, true, vec![]);
+    v.set_column_separator(false).unwrap();
+    assert_eq!(
+        columns_of(&v),
+        vec![(2, 36.0, false, vec![]), (2, 36.0, false, vec![])],
+        "both separators off, layout kept"
+    );
+    v.set_column_space(18.0).unwrap();
+    assert_eq!(
+        columns_of(&v),
+        vec![(2, 18.0, false, vec![]), (2, 18.0, false, vec![])],
+        "space applies to both, count kept"
+    );
+
+    // Stored widths in one section only: space and
+    // separator both refuse over the spanning
+    // selection, layouts untouched.
+    set_section_columns(&mut v, 1, 2, 18.0, false, vec![(150.0, 18.0), (300.0, 0.0)]);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(
+        v.set_column_space(24.0).is_err(),
+        "widths in one section refuse"
+    );
+    assert!(v.set_column_separator(true).is_err(), "mixed widths refuse");
+    assert_eq!(columns_of(&v), before);
+    assert_eq!(v.content_revision(), content);
+}
+
+#[test]
+fn columns_fit_preflight_covers_every_target() {
+    // One narrow section (108 pt of text): three
+    // columns at 36 pt space would be 12 pt each.
+    let mut doc = Document::from_text("Narrow text.");
+    doc.last_section.margin_left = 252.0;
+    doc.last_section.margin_right = 252.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    assert!(v.set_columns(3).is_err(), "12 pt columns refuse");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(v.page_setup_state().columns, 1);
+    v.set_columns(2).unwrap();
+    v.set_column_space(60.0).unwrap();
+    // Unequal at that space: the narrow column would
+    // be (108 − 60) / 3 = 16 pt.
+    let content = v.content_revision();
+    assert!(
+        v.set_columns_unequal(true).is_err(),
+        "16 pt narrow column refuses"
+    );
+    assert_eq!(v.content_revision(), content);
+    assert!(!v.page_setup_state().columns_unequal);
+    assert!(
+        v.set_column_space(73.0).is_err(),
+        "under 18 pt each refuses"
+    );
+    assert!(approx(v.page_setup_state().column_space_pt, 60.0));
+
+    // Spanning selection: the caret section is wide,
+    // the other is narrow — fit is checked on both,
+    // not just the caret's.
+    let mut v = two_sections();
+    set_section_margins_lr(&mut v, 0, 252.0);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(v.set_columns(3).is_err(), "narrow section blocks Three");
+    assert_eq!(columns_of(&v), before, "refusal changes neither section");
+    assert_eq!(v.content_revision(), content);
+    v.set_columns(2).unwrap();
+    assert_eq!(columns_of(&v)[0].0, 2);
+    assert_eq!(columns_of(&v)[1].0, 2);
+
+    // Space fit likewise: both sections three equal
+    // columns, one of them narrow.
+    let mut v = two_sections();
+    set_section_margins_lr(&mut v, 0, 252.0);
+    set_section_columns(&mut v, 0, 3, 18.0, false, vec![]);
+    set_section_columns(&mut v, 1, 3, 18.0, false, vec![]);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    assert!(
+        v.set_column_space(60.0).is_err(),
+        "space must fit the narrow section"
+    );
+    assert_eq!(columns_of(&v), before);
+    v.set_column_space(12.0).unwrap();
+    assert_eq!(columns_of(&v)[0].1, 12.0);
+    assert_eq!(columns_of(&v)[1].1, 12.0);
+}
+
+#[test]
+fn columns_unequal_rejects_mixed_text_widths() {
+    // Both sections could fit Left on their own, but
+    // their text widths differ (468 vs 396 pt) and the
+    // engine would clone the caret section's widths
+    // into the other: refuse over the spanning
+    // selection, apply cleanly in one section.
+    let mut v = two_sections();
+    set_section_margins_lr(&mut v, 1, 108.0);
+    select_both_sections(&mut v);
+    let before = columns_of(&v);
+    let content = v.content_revision();
+    assert!(
+        v.set_columns_unequal(true).is_err(),
+        "mixed text widths refuse"
+    );
+    assert_eq!(columns_of(&v), before, "refusal changes neither section");
+    assert_eq!(v.content_revision(), content);
+
+    v.nav("caret.docEnd", false).unwrap();
+    v.set_columns_unequal(true).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(true), "{state:?}");
+    assert_eq!(state.column_widths, vec![[120.0, 36.0], [240.0, 0.0]]);
+    assert_eq!(columns_of(&v)[0].0, 1, "first section untouched");
+}
+
+#[test]
+fn columns_left_right_header_footer_scope() {
+    // From a header: exact Left is checked and a
+    // no-op, the separator toggle preserves the
+    // widths, Right applies — all on the
+    // engine-resolved section only.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 0, 2, 36.0, false, vec![(144.0, 36.0), (288.0, 0.0)]);
+    v.nav("caret.docStart", false).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.section_index, None, "no guessed index: {state:?}");
+    assert_eq!(
+        state.columns_narrow_left,
+        Some(true),
+        "exact Left from header: {state:?}"
+    );
+    assert_eq!(state.column_widths, vec![[144.0, 36.0], [288.0, 0.0]]);
+
+    let content = v.content_revision();
+    v.set_columns_unequal(true).unwrap();
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "Left again from header is a no-op"
+    );
+
+    v.set_column_separator(true).unwrap();
+    assert_eq!(
+        columns_of(&v)[0],
+        (2, 36.0, true, vec![(144.0, 36.0), (288.0, 0.0)]),
+        "separator on, widths preserved"
+    );
+    assert_eq!(columns_of(&v)[1].0, 1, "second section untouched");
+    assert!(!columns_of(&v)[1].2, "second section separator untouched");
+
+    v.set_columns_unequal(false).unwrap();
+    let state = v.page_setup_state();
+    assert_eq!(state.columns_narrow_left, Some(false), "{state:?}");
+    assert!(state.column_separator, "separator kept: {state:?}");
+    assert_eq!(
+        columns_of(&v)[0],
+        (2, 36.0, true, vec![(288.0, 36.0), (144.0, 0.0)])
+    );
+    assert_eq!(columns_of(&v)[1].0, 1, "second section still untouched");
+    let content = v.content_revision();
+    v.set_columns_unequal(false).unwrap();
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "Right again from header is a no-op"
+    );
+    v.close_header_footer().unwrap();
+}
+
+#[test]
+fn columns_separator_rejects_inconsistent_stored_widths() {
+    // Widths the engine cannot send back unchanged: a
+    // single stored width (it clears those) and a
+    // count disagreeing with the widths (it recounts).
+    // The separator toggle refuses both, untouched.
+    for (count, widths) in [
+        (1, vec![(468.0, 0.0)]),
+        (3, vec![(144.0, 36.0), (288.0, 0.0)]),
+    ] {
+        let mut doc = Document::from_text("Inconsistent columns.");
+        doc.last_section.columns.count = count;
+        doc.last_section.columns.widths = widths.clone();
+        let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+        v.nav("caret.docStart", false).unwrap();
+        let content = v.content_revision();
+        assert!(v.set_column_separator(true).is_err(), "count {count}");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert_eq!(columns_of(&v)[0].3, widths, "widths untouched");
+        assert!(!columns_of(&v)[0].2, "separator untouched");
+    }
+}
+
+/// (page_w, page_h, landscape, top, bottom, left,
+/// right) of every section, for no-mutation snapshots.
+fn page_of(v: &DocumentView) -> Vec<(f32, f32, bool, f32, f32, f32, f32)> {
+    v.session
+        .doc
+        .sections()
+        .iter()
+        .map(|(_, s)| {
+            (
+                s.page_w,
+                s.page_h,
+                s.landscape,
+                s.margin_top,
+                s.margin_bottom,
+                s.margin_left,
+                s.margin_right,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn margins_and_orientation_refuse_to_strand_existing_columns() {
+    // Three equal columns at 180 pt space fit the
+    // 468 pt text width exactly at 36 pt each. Exact
+    // margins leaving 324 pt, and the Wide preset
+    // (also 324 pt), would strand them: both refuse
+    // and change nothing — no revision, dirty flag,
+    // undo step, margin, or column moves.
+    let mut doc = Document::from_text("Stranded columns.");
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 180.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_margins(72.0, 72.0, 144.0, 144.0).is_err(),
+        "exact margins stranding columns refuse"
+    );
+    assert!(
+        v.set_margin_preset(MarginPreset::Wide).is_err(),
+        "Wide preset stranding columns refuses"
+    );
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
+    assert_eq!(page_of(&v), page, "refusals move no margin");
+    assert_eq!(columns_of(&v), columns, "refusals move no column");
+
+    // Regression: valid columns and shrinking the
+    // margins (wider text, 540 pt) applies cleanly,
+    // columns untouched.
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert!(approx(v.page_setup_state().margin_left_pt, 36.0));
+    assert_eq!(columns_of(&v), columns, "columns kept");
+
+    // Stored Left widths (144 + 36 + 288 = 468 pt):
+    // shrinking the margins widens the text past the
+    // stored row and applies — the row need not fill
+    // the width — but margins leaving 396 pt refuse,
+    // widths and margins untouched.
+    let mut doc = Document::from_text("Stored widths.");
+    doc.last_section.columns.count = 2;
+    doc.last_section.columns.space = 36.0;
+    doc.last_section.columns.widths = vec![(144.0, 36.0), (288.0, 0.0)];
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert_eq!(
+        columns_of(&v)[0].3,
+        vec![(144.0, 36.0), (288.0, 0.0)],
+        "stored widths kept when margins shrink"
+    );
+    let content = v.content_revision();
+    let page = page_of(&v);
+    assert!(
+        v.set_margins(72.0, 72.0, 108.0, 108.0).is_err(),
+        "stored row wider than the new text refuses"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(page_of(&v), page, "refusal moves no margin");
+    assert_eq!(columns_of(&v)[0].3, vec![(144.0, 36.0), (288.0, 0.0)]);
+
+    // Orientation: landscape text is 648 pt, where
+    // three columns at 270 pt space are 36 pt each;
+    // turning portrait leaves 468 pt and strands
+    // them, so it refuses and the page stays
+    // landscape. Reducing the space first lets the
+    // same turn through.
+    let mut doc = Document::from_text("Turn the page.");
+    doc.last_section.landscape = true;
+    doc.last_section.page_w = 792.0;
+    doc.last_section.page_h = 612.0;
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 270.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_orientation(false).is_err(),
+        "portrait stranding columns refuses"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusal records nothing");
+    assert_eq!(page_of(&v), page, "still landscape, margins unrotated");
+    assert_eq!(columns_of(&v), columns, "refusal moves no column");
+    v.set_column_space(36.0).unwrap();
+    v.set_orientation(false).unwrap();
+    assert!(!v.page_setup_state().landscape, "portrait now fits");
+
+    // Stored widths turn the same way: a Left row
+    // filling the 648 pt landscape text cannot turn
+    // into the 468 pt portrait text.
+    let mut doc = Document::from_text("Stored turn.");
+    doc.last_section.landscape = true;
+    doc.last_section.page_w = 792.0;
+    doc.last_section.page_h = 612.0;
+    doc.last_section.columns.count = 2;
+    doc.last_section.columns.space = 36.0;
+    doc.last_section.columns.widths = vec![(204.0, 36.0), (408.0, 0.0)];
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    assert!(v.set_orientation(false).is_err(), "stored row refuses");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(v.page_setup_state().landscape, "still landscape");
+}
+
+#[test]
+fn margins_and_orientation_column_fit_covers_every_section() {
+    // Spanning selection: only the second section's
+    // columns would strand at the new margins, but
+    // the refusal protects both — neither section's
+    // margins or columns move. Shrinking the margins
+    // instead applies to both.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 1, 3, 180.0, false, vec![]);
+    select_both_sections(&mut v);
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_margins(72.0, 72.0, 144.0, 144.0).is_err(),
+        "second section's columns block the margins"
+    );
+    assert!(
+        v.set_margin_preset(MarginPreset::Wide).is_err(),
+        "second section's columns block the preset"
+    );
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(page_of(&v), page, "neither section's margins move");
+    assert_eq!(columns_of(&v), columns, "neither section's columns move");
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert!(
+        page_of(&v).iter().all(|p| approx(p.5, 36.0)),
+        "shrinking margins applies to both sections"
+    );
+
+    // Mixed orientations under one selection: the
+    // landscape section's columns strand in portrait,
+    // so turning both portrait refuses and the
+    // already-portrait section is not touched either.
+    let mut v = two_sections();
+    {
+        let end = v.session.doc.sections()[1].0;
+        let section = v.session.doc.section_mut(end);
+        section.landscape = true;
+        section.page_w = 792.0;
+        section.page_h = 612.0;
+    }
+    set_section_columns(&mut v, 1, 3, 270.0, false, vec![]);
+    select_both_sections(&mut v);
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_orientation(false).is_err(),
+        "landscape section's columns block the turn"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(page_of(&v), page, "neither section turns or rotates");
+    assert_eq!(columns_of(&v), columns, "neither section's columns move");
+
+    // From a header, the engine-resolved section's
+    // columns are judged the same way.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 0, 3, 180.0, false, vec![]);
+    v.nav("caret.docStart", false).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    let content = v.content_revision();
+    let page = page_of(&v);
+    assert!(
+        v.set_margins(72.0, 72.0, 144.0, 144.0).is_err(),
+        "header caret: stranding margins refuse"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(page_of(&v), page, "refusal moves no margin");
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert!(approx(page_of(&v)[0].5, 36.0), "shrinking applies");
+    assert!(approx(page_of(&v)[1].5, 72.0), "second section untouched");
+    v.close_header_footer().unwrap();
+}
