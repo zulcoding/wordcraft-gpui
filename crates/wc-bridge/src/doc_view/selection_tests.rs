@@ -398,10 +398,7 @@ fn word_right_left_round_trip() {
     nav(&mut v, "caret.docStart", false);
     nav(&mut v, "caret.wordRight", false);
     let after_first = bytes(&v).1;
-    assert!(
-        after_first >= 5 && after_first <= 6,
-        "past alpha: {after_first}"
-    );
+    assert!((5..=6).contains(&after_first), "past alpha: {after_first}");
     nav(&mut v, "caret.wordRight", false);
     assert!(bytes(&v).1 > after_first);
     nav(&mut v, "caret.wordLeft", false);
