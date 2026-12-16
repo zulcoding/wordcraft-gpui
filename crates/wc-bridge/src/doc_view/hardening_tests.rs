@@ -104,16 +104,49 @@ fn snapshot(v: &DocumentView) -> String {
 /// document", not "same internal representation": adjacent
 /// runs with equal resolved formatting coalesce and empty
 /// runs drop (undo may re-split runs), and a numbering
-/// reference is replaced by its level plus the resolved
-/// level definition (undo/redo may allocate a fresh list id
-/// for the same list). Orphan style/numbering definitions,
+/// reference is replaced by its level, the resolved level
+/// definition, and its list-group identity (undo/redo may
+/// allocate a fresh list id for the same list, so raw ids
+/// never appear). Group identity (Dot PR #33 P3, batch
+/// 17): counters run per abstract list, so two numbered
+/// lists with byte-identical level definitions are still
+/// different documents when one continues (1., 2.) and
+/// the other restarts (1., 1.) — the snapshot therefore
+/// carries a canonical group id, assigned in order of
+/// first appearance of the abstract list (a num whose
+/// abstract is missing groups by its own id), the num's
+/// start/level overrides, the abstract's
+/// restart-after-section-break flag, and the label the
+/// engine's own `Counters` walk computes for the
+/// paragraph in document order (per story, section
+/// breaks honoured). Orphan style/numbering definitions,
 /// id counters, selection, dirty state, and revision are
 /// deliberately excluded — edits legitimately advance those
 /// without changing the effective document.
 fn canonical_snapshot(v: &DocumentView) -> String {
+    use wordcraft_engine::doc::numbering::Counters;
     let doc = &v.session.doc;
     let mut paras = Vec::new();
+    // Canonical group ids in first-appearance order:
+    // keyed by abstract id when the num resolves to one
+    // (counters are shared per abstract), else by num id
+    // (an unresolved reference is its own group).
+    let mut groups: Vec<(bool, u32)> = Vec::new();
+    let mut group_id = |abstract_id: Option<u32>, num: u32| -> usize {
+        let key = match abstract_id {
+            Some(id) => (true, id),
+            None => (false, num),
+        };
+        match groups.iter().position(|g| *g == key) {
+            Some(i) => i,
+            None => {
+                groups.push(key);
+                groups.len() - 1
+            }
+        }
+    };
     for story in doc.shown_stories() {
+        let mut counters = Counters::default();
         for path in doc.para_paths(story) {
             let Some(para) = doc.para(story, &path) else {
                 continue;
@@ -128,10 +161,46 @@ fn canonical_snapshot(v: &DocumentView) -> String {
                     .numbering
                     .level(num_ref.num, num_ref.level)
                     .map(|level| serde_json::to_value(level).expect("level serializes"));
+                let num = doc.numbering.num(num_ref.num);
+                let abstract_num = doc.numbering.abstract_of(num_ref.num);
+                // The label this paragraph actually shows:
+                // advancing the same counters layout uses
+                // makes continuation vs restart visible
+                // even if every definition is identical.
+                let label = counters
+                    .next_label(&doc.numbering, num_ref.num, num_ref.level)
+                    .map(|(label, _)| label);
+                let mut start_overrides: Vec<(u8, u32)> =
+                    num.map(|n| n.start_overrides.clone()).unwrap_or_default();
+                start_overrides.sort();
+                let mut level_overrides: Vec<serde_json::Value> = num
+                    .map(|n| {
+                        n.level_overrides
+                            .iter()
+                            .map(|(level, def)| {
+                                serde_json::json!({
+                                    "level": level,
+                                    "definition": serde_json::to_value(def)
+                                        .expect("level override serializes"),
+                                })
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                level_overrides.sort_by_key(|o| o["level"].as_u64().unwrap_or(0));
                 para_value["numbering"] = serde_json::json!({
                     "level": num_ref.level,
                     "definition": definition,
+                    "group": group_id(abstract_num.map(|a| a.id), num_ref.num),
+                    "label": label,
+                    "startOverrides": start_overrides,
+                    "levelOverrides": level_overrides,
+                    "restartAfterSectionBreak": abstract_num
+                        .is_some_and(|a| a.restart_after_section_break),
                 });
+            }
+            if para.section.is_some() {
+                counters.section_break(&doc.numbering);
             }
             // Runs must cover the whole text, or the snapshot
             // would silently drop characters — fail loudly.
@@ -680,6 +749,177 @@ fn undo_redo_underline_and_alignment_exact_canonical() {
     assert_eq!(v.alignment(), Alignment::Right, "redo re-right-aligns");
 }
 
+/// Fixture for the list-group oracle (Dot PR #33 P3):
+/// four paragraphs, each assigned to the numbered list
+/// at `assignments[i]` — every list created by the same
+/// `add_list(Numbered)`, so all level definitions are
+/// byte-identical and only group identity can tell the
+/// documents apart. `id_shift` renumbers every raw
+/// abstract/num id, modelling undo/redo allocating fresh
+/// ids for the same lists.
+fn numbered_view(assignments: [usize; 4], id_shift: u32) -> DocumentView {
+    use wordcraft_engine::doc::props::NumRef;
+    use wordcraft_engine::doc::{ListKind, Pos};
+    let mut doc = Document::from_text("one\ntwo\nthree\nfour");
+    let lists = assignments.iter().max().copied().unwrap_or(0) + 1;
+    let mut ids = Vec::new();
+    {
+        let numbering = std::sync::Arc::make_mut(&mut doc.numbering);
+        for _ in 0..lists {
+            ids.push(numbering.add_list(ListKind::Numbered));
+        }
+        if id_shift > 0 {
+            for abstract_num in &mut numbering.abstracts {
+                abstract_num.id += id_shift;
+            }
+            for num in &mut numbering.nums {
+                num.id += id_shift;
+                num.abstract_id += id_shift;
+            }
+            for id in &mut ids {
+                *id += id_shift;
+            }
+        }
+    }
+    for (para, list) in assignments.iter().enumerate() {
+        let num = ids[*list];
+        doc.format_paragraphs(&Pos::body(para, 0), &Pos::body(para, 1), &|p| {
+            p.numbering = Some(NumRef { num, level: 0 });
+        })
+        .unwrap();
+    }
+    DocumentView::from_session(Session::new(doc), "list-oracle".into())
+}
+
+/// (canonical group id, shown label) per numbered
+/// paragraph, in document order, from the snapshot.
+fn snapshot_groups_labels(v: &DocumentView) -> Vec<(u64, String)> {
+    let paras: serde_json::Value =
+        serde_json::from_str(&canonical_snapshot(v)).expect("snapshot is JSON");
+    paras
+        .as_array()
+        .expect("snapshot is an array")
+        .iter()
+        .filter_map(|para| {
+            let numbering = para["para"]["numbering"].as_object()?;
+            Some((
+                numbering["group"].as_u64().expect("group id"),
+                numbering["label"].as_str().expect("label").to_string(),
+            ))
+        })
+        .collect()
+}
+
+#[test]
+fn canonical_snapshot_distinguishes_restart_from_continue() {
+    // Two lists, identical definitions: numbering
+    // restarts at the second list.
+    let restarted = numbered_view([0, 0, 1, 1], 0);
+    assert_eq!(
+        snapshot_groups_labels(&restarted),
+        [
+            (0, "1.".to_string()),
+            (0, "2.".to_string()),
+            (1, "1.".to_string()),
+            (1, "2.".to_string()),
+        ],
+        "two groups, labels restart"
+    );
+    // One list over the same four paragraphs: numbering
+    // continues. Before batch 17 both snapshots were
+    // equal — level + identical definition only — so the
+    // undo oracle could not tell these documents apart.
+    let continued = numbered_view([0, 0, 0, 0], 0);
+    assert_eq!(
+        snapshot_groups_labels(&continued),
+        [
+            (0, "1.".to_string()),
+            (0, "2.".to_string()),
+            (0, "3.".to_string()),
+            (0, "4.".to_string()),
+        ],
+        "one group, labels continue"
+    );
+    assert_ne!(
+        canonical_snapshot(&restarted),
+        canonical_snapshot(&continued),
+        "restart vs continue are different effective documents"
+    );
+}
+
+#[test]
+fn canonical_group_ids_follow_first_appearance_not_raw_ids() {
+    // Interleaved groups: canonical ids are assigned by
+    // first appearance in the document (0, 1, 0, 1),
+    // whichever raw list was created first.
+    let interleaved = numbered_view([1, 0, 1, 0], 0);
+    assert_eq!(
+        snapshot_groups_labels(&interleaved),
+        [
+            (0, "1.".to_string()),
+            (1, "1.".to_string()),
+            (0, "2.".to_string()),
+            (1, "2.".to_string()),
+        ],
+        "canonical order by first appearance"
+    );
+    // Same grouping built the other way round, and the
+    // same grouping with every raw id shifted (fresh ids
+    // after undo/redo): byte-identical snapshots.
+    assert_eq!(
+        canonical_snapshot(&interleaved),
+        canonical_snapshot(&numbered_view([0, 1, 0, 1], 0)),
+        "creation order does not leak into the snapshot"
+    );
+    assert_eq!(
+        canonical_snapshot(&interleaved),
+        canonical_snapshot(&numbered_view([1, 0, 1, 0], 100)),
+        "raw list ids do not leak into the snapshot"
+    );
+}
+
+#[test]
+fn canonical_snapshot_sees_start_override() {
+    use wordcraft_engine::doc::numbering::Num;
+    use wordcraft_engine::doc::props::NumRef;
+    use wordcraft_engine::doc::{ListKind, Pos};
+    // One abstract list, two nums: the second restarts
+    // at 5 through a start override. Same group (counters
+    // are per abstract), different labels — the override
+    // must be in the snapshot or undo could drop it
+    // unseen.
+    let mut doc = Document::from_text("one\ntwo");
+    let (first, second) = {
+        let numbering = std::sync::Arc::make_mut(&mut doc.numbering);
+        let first = numbering.add_list(ListKind::Numbered);
+        let abstract_id = numbering.num(first).unwrap().abstract_id;
+        let second = first + 100;
+        numbering.nums.push(Num {
+            id: second,
+            abstract_id,
+            start_overrides: vec![(0, 5)],
+            level_overrides: Vec::new(),
+        });
+        (first, second)
+    };
+    for (para, num) in [(0, first), (1, second)] {
+        doc.format_paragraphs(&Pos::body(para, 0), &Pos::body(para, 1), &|p| {
+            p.numbering = Some(NumRef { num, level: 0 });
+        })
+        .unwrap();
+    }
+    let v = DocumentView::from_session(Session::new(doc), "start-override".into());
+    assert_eq!(
+        snapshot_groups_labels(&v),
+        [(0, "1.".to_string()), (0, "5.".to_string())],
+        "same group, start override honoured in label"
+    );
+    assert!(
+        canonical_snapshot(&v).contains("\"startOverrides\":[[0,5]]"),
+        "override recorded in snapshot"
+    );
+}
+
 #[test]
 fn soak_autosave_recovery_cycles() {
     let dir = temp_dir("soak-autosave");
@@ -702,9 +942,9 @@ fn soak_autosave_recovery_cycles() {
         let recovery = v.autosave_recovery().unwrap();
         assert!(recovery.exists(), "cycle {cycle}: recovery written");
         assert_eq!(
-            v.last_autosaved_revision(),
-            Some(v.revision()),
-            "cycle {cycle}: autosaved revision recorded"
+            v.last_autosaved_content_revision(),
+            Some(v.content_revision()),
+            "cycle {cycle}: autosaved content revision recorded"
         );
         assert_eq!(v.edits_since_autosave(), 0, "cycle {cycle}: counter reset");
         // Autosave is not a save: still dirty, file on disk

@@ -21,7 +21,8 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState,
-    ListKind, ParaStyle, SavedSelection, TableState, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    ListKind, PROOFING_LANGUAGES, ParaStyle, ProofingState, SavedSelection, TableState,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -190,6 +191,16 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             Some("Ctrl+Shift+M"),
         ),
         "Table" => ("Table panel", "Insert table, edit rows and columns", None),
+        "Spellcheck" => (
+            "Check spelling as you type",
+            "Check spelling as you type (squiggles)",
+            None,
+        ),
+        "Language" => (
+            "Proofing language",
+            "Proofing language for the selection",
+            None,
+        ),
         "Undo" => ("Undo", "Undo", Some("Ctrl+Z")),
         "Redo" => ("Redo", "Redo", Some("Ctrl+Y")),
         "Find" => ("Find and replace", "Find and replace", Some("Ctrl+F")),
@@ -337,6 +348,24 @@ fn font_size_button_label(state: &FontState) -> String {
         .size
         .map(font_size_label)
         .unwrap_or_else(|| "Mixed".into())
+}
+
+/// Proofing-language button label (batch 17): the
+/// selection's uniform language tag, `no proof` when the
+/// selection is uniformly do-not-check (that wins over
+/// the tag — nothing is proofed, whatever it says), or
+/// "Mixed/unset" for the engine's null, which does not
+/// distinguish a mixed selection from one carrying no
+/// language (proofed as the document default). Never the
+/// first run's language for a mixed selection.
+fn proofing_language_label(state: &ProofingState) -> String {
+    if state.no_proof {
+        return "Lang: no proof".into();
+    }
+    match &state.language {
+        Some(lang) => format!("Lang: {lang}"),
+        None => "Lang: Mixed/unset".into(),
+    }
 }
 
 /// Pages intersecting [scroll_y, scroll_y+viewport_h], expanded ±1.
@@ -553,6 +582,7 @@ struct DemoFixture {
     batch13: bool,
     batch14: bool,
     batch15: bool,
+    batch17: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -573,6 +603,7 @@ fn demo_fixture(
     demo_batch13: bool,
     demo_batch14: bool,
     demo_batch15: bool,
+    demo_batch17: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -583,7 +614,8 @@ fn demo_fixture(
             || demo_batch12
             || demo_batch13
             || demo_batch14
-            || demo_batch15)
+            || demo_batch15
+            || demo_batch17)
     {
         return None;
     }
@@ -596,6 +628,7 @@ fn demo_fixture(
         batch13: demo_batch13,
         batch14: demo_batch14,
         batch15: demo_batch15,
+        batch17: demo_batch17,
     })
 }
 
@@ -668,6 +701,22 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
             let _ = doc.back_tab();
         }
         let _ = doc.select_column();
+    }
+    if fixture.batch17 {
+        // Scripted evidence (screenshot): a misspelled
+        // sentence at the top, selected, proofed as en-US
+        // — red wave squiggles under "Teh"/"quik", the
+        // Spellcheck toggle active, and the language panel
+        // open over it in `Shell::new` with en-US checked.
+        let _ = doc.nav("caret.docStart", false);
+        let sentence = "Teh quik brown fox jumps over the lazy dog. ";
+        let _ = doc.insert_text(sentence);
+        // Byte selection inside the paragraph (not
+        // select_paragraph, whose focus lands at the next
+        // paragraph's start and would report its language).
+        doc.set_paragraph_selection_bytes(0, sentence.len());
+        let _ = doc.set_proofing_language("en-US");
+        let _ = doc.set_spellcheck(true);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -895,23 +944,27 @@ enum DiscardAction {
 }
 
 /// Discard confirmation bound to one action on one document at
-/// one revision: arming it for document A (or an older revision
-/// of B, or a different action) never authorizes discarding
-/// B's newer edits.
+/// one *content* revision: arming it for document A (or an
+/// older content revision of B, or a different action) never
+/// authorizes discarding B's newer edits. A paint-only
+/// spellcheck toggle moves only the paint generation, so it
+/// neither disarms an armed confirmation nor needs a fresh
+/// one — the content being discarded is unchanged (Dot PR
+/// #34 P3).
 type DiscardConfirm = Rc<RefCell<Option<(DiscardAction, u64, u64)>>>;
 
 fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm, action: &DiscardAction) -> bool {
-    confirm.borrow().as_ref() == Some(&(action.clone(), doc.id(), doc.revision()))
+    confirm.borrow().as_ref() == Some(&(action.clone(), doc.id(), doc.content_revision()))
 }
 
 /// Guard shared by Open/Close/Recover: clean documents always
 /// pass; a dirty document passes only when this exact action
-/// was already armed at this exact (document, revision) —
-/// otherwise arm it and refuse, so the user confirms with a
-/// second attempt at the same action.
+/// was already armed at this exact (document, content
+/// revision) — otherwise arm it and refuse, so the user
+/// confirms with a second attempt at the same action.
 fn discard_allowed(doc: &DocumentView, confirm: &DiscardConfirm, action: DiscardAction) -> bool {
     if doc.dirty() && !discard_armed(doc, confirm, &action) {
-        *confirm.borrow_mut() = Some((action, doc.id(), doc.revision()));
+        *confirm.borrow_mut() = Some((action, doc.id(), doc.content_revision()));
         return false;
     }
     true
@@ -953,20 +1006,23 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
 /// document, or an Export PDF target picked in a dialog.
 /// Nothing is written — and no recovery copy is cleared —
 /// until the user clicks the confirmation row's button.
-/// Bound to the exact document and revision the warning
-/// was shown for — an edit (or a different document) after
-/// arming makes the confirmation stale, so the warning is
-/// re-shown for the new state instead of silently covering
-/// it. Consent is per revision: confirming one Markdown
-/// save never covers the next edit's Ctrl+S (Dot PR #31
-/// P1 — a reopened .md edited with underline/color used to
-/// lose them silently on Ctrl+S, recovery included).
+/// Bound to the exact document and *content* revision the
+/// warning was shown for — an edit (or a different document)
+/// after arming makes the confirmation stale, so the warning
+/// is re-shown for the new state instead of silently covering
+/// it. Consent is per content revision: confirming one
+/// Markdown save never covers the next edit's Ctrl+S (Dot PR
+/// #31 P1 — a reopened .md edited with underline/color used
+/// to lose them silently on Ctrl+S, recovery included). A
+/// paint-only spellcheck toggle changes no content, so it
+/// neither stales an armed warning nor voids recorded
+/// consent (Dot PR #34 P3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingLossy {
     path: PathBuf,
     format: DocFormat,
     doc_id: u64,
-    revision: u64,
+    content_revision: u64,
 }
 
 impl PendingLossy {
@@ -975,12 +1031,12 @@ impl PendingLossy {
             path,
             format,
             doc_id: doc.id(),
-            revision: doc.revision(),
+            content_revision: doc.content_revision(),
         }
     }
 
     fn is_current(&self, doc: &DocumentView) -> bool {
-        self.doc_id == doc.id() && self.revision == doc.revision()
+        self.doc_id == doc.id() && self.content_revision == doc.content_revision()
     }
 
     fn confirm_label(&self) -> &'static str {
@@ -1619,14 +1675,19 @@ struct Shell {
     /// size under the pointer, (rows, columns).
     table_menu: bool,
     table_hover: Option<(usize, usize)>,
+    /// Proofing-language panel (batch 17): built-in
+    /// language choices + do-not-check for the selection,
+    /// open under the toolbar like a font menu (one panel
+    /// at a time).
+    proofing_menu: bool,
     /// Lossy Markdown save / PDF export awaiting the
     /// confirmation row's explicit click (batch 14).
     pending_lossy: Option<PendingLossy>,
-    /// The one Markdown revision the user explicitly
-    /// consented to write lossily: (document id, revision,
-    /// path), recorded only after that confirmed write
-    /// succeeds. Ctrl+S on a Markdown document whose
-    /// current revision is not exactly this one arms the
+    /// The one Markdown content revision the user explicitly
+    /// consented to write lossily: (document id, content
+    /// revision, path), recorded only after that confirmed
+    /// write succeeds. Ctrl+S on a Markdown document whose
+    /// current content revision is not exactly this one arms the
     /// confirmation row instead of writing — consent never
     /// carries to a later edit (Dot PR #31 P1).
     markdown_confirmed: Option<(u64, u64, PathBuf)>,
@@ -1651,14 +1712,19 @@ struct Shell {
     /// Focus-loss / window-deactivation listeners that cancel
     /// an in-flight drag gesture; kept alive with the shell.
     _gesture_subscriptions: Vec<gpui::Subscription>,
-    last_revision: u64,
+    /// Content revision last seen by the autosave timer: a
+    /// paint-only spellcheck toggle is not an edit, so it
+    /// must not reset the idle clock or trigger a recovery
+    /// rewrite (Dot PR #34 P3).
+    last_content_revision: u64,
     last_edit_at: std::time::Instant,
     last_autosave_at: std::time::Instant,
     /// Batch 15 idle tracking for deferred work (unsupported
-    /// scan, word recount): revision last seen by render and
-    /// when it last changed. Deferred work runs only after
-    /// the document has been quiet briefly, never mid-burst.
-    render_revision: u64,
+    /// scan, word recount): content revision last seen by
+    /// render and when it last changed. Deferred work runs
+    /// only after the content has been quiet briefly, never
+    /// mid-burst; a paint-only toggle does not restart it.
+    render_content_revision: u64,
     last_change_at: std::time::Instant,
     /// Batch 15 screenshot fixture: focus the first toolbar
     /// control on first paint so the focus ring is evidence,
@@ -1714,6 +1780,9 @@ impl Shell {
         } else {
             (false, None)
         };
+        // Batch 17 screenshot fixture: language panel open
+        // over the scripted misspelled selection.
+        let proofing_menu = fixture.is_some_and(|f| f.batch17);
         // Batch 14 screenshot fixture: the lossy Markdown
         // confirmation row armed over the sample (nothing
         // written — the row is the evidence), Export PDF in
@@ -1727,16 +1796,16 @@ impl Shell {
         } else {
             None
         };
-        let last_revision = doc.revision();
+        let last_content_revision = doc.content_revision();
         let doc = Rc::new(RefCell::new(doc));
         Self {
             active_doc: Rc::new(RefCell::new(doc.clone())),
             recovery,
             _gesture_subscriptions: Vec::new(),
-            last_revision,
+            last_content_revision,
             last_edit_at: std::time::Instant::now(),
             last_autosave_at: std::time::Instant::now(),
-            render_revision: last_revision,
+            render_content_revision: last_content_revision,
             last_change_at: std::time::Instant::now(),
             fixture_focus_toolbar: fixture.is_some_and(|f| f.batch15),
             doc,
@@ -1748,6 +1817,7 @@ impl Shell {
             font_families,
             table_menu,
             table_hover,
+            proofing_menu,
             pending_lossy,
             markdown_confirmed: None,
             canvas_bounds: Rc::new(Cell::new(None)),
@@ -1822,6 +1892,7 @@ impl Shell {
     /// to the document so Esc and typing keep working.
     fn toggle_font_menu(&mut self, menu: FontMenu, window: &mut Window, cx: &mut Context<Self>) {
         self.table_menu = false;
+        self.proofing_menu = false;
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
@@ -1858,6 +1929,7 @@ impl Shell {
         self.table_menu = !self.table_menu;
         if self.table_menu {
             self.font_menu = None;
+            self.proofing_menu = false;
             self.table_hover = None;
         }
         window.focus(&self.focus, cx);
@@ -1889,12 +1961,40 @@ impl Shell {
         }
     }
 
+    // --- Proofing panel (batch 17) ---
+
+    /// Open/close the proofing-language panel from its
+    /// toolbar button. One panel at a time: opening it
+    /// closes a font menu and the table panel.
+    fn toggle_proofing_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.proofing_menu = !self.proofing_menu;
+        if self.proofing_menu {
+            self.font_menu = None;
+            self.table_menu = false;
+            self.table_hover = None;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Bookkeep one proofing action: success closes the
+    /// panel (the pick did its job); a refusal — a
+    /// protected document — keeps it open and puts the
+    /// engine's reason in the status bar.
+    fn apply_proofing(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => self.proofing_menu = false,
+            Err(e) => self.status = e,
+        }
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
         // or table panel.
         self.font_menu = None;
         self.table_menu = false;
+        self.proofing_menu = false;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -1962,6 +2062,7 @@ impl Shell {
         self.cancel_gesture();
         self.font_menu = None;
         self.table_menu = false;
+        self.proofing_menu = false;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -2357,6 +2458,9 @@ impl Shell {
                         self.table_menu = false;
                         self.table_hover = None;
                         window.focus(&self.focus, cx);
+                    } else if self.proofing_menu {
+                        self.proofing_menu = false;
+                        window.focus(&self.focus, cx);
                     } else {
                         window.focus(&self.focus, cx);
                     }
@@ -2675,6 +2779,9 @@ impl Shell {
                     self.table_menu = false;
                     self.table_hover = None;
                     cx.notify();
+                } else if self.proofing_menu {
+                    self.proofing_menu = false;
+                    cx.notify();
                 } else if self.find_bar.is_some() {
                     self.close_find_bar(window, cx);
                 }
@@ -2727,7 +2834,7 @@ impl Shell {
     /// slot, revision tracking, and discard confirmation all
     /// follow the new document, never the previous one.
     fn replace_doc(&mut self, doc: DocumentView) {
-        self.last_revision = doc.revision();
+        self.last_content_revision = doc.content_revision();
         self.last_edit_at = std::time::Instant::now();
         self.last_autosave_at = std::time::Instant::now();
         *self.confirm_discard.borrow_mut() = None;
@@ -2746,6 +2853,7 @@ impl Shell {
         self.font_families = FontFamilies::default();
         self.table_menu = false;
         self.table_hover = None;
+        self.proofing_menu = false;
         // A pending lossy confirmation described the old
         // document; it never carries across a switch. Same
         // for recorded Markdown consent.
@@ -2900,8 +3008,10 @@ impl Shell {
         if format == Some(DocFormat::Markdown) {
             let doc = self.doc.borrow();
             let consented = self.markdown_confirmed.as_ref().is_some_and(
-                |(doc_id, revision, confirmed_path)| {
-                    *doc_id == doc.id() && *revision == doc.revision() && *confirmed_path == path
+                |(doc_id, content_revision, confirmed_path)| {
+                    *doc_id == doc.id()
+                        && *content_revision == doc.content_revision()
+                        && *confirmed_path == path
                 },
             );
             if !consented {
@@ -2990,7 +3100,7 @@ impl Shell {
                     // cleanup happens inside the save above /
                     // after_save below — never before consent.
                     self.markdown_confirmed =
-                        Some((pending.doc_id, pending.revision, saved.clone()));
+                        Some((pending.doc_id, pending.content_revision, saved.clone()));
                     self.after_save(&saved);
                     self.status = format!(
                         "Saved {} (Markdown, lossy — .docx stays primary)",
@@ -3169,23 +3279,23 @@ impl Render for Shell {
                         .await;
                     let alive = this.update(cx, |shell, cx| {
                         let now = std::time::Instant::now();
-                        let (dirty, revision, edits, autosaved_revision) = {
+                        let (dirty, content_revision, edits, autosaved_revision) = {
                             let d = shell.doc.borrow();
                             (
                                 d.dirty(),
-                                d.revision(),
+                                d.content_revision(),
                                 d.edits_since_autosave(),
-                                d.last_autosaved_revision(),
+                                d.last_autosaved_content_revision(),
                             )
                         };
-                        if revision != shell.last_revision {
-                            shell.last_revision = revision;
+                        if content_revision != shell.last_content_revision {
+                            shell.last_content_revision = content_revision;
                             shell.last_edit_at = now;
                         }
                         let idle = now.duration_since(shell.last_edit_at).as_millis() as u64;
                         let since = now.duration_since(shell.last_autosave_at).as_millis() as u64;
                         if autosave_due(dirty, idle, since, edits)
-                            && autosaved_revision != Some(revision)
+                            && autosaved_revision != Some(content_revision)
                         {
                             // Refresh inside: candidates beside a
                             // changed path are protected before
@@ -3252,9 +3362,9 @@ impl Render for Shell {
         // quiet for a beat (caret-blink repaints drive them);
         // mid-typing they would restart on every revision.
         {
-            let revision = self.doc.borrow().revision();
-            if revision != self.render_revision {
-                self.render_revision = revision;
+            let content_revision = self.doc.borrow().content_revision();
+            if content_revision != self.render_content_revision {
+                self.render_content_revision = content_revision;
                 self.last_change_at = std::time::Instant::now();
             }
         }
@@ -3284,9 +3394,10 @@ impl Render for Shell {
             can_undo,
             can_redo,
             table_state,
+            proofing,
         ) = {
             let mut d = self.doc.borrow_mut();
-            let (fmt, font) = d.toolbar_state();
+            let (fmt, font, proofing) = d.toolbar_state();
             // Exact count when cached or idle; otherwise the
             // last count, stale-marked in the status bar.
             let words = match d.word_count_if_cached() {
@@ -3309,6 +3420,7 @@ impl Render for Shell {
                 d.can_undo(),
                 d.can_redo(),
                 d.table_state(),
+                proofing,
             )
         };
         let status = format!(
@@ -3493,7 +3605,7 @@ impl Render for Shell {
             // controls are toggles, Table/Find open a panel
             // (expanded), Undo/Redo are plain buttons.
             el = match label {
-                "Table" | "Find" => el.aria_expanded(active),
+                "Table" | "Find" | "Language" => el.aria_expanded(active),
                 "Undo" | "Redo" => el,
                 _ => el.aria_toggled(if active {
                     Toggled::True
@@ -3951,6 +4063,114 @@ impl Render for Shell {
                     .child(picker)
                     .child(controls),
             )
+        } else {
+            None
+        };
+
+        // Proofing panel row (batch 17), built only when
+        // open: the built-in language choices for the
+        // selection (active one checked; a selection whose
+        // language is not built in checks none and the
+        // heading says what it is), do-not-check, and the
+        // honest scope note — other languages need a
+        // dictionary this frontend does not install yet,
+        // so they are not offered as if they would proof.
+        let proofing_menu_row = if self.proofing_menu {
+            let entry = |selector: String,
+                         label: String,
+                         aria: String,
+                         active: bool|
+             -> gpui::Stateful<gpui::Div> {
+                div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector.clone())
+                    .role(Role::MenuItem)
+                    .aria_label(aria)
+                    .aria_selected(active)
+                    .focusable()
+                    .tab_stop(true)
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .bg(if active {
+                        rgb(palette::CONTROL_ACTIVE_BG)
+                    } else {
+                        rgb(palette::CONTROL_BG)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                    .child(if active {
+                        format!("✓ {label}")
+                    } else {
+                        label
+                    })
+            };
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(palette::PANEL_BG))
+                .text_color(rgb(palette::TEXT))
+                .child(
+                    div()
+                        .debug_selector(|| "proofing-heading".to_string())
+                        .text_color(rgb(palette::TEXT_HEADING))
+                        .child(format!(
+                            "Proofing language — {}",
+                            proofing_language_label(&proofing)
+                        )),
+                );
+            for (tag, name) in PROOFING_LANGUAGES {
+                let active = !proofing.no_proof
+                    && proofing
+                        .language
+                        .as_deref()
+                        .is_some_and(|lang| lang.eq_ignore_ascii_case(tag));
+                row = row.child(
+                    entry(
+                        format!("proofing-language-{tag}"),
+                        format!("{name} ({tag})"),
+                        format!("Proofing language {name}"),
+                        active,
+                    )
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        let result = s.doc.borrow_mut().set_proofing_language(tag);
+                        s.apply_proofing(result);
+                        window.focus(&s.focus, cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            row = row
+                .child(
+                    entry(
+                        "proofing-no-proof".to_string(),
+                        "Do not check".to_string(),
+                        "Do not check spelling or grammar for the selection".to_string(),
+                        proofing.no_proof,
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        let current = s.doc.borrow_mut().proofing_state().no_proof;
+                        let result = s.doc.borrow_mut().set_no_proof(!current);
+                        s.apply_proofing(result);
+                        window.focus(&s.focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .text_color(rgb(palette::TEXT_DIM))
+                        .child("Applies to the selection · built-in English dictionaries only"),
+                );
+            Some(row)
         } else {
             None
         };
@@ -4444,6 +4664,44 @@ impl Render for Shell {
                             cx.notify();
                         }
                     })))
+                    .child(toggle("Spellcheck", proofing.enabled, true).on_click(cx.listener(|s, _, _, cx| {
+                        let current = s.doc.borrow().spellcheck_enabled();
+                        match s.doc.borrow_mut().set_spellcheck(!current) {
+                            Ok(_) => {}
+                            Err(e) => s.status = e,
+                        }
+                        cx.notify();
+                    })))
+                    .child(
+                        div()
+                            .id("Language")
+                            .debug_selector(|| "toolbar-Language".to_string())
+                            .aria_label(format!(
+                                "Proofing language, currently {}",
+                                proofing_language_label(&proofing)
+                            ))
+                            .aria_expanded(self.proofing_menu)
+                            .tooltip(tooltip(control_spec("Language").1))
+                            .role(Role::Button)
+                            .focusable()
+                            .tab_stop(true)
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(if self.proofing_menu { rgb(palette::CONTROL_ACTIVE_BG) } else { rgb(palette::CONTROL_BG) })
+                            .text_color(rgb(palette::TEXT))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                            .child(format!("{} ▾", proofing_language_label(&proofing)))
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.toggle_proofing_menu(window, cx);
+                            })),
+                    )
                     .child(toggle("Find", self.find_bar.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
                         if s.find_bar.is_some() {
                             s.close_find_bar(window, cx);
@@ -4536,6 +4794,7 @@ impl Render for Shell {
             }))
             .children(font_menu_row)
             .children(table_menu_row)
+            .children(proofing_menu_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -4923,6 +5182,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH13"),
         env_flag_named("WC_DEMO_BATCH14"),
         env_flag_named("WC_DEMO_BATCH15"),
+        env_flag_named("WC_DEMO_BATCH17"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -4932,7 +5192,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH12")
             || env_flag_named("WC_DEMO_BATCH13")
             || env_flag_named("WC_DEMO_BATCH14")
-            || env_flag_named("WC_DEMO_BATCH15"))
+            || env_flag_named("WC_DEMO_BATCH15")
+            || env_flag_named("WC_DEMO_BATCH17"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -5312,6 +5573,51 @@ mod tests {
         assert!(!discard_allowed(&doc, &confirm, DiscardAction::Open));
         assert!(discard_allowed(&doc, &confirm, DiscardAction::Open));
         assert!(!discard_allowed(&doc, &confirm, DiscardAction::Close));
+        assert!(discard_allowed(&doc, &confirm, DiscardAction::Close));
+    }
+
+    /// Dot PR #34 P3 confirm interaction: confirmations bind
+    /// to the content revision, not the paint generation.
+    /// Toggling spellcheck (paint-only) between arming and
+    /// confirming must neither disarm a discard confirmation
+    /// nor stale a lossy-save warning — the content the user
+    /// was warned about is unchanged. A real edit after
+    /// arming still re-arms both.
+    #[test]
+    fn spellcheck_toggle_does_not_disarm_confirmations() {
+        let confirm: DiscardConfirm = Rc::new(RefCell::new(None));
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        doc.insert_text("Unsaved ").unwrap();
+        assert!(doc.dirty() && doc.spellcheck_enabled());
+
+        // Arm Close, toggle spellcheck off, confirm: the
+        // second attempt still discards.
+        assert!(!discard_allowed(&doc, &confirm, DiscardAction::Close));
+        let paint = doc.paint_generation();
+        assert!(!doc.set_spellcheck(false).unwrap());
+        assert!(doc.paint_generation() > paint, "paint moved");
+        assert!(
+            discard_allowed(&doc, &confirm, DiscardAction::Close),
+            "paint-only toggle must not disarm the discard confirmation"
+        );
+
+        // Same for an armed lossy-save warning, toggling back on.
+        let pending = PendingLossy::arm(&doc, PathBuf::from("notes.md"), DocFormat::Markdown);
+        assert!(doc.set_spellcheck(true).unwrap());
+        assert!(
+            pending.is_current(&doc),
+            "paint-only toggle must not stale the lossy warning"
+        );
+
+        // A real edit re-arms both: content changed after the
+        // warning, so neither confirmation covers it.
+        doc.insert_text("newer ").unwrap();
+        assert!(!pending.is_current(&doc), "edit stales the lossy warning");
+        assert!(
+            !discard_allowed(&doc, &confirm, DiscardAction::Close),
+            "edit re-arms the discard confirmation"
+        );
         assert!(discard_allowed(&doc, &confirm, DiscardAction::Close));
     }
 
@@ -6125,27 +6431,29 @@ mod tests {
     fn demo_fixture_requires_shot_and_no_supplied_document() {
         // Supplied document: never, whatever the flags say.
         assert_eq!(
-            demo_fixture(true, true, true, true, true, true, true, true, true, false),
+            demo_fixture(
+                true, true, true, true, true, true, true, true, true, false, false
+            ),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
         assert_eq!(
             demo_fixture(
-                false, false, true, true, true, true, true, true, true, false
+                false, false, true, true, true, true, true, true, true, false, false
             ),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, false, false, false, false, false
+                false, true, false, false, false, false, false, false, false, false, false
             ),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
             demo_fixture(
-                false, true, false, true, false, false, false, false, false, false
+                false, true, false, true, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -6156,11 +6464,12 @@ mod tests {
                 batch13: false,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, true, false, false, false, false, false, false, false
+                false, true, true, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -6171,11 +6480,12 @@ mod tests {
                 batch13: false,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, false, false, true, false, false, false, false, false
+                false, true, false, false, true, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -6186,11 +6496,12 @@ mod tests {
                 batch13: false,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, true, false, false, false, false
+                false, true, false, false, false, true, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -6201,11 +6512,12 @@ mod tests {
                 batch13: false,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             })
         );
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, false, false, true, false, false
+                false, true, false, false, false, false, false, true, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -6216,6 +6528,7 @@ mod tests {
                 batch13: true,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             })
         );
     }
@@ -6295,6 +6608,7 @@ mod tests {
                 batch13: false,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -6321,6 +6635,7 @@ mod tests {
                 batch13: false,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -6385,6 +6700,7 @@ mod tests {
                 batch13: false,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -6773,6 +7089,7 @@ mod tests {
                 batch13: true,
                 batch14: false,
                 batch15: false,
+                batch17: false,
             },
         );
         assert_eq!(
@@ -7705,7 +8022,7 @@ mod tests {
     fn batch14_fixture_arms_lossy_confirmation() {
         assert_eq!(
             demo_fixture(
-                false, true, false, false, false, false, false, false, true, false
+                false, true, false, false, false, false, false, false, true, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7716,6 +8033,7 @@ mod tests {
                 batch13: false,
                 batch14: true,
                 batch15: false,
+                batch17: false,
             })
         );
     }
@@ -8165,10 +8483,131 @@ mod tests {
     #[test]
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, true,
+            false, true, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
+    }
+
+    #[test]
+    fn proofing_language_label_states() {
+        let state = |language: Option<&str>, no_proof: bool| ProofingState {
+            enabled: true,
+            language: language.map(str::to_string),
+            no_proof,
+        };
+        assert_eq!(
+            proofing_language_label(&state(Some("en-GB"), false)),
+            "Lang: en-GB"
+        );
+        assert_eq!(
+            proofing_language_label(&state(None, false)),
+            "Lang: Mixed/unset"
+        );
+        // Do-not-check wins over the tag: nothing is
+        // proofed, whatever language the runs carry.
+        assert_eq!(
+            proofing_language_label(&state(Some("en-GB"), true)),
+            "Lang: no proof"
+        );
+        assert_eq!(control_spec("Spellcheck").0, "Check spelling as you type");
+        assert_eq!(control_spec("Language").0, "Proofing language");
+    }
+
+    #[test]
+    fn batch17_fixture_arms_proofing_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch17 fixture");
+        assert!(fixture.batch17);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        assert!(
+            doc.paragraph_text().starts_with("Teh quik brown fox"),
+            "misspelled sentence scripted: {:?}",
+            doc.paragraph_text()
+        );
+        let proofing = doc.proofing_state();
+        assert!(proofing.enabled, "spellcheck on in fixture");
+        assert_eq!(proofing.language.as_deref(), Some("en-US"));
+        assert!(!proofing.no_proof);
+    }
+
+    /// Batch 17 through real GPUI dispatch: the Spellcheck
+    /// toolbar toggle flips squiggles without dirtying,
+    /// the Language button opens the panel, picking en-GB
+    /// applies it and closes the panel, Do not check sets
+    /// no-proof, and Esc closes a reopened panel.
+    #[gpui::test]
+    fn gpui_dispatch_spellcheck_and_language_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let enabled = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().spellcheck_enabled())
+        };
+        let panel_open =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.proofing_menu);
+
+        assert!(enabled(cx), "spellcheck on by default");
+        let dirty_before = view.read_with(cx, |shell, _| shell.doc.borrow().dirty());
+        click(cx, "toolbar-Spellcheck");
+        assert!(!enabled(cx), "toggle turns squiggles off");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().dirty()),
+            dirty_before,
+            "toggle does not dirty"
+        );
+        click(cx, "toolbar-Spellcheck");
+        assert!(enabled(cx), "toggle turns squiggles back on");
+
+        click(cx, "toolbar-Language");
+        assert!(panel_open(cx), "Language button opens the panel");
+        click(cx, "proofing-language-en-GB");
+        assert!(!panel_open(cx), "picking a language closes the panel");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .proofing_state()
+                .language),
+            Some("en-GB".to_string()),
+            "en-GB applied to the selection/word at caret"
+        );
+
+        click(cx, "toolbar-Language");
+        assert!(panel_open(cx));
+        click(cx, "proofing-no-proof");
+        assert!(!panel_open(cx), "do-not-check closes the panel");
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .proofing_state()
+                .no_proof),
+            "no-proof applied"
+        );
+
+        click(cx, "toolbar-Language");
+        assert!(panel_open(cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!panel_open(cx), "Esc closes the proofing panel");
     }
 
     /// Batch 15 keyboard focus through real GPUI dispatch:

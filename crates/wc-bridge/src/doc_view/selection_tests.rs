@@ -1253,19 +1253,19 @@ fn edit_during_plain_drag_and_toolbar_mutation_cancel_gesture() {
 
 #[test]
 fn drag_revision_fence_refuses_stale_unit() {
-    // Defense in depth: even if a revision bump ever bypasses
-    // the explicit cancellation in `run`, the fence in
+    // Defense in depth: even if a content-revision bump ever
+    // bypasses the explicit cancellation in `run`, the fence in
     // `drag_to` refuses the stale unit and disarms.
     let mut v = view(THREE);
     let (page, x_beta, y) = point_at(&mut v, 0, 8);
     let (_, x_gamma, _) = point_at(&mut v, 0, 13);
     assert!(v.click(page, x_beta + 0.1, y, 2, false));
     assert_eq!(v.selected_text(), "beta ");
-    v.revision += 1; // simulate a mutation path that skipped cancel
+    v.content_revision += 1; // simulate a mutation path that skipped cancel
     assert!(!v.drag_to(page, x_gamma + 0.1, y));
     assert!(!v.drag_active(), "fence disarms the gesture");
     assert_eq!(v.selected_text(), "beta ", "selection untouched");
-    // A fresh click re-arms at the new revision and drags fine.
+    // A fresh click re-arms at the new content revision and drags fine.
     assert!(v.click(page, x_beta + 0.1, y, 2, false));
     assert!(v.drag_to(page, x_gamma + 0.1, y));
     assert_eq!(v.selected_text(), "beta gamma");

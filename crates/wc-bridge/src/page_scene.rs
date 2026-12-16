@@ -9,7 +9,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use wordcraft_engine::layout::display::Draw;
+use wordcraft_engine::layout::display::{Draw, Stroke};
 
 use crate::font_bridge::{FaceKey, FallbackReason, FontBridge, RunClass, RunTraits, classify};
 
@@ -81,6 +81,62 @@ pub struct FillRect {
     pub color: Rgba,
 }
 
+/// Line stroke style (batch 17), mirroring the engine's
+/// `Stroke` one-to-one. Dropping it — as extraction did
+/// before — painted every line solid: spelling squiggles
+/// (`Wave`, red) and grammar marks (`Double`, blue) came
+/// out as straight underlines, indistinguishable from a
+/// formatted underline, and dashed/dotted borders lost
+/// their pattern. The painter now draws each style.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LineStroke {
+    #[default]
+    Solid,
+    Dotted,
+    Dashed,
+    Double,
+    Triple,
+    /// Spelling squiggle.
+    Wave,
+    BorderDotted,
+    BorderDashed,
+    BorderDotDash,
+}
+
+impl From<Stroke> for LineStroke {
+    fn from(stroke: Stroke) -> Self {
+        match stroke {
+            Stroke::Solid => LineStroke::Solid,
+            Stroke::Dotted => LineStroke::Dotted,
+            Stroke::Dashed => LineStroke::Dashed,
+            Stroke::Double => LineStroke::Double,
+            Stroke::Triple => LineStroke::Triple,
+            Stroke::Wave => LineStroke::Wave,
+            Stroke::BorderDotted => LineStroke::BorderDotted,
+            Stroke::BorderDashed => LineStroke::BorderDashed,
+            Stroke::BorderDotDash => LineStroke::BorderDotDash,
+        }
+    }
+}
+
+impl LineStroke {
+    /// Dash/gap lengths in line widths, alternating, for
+    /// the dashed styles; `None` for solid/wave/double/
+    /// triple. Same patterns the engine's rasterizer uses
+    /// (`Stroke::dashes`), so native and hybrid painting
+    /// agree.
+    pub fn dashes(self) -> Option<&'static [f32]> {
+        match self {
+            LineStroke::Dotted => Some(&[1.0, 2.0]),
+            LineStroke::Dashed => Some(&[4.0, 2.0]),
+            LineStroke::BorderDotted => Some(&[1.0, 1.0]),
+            LineStroke::BorderDashed => Some(&[3.0, 1.0]),
+            LineStroke::BorderDotDash => Some(&[3.0, 1.0, 1.0, 1.0]),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct LineSeg {
     pub x0: f32,
@@ -89,6 +145,7 @@ pub struct LineSeg {
     pub y1: f32,
     pub width: f32,
     pub color: Rgba,
+    pub stroke: LineStroke,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -144,6 +201,12 @@ impl PageScene {
     pub fn glyph_runs(&self) -> impl Iterator<Item = &GlyphRun> {
         self.ops.iter().filter_map(|op| match &op.kind {
             OpKind::GlyphRun(r) => Some(r),
+            _ => None,
+        })
+    }
+    pub fn lines(&self) -> impl Iterator<Item = &LineSeg> {
+        self.ops.iter().filter_map(|op| match &op.kind {
+            OpKind::Line(l) => Some(l),
             _ => None,
         })
     }
@@ -290,6 +353,7 @@ fn extract_into(
                 y1,
                 width,
                 color,
+                stroke,
                 alpha,
                 ..
             } => scene.push(
@@ -301,6 +365,7 @@ fn extract_into(
                     y1: *y1,
                     width: *width,
                     color: rgba(*color, *alpha),
+                    stroke: LineStroke::from(*stroke),
                 }),
             ),
             Draw::Image { rect, .. } => scene.push(
