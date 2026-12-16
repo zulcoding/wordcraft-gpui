@@ -718,12 +718,17 @@ fn style_only_nested_list_convert_and_toggle_off_one_undo() {
 
 #[test]
 fn style_only_mixed_selection_indent_one_undo() {
+    // Resolved left indent of the caret paragraph: the
+    // paragraph-indent half of a mixed selection, asserted
+    // on document state rather than caret geometry.
+    let indent_left = |v: &DocumentView| {
+        let para = v.session.doc.para_at(&v.session.sel.focus).unwrap();
+        v.session.doc.styles.resolve_para(&para.props).indent_left
+    };
     let mut v = style_only_view(2, "decimal");
-    // Plain paragraph's starting position, for the
-    // paragraph-indent half of a mixed selection.
     nav(&mut v, "caret.docEnd", false);
-    nav(&mut v, "caret.home", false);
-    let plain_x = v.caret_rect().unwrap().1.x;
+    assert_eq!(v.paragraph_text(), "plain para");
+    let plain_indent = indent_left(&v);
     assert_eq!(v.list_kind(), None, "third paragraph is plain");
 
     // Indent everything: nested items demote, the plain
@@ -737,11 +742,12 @@ fn style_only_mixed_selection_indent_one_undo() {
         assert_eq!(v.list_level(), Some(3), "nested paragraph {para} demoted");
         nav(&mut v, "caret.paraDown", false);
     }
+    assert_eq!(v.paragraph_text(), "plain para");
     assert_eq!(v.list_kind(), None, "plain paragraph stays unlisted");
-    nav(&mut v, "caret.home", false);
     assert!(
-        v.caret_rect().unwrap().1.x > plain_x + 10.0,
-        "plain paragraph indented"
+        indent_left(&v) > plain_indent + 10.0,
+        "plain paragraph indented: {plain_indent} -> {}",
+        indent_left(&v)
     );
 
     v.undo().unwrap();
@@ -756,10 +762,11 @@ fn style_only_mixed_selection_indent_one_undo() {
         );
         nav(&mut v, "caret.paraDown", false);
     }
-    nav(&mut v, "caret.home", false);
+    assert_eq!(v.paragraph_text(), "plain para");
     assert!(
-        (v.caret_rect().unwrap().1.x - plain_x).abs() < 1.0,
-        "plain paragraph indent restored"
+        (indent_left(&v) - plain_indent).abs() < 0.1,
+        "plain paragraph indent restored: {plain_indent} -> {}",
+        indent_left(&v)
     );
     v.redo().unwrap();
     nav(&mut v, "caret.docStart", false);
