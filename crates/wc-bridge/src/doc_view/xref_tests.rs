@@ -846,3 +846,66 @@ fn update_fields_pageref_follows_toc_growth_in_one_click() {
     assert_eq!(page_of(&text, "Target\t"), pageref, "entry stable");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn update_fields_pageref_after_heading_field_grows_toc() {
+    // Dot PR #41 round 3 P2: heading TITLE field
+    // cached short, property long. One Update
+    // Fields must land PAGEREF on final page.
+    let chapters: Vec<String> = (1..=5).map(|n| format!("Chapter {n:02}")).collect();
+    let text = format!("T\nSee page \nTarget\n{}", chapters.join("\n"));
+    let mut v = view(&text);
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    // Replace heading text "T" with TITLE field cached "T".
+    v.set_paragraph_selection_bytes(0, 1);
+    v.session
+        .run(
+            "insert.field",
+            &serde_json::json!({"instr":"TITLE","result":"T"}),
+        )
+        .unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(v.paragraph_text(), "Target");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    for ch in &chapters {
+        v.nav("caret.paraDown", false).unwrap();
+        assert_eq!(&v.paragraph_text(), ch);
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+    }
+    v.nav("caret.docStart", false).unwrap();
+    assert!(!v.insert_toc(1).unwrap());
+    for _ in 0..60 {
+        if v.paragraph_text().starts_with("See page") {
+            break;
+        }
+        v.nav("caret.paraDown", false).unwrap();
+    }
+    assert!(
+        v.paragraph_text().starts_with("See page"),
+        "{}",
+        v.paragraph_text()
+    );
+    let end = v.paragraph_text().len();
+    v.set_paragraph_selection_bytes(end, end);
+    let page = v
+        .insert_cross_reference(&CrossRefKind::Heading, "Target", CrossRefShow::Page)
+        .unwrap();
+    v.session.doc.core.title = "LongTitleWord ".repeat(120).trim().to_string();
+    let before = body_text(&v);
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    let page_of = |prefix: &str| {
+        text.lines()
+            .find_map(|l| l.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("no {prefix:?} in {text:?}"))
+            .trim()
+            .to_string()
+    };
+    let pageref = page_of("See page ");
+    let entry = page_of("Target\t");
+    assert_ne!(pageref, page, "target moved: {text:?}");
+    assert_eq!(pageref, entry, "PAGEREF final page: {text:?}");
+    v.undo().unwrap();
+    assert_eq!(body_text(&v), before, "one undo");
+}

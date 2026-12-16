@@ -4086,13 +4086,34 @@ impl DocumentView {
             } else if preserved {
                 self.session.join_next_undo();
             }
-            self.session
-                .run(
-                    "references.updateFields",
-                    &serde_json::json!({ "all": true }),
-                )
-                .map_err(|e| e.to_string())?;
-            Ok(())
+            // Fixpoint (Dot PR #41 round 3 P2): a
+            // field result inside a heading (cached
+            // TITLE short, property long) can grow
+            // the TOC during the field pass itself,
+            // after PAGEREF pages were snapshotted
+            // from the shorter layout. Repeat the
+            // engine pass until the document is
+            // stable, so the last pass snapshots
+            // pages from the final field results
+            // and final TOC; bounded, and a
+            // document that never stabilizes
+            // refuses with everything restored.
+            for pass in 0..4 {
+                if pass > 0 || self.has_toc() {
+                    self.session.join_next_undo();
+                }
+                let before = self.session.doc.clone();
+                self.session
+                    .run(
+                        "references.updateFields",
+                        &serde_json::json!({ "all": true }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                if self.session.doc == before {
+                    return Ok(());
+                }
+            }
+            Err("Update Fields did not stabilize; nothing was changed".to_string())
         })();
         if let Err(e) = result {
             self.session.restore(snapshot);
