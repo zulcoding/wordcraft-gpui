@@ -731,18 +731,77 @@ enum Gate6Final {
     Invalid,
 }
 
+/// Default bound on waiting for the last frame's paint callback.
+/// A paint callback that never lands (occluded window, compositor
+/// stall, renderer wedge) must fail the run, not hang it forever:
+/// an unbounded wait produces no verdict at all, and a harness
+/// killed by hand could be misread as a pass. Override with
+/// `WC_GATE6_PAINT_TIMEOUT_MS` on very slow machines.
+const GATE6_PAINT_TIMEOUT_DEFAULT_MS: u64 = 10_000;
+
+/// Parse `WC_GATE6_FRAMES`: unset means the default target; a set
+/// value must be a positive integer. `0` is rejected outright —
+/// a zero-frame run paints nothing and must never report DONE —
+/// and unparseable values are rejected instead of silently
+/// falling back to the default, so a typo cannot fake a run
+/// configuration that was never actually used.
+fn gate6_parse_frames(raw: Option<&str>) -> Result<usize, String> {
+    match raw {
+        None => Ok(300),
+        Some(v) => match v.trim().parse::<usize>() {
+            Ok(n) if n >= 1 => Ok(n),
+            _ => Err(format!(
+                "WC_GATE6_FRAMES={v:?} is not a positive frame count; run INVALID"
+            )),
+        },
+    }
+}
+
+/// Parse `WC_GATE6_PAINT_TIMEOUT_MS` with the same discipline:
+/// unset means the default bound; a set value must be positive.
+fn gate6_parse_paint_timeout_ms(raw: Option<&str>) -> Result<u64, String> {
+    match raw {
+        None => Ok(GATE6_PAINT_TIMEOUT_DEFAULT_MS),
+        Some(v) => match v.trim().parse::<u64>() {
+            Ok(n) if n >= 1 => Ok(n),
+            _ => Err(format!(
+                "WC_GATE6_PAINT_TIMEOUT_MS={v:?} is not a positive timeout; run INVALID"
+            )),
+        },
+    }
+}
+
+/// Whether the bounded paint-callback wait has expired.
+fn gate6_paint_wait_expired(
+    wait_started: Option<Instant>,
+    now: Instant,
+    timeout: std::time::Duration,
+) -> bool {
+    wait_started.is_some_and(|started| now.duration_since(started) >= timeout)
+}
+
 /// Finalize only after the last frame's paint callback: DONE requires
 /// one paint sample per target frame and zero glyph errors, so an
 /// error on the final frame can never slip past as DONE. An invalid
-/// run likewise waits for its last produced frame to paint.
+/// run likewise waits for its last produced frame to paint — but
+/// only up to the paint timeout: if the callback never lands, the
+/// run finalizes INVALID instead of waiting forever. A zero target
+/// is invalid by construction (nothing was painted).
 fn gate6_final(
     frames: usize,
     target: usize,
     paint_samples: usize,
     errors: usize,
     invalid: bool,
+    paint_wait_expired: bool,
 ) -> Gate6Final {
+    if target == 0 {
+        return Gate6Final::Invalid;
+    }
     if paint_samples < frames {
+        if paint_wait_expired {
+            return Gate6Final::Invalid;
+        }
         return Gate6Final::Waiting;
     }
     if invalid || errors > 0 {
@@ -777,6 +836,12 @@ struct RealDisplay {
     original_doc: Document,
     original_sel: Selection,
     invalid: Option<String>,
+    paint_timeout: std::time::Duration,
+    /// When the bounded wait for the last paint callback began
+    /// (first render that produced no new frame while a produced
+    /// frame was still unpainted). `None` while frames are still
+    /// being produced.
+    wait_started: Option<Instant>,
 }
 
 impl Render for RealDisplay {
@@ -853,7 +918,30 @@ impl Render for RealDisplay {
         // Finalize only once the last produced frame's paint callback
         // has landed (paint_samples == frames, == target for DONE):
         // reporting in the render that produced the final frame would
-        // miss its sample and any glyph error it hits.
+        // miss its sample and any glyph error it hits. The wait is
+        // bounded: if no new frame is being produced (target reached
+        // or run already invalid) and the callback still has not
+        // landed within the paint timeout, finalize INVALID with a
+        // nonzero exit instead of polling forever.
+        let paint_samples = self.sink.borrow().paint_ms.len();
+        let waiting_for_paint = !produced_frame
+            && paint_samples < self.frames
+            && (self.invalid.is_some() || self.frames >= self.target);
+        if waiting_for_paint {
+            self.wait_started.get_or_insert_with(Instant::now);
+        } else {
+            self.wait_started = None;
+        }
+        let paint_wait_expired =
+            gate6_paint_wait_expired(self.wait_started, Instant::now(), self.paint_timeout);
+        if paint_wait_expired && self.invalid.is_none() {
+            self.invalid = Some(format!(
+                "paint callback timeout after {}ms: paint_samples={paint_samples} frames={} target={}; run INVALID",
+                self.paint_timeout.as_millis(),
+                self.frames,
+                self.target
+            ));
+        }
         let final_state = {
             let sink = self.sink.borrow();
             gate6_final(
@@ -862,6 +950,7 @@ impl Render for RealDisplay {
                 sink.paint_ms.len(),
                 sink.errors,
                 self.invalid.is_some(),
+                paint_wait_expired,
             )
         };
         if final_state != Gate6Final::Waiting && !self.reported {
@@ -1002,10 +1091,25 @@ impl Render for RealDisplay {
 }
 
 fn real_display() {
-    let target: usize = std::env::var("WC_GATE6_FRAMES")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(300);
+    // Reject a zero/unparseable frame target (and paint timeout)
+    // before opening any window: exit nonzero with an INVALID
+    // verdict instead of running a configuration nobody asked for.
+    let target = match gate6_parse_frames(std::env::var("WC_GATE6_FRAMES").ok().as_deref()) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("gate6 INVALID {e}");
+            std::process::exit(1);
+        }
+    };
+    let paint_timeout_ms = match gate6_parse_paint_timeout_ms(
+        std::env::var("WC_GATE6_PAINT_TIMEOUT_MS").ok().as_deref(),
+    ) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("gate6 INVALID {e}");
+            std::process::exit(1);
+        }
+    };
     let mut session = Session::new(fixture(25, true));
     let lay = session.layout();
     let pages = lay.pages.len();
@@ -1112,6 +1216,8 @@ fn real_display() {
                     rss: Vec::new(),
                     last: None,
                     reported: false,
+                    paint_timeout: std::time::Duration::from_millis(paint_timeout_ms),
+                    wait_started: None,
                 })
             },
         )
@@ -1241,7 +1347,8 @@ fn main() {
 mod tests {
     use super::{
         Gate6Final, bench_csv_lines, font_registration_check, gate6_exit_code, gate6_final,
-        gate6_run_step, gate6_summary_lines, glyph_outcome,
+        gate6_paint_wait_expired, gate6_parse_frames, gate6_parse_paint_timeout_ms, gate6_run_step,
+        gate6_summary_lines, glyph_outcome,
     };
     use wordcraft_engine::doc::Pos;
     use wordcraft_engine::{Selection, Session, sample};
@@ -1351,21 +1458,91 @@ mod tests {
     fn gate6_done_waits_for_last_paint_callback() {
         // Target 1: the render that produced the only frame must not
         // finalize before its paint callback lands a sample.
-        assert_eq!(gate6_final(1, 1, 0, 0, false), Gate6Final::Waiting);
-        assert_eq!(gate6_final(1, 1, 1, 0, false), Gate6Final::Done);
+        assert_eq!(gate6_final(1, 1, 0, 0, false, false), Gate6Final::Waiting);
+        assert_eq!(gate6_final(1, 1, 1, 0, false, false), Gate6Final::Done);
         // Error on the final (only) frame prevents DONE.
-        assert_eq!(gate6_final(1, 1, 1, 1, false), Gate6Final::Invalid);
-        assert_eq!(gate6_final(1, 1, 1, 0, true), Gate6Final::Invalid);
+        assert_eq!(gate6_final(1, 1, 1, 1, false, false), Gate6Final::Invalid);
+        assert_eq!(gate6_final(1, 1, 1, 0, true, false), Gate6Final::Invalid);
         // Target N: samples must reach N; last-frame error invalidates.
-        assert_eq!(gate6_final(300, 300, 299, 0, false), Gate6Final::Waiting);
-        assert_eq!(gate6_final(300, 300, 300, 0, false), Gate6Final::Done);
-        assert_eq!(gate6_final(300, 300, 300, 2, false), Gate6Final::Invalid);
+        assert_eq!(
+            gate6_final(300, 300, 299, 0, false, false),
+            Gate6Final::Waiting
+        );
+        assert_eq!(
+            gate6_final(300, 300, 300, 0, false, false),
+            Gate6Final::Done
+        );
+        assert_eq!(
+            gate6_final(300, 300, 300, 2, false, false),
+            Gate6Final::Invalid
+        );
         // Mid-run invalid also waits for its last produced frame.
-        assert_eq!(gate6_final(5, 300, 4, 0, true), Gate6Final::Waiting);
-        assert_eq!(gate6_final(5, 300, 5, 0, true), Gate6Final::Invalid);
+        assert_eq!(gate6_final(5, 300, 4, 0, true, false), Gate6Final::Waiting);
+        assert_eq!(gate6_final(5, 300, 5, 0, true, false), Gate6Final::Invalid);
         // Exit codes: valid 0, invalid nonzero.
         assert_eq!(gate6_exit_code(&Gate6Final::Done), 0);
         assert_ne!(gate6_exit_code(&Gate6Final::Invalid), 0);
+    }
+
+    #[test]
+    fn gate6_frames_zero_and_garbage_rejected() {
+        // Unset keeps the documented default; positive values pass.
+        assert_eq!(gate6_parse_frames(None), Ok(300));
+        assert_eq!(gate6_parse_frames(Some("1")), Ok(1));
+        assert_eq!(gate6_parse_frames(Some("600")), Ok(600));
+        // Zero frames paints nothing and must never be a valid run;
+        // garbage must not silently fall back to the default.
+        for bad in ["0", "-1", "abc", "", "  ", "3.5", "99999999999999999999999"] {
+            let err = gate6_parse_frames(Some(bad)).unwrap_err();
+            assert!(err.contains("INVALID"), "{bad:?}: {err}");
+        }
+        // Defense in depth: even if a zero target reached the
+        // finalizer, it is Invalid, never Done.
+        assert_eq!(gate6_final(0, 0, 0, 0, false, false), Gate6Final::Invalid);
+        assert_ne!(gate6_exit_code(&gate6_final(0, 0, 0, 0, false, false)), 0);
+    }
+
+    #[test]
+    fn gate6_paint_wait_is_bounded_and_times_out_invalid() {
+        use std::time::{Duration, Instant};
+        // Timeout parsing mirrors the frame-count discipline.
+        assert_eq!(gate6_parse_paint_timeout_ms(None), Ok(10_000));
+        assert_eq!(gate6_parse_paint_timeout_ms(Some("250")), Ok(250));
+        for bad in ["0", "-5", "soon", ""] {
+            assert!(gate6_parse_paint_timeout_ms(Some(bad)).is_err(), "{bad:?}");
+        }
+        // Not waiting yet, or still inside the bound: not expired.
+        let t0 = Instant::now();
+        assert!(!gate6_paint_wait_expired(
+            None,
+            t0 + Duration::from_secs(60),
+            Duration::from_millis(10_000)
+        ));
+        assert!(!gate6_paint_wait_expired(
+            Some(t0),
+            t0 + Duration::from_millis(9_999),
+            Duration::from_millis(10_000)
+        ));
+        // At/past the bound: expired.
+        assert!(gate6_paint_wait_expired(
+            Some(t0),
+            t0 + Duration::from_millis(10_000),
+            Duration::from_millis(10_000)
+        ));
+        // Expired wait with the last paint still missing finalizes
+        // INVALID (nonzero exit), for both a completed target and
+        // a mid-run invalid run — never an unbounded Waiting.
+        assert_eq!(
+            gate6_final(300, 300, 299, 0, false, true),
+            Gate6Final::Invalid
+        );
+        assert_eq!(gate6_final(5, 300, 4, 0, true, true), Gate6Final::Invalid);
+        assert_ne!(
+            gate6_exit_code(&gate6_final(300, 300, 299, 0, false, true)),
+            0
+        );
+        // If the paint did land, expiry is moot: normal verdicts.
+        assert_eq!(gate6_final(300, 300, 300, 0, false, true), Gate6Final::Done);
     }
 
     #[test]

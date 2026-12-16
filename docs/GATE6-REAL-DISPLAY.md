@@ -19,7 +19,14 @@ WC_GATE6_FRAMES=600 scripts/gate6.sh
   native `paint_glyph` every frame. Prints env (DISPLAY /
   WAYLAND_DISPLAY / session type / scale factor), `real_display_paint_ms`
   and `real_display_frame_ms` CSV p50/p95, glyph count/errors, RSS
-  start/end/max. Frames via `WC_GATE6_FRAMES` (default 300).
+  start/end/max. Frames via `WC_GATE6_FRAMES` (default 300; must be a
+  positive integer — `0` or an unparseable value exits nonzero with
+  `gate6 INVALID` before any window opens, since a zero-frame run
+  paints nothing and must never report DONE). The wait for the last
+  frame's paint callback is bounded by `WC_GATE6_PAINT_TIMEOUT_MS`
+  (default 10000): if the callback never lands, the run finalizes
+  `gate6 INVALID paint callback timeout …` and exits nonzero instead
+  of hanging.
 
 ## Checklist to close #6 (real machine)
 
