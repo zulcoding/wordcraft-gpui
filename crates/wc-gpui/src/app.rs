@@ -378,8 +378,7 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.docStart", false);
         let _ = doc.nav("caret.paraDown", false);
         let _ = doc.nav("caret.paraDown", false);
-        let _ = doc.nav("caret.home", false);
-        let _ = doc.nav("caret.end", true);
+        let _ = doc.select_paragraph();
         let _ = doc.set_font_family("Georgia");
         let _ = doc.set_font_size(16.0);
         let _ = doc.set_font_color(FontColor::Rgb(0xC00000));
