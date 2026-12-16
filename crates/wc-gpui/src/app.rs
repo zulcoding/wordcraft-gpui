@@ -21,9 +21,9 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState,
-    HeaderFooterKind, ListKind, PROOFING_LANGUAGES, ParaStyle, PictureState, ProofingIssue,
-    ProofingIssueKind, ProofingState, SavedSelection, TableState, UNSUPPORTED_SCAN_BUDGET,
-    autosave_due,
+    HeaderFooterKind, ListKind, MarginPreset, PROOFING_LANGUAGES, PageSetupState, ParaStyle,
+    PictureState, ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, TableState,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -227,6 +227,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Edit the footer this page shows (created if none)",
             None,
         ),
+        "Page setup" => (
+            "Page setup panel",
+            "Margins, orientation, and columns for the caret section",
+            None,
+        ),
         "Close H/F" => (
             "Close header and footer",
             "Close header and footer, back to the body (Esc)",
@@ -415,6 +420,23 @@ fn suggestions_heading(issue: Option<&ProofingIssue>) -> String {
     }
 }
 
+/// Points as the shell reports them: whole points plain
+/// (`135`), fractions kept to two decimals with trailing
+/// zeros trimmed (`180.5`, `63.25`) — never rounded to a
+/// whole point the document does not hold (Dot PR #36
+/// P3: a 180.5 pt picture width reported "181 pt").
+fn pt_label(value: f32) -> String {
+    let text = format!("{value:.2}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    // A tiny negative rounds to "-0", which is not a
+    // margin the document holds.
+    if text == "-0" {
+        "0".to_string()
+    } else {
+        text.to_string()
+    }
+}
+
 /// Picture panel heading (batch 19): the targeted
 /// picture's displayed size and alt text, or honestly
 /// that no single picture is targeted and the controls
@@ -427,14 +449,76 @@ fn picture_heading(state: Option<&PictureState>, stale: bool) -> String {
             "No single picture selected — click after a picture, or select it, then reopen".into()
         }
         Some(state) if stale => format!(
-            "Picture {:.0} × {:.0} pt — changed since the panel opened; close and reopen",
-            state.width_pt, state.height_pt
+            "Picture {} × {} pt — changed since the panel opened; close and reopen",
+            pt_label(state.width_pt),
+            pt_label(state.height_pt)
         ),
         Some(state) => format!(
-            "Picture {:.0} × {:.0} pt · alt: {:?}",
-            state.width_pt, state.height_pt, state.alt
+            "Picture {} × {} pt · alt: {:?}",
+            pt_label(state.width_pt),
+            pt_label(state.height_pt),
+            state.alt
         ),
     }
+}
+
+/// Page setup panel heading (batch 20): the caret
+/// section's page, orientation, margins, and columns as
+/// snapshot at open / last apply. A stale panel says so
+/// instead of describing a section its buttons would
+/// refuse; a selection spanning sections says the apply
+/// reaches all of them, because the values shown are
+/// the caret section's. Exact (negative) margins show
+/// signed, as the document holds them.
+fn page_setup_heading(state: &PageSetupState, stale: bool) -> String {
+    let columns = if state.columns_unequal && state.columns == 2 {
+        match state.columns_narrow_left {
+            Some(true) => "2 columns (Left)".to_string(),
+            Some(false) => "2 columns (Right)".to_string(),
+            None => format!("{} unequal columns", state.columns),
+        }
+    } else if state.columns_unequal {
+        format!("{} unequal columns", state.columns)
+    } else if state.columns == 1 {
+        "1 column".to_string()
+    } else {
+        format!("{} columns", state.columns)
+    };
+    let section = match state.section_index {
+        Some(index) => format!("section {} of {}", index + 1, state.section_count),
+        None => format!("header/footer section of {}", state.section_count),
+    };
+    let scope = if state.selected_sections > 1 {
+        format!(
+            " · selection spans {} sections — applies to all",
+            state.selected_sections
+        )
+    } else {
+        String::new()
+    };
+    let stale_note = if stale {
+        " — changed since the panel opened; close and reopen"
+    } else {
+        ""
+    };
+    format!(
+        "Page setup — {} {} × {} pt · margins T{} B{} L{} R{} · {} · {}{}{}",
+        if state.landscape {
+            "landscape"
+        } else {
+            "portrait"
+        },
+        pt_label(state.page_w_pt),
+        pt_label(state.page_h_pt),
+        pt_label(state.margin_top_pt),
+        pt_label(state.margin_bottom_pt),
+        pt_label(state.margin_left_pt),
+        pt_label(state.margin_right_pt),
+        columns,
+        section,
+        scope,
+        stale_note,
+    )
 }
 
 /// Where "Add to Dictionary" persists (batch 18):
@@ -677,6 +761,7 @@ struct DemoFixture {
     batch17: bool,
     batch18: bool,
     batch19: bool,
+    batch20: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -700,6 +785,7 @@ fn demo_fixture(
     demo_batch17: bool,
     demo_batch18: bool,
     demo_batch19: bool,
+    demo_batch20: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -713,7 +799,8 @@ fn demo_fixture(
             || demo_batch15
             || demo_batch17
             || demo_batch18
-            || demo_batch19)
+            || demo_batch19
+            || demo_batch20)
     {
         return None;
     }
@@ -729,6 +816,7 @@ fn demo_fixture(
         batch17: demo_batch17,
         batch18: demo_batch18,
         batch19: demo_batch19,
+        batch20: demo_batch20,
     })
 }
 
@@ -887,6 +975,16 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         }
         let _ = doc.resize_picture_percent(150.0);
         let _ = doc.set_picture_alt("Teal to orange gradient");
+    }
+    if fixture.batch20 {
+        // Scripted evidence (screenshot): narrow margins,
+        // landscape, and two columns on the sample — the
+        // page setup panel opens over it in `Shell::new`
+        // with Narrow / Landscape / Two checked.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.set_margin_preset(MarginPreset::Narrow);
+        let _ = doc.set_orientation(true);
+        let _ = doc.set_columns(2);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -1941,6 +2039,117 @@ impl PicturePanel {
     }
 }
 
+/// Which page-setup-panel field holds keyboard focus
+/// (batch 20): Tab cycles, Enter applies the field's
+/// group (exact margins, or column space), Esc closes —
+/// the picture panel's model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageSetupField {
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Space,
+}
+
+impl PageSetupField {
+    const ALL: [PageSetupField; 5] = [
+        PageSetupField::Top,
+        PageSetupField::Bottom,
+        PageSetupField::Left,
+        PageSetupField::Right,
+        PageSetupField::Space,
+    ];
+
+    fn step(self, forward: bool) -> Self {
+        let index = Self::ALL.iter().position(|f| *f == self).unwrap_or(0);
+        let next = if forward {
+            (index + 1) % Self::ALL.len()
+        } else {
+            (index + Self::ALL.len() - 1) % Self::ALL.len()
+        };
+        Self::ALL[next]
+    }
+}
+
+/// Page setup panel state (batch 20): the caret
+/// section's setup as of open / last successful apply,
+/// pinned to the exact document, content revision, and
+/// selection like the picture panel. The margin / space
+/// fields are snapshots of that section; if the
+/// document, revision, or selection moves while the
+/// panel is open, applies refuse instead of restyling
+/// whatever section happens to be targeted then.
+struct PageSetupPanel {
+    pin: ImagePickerPin,
+    state: PageSetupState,
+    top: TextField,
+    bottom: TextField,
+    left: TextField,
+    right: TextField,
+    space: TextField,
+    field: PageSetupField,
+}
+
+impl PageSetupPanel {
+    fn capture(doc: &mut DocumentView) -> Self {
+        let state = doc.page_setup_state();
+        Self {
+            pin: ImagePickerPin::capture(doc),
+            top: TextField::new(format!("{}", state.margin_top_pt)),
+            bottom: TextField::new(format!("{}", state.margin_bottom_pt)),
+            left: TextField::new(format!("{}", state.margin_left_pt)),
+            right: TextField::new(format!("{}", state.margin_right_pt)),
+            space: TextField::new(format!("{}", state.column_space_pt)),
+            state,
+            field: PageSetupField::Top,
+        }
+    }
+
+    /// Re-pin and re-snapshot after a successful apply,
+    /// so the next click acts on the section as it now
+    /// is. Field text the user typed but has not applied
+    /// yet survives the refresh (`preserve_*`): clicking
+    /// Landscape must not erase half-typed margins.
+    fn refresh(&mut self, doc: &mut DocumentView, preserve_margins: bool, preserve_space: bool) {
+        let field = self.field;
+        let margins = preserve_margins.then(|| {
+            (
+                self.top.clone(),
+                self.bottom.clone(),
+                self.left.clone(),
+                self.right.clone(),
+            )
+        });
+        let space = preserve_space.then(|| self.space.clone());
+        *self = Self::capture(doc);
+        self.field = field;
+        if let Some((top, bottom, left, right)) = margins {
+            self.top = top;
+            self.bottom = bottom;
+            self.left = left;
+            self.right = right;
+        }
+        if let Some(space) = space {
+            self.space = space;
+        }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.pin.is_current(doc)
+    }
+
+    fn active_field(&mut self) -> &mut TextField {
+        match self.field {
+            PageSetupField::Top => &mut self.top,
+            PageSetupField::Bottom => &mut self.bottom,
+            PageSetupField::Left => &mut self.left,
+            PageSetupField::Right => &mut self.right,
+            PageSetupField::Space => &mut self.space,
+        }
+    }
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
@@ -1988,6 +2197,14 @@ struct Shell {
     /// handle so typing never leaks into the document.
     picture_panel: Option<PicturePanel>,
     picture_focus: FocusHandle,
+    /// Page setup panel (batch 20): margins /
+    /// orientation / columns for the caret section,
+    /// open under the toolbar like a font menu (one
+    /// panel at a time). `None` when closed; its fields
+    /// have their own focus handle so typing never
+    /// leaks into the document.
+    page_setup_panel: Option<PageSetupPanel>,
+    page_setup_focus: FocusHandle,
     /// Custom dictionary file for Add to Dictionary
     /// (batch 18), wired into every document this shell
     /// shows. `None` in tests and when no config folder
@@ -2135,6 +2352,14 @@ impl Shell {
         } else {
             None
         };
+        // Batch 20 screenshot fixture: page setup panel
+        // open over the scripted narrow / landscape /
+        // two-column sample.
+        let page_setup_panel = if fixture.is_some_and(|f| f.batch20) {
+            Some(PageSetupPanel::capture(&mut doc))
+        } else {
+            None
+        };
         // Batch 14 screenshot fixture: the lossy Markdown
         // confirmation row armed over the sample (nothing
         // written — the row is the evidence), Export PDF in
@@ -2174,6 +2399,8 @@ impl Shell {
             suggestions_cache: None,
             picture_panel,
             picture_focus: cx.focus_handle(),
+            page_setup_panel,
+            page_setup_focus: cx.focus_handle(),
             dictionary_path,
             pending_lossy,
             markdown_confirmed: None,
@@ -2254,6 +2481,7 @@ impl Shell {
         self.proofing_menu = false;
         self.suggestions_menu = false;
         self.picture_panel = None;
+        self.page_setup_panel = None;
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
@@ -2293,6 +2521,7 @@ impl Shell {
             self.proofing_menu = false;
             self.suggestions_menu = false;
             self.picture_panel = None;
+            self.page_setup_panel = None;
             self.table_hover = None;
         }
         window.focus(&self.focus, cx);
@@ -2337,6 +2566,7 @@ impl Shell {
             self.table_hover = None;
             self.suggestions_menu = false;
             self.picture_panel = None;
+            self.page_setup_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2366,6 +2596,7 @@ impl Shell {
             self.proofing_menu = false;
             self.suggestions_cache = None;
             self.picture_panel = None;
+            self.page_setup_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2411,6 +2642,7 @@ impl Shell {
             Ok(status) => {
                 self.suggestions_menu = false;
                 self.picture_panel = None;
+                self.page_setup_panel = None;
                 self.suggestions_cache = None;
                 self.status = status;
             }
@@ -2476,12 +2708,14 @@ impl Shell {
                 self.suggestions_menu = true;
                 self.suggestions_cache = None;
                 self.picture_panel = None;
+                self.page_setup_panel = None;
                 self.scroll_to_caret();
                 self.status = suggestions_heading(Some(&issue));
             }
             Ok(None) => {
                 self.suggestions_menu = false;
                 self.picture_panel = None;
+                self.page_setup_panel = None;
                 self.status = "Spelling and grammar check complete".into();
             }
             Err(e) => self.status = e,
@@ -2556,6 +2790,7 @@ impl Shell {
     fn toggle_picture_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.picture_panel.is_some() {
             self.picture_panel = None;
+            self.page_setup_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.font_menu = None;
@@ -2563,6 +2798,7 @@ impl Shell {
             self.table_hover = None;
             self.proofing_menu = false;
             self.suggestions_menu = false;
+            self.page_setup_panel = None;
             self.picture_panel = Some(PicturePanel::capture(&self.doc.borrow()));
             window.focus(&self.picture_focus, cx);
         }
@@ -2571,6 +2807,7 @@ impl Shell {
 
     fn close_picture_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picture_panel = None;
+        self.page_setup_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -2655,7 +2892,7 @@ impl Shell {
             .doc
             .borrow_mut()
             .resize_picture_width(width)
-            .map(|()| format!("Picture width set to {width:.0} pt"));
+            .map(|()| format!("Picture width set to {} pt", pt_label(width)));
         self.apply_picture(result, false, true);
     }
 
@@ -2674,6 +2911,349 @@ impl Shell {
             .set_picture_alt(&text)
             .map(|()| "Picture alt text updated".to_string());
         self.apply_picture(result, true, false);
+    }
+
+    // --- Page setup panel (batch 20) ---
+
+    /// Open/close the page setup panel from its toolbar
+    /// button. Opening snapshots the caret section and
+    /// pins it (see `PageSetupPanel`), closes every
+    /// other panel, and focuses the top-margin field so
+    /// typing edits margins, never the document.
+    fn toggle_page_setup_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page_setup_panel.is_some() {
+            self.page_setup_panel = None;
+            window.focus(&self.focus, cx);
+        } else {
+            self.font_menu = None;
+            self.table_menu = false;
+            self.table_hover = None;
+            self.proofing_menu = false;
+            self.suggestions_menu = false;
+            self.picture_panel = None;
+            self.page_setup_panel = Some(PageSetupPanel::capture(&mut self.doc.borrow_mut()));
+            window.focus(&self.page_setup_focus, cx);
+        }
+        cx.notify();
+    }
+
+    fn close_page_setup_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.page_setup_panel = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the open panel still describes the exact
+    /// document / revision / selection it snapshot. A
+    /// stale apply refuses with the reason in the status
+    /// bar and changes nothing.
+    fn page_setup_pin_current(&mut self) -> bool {
+        let current = self
+            .page_setup_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_current(&self.doc.borrow()));
+        if !current && self.page_setup_panel.is_some() {
+            self.status =
+                "Page setup changed since the panel opened — close and reopen the Page setup panel"
+                    .into();
+        }
+        current
+    }
+
+    /// Bookkeep one page setup apply: success re-pins
+    /// the panel to the new revision/state and says what
+    /// happened; a refusal (protected document, margins
+    /// leaving no room) keeps the panel open with the
+    /// reason.
+    fn apply_page_setup(
+        &mut self,
+        result: Result<String, String>,
+        preserve_margins: bool,
+        preserve_space: bool,
+    ) {
+        match result {
+            Ok(status) => {
+                self.status = status;
+                if let Some(panel) = &mut self.page_setup_panel {
+                    panel.refresh(&mut self.doc.borrow_mut(), preserve_margins, preserve_space);
+                }
+                self.scroll_to_caret();
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    fn margin_preset_click(&mut self, preset: MarginPreset) {
+        if !self.page_setup_pin_current() {
+            return;
+        }
+        let [top, bottom, left, right] = preset.margins_pt();
+        let result = self.doc.borrow_mut().set_margin_preset(preset).map(|()| {
+            format!(
+                "Margins: {} (T{} B{} L{} R{} pt{})",
+                preset.label(),
+                pt_label(top),
+                pt_label(bottom),
+                pt_label(left),
+                pt_label(right),
+                if preset == MarginPreset::Mirrored {
+                    ", mirror margins on"
+                } else {
+                    ""
+                },
+            )
+        });
+        self.apply_page_setup(result, false, true);
+    }
+
+    fn margins_apply(&mut self) {
+        if !self.page_setup_pin_current() {
+            return;
+        }
+        let texts = self.page_setup_panel.as_ref().map(|panel| {
+            [
+                ("Top", panel.top.text.trim().to_string()),
+                ("Bottom", panel.bottom.text.trim().to_string()),
+                ("Left", panel.left.text.trim().to_string()),
+                ("Right", panel.right.text.trim().to_string()),
+            ]
+        });
+        let Some(texts) = texts else { return };
+        let mut margins = [0.0_f32; 4];
+        for (index, (name, text)) in texts.iter().enumerate() {
+            match text.parse::<f32>() {
+                Ok(value) => margins[index] = value,
+                Err(_) => {
+                    self.status = format!("{name} margin must be a number of points, 0 or more");
+                    return;
+                }
+            }
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_margins(margins[0], margins[1], margins[2], margins[3])
+            .map(|()| {
+                format!(
+                    "Margins set to T{} B{} L{} R{} pt",
+                    pt_label(margins[0]),
+                    pt_label(margins[1]),
+                    pt_label(margins[2]),
+                    pt_label(margins[3]),
+                )
+            });
+        self.apply_page_setup(result, false, true);
+    }
+
+    fn orientation_click(&mut self, landscape: bool) {
+        if !self.page_setup_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().set_orientation(landscape).map(|()| {
+            if landscape {
+                "Orientation: landscape".to_string()
+            } else {
+                "Orientation: portrait".to_string()
+            }
+        });
+        self.apply_page_setup(result, true, true);
+    }
+
+    fn columns_click(&mut self, count: u32) {
+        if !self.page_setup_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().set_columns(count).map(|()| {
+            if count == 1 {
+                "Columns: one".to_string()
+            } else {
+                format!("Columns: {count} equal")
+            }
+        });
+        self.apply_page_setup(result, true, false);
+    }
+
+    fn columns_unequal_click(&mut self, narrow_left: bool) {
+        if !self.page_setup_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_columns_unequal(narrow_left)
+            .map(|()| {
+                if narrow_left {
+                    "Columns: two, narrow left".to_string()
+                } else {
+                    "Columns: two, narrow right".to_string()
+                }
+            });
+        self.apply_page_setup(result, true, false);
+    }
+
+    fn column_separator_click(&mut self) {
+        if !self.page_setup_pin_current() {
+            return;
+        }
+        let Some(separator) = self
+            .page_setup_panel
+            .as_ref()
+            .map(|panel| !panel.state.column_separator)
+        else {
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_column_separator(separator)
+            .map(|()| {
+                if separator {
+                    "Column separator line on".to_string()
+                } else {
+                    "Column separator line off".to_string()
+                }
+            });
+        self.apply_page_setup(result, true, true);
+    }
+
+    fn column_space_apply(&mut self) {
+        if !self.page_setup_pin_current() {
+            return;
+        }
+        let text = self
+            .page_setup_panel
+            .as_ref()
+            .map(|panel| panel.space.text.trim().to_string())
+            .unwrap_or_default();
+        let Ok(space) = text.parse::<f32>() else {
+            self.status = "Column space must be a number of points, 0–300".into();
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_column_space(space)
+            .map(|()| format!("Column space set to {} pt", pt_label(space)));
+        self.apply_page_setup(result, true, false);
+    }
+
+    /// Keys while a page-setup-panel field holds focus.
+    /// Everything is consumed here (the caller stops
+    /// propagation) so typing can never leak into the
+    /// document; Enter applies the active field's group,
+    /// Tab / Shift+Tab cycle fields, Esc closes back to
+    /// the page.
+    fn page_setup_panel_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        if cmd_mod {
+            match ks.key.as_str() {
+                "s" if extend => self.save_as_dialog(cx),
+                "s" => self.save(cx),
+                "z" | "y" => {
+                    let redo = ks.key == "y" || extend;
+                    let _ = if redo {
+                        self.doc.borrow_mut().redo()
+                    } else {
+                        self.doc.borrow_mut().undo()
+                    };
+                    self.scroll_to_caret();
+                }
+                "a" => {
+                    if let Some(panel) = &mut self.page_setup_panel {
+                        panel.active_field().select_all();
+                    }
+                }
+                "c" | "x" => {
+                    let text = self
+                        .page_setup_panel
+                        .as_mut()
+                        .map(|panel| panel.active_field().selected_text())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    if ks.key == "x"
+                        && let Some(panel) = &mut self.page_setup_panel
+                    {
+                        panel.active_field().backspace();
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text().map(|t| t.to_string()))
+                        && let Some(panel) = &mut self.page_setup_panel
+                    {
+                        panel.active_field().insert(&text);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.close_page_setup_panel(window, cx);
+                return;
+            }
+            "enter" => {
+                match self.page_setup_panel.as_ref().map(|panel| panel.field) {
+                    Some(PageSetupField::Space) => self.column_space_apply(),
+                    Some(_) => self.margins_apply(),
+                    None => {}
+                }
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                if let Some(panel) = &mut self.page_setup_panel {
+                    panel.field = panel.field.step(!extend);
+                    panel.active_field().select_all();
+                }
+                cx.notify();
+                return;
+            }
+            "backspace" | "delete" | "left" | "right" | "home" | "end" => {
+                if let Some(panel) = &mut self.page_setup_panel {
+                    let field = panel.active_field();
+                    match ks.key.as_str() {
+                        "backspace" => field.backspace(),
+                        "delete" => field.delete(),
+                        "left" => field.move_left(extend),
+                        "right" => field.move_right(extend),
+                        "home" => field.move_cursor(0, extend),
+                        "end" => {
+                            let len = field.text.len();
+                            field.move_cursor(len, extend);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(text) = ordinary_key_text(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.platform,
+            ks.modifiers.alt,
+            ev.prefer_character_input,
+        ) && let Some(panel) = &mut self.page_setup_panel
+        {
+            panel.active_field().insert(&text);
+            cx.notify();
+        }
     }
 
     /// Keys while a picture-panel field holds focus.
@@ -2816,6 +3396,7 @@ impl Shell {
         self.proofing_menu = false;
         self.suggestions_menu = false;
         self.picture_panel = None;
+        self.page_setup_panel = None;
         let result = self.doc.borrow_mut().edit_header_footer(kind);
         match result {
             Ok(()) => {
@@ -2858,6 +3439,7 @@ impl Shell {
         self.proofing_menu = false;
         self.suggestions_menu = false;
         self.picture_panel = None;
+        self.page_setup_panel = None;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -2928,6 +3510,7 @@ impl Shell {
         self.proofing_menu = false;
         self.suggestions_menu = false;
         self.picture_panel = None;
+        self.page_setup_panel = None;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -3293,6 +3876,7 @@ impl Shell {
         let doc_focused = self.focus.is_focused(window);
         let find_focused = self.find_focus.is_focused(window);
         let picture_focused = self.picture_focus.is_focused(window);
+        let page_setup_focused = self.page_setup_focus.is_focused(window);
         if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
@@ -3302,7 +3886,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if !doc_focused && !find_focused && !picture_focused {
+        if !doc_focused && !find_focused && !picture_focused && !page_setup_focused {
             match ks.key.as_str() {
                 "tab" if ks.modifiers.shift => {
                     window.focus_prev(cx);
@@ -3326,6 +3910,9 @@ impl Shell {
                         window.focus(&self.focus, cx);
                     } else if self.proofing_menu {
                         self.proofing_menu = false;
+                        window.focus(&self.focus, cx);
+                    } else if self.page_setup_panel.is_some() {
+                        self.page_setup_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.picture_panel.is_some() {
                         self.picture_panel = None;
@@ -3671,6 +4258,9 @@ impl Shell {
                 } else if self.proofing_menu {
                     self.proofing_menu = false;
                     cx.notify();
+                } else if self.page_setup_panel.is_some() {
+                    self.page_setup_panel = None;
+                    cx.notify();
                 } else if self.picture_panel.is_some() {
                     self.picture_panel = None;
                     cx.notify();
@@ -3764,6 +4354,7 @@ impl Shell {
         self.proofing_menu = false;
         self.suggestions_menu = false;
         self.picture_panel = None;
+        self.page_setup_panel = None;
         // A pending lossy confirmation described the old
         // document; it never carries across a switch. Same
         // for recorded Markdown consent.
@@ -4515,7 +5106,7 @@ impl Render for Shell {
             // controls are toggles, Table/Find open a panel
             // (expanded), Undo/Redo are plain buttons.
             el = match label {
-                "Table" | "Find" | "Language" | "Suggestions" | "Picture" => {
+                "Table" | "Find" | "Language" | "Suggestions" | "Picture" | "Page setup" => {
                     el.aria_expanded(active)
                 }
                 "Undo" | "Redo" => el,
@@ -5236,65 +5827,68 @@ impl Render for Shell {
             }
             el
         };
-        let field_el =
-            |field: &TextField, placeholder: &'static str, active: bool, selector: &'static str| {
-                // Non-breaking spaces so leading/trailing spaces
-                // in the query stay visible.
-                let show = |s: &str| s.replace(' ', "\u{00a0}");
-                let mut el = div()
-                    .id(selector)
-                    .debug_selector(move || selector.to_string())
-                    .role(Role::TextInput)
-                    .aria_label(placeholder)
-                    .aria_value(field.text.clone())
-                    .aria_placeholder(placeholder)
-                    .w_56()
-                    .px_2()
-                    .py_1()
-                    .rounded_md()
-                    .bg(rgb(palette::FIELD_BG))
-                    .border_1()
-                    .border_color(if active {
-                        rgb(palette::CONTROL_ACTIVE_BG)
-                    } else {
-                        rgb(0x555555)
-                    })
-                    .text_color(rgb(palette::FIELD_TEXT))
-                    .cursor_text()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .overflow_hidden();
-                if field.text.is_empty() {
-                    el = el.child(
-                        div()
-                            .text_color(rgb(palette::PLACEHOLDER))
-                            .child(if active {
-                                format!("│{placeholder}")
-                            } else {
-                                placeholder.to_string()
-                            }),
-                    );
-                } else if let Some(range) = field.selected_range() {
-                    el = el
-                        .child(show(&field.text[..range.start]))
-                        .child(
-                            div()
-                                .bg(rgb(palette::CONTROL_ACTIVE_BG))
-                                .child(show(&field.text[range.clone()])),
-                        )
-                        .child(show(&field.text[range.end..]));
-                } else if active {
-                    el = el.child(format!(
-                        "{}│{}",
-                        show(&field.text[..field.cursor]),
-                        show(&field.text[field.cursor..])
-                    ));
+        let field_el = |field: &TextField,
+                        placeholder: &'static str,
+                        active: bool,
+                        selector: &'static str,
+                        width: f32| {
+            // Non-breaking spaces so leading/trailing spaces
+            // in the query stay visible.
+            let show = |s: &str| s.replace(' ', "\u{00a0}");
+            let mut el = div()
+                .id(selector)
+                .debug_selector(move || selector.to_string())
+                .role(Role::TextInput)
+                .aria_label(placeholder)
+                .aria_value(field.text.clone())
+                .aria_placeholder(placeholder)
+                .w(px(width))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(rgb(palette::FIELD_BG))
+                .border_1()
+                .border_color(if active {
+                    rgb(palette::CONTROL_ACTIVE_BG)
                 } else {
-                    el = el.child(show(&field.text));
-                }
-                el
-            };
+                    rgb(0x555555)
+                })
+                .text_color(rgb(palette::FIELD_TEXT))
+                .cursor_text()
+                .flex()
+                .flex_row()
+                .items_center()
+                .overflow_hidden();
+            if field.text.is_empty() {
+                el = el.child(
+                    div()
+                        .text_color(rgb(palette::PLACEHOLDER))
+                        .child(if active {
+                            format!("│{placeholder}")
+                        } else {
+                            placeholder.to_string()
+                        }),
+                );
+            } else if let Some(range) = field.selected_range() {
+                el = el
+                    .child(show(&field.text[..range.start]))
+                    .child(
+                        div()
+                            .bg(rgb(palette::CONTROL_ACTIVE_BG))
+                            .child(show(&field.text[range.clone()])),
+                    )
+                    .child(show(&field.text[range.end..]));
+            } else if active {
+                el = el.child(format!(
+                    "{}│{}",
+                    show(&field.text[..field.cursor]),
+                    show(&field.text[field.cursor..])
+                ));
+            } else {
+                el = el.child(show(&field.text));
+            }
+            el
+        };
         let find_bar_row = self.find_bar.as_ref().map(|bar| {
             let count_label = find_count_label(&bar.query.text, bar.status);
             let mut row = div()
@@ -5318,6 +5912,7 @@ impl Render for Shell {
                         "Find",
                         bar.field == FindField::Query,
                         "find-query",
+                        224.0,
                     )
                     .on_click(cx.listener(|s, _, window, cx| {
                         if let Some(bar) = &mut s.find_bar {
@@ -5365,6 +5960,7 @@ impl Render for Shell {
                             "Replace with",
                             bar.field == FindField::Replace,
                             "find-replacement",
+                            224.0,
                         )
                         .on_click(cx.listener(|s, _, window, cx| {
                             if let Some(bar) = &mut s.find_bar {
@@ -5510,6 +6106,7 @@ impl Render for Shell {
                         "Width (pt)",
                         panel.field == PictureField::Width,
                         "picture-width-field",
+                        224.0,
                     )
                     .on_click(cx.listener(|s, _, window, cx| {
                         if let Some(panel) = &mut s.picture_panel {
@@ -5539,6 +6136,7 @@ impl Render for Shell {
                         "Alt text",
                         panel.field == PictureField::Alt,
                         "picture-alt-field",
+                        224.0,
                     )
                     .on_click(cx.listener(|s, _, window, cx| {
                         if let Some(panel) = &mut s.picture_panel {
@@ -5563,6 +6161,316 @@ impl Render for Shell {
                     })),
                 );
             row
+        });
+
+        // Page setup panel row (batch 20), built only
+        // when open: caret-section heading, margin
+        // presets + exact margin fields, orientation,
+        // columns (equal One/Two/Three, unequal
+        // Left/Right, separator line, space field). A
+        // stale pin disables every control honestly —
+        // the heading says why, clicks change nothing.
+        let page_setup_panel_row = self.page_setup_panel.as_ref().map(|panel| {
+            let stale = !panel.is_current(&self.doc.borrow());
+            let enabled = !stale;
+            let state = &panel.state;
+            let entry = |selector: String,
+                         label: String,
+                         aria: String,
+                         active: bool|
+             -> gpui::Stateful<gpui::Div> {
+                div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector.clone())
+                    .role(Role::Button)
+                    .aria_label(if enabled {
+                        aria
+                    } else {
+                        format!("{aria} (unavailable)")
+                    })
+                    .when(
+                        !matches!(label.as_str(), "Apply margins" | "Set space"),
+                        |el| {
+                            el.aria_toggled(if active {
+                                Toggled::True
+                            } else {
+                                Toggled::False
+                            })
+                        },
+                    )
+                    .focusable()
+                    .tab_stop(true)
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .bg(if active {
+                        rgb(palette::CONTROL_ACTIVE_BG)
+                    } else {
+                        rgb(palette::CONTROL_BG)
+                    })
+                    .text_color(if enabled {
+                        rgb(palette::TEXT)
+                    } else {
+                        rgb(palette::TEXT_DISABLED)
+                    })
+                    .when(enabled, |s| {
+                        s.cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                    })
+                    .child(if active {
+                        format!("✓ {label}")
+                    } else {
+                        label
+                    })
+            };
+            let group_label =
+                |text: &'static str| div().text_color(rgb(palette::TEXT_HEADING)).child(text);
+            let mut margins_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(group_label("Margins"));
+            for preset in MarginPreset::ALL {
+                let [top, bottom, left, right] = preset.margins_pt();
+                margins_row = margins_row.child(
+                    entry(
+                        format!(
+                            "page-margins-{}",
+                            preset.label().to_lowercase().replace(' ', "-")
+                        ),
+                        preset.label().to_string(),
+                        format!(
+                            "{} margins, top {} bottom {} left {} right {} points{}",
+                            preset.label(),
+                            pt_label(top),
+                            pt_label(bottom),
+                            pt_label(left),
+                            pt_label(right),
+                            if preset == MarginPreset::Mirrored {
+                                ", mirror margins on"
+                            } else {
+                                ""
+                            },
+                        ),
+                        state.margin_preset() == Some(preset),
+                    )
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        s.margin_preset_click(preset);
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            let margin_field = |field: &TextField,
+                                label: &'static str,
+                                aria: &'static str,
+                                kind: PageSetupField,
+                                selector: &'static str| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(div().text_color(rgb(palette::TEXT_DIM)).child(label))
+                    .child(
+                        field_el(field, aria, panel.field == kind, selector, 72.0).on_click(
+                            cx.listener(move |s, _, window, cx| {
+                                if let Some(panel) = &mut s.page_setup_panel {
+                                    panel.field = kind;
+                                }
+                                window.focus(&s.page_setup_focus, cx);
+                                cx.notify();
+                            }),
+                        ),
+                    )
+            };
+            let exact_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(margin_field(
+                    &panel.top,
+                    "Top",
+                    "Top margin (pt)",
+                    PageSetupField::Top,
+                    "page-margin-top-field",
+                ))
+                .child(margin_field(
+                    &panel.bottom,
+                    "Bottom",
+                    "Bottom margin (pt)",
+                    PageSetupField::Bottom,
+                    "page-margin-bottom-field",
+                ))
+                .child(margin_field(
+                    &panel.left,
+                    "Left",
+                    "Left margin (pt)",
+                    PageSetupField::Left,
+                    "page-margin-left-field",
+                ))
+                .child(margin_field(
+                    &panel.right,
+                    "Right",
+                    "Right margin (pt)",
+                    PageSetupField::Right,
+                    "page-margin-right-field",
+                ))
+                .child(div().text_color(rgb(palette::TEXT_DIM)).child("pt"))
+                .child(
+                    entry(
+                        "page-margins-apply".to_string(),
+                        "Apply margins".to_string(),
+                        "Apply the exact margins in points".to_string(),
+                        false,
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.margins_apply();
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            let mut layout_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(group_label("Orientation"))
+                .child(
+                    entry(
+                        "page-orientation-portrait".to_string(),
+                        "Portrait".to_string(),
+                        "Portrait orientation".to_string(),
+                        !state.landscape,
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.orientation_click(false);
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "page-orientation-landscape".to_string(),
+                        "Landscape".to_string(),
+                        "Landscape orientation".to_string(),
+                        state.landscape,
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.orientation_click(true);
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(group_label("Columns"));
+            for (count, label) in [(1_u32, "One"), (2, "Two"), (3, "Three")] {
+                layout_row = layout_row.child(
+                    entry(
+                        format!("page-columns-{count}"),
+                        label.to_string(),
+                        format!("{label} equal column{}", if count == 1 { "" } else { "s" }),
+                        state.columns == count && !state.columns_unequal,
+                    )
+                    .on_click(cx.listener(move |s, _, window, cx| {
+                        s.columns_click(count);
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            }
+            layout_row = layout_row
+                .child(
+                    entry(
+                        "page-columns-left".to_string(),
+                        "Left".to_string(),
+                        "Two columns, narrow left".to_string(),
+                        state.columns_unequal && state.columns_narrow_left == Some(true),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.columns_unequal_click(true);
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "page-columns-right".to_string(),
+                        "Right".to_string(),
+                        "Two columns, narrow right".to_string(),
+                        state.columns_unequal && state.columns_narrow_left == Some(false),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.columns_unequal_click(false);
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "page-columns-separator".to_string(),
+                        "Separator".to_string(),
+                        "Line between columns".to_string(),
+                        state.column_separator,
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.column_separator_click();
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(margin_field(
+                    &panel.space,
+                    "Space",
+                    "Column space (pt)",
+                    PageSetupField::Space,
+                    "page-column-space-field",
+                ))
+                .child(div().text_color(rgb(palette::TEXT_DIM)).child("pt"))
+                .child(
+                    entry(
+                        "page-column-space-apply".to_string(),
+                        "Set space".to_string(),
+                        "Set the space between equal columns in points".to_string(),
+                        false,
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.column_space_apply();
+                        window.focus(&s.page_setup_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(palette::PANEL_BG))
+                .text_color(rgb(palette::TEXT))
+                .track_focus(&self.page_setup_focus)
+                .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                    // Panel keys never reach the document handler.
+                    cx.stop_propagation();
+                    s.page_setup_panel_key(ev, window, cx);
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "page-setup-heading".to_string())
+                        .text_color(rgb(palette::TEXT_HEADING))
+                        .child(page_setup_heading(state, stale)),
+                )
+                .child(margins_row)
+                .child(exact_row)
+                .child(layout_row)
         });
 
         div()
@@ -5847,6 +6755,9 @@ impl Render for Shell {
                             s.close_header_footer_click(window, cx);
                         }
                     })))
+                    .child(toggle("Page setup", self.page_setup_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_page_setup_panel(window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -5993,6 +6904,7 @@ impl Render for Shell {
             .children(proofing_menu_row)
             .children(suggestions_menu_row)
             .children(picture_panel_row)
+            .children(page_setup_panel_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -6383,6 +7295,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH17"),
         env_flag_named("WC_DEMO_BATCH18"),
         env_flag_named("WC_DEMO_BATCH19"),
+        env_flag_named("WC_DEMO_BATCH20"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -6395,7 +7308,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH15")
             || env_flag_named("WC_DEMO_BATCH17")
             || env_flag_named("WC_DEMO_BATCH18")
-            || env_flag_named("WC_DEMO_BATCH19"))
+            || env_flag_named("WC_DEMO_BATCH19")
+            || env_flag_named("WC_DEMO_BATCH20"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -7636,14 +8550,16 @@ mod tests {
         // Supplied document: never, whatever the flags say.
         assert_eq!(
             demo_fixture(
-                true, true, true, true, true, true, true, true, true, false, false, false, false
+                true, true, true, true, true, true, true, true, true, false, false, false, false,
+                false
             ),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
         assert_eq!(
             demo_fixture(
-                false, false, true, true, true, true, true, true, true, false, false, false, false
+                false, false, true, true, true, true, true, true, true, false, false, false, false,
+                false
             ),
             None
         );
@@ -7651,7 +8567,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false
+                false, false
             ),
             None
         );
@@ -7659,7 +8575,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false
+                false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7673,12 +8589,13 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false
+                false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -7692,12 +8609,13 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false
+                false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7711,12 +8629,13 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false
+                false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7730,12 +8649,13 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false
+                false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -7749,6 +8669,7 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             })
         );
     }
@@ -7831,6 +8752,7 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -7860,6 +8782,7 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -7927,6 +8850,7 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -8318,6 +9242,7 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             },
         );
         assert_eq!(
@@ -9251,7 +10176,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false
+                false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -9265,6 +10190,7 @@ mod tests {
                 batch17: false,
                 batch18: false,
                 batch19: false,
+                batch20: false,
             })
         );
     }
@@ -9714,7 +10640,8 @@ mod tests {
     #[test]
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, true, false, false, false,
+            false, true, false, false, false, false, false, false, false, true, false, false,
+            false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -9748,7 +10675,8 @@ mod tests {
     #[test]
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, false, true, false, false,
+            false, true, false, false, false, false, false, false, false, false, true, false,
+            false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -10124,7 +11052,8 @@ mod tests {
     #[test]
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, false, false, true, false,
+            false, true, false, false, false, false, false, false, false, false, false, true,
+            false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -10555,7 +11484,8 @@ mod tests {
     #[test]
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
-            false, true, false, false, false, false, false, false, false, false, false, false, true,
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            true, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -10825,6 +11755,181 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.doc.borrow().picture_state().is_some()),
             "picture inserted at the pinned caret"
+        );
+    }
+
+    #[test]
+    fn pt_label_keeps_fractions() {
+        // Dot PR #36 P3: fractional points report as
+        // themselves, never rounded to a whole point.
+        assert_eq!(pt_label(135.0), "135");
+        assert_eq!(pt_label(180.5), "180.5");
+        assert_eq!(pt_label(63.25), "63.25");
+        assert_eq!(pt_label(0.0), "0");
+        assert_eq!(pt_label(-72.0), "-72");
+        assert_eq!(pt_label(-0.001), "0");
+        let state = PictureState {
+            width_pt: 180.5,
+            height_pt: 120.25,
+            alt: "x".into(),
+        };
+        assert!(
+            picture_heading(Some(&state), false).contains("180.5 × 120.25 pt"),
+            "{}",
+            picture_heading(Some(&state), false)
+        );
+    }
+
+    #[test]
+    fn batch20_fixture_arms_page_setup_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, true,
+        )
+        .expect("batch20 fixture");
+        assert!(fixture.batch20);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.page_setup_state();
+        assert!(state.landscape, "{state:?}");
+        assert_eq!(state.margin_preset(), Some(MarginPreset::Narrow));
+        assert_eq!(state.columns, 2);
+        let heading = page_setup_heading(&state, false);
+        assert!(heading.contains("landscape 792 × 612 pt"), "{heading}");
+        assert!(heading.contains("2 columns"), "{heading}");
+        assert_eq!(control_spec("Page setup").0, "Page setup panel");
+    }
+
+    /// Batch 20 page setup through real GPUI dispatch:
+    /// preset, exact fractional margins typed in the
+    /// field (never leaking into the document),
+    /// orientation, columns + separator + space, an
+    /// impossible margin refusal, and a stale pin
+    /// refusing after the caret moves.
+    #[gpui::test]
+    fn gpui_dispatch_page_setup_margins_orientation_columns(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| shell.doc.borrow_mut().page_setup_state())
+        };
+
+        click(cx, "toolbar-Page setup");
+        assert!(
+            cx.debug_bounds("page-setup-heading").is_some(),
+            "panel open"
+        );
+        click(cx, "page-margins-narrow");
+        assert_eq!(state(cx).margin_preset(), Some(MarginPreset::Narrow));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Narrow"),
+            "status reports preset"
+        );
+
+        // Exact fractional top margin through the field.
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        click(cx, "page-margin-top-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("54.5");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            (state(cx).margin_top_pt - 54.5).abs() < 0.01,
+            "fractional margin applied: {:?}",
+            state(cx)
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("T54.5"),
+            "status keeps the fraction"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "field typing stayed in the field"
+        );
+
+        // Impossible margins refuse, geometry unchanged.
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "page-margin-left-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("600");
+        click(cx, "page-margins-apply");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("no room for text"),
+            "refusal is the status"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "refusal bumps no revision"
+        );
+        // Restore the left field to the applied value so
+        // later applies are not blocked by the bad text
+        // still sitting in it (panel refresh preserves
+        // unapplied margins on purpose).
+        click(cx, "page-margin-left-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("36");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        click(cx, "page-orientation-landscape");
+        assert!(state(cx).landscape);
+        click(cx, "page-columns-2");
+        assert_eq!(state(cx).columns, 2);
+        click(cx, "page-columns-left");
+        let current = state(cx);
+        assert!(current.columns_unequal, "{current:?}");
+        assert_eq!(current.columns_narrow_left, Some(true));
+        click(cx, "page-columns-separator");
+        let current = state(cx);
+        assert!(
+            current.column_separator && current.columns_unequal,
+            "{current:?}"
+        );
+        click(cx, "page-columns-3");
+        assert_eq!(state(cx).columns, 3);
+        click(cx, "page-column-space-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("18");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!((state(cx).column_space_pt - 18.0).abs() < 0.01);
+
+        // Stale pin: caret moves while the panel is
+        // open, the next apply refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "page-orientation-portrait");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel apply changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Page setup");
+        assert!(
+            view.read_with(cx, |shell, _| shell.page_setup_panel.is_none()),
+            "toolbar toggles the panel closed"
         );
     }
 }
