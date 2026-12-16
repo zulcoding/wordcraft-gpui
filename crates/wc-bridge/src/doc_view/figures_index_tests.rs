@@ -950,4 +950,92 @@ fn generated_list_blockers_and_wrapped_ranges() {
             assert_eq!(v.content_revision(), content);
         }
     }
+
+    // A locked list in a table cell inside a wrapped
+    // range's result (Dot PR #42 round 2 P2): the
+    // conversion deletes every block between the
+    // range's ends, table and locked field included,
+    // so the lock blocks. The same locked field in an
+    // independent table is frozen and blocks nothing.
+    for wrapped in [true, false] {
+        let mut v = view("Alpha\nBeta\nGamma");
+        v.insert_caption(&caption("Figure", "The kiln")).unwrap();
+        v.nav("caret.docEnd", false).unwrap();
+        v.insert_table(1, 1).unwrap();
+        {
+            let path = v.session.sel.focus.path.clone();
+            let para = v.session.doc.para_mut(StoryRef::Body, &path).unwrap();
+            para.insert_object(
+                0,
+                InlineObject::Field {
+                    instr: "INDEX".to_string(),
+                    result: "Frozen".to_string(),
+                    locked: true,
+                    dirty: false,
+                    code: false,
+                    form: String::new(),
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+        }
+        if wrapped {
+            let last = v.session.doc.body.len() - 1;
+            {
+                let para = v
+                    .session
+                    .doc
+                    .para_mut(StoryRef::Body, &Path::top(last))
+                    .unwrap();
+                let end = para.len();
+                para.insert_object(end, InlineObject::FieldEnd, &CharProps::default())
+                    .unwrap();
+            }
+            append_object(
+                &mut v,
+                0,
+                InlineObject::FieldStart {
+                    instr: "TOC \\c \"Figure\"".to_string(),
+                    locked: false,
+                    dirty: false,
+                },
+            );
+            // FieldStart must open the paragraph to be a
+            // wrapped list; move it to the front.
+            let para = v
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &Path::top(0))
+                .unwrap();
+            let start = para.objects.pop().unwrap();
+            para.objects.insert(0, start);
+            para.text = format!("\u{fffc}{}", para.text.trim_end_matches('\u{fffc}'));
+        }
+        v.nav("caret.docStart", false).unwrap();
+        if wrapped {
+            assert!(v.figures_state().locked, "locked in range result blocks");
+            let before = body_text(&v);
+            let content = v.content_revision();
+            let selection = v.save_selection();
+            for result in [
+                v.update_figures().map(|_| ()),
+                v.insert_figures(&FiguresOptions::default()),
+                v.insert_index(&IndexOptions::default()).map(|_| ()),
+            ] {
+                let err = result.unwrap_err();
+                assert!(err.contains("locked"), "refusal says why: {err}");
+            }
+            assert_eq!(body_text(&v), before, "table and cache stand exact");
+            assert_eq!(v.content_revision(), content);
+            assert_eq!(v.save_selection(), selection);
+        } else {
+            assert!(
+                !v.figures_state().locked && !v.figures_state().unreachable,
+                "independent locked table list blocks nothing: {:?}",
+                v.figures_state()
+            );
+            v.insert_figures(&FiguresOptions::default()).unwrap();
+            assert_eq!(v.figures_state().labels, ["Figure"]);
+        }
+    }
 }

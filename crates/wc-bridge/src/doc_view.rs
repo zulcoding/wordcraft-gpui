@@ -4484,11 +4484,18 @@ impl DocumentView {
                     // range it converts all have their
                     // cached result cleared or deleted
                     // with the list it does reach (Dot
-                    // PR #42 P2). Only a locked list
-                    // outside the main text — header,
-                    // footer, note, table cell — is frozen
-                    // as its lock asks and blocks nothing.
-                    if main && *field_locked {
+                    // PR #42 P2). A locked list inside a
+                    // wrapped range's result blocks too,
+                    // table cell included: the conversion
+                    // deletes every block between the
+                    // range's ends, table and locked field
+                    // with it (Dot PR #42 round 2 P2).
+                    // Only a locked list outside the main
+                    // text and outside every range result
+                    // — header, footer, note, independent
+                    // table cell — is frozen as its lock
+                    // asks and blocks nothing.
+                    if *field_locked && (main || in_generated_span(&path, *off)) {
                         locked = true;
                     }
                     if reachable {

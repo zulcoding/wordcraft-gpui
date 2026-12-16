@@ -107,9 +107,13 @@ its own, so it ships with the table of figures here.
   however it stands there, shared paragraph and
   nested included — since the engine's rebuild does
   not check `w:fldLock` and clears or deletes its
-  cached result despite the lock; a locked
-  list outside the main text is frozen exactly as its
-  lock asks and blocks nothing. An imported table of
+  cached result despite the lock — a locked list
+  inside a wrapped range's result included, table
+  cell and all, since the conversion deletes every
+  block between the range's ends. A locked list
+  outside the main text and outside every range
+  result is frozen exactly as its lock asks and
+  blocks nothing. An imported table of
   figures or index held as a range field counts as
   present: an update converts and rebuilds it, keeping
   the text after its field end. Inserting a list, or
