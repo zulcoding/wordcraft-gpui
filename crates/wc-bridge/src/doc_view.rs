@@ -1119,8 +1119,10 @@ impl SourceEntry {
 /// author and year; a `tag` that stands edits that
 /// source in place and refreshes its citations and
 /// every generated list; a new explicit `tag` adds
-/// under that tag. An empty `kind` is saved as `book`,
-/// which is how the engine already renders it.
+/// under that tag. A new or changed empty `kind` is
+/// saved as `book`, which is how the engine already
+/// renders it; fields an edit leaves exactly as they
+/// stand are saved back verbatim.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct SourceOptions {
     pub tag: String,
@@ -4916,6 +4918,53 @@ impl DocumentView {
             })
     }
 
+    /// The reason an operation that *replaces* the
+    /// selection (inserting a citation) must refuse
+    /// because the selection intersects a generated
+    /// list's span (see
+    /// [`DocumentView::generated_regions`]), if any.
+    /// The point check above only sees the selection's
+    /// end, so a selection starting inside a wrapped
+    /// range's entries and ending in the text after its
+    /// field end — or spanning the whole range — passed
+    /// it, and replacing that selection deleted the
+    /// field end (or the whole carrier) and corrupted
+    /// the list behind a success claim (Dot PR #43 P2).
+    /// A non-collapsed selection refuses when it crosses
+    /// into, out of, or over a region, starts at the
+    /// region's end marker, or ends at a region's start
+    /// from an earlier paragraph (replacing it would
+    /// merge that paragraph into the carrier). A
+    /// selection wholly before or after a region, and a
+    /// caret (the point check's business), pass.
+    /// Operations that collapse the selection to its end
+    /// or mark at its end do not replace it and keep the
+    /// point check only.
+    fn generated_replace_blocker(&self, what: &str) -> Option<String> {
+        let (start, end) = self.session.sel.ordered();
+        if start == end || start.story != StoryRef::Body || end.story != StoryRef::Body {
+            return None;
+        }
+        let sel_start = (start.path.0.as_slice(), start.off);
+        let sel_end = (end.path.0.as_slice(), end.off);
+        self.generated_regions()
+            .iter()
+            .any(|(start_path, start_off, end_path, end_off)| {
+                let region_start = (start_path.0.as_slice(), *start_off);
+                let region_end = (end_path.0.as_slice(), *end_off);
+                (sel_start <= region_end && sel_end > region_start)
+                    || (sel_end == region_start && start.path != *start_path)
+            })
+            .then(|| {
+                format!(
+                    "{what} with a selection outside a generated list's entries — \
+                     this selection crosses the list, and replacing it would \
+                     delete part of the list with the selected text; select \
+                     text outside the list first"
+                )
+            })
+    }
+
     /// How many `XE` marks stand inside a generated
     /// list's span, where the next rebuild deletes
     /// them with the old entries. Mark All searches
@@ -5558,7 +5607,18 @@ impl DocumentView {
     /// Saving a source exactly as it stands is an exact
     /// no-op. A tag two imported sources share refuses:
     /// the engine edit would replace only the first,
-    /// behind a claim about the row that was picked. An
+    /// behind a claim about the row that was picked. A
+    /// tag with leading or trailing spaces refuses
+    /// before anything mutates: trimming it would change
+    /// its identity, so editing an imported ` Smith `
+    /// would overwrite the different source standing
+    /// under `Smith` (Dot PR #43 P2). Fields an edit
+    /// leaves exactly as they stand — the ones the form
+    /// does not show above all — are saved back
+    /// verbatim, never trimmed or revalidated into a
+    /// silent change or a refusal the panel cannot fix;
+    /// only fields the caller actually changed, and a
+    /// new source's fields, are normalized. An
     /// edit refreshes citations and every generated
     /// list in the engine, and an add beside a
     /// bibliography that lists every source (nothing
@@ -5567,9 +5627,10 @@ impl DocumentView {
     /// citation; an add that changes no list does not.
     /// A source with no author, corporate author, or
     /// title refuses instead of standing as an empty
-    /// entry, as do a tag or type with whitespace,
-    /// quotes, or backslashes the field instruction
-    /// could not carry back.
+    /// entry, as do a tag — or a type the caller picked
+    /// or typed — with whitespace, quotes, or
+    /// backslashes the field instruction could not
+    /// carry back.
     pub fn save_source(&mut self, options: &SourceOptions) -> Result<String, String> {
         let standing: Vec<SourceEntry> = self
             .bibliography_state()
@@ -5588,27 +5649,78 @@ impl DocumentView {
         {
             return Ok(entry.tag.clone());
         }
-        let field = |value: &str, what: &str| Self::source_field(value, what);
+        // The tag is the source's identity and the engine
+        // matches it exactly, so a tag normalization would
+        // change — leading or trailing spaces trimmed —
+        // must refuse here, before any command runs:
+        // saving ` Smith ` trimmed would edit (or add
+        // over) the different source `Smith`, and saving
+        // a spaces-only tag trimmed to empty would add a
+        // new auto-tagged source beside the one picked.
+        if options.tag.trim() != options.tag {
+            return Err(format!(
+                "source tag has leading or trailing spaces — saving it trimmed \
+                 as `{}` would act on a different source; fix the tag before \
+                 editing it",
+                options.tag.trim()
+            ));
+        }
+        // A field the edit leaves exactly as it stands is
+        // saved back verbatim: the form does not show the
+        // hidden fields, so trimming a padded city or DOI
+        // — or refusing an imported kind with spaces, an
+        // over-long accessed date, a control character —
+        // would silently rewrite or block an edit over a
+        // field the panel never offered. Only a field the
+        // caller changed (or a new source's) normalizes.
+        let entry = standing.first();
+        let field = |value: &str, what: &str, standing: Option<&str>| {
+            if standing == Some(value) {
+                Ok(value.to_string())
+            } else {
+                Self::source_field(value, what)
+            }
+        };
         let mut normalized = SourceOptions {
-            tag: field(&options.tag, "tag")?,
-            kind: field(&options.kind, "type")?,
-            author: field(&options.author, "author")?,
-            corporate: field(&options.corporate, "corporate author")?,
-            title: field(&options.title, "title")?,
-            year: field(&options.year, "year")?,
-            publisher: field(&options.publisher, "publisher")?,
-            city: field(&options.city, "city")?,
-            journal: field(&options.journal, "journal")?,
-            volume: field(&options.volume, "volume")?,
-            pages: field(&options.pages, "pages")?,
-            url: field(&options.url, "URL")?,
-            editor: field(&options.editor, "editor")?,
-            edition: field(&options.edition, "edition")?,
-            issue: field(&options.issue, "issue")?,
-            month: field(&options.month, "month")?,
-            day: field(&options.day, "day")?,
-            accessed: field(&options.accessed, "date accessed")?,
-            doi: field(&options.doi, "DOI")?,
+            tag: field(&options.tag, "tag", entry.map(|e| e.tag.as_str()))?,
+            kind: field(&options.kind, "type", entry.map(|e| e.kind.as_str()))?,
+            author: field(&options.author, "author", entry.map(|e| e.author.as_str()))?,
+            corporate: field(
+                &options.corporate,
+                "corporate author",
+                entry.map(|e| e.corporate.as_str()),
+            )?,
+            title: field(&options.title, "title", entry.map(|e| e.title.as_str()))?,
+            year: field(&options.year, "year", entry.map(|e| e.year.as_str()))?,
+            publisher: field(
+                &options.publisher,
+                "publisher",
+                entry.map(|e| e.publisher.as_str()),
+            )?,
+            city: field(&options.city, "city", entry.map(|e| e.city.as_str()))?,
+            journal: field(
+                &options.journal,
+                "journal",
+                entry.map(|e| e.journal.as_str()),
+            )?,
+            volume: field(&options.volume, "volume", entry.map(|e| e.volume.as_str()))?,
+            pages: field(&options.pages, "pages", entry.map(|e| e.pages.as_str()))?,
+            url: field(&options.url, "URL", entry.map(|e| e.url.as_str()))?,
+            editor: field(&options.editor, "editor", entry.map(|e| e.editor.as_str()))?,
+            edition: field(
+                &options.edition,
+                "edition",
+                entry.map(|e| e.edition.as_str()),
+            )?,
+            issue: field(&options.issue, "issue", entry.map(|e| e.issue.as_str()))?,
+            month: field(&options.month, "month", entry.map(|e| e.month.as_str()))?,
+            day: field(&options.day, "day", entry.map(|e| e.day.as_str()))?,
+            accessed: field(
+                &options.accessed,
+                "date accessed",
+                entry.map(|e| e.accessed.as_str()),
+            )?,
+            doi: field(&options.doi, "DOI", entry.map(|e| e.doi.as_str()))?,
         };
         if normalized.tag.chars().count() > 40
             || normalized
@@ -5620,22 +5732,34 @@ impl DocumentView {
                  quotes, or backslashes"
                 .into());
         }
-        if normalized.kind.is_empty() {
+        // An imported kind the edit did not change stands
+        // verbatim, spaces and all — the panel offers no
+        // way to fix it, and the engine stores it as it
+        // stands. A kind the caller picked or typed is
+        // validated, and an empty one is saved as `book`,
+        // which is how the engine already renders it.
+        let kind_unchanged = entry.is_some_and(|e| e.kind == options.kind);
+        if normalized.kind.is_empty() && !kind_unchanged {
             normalized.kind = "book".to_string();
         }
-        if normalized.kind.chars().count() > 40
-            || normalized
-                .kind
-                .chars()
-                .any(|c| c.is_whitespace() || matches!(c, '"' | '\\'))
+        if !kind_unchanged
+            && (normalized.kind.chars().count() > 40
+                || normalized
+                    .kind
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '"' | '\\')))
         {
             return Err("source type must be at most 40 characters without spaces, \
                  quotes, or backslashes"
                 .into());
         }
-        if normalized.author.is_empty()
-            && normalized.corporate.is_empty()
-            && normalized.title.is_empty()
+        // Emptiness is judged trimmed even for a verbatim
+        // field: a spaces-only corporate author the edit
+        // preserved does not make an authorless,
+        // titleless source a real entry.
+        if normalized.author.trim().is_empty()
+            && normalized.corporate.trim().is_empty()
+            && normalized.title.trim().is_empty()
         {
             return Err("type a source author or title first".into());
         }
@@ -5764,7 +5888,10 @@ impl DocumentView {
     /// or note refuses — the engine collects and
     /// refreshes body citations only, so one there
     /// would never be listed or renumbered — as do a
-    /// caret inside a generated list's entries, a tag
+    /// caret inside a generated list's entries, a
+    /// selection crossing into, out of, or over one
+    /// (replacing it would delete part of the list with
+    /// the selected text), a tag
     /// no source stands under or two share, a tag the
     /// field instruction could not carry back, and
     /// pages with quotes, backslashes, or control
@@ -5824,6 +5951,14 @@ impl DocumentView {
         if let Some(blocker) = self.generated_span_blocker("insert a citation") {
             return Err(blocker);
         }
+        // The citation replaces the selection, so the
+        // whole selection — not only its end — must stand
+        // outside every generated list: one crossing a
+        // wrapped range's field end would delete the
+        // marker with the selected text (Dot PR #43 P2).
+        if let Some(blocker) = self.generated_replace_blocker("insert a citation") {
+            return Err(blocker);
+        }
         let state = self.bibliography_state();
         if state.present > 0 {
             if let Some(blocker) = self.citation_refresh_blocker() {
@@ -5838,37 +5973,64 @@ impl DocumentView {
         if !pages.is_empty() {
             params["pages"] = serde_json::json!(pages);
         }
-        let mut commands = vec![("references.citation", params)];
-        if state.present > 0 {
-            commands.push((
-                "references.citationStyle",
-                serde_json::json!({ "style": state.style.name() }),
-            ));
+        // The citation text is read back from the field
+        // the caret follows *before* the chained refresh:
+        // the refresh can convert a wrapped range or add
+        // entries ahead of the caret and shift its block,
+        // after which the caret no longer follows the new
+        // field and the read-back would miss it. The two
+        // commands still land as one undo step, and a
+        // refusal from either restores the exact document
+        // and selection, as `run_joined` would.
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let attempt = (|| -> Result<String, String> {
+            self.session
+                .run("references.citation", &params)
+                .map_err(|e| e.to_string())?;
+            use wordcraft_engine::doc::InlineObject;
+            let caret = self.session.sel.focus.clone();
+            let inserted = self
+                .session
+                .doc
+                .para(caret.story, &caret.path)
+                .and_then(|para| {
+                    para.objects_with_offsets()
+                        .filter_map(|(off, object)| match object {
+                            InlineObject::Field { instr, result, .. }
+                                if Self::citation_tag(instr) == Some(tag)
+                                    && off + wordcraft_engine::doc::para::OBJ.len_utf8()
+                                        == caret.off =>
+                            {
+                                Some(result.clone())
+                            }
+                            _ => None,
+                        })
+                        .next()
+                });
+            if state.present > 0 {
+                self.session.join_next_undo();
+                self.session
+                    .run(
+                        "references.citationStyle",
+                        &serde_json::json!({ "style": state.style.name() }),
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(inserted.unwrap_or_else(|| tag.to_string()))
+        })();
+        match attempt {
+            Ok(inserted) => {
+                self.change_target = None;
+                self.finish_mutation();
+                Ok(inserted)
+            }
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                Err(e)
+            }
         }
-        self.run_joined(&commands)?;
-        // The citation text as it stands, read back from
-        // the field the caret now follows.
-        use wordcraft_engine::doc::InlineObject;
-        let caret = self.session.sel.focus.clone();
-        let inserted = self
-            .session
-            .doc
-            .para(caret.story, &caret.path)
-            .and_then(|para| {
-                para.objects_with_offsets()
-                    .filter_map(|(off, object)| match object {
-                        InlineObject::Field { instr, result, .. }
-                            if Self::citation_tag(instr) == Some(tag)
-                                && off + wordcraft_engine::doc::para::OBJ.len_utf8()
-                                    == caret.off =>
-                        {
-                            Some(result.clone())
-                        }
-                        _ => None,
-                    })
-                    .next()
-            });
-        Ok(inserted.unwrap_or_else(|| tag.to_string()))
     }
 
     /// Give the document a citation style (engine

@@ -644,3 +644,261 @@ fn bibliography_locked_unreachable_and_protected() {
     assert_eq!(v.content_revision(), content);
     assert_eq!(v.bibliography_state().sources.len(), 1);
 }
+
+#[test]
+fn bibliography_tag_identity_and_hidden_fields() {
+    // Imported tags `Smith` and ` Smith ` are different
+    // sources. Editing the padded one must refuse
+    // before anything mutates: trimming its tag would
+    // make the engine overwrite `Smith` behind the
+    // picked row's claim (Dot PR #43 P2).
+    let mut v = view("Alpha");
+    for (tag, title) in [("Smith", "First"), (" Smith ", "Second")] {
+        v.session.doc.sources.push(wordcraft_engine::doc::Source {
+            tag: tag.to_string(),
+            kind: "book".to_string(),
+            author: "Smith, Jo".to_string(),
+            title: title.to_string(),
+            year: "2020".to_string(),
+            ..Default::default()
+        });
+    }
+    let before = v.bibliography_state().sources;
+    let content = v.content_revision();
+    let mut edit = before[1].options();
+    edit.title = "Edited".to_string();
+    let err = v.save_source(&edit).unwrap_err();
+    assert!(
+        err.contains("leading or trailing spaces"),
+        "refusal says why: {err}"
+    );
+    assert_eq!(
+        v.bibliography_state().sources,
+        before,
+        "neither source overwritten"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+
+    // Saving the padded source exactly as it stands is
+    // still an exact no-op, and a padded tag offered as
+    // a new source beside `Smith` refuses the same way
+    // instead of landing on it trimmed.
+    assert_eq!(v.save_source(&before[1].options()).unwrap(), " Smith ");
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "identical save bumps nothing"
+    );
+    let err = v
+        .save_source(&SourceOptions {
+            tag: " Smith ".to_string(),
+            ..source("Smith, Jo", "Third", "2020")
+        })
+        .unwrap_err();
+    assert!(
+        err.contains("leading or trailing spaces"),
+        "refusal says why: {err}"
+    );
+    assert_eq!(v.bibliography_state().sources, before);
+
+    // A lone padded tag refuses too — trimming would
+    // rename it, not edit it — and a spaces-only tag
+    // refuses instead of adding an auto-tagged source
+    // beside the one picked.
+    let mut v = view("Alpha");
+    v.session.doc.sources.push(wordcraft_engine::doc::Source {
+        tag: " Smith ".to_string(),
+        kind: "book".to_string(),
+        author: "Smith, Jo".to_string(),
+        title: "Second".to_string(),
+        year: "2020".to_string(),
+        ..Default::default()
+    });
+    let mut edit = v.bibliography_state().sources[0].options();
+    edit.title = "Edited".to_string();
+    assert!(
+        v.save_source(&edit).is_err(),
+        "lone padded tag edit refuses"
+    );
+    assert_eq!(v.bibliography_state().sources[0].title, "Second");
+    assert!(
+        v.save_source(&SourceOptions {
+            tag: "   ".to_string(),
+            ..source("Smith, Jo", "Third", "2020")
+        })
+        .is_err(),
+        "spaces-only tag refuses"
+    );
+    assert_eq!(v.bibliography_state().sources.len(), 1);
+
+    // Fields an edit leaves exactly as they stand are
+    // saved back verbatim — hidden fields the form does
+    // not show (padded city and DOI, an imported kind
+    // with spaces) and a padded visible author alike —
+    // instead of being trimmed or refused behind the
+    // one field the user changed.
+    let mut v = view("Alpha");
+    v.session.doc.sources.push(wordcraft_engine::doc::Source {
+        tag: "Riv21".to_string(),
+        kind: "custom kind".to_string(),
+        author: " Rivera, Alex ".to_string(),
+        corporate: " Acme ".to_string(),
+        title: "Shared Spaces".to_string(),
+        year: "2021".to_string(),
+        city: " Paris ".to_string(),
+        doi: " 10.1/x ".to_string(),
+        ..Default::default()
+    });
+    let mut edit = v.bibliography_state().sources[0].options();
+    edit.title = "Shared Places".to_string();
+    assert_eq!(v.save_source(&edit).unwrap(), "Riv21");
+    let state = v.bibliography_state();
+    let entry = &state.sources[0];
+    assert_eq!(entry.title, "Shared Places", "the changed field lands");
+    assert_eq!(entry.kind, "custom kind", "imported kind stands verbatim");
+    assert_eq!(entry.author, " Rivera, Alex ", "unchanged author verbatim");
+    assert_eq!(entry.corporate, " Acme ", "hidden corporate verbatim");
+    assert_eq!(entry.city, " Paris ", "hidden city verbatim");
+    assert_eq!(entry.doi, " 10.1/x ", "hidden DOI verbatim");
+}
+
+#[test]
+fn bibliography_cite_selection_crossing_generated_list() {
+    // A wrapped (Word range) bibliography: the citation
+    // replaces the selection, so a selection crossing
+    // the range's field end — starting inside the
+    // entries and ending after it, spanning the whole
+    // range, or starting at the field-end marker —
+    // refuses instead of deleting the marker and
+    // corrupting the carrier (Dot PR #43 P2). Forward
+    // and reverse selections refuse identically and
+    // mutate nothing, selection included.
+    fn wrapped() -> DocumentView {
+        let mut v = view("Alpha\nOld entry\nTail");
+        v.save_source(&source("Rivera, Alex", "Shared Spaces", "2021"))
+            .unwrap();
+        v.nav("caret.end", false).unwrap();
+        v.insert_citation("Riv21", "").unwrap();
+        let para = v
+            .session
+            .doc
+            .para_mut(StoryRef::Body, &Path::top(1))
+            .unwrap();
+        let end = para.len();
+        para.insert_object(end, InlineObject::FieldEnd, &CharProps::default())
+            .unwrap();
+        para.insert_object(
+            0,
+            InlineObject::FieldStart {
+                instr: "BIBLIOGRAPHY".to_string(),
+                locked: false,
+                dirty: false,
+            },
+            &CharProps::default(),
+        )
+        .unwrap();
+        v
+    }
+    let pos = |block: usize, off: usize| Pos {
+        story: StoryRef::Body,
+        path: Path::top(block),
+        off,
+    };
+    // Paragraph 1 is the field start, "Old entry", the
+    // field end: offsets 0, 3..12, 12..15.
+    for (a, b) in [
+        (pos(1, 6), pos(2, 2)),  // inside the entries, out past the end
+        (pos(0, 0), pos(2, 2)),  // spanning the whole range
+        (pos(0, 0), pos(1, 6)),  // crossing into the entries
+        (pos(1, 12), pos(2, 2)), // starting at the field-end marker
+    ] {
+        let mut v = wrapped();
+        assert_eq!(v.bibliography_state().present, 1);
+        let before = body_text(&v);
+        let content = v.content_revision();
+        v.session.sel = Selection {
+            anchor: a.clone(),
+            focus: b.clone(),
+        };
+        let err = v.insert_citation("Riv21", "").unwrap_err();
+        assert!(err.contains("generated list"), "refusal says why: {err}");
+        assert_eq!(body_text(&v), before, "forward refusal mutates nothing");
+        assert_eq!(v.content_revision(), content);
+        assert_eq!(v.session.sel.anchor, a, "forward selection stands");
+        assert_eq!(v.session.sel.focus, b, "forward selection stands");
+        v.session.sel = Selection {
+            anchor: b.clone(),
+            focus: a.clone(),
+        };
+        let reverse_err = v.insert_citation("Riv21", "").unwrap_err();
+        assert_eq!(reverse_err, err, "reverse refuses identically");
+        assert_eq!(body_text(&v), before, "reverse refusal mutates nothing");
+        assert_eq!(v.content_revision(), content);
+        assert_eq!(v.session.sel.anchor, b, "reverse selection stands");
+        assert_eq!(v.session.sel.focus, a, "reverse selection stands");
+        assert_eq!(
+            v.bibliography_state().present,
+            1,
+            "the wrapped bibliography still stands"
+        );
+    }
+
+    // A selection wholly after the range still cites,
+    // and the chained refresh converts the range.
+    let mut v = wrapped();
+    v.session.sel = Selection {
+        anchor: pos(2, 0),
+        focus: pos(2, 4),
+    };
+    assert_eq!(v.insert_citation("Riv21", "").unwrap(), "(Rivera, 2021)");
+    let text = body_text(&v);
+    assert!(
+        text.contains("Shared Spaces") && !text.contains("Old entry"),
+        "range converted and rebuilt: {text:?}"
+    );
+
+    // An inline carrier with its entries refuses the
+    // same crossing selection, forward and reverse.
+    let mut v = view("Alpha\nTail");
+    v.save_source(&source("Rivera, Alex", "Shared Spaces", "2021"))
+        .unwrap();
+    v.nav("caret.end", false).unwrap();
+    v.insert_citation("Riv21", "").unwrap();
+    let alpha_len = v
+        .session
+        .doc
+        .para(StoryRef::Body, &Path::top(0))
+        .unwrap()
+        .len();
+    v.session.sel = Selection::caret(pos(0, alpha_len));
+    v.insert_bibliography("").unwrap();
+    assert_eq!(v.bibliography_state().present, 1);
+    let tail = v
+        .session
+        .doc
+        .body
+        .iter()
+        .position(|block| block.as_para().is_some_and(|para| para.text == "Tail"))
+        .unwrap();
+    let before = body_text(&v);
+    let content = v.content_revision();
+    for (a, b) in [(pos(0, 0), pos(tail, 4)), (pos(tail, 4), pos(0, 0))] {
+        v.session.sel = Selection {
+            anchor: a.clone(),
+            focus: b.clone(),
+        };
+        let err = v.insert_citation("Riv21", "").unwrap_err();
+        assert!(err.contains("generated list"), "refusal says why: {err}");
+        assert_eq!(body_text(&v), before, "carrier crossing mutates nothing");
+        assert_eq!(v.content_revision(), content);
+        assert_eq!(v.session.sel.anchor, a, "selection stands");
+        assert_eq!(v.session.sel.focus, b, "selection stands");
+    }
+    // A selection wholly in the tail after the entries
+    // still cites.
+    v.session.sel = Selection {
+        anchor: pos(tail, 0),
+        focus: pos(tail, 4),
+    };
+    assert_eq!(v.insert_citation("Riv21", "").unwrap(), "(Rivera, 2021)");
+}

@@ -41,7 +41,11 @@ list.
   rows marked "duplicate tag"; citing or editing the
   tag refuses (the engine would act on the first
   behind the picked row's claim), removing takes
-  both and the status says how many went.
+  both and the status says how many went. An imported
+  tag with leading or trailing spaces (` Smith `) is
+  a different source from `Smith`, and editing it
+  refuses before anything mutates — trimming the tag
+  would overwrite the other source.
 - **Add/edit form**: type (Book, Book section, Journal
   article, Periodical, Conference, Report, Website,
   Film, Other), author ("Last, First; Last, First"),
@@ -53,13 +57,16 @@ list.
   pages, editor, edition, issue, month, day, date
   accessed, DOI) survive an edit exactly, and an
   imported type the panel does not offer stands until
-  a type is picked. Saving a source exactly as it
-  stands is an exact no-op. A source with no author,
-  corporate author, or title refuses instead of
-  standing as an empty entry, as do fields with
-  control characters or over 2,000 characters and a
-  tag or type with spaces, quotes, or backslashes a
-  citation field could not carry back.
+  a type is picked: a field the edit leaves exactly
+  as it stands is saved back verbatim, never trimmed
+  or revalidated behind the field that changed.
+  Saving a source exactly as it stands is an exact
+  no-op. A source with no author, corporate author,
+  or title refuses instead of standing as an empty
+  entry, as do changed fields with control
+  characters or over 2,000 characters and a tag — or
+  a type the user picked — with spaces, quotes, or
+  backslashes a citation field could not carry back.
 - **Insert citation** (Cite on a row, with the
   Citation pages field): as in Word it replaces the
   selection, and the status is the citation text as
@@ -67,7 +74,11 @@ list.
   refuses — the engine collects and refreshes body
   citations only, so one there would never be listed
   or renumbered; a citation in a table cell works and
-  is collected. Pages with quotes, backslashes,
+  is collected. A selection crossing into, out of, or
+  over a generated list's entries (a wrapped
+  bibliography's field end included) refuses, forward
+  or reverse: replacing it would delete part of the
+  list with the selected text. Pages with quotes, backslashes,
   control characters, or over 40 characters refuse
   before any command runs.
 - **Bibliography**: a title field (empty takes the
