@@ -131,12 +131,16 @@ are the engine's.
   step and leaving the other standing; a second
   inline table sharing the first one's carrier
   paragraph is split off with the shared text on
-  remove/replace, and on update stays in place with
-  its cached result preserved exactly (the engine's
-  regenerate clears every TOC cache in that
-  paragraph, not just the target's — the others are
-  snapshot and restored before layout, section
-  carrier included); a second table inside the
+  remove/replace, and on update refuses and mutates
+  nothing (the engine's regenerate clears every TOC
+  cache in that paragraph before computing page
+  numbers, so an in-place update would destroy the
+  other caches and write numbers from the cleared
+  state — a long cache pushing a heading over a page
+  boundary would leave its entry reading the wrong
+  page; section carrier included, move the other
+  table out of the paragraph first); a second table
+  inside the
   first one's entry run, or nested in an imported
   range's result, would be deleted whole with that
   span, so update, replace, and remove refuse there

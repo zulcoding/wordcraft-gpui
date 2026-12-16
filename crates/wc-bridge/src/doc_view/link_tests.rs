@@ -1685,19 +1685,19 @@ fn toc_insert_update_remove_and_honesty() {
         );
 
         // Update with a second (and third) inline TOC
-        // in the same carrier paragraph (Dot PR #40
-        // round 5 P2): the engine's regenerate clears
-        // the cached result of every TOC field in that
-        // paragraph, not just the target's, so an
-        // update that left the paragraph in place
-        // silently destroyed the other tables' caches.
-        // Their caches survive the update exactly —
-        // shared text and the section break, when the
-        // carrier ends a section, stay where they
-        // stand — one undo restores the target's old
-        // cache and entries, redo reapplies without
-        // losing the others again, and a protected
-        // update refuses with nothing mutated.
+        // in the same carrier paragraph refuses and
+        // mutates nothing (Dot PR #40 rounds 5-6 P2):
+        // the engine's regenerate clears the cached
+        // result of every TOC field in that paragraph
+        // before its layout passes, so an in-place
+        // update would destroy the other tables'
+        // caches and write page numbers computed from
+        // the cleared state. Remove/replace still
+        // split the other field off and preserve it
+        // (above); update refuses until it is moved
+        // out — section-break carrier included, with
+        // text, caches, selection, revision, dirty
+        // flag, and redo exactly as they stood.
         {
             let cached = |instr: &str, result: &str| InlineObject::Field {
                 instr: instr.into(),
@@ -1742,84 +1742,22 @@ fn toc_insert_update_remove_and_honesty() {
                     .collect::<Vec<_>>()
             };
 
+            // Plain carrier: refusal is exact, redo kept.
             let mut v =
                 DocumentView::from_session(Session::new(same_carrier_doc(false)), "b23".into());
-            v.nav("caret.docStart", false).unwrap();
-            assert_eq!(caches(&v), ["FirstCache", "SecondCache", "ThirdCache"]);
-            assert!(v.update_toc().unwrap(), "first table updates");
-            assert_eq!(
-                caches(&v),
-                ["", "SecondCache", "ThirdCache"],
-                "only the target's cache is cleared"
-            );
-            let text = body_text(&v);
-            assert!(
-                text.contains("KeepBefore KeepAfter"),
-                "shared text stays in the carrier: {text:?}"
-            );
-            assert!(!text.contains("Old entry"), "entry rebuilt: {text:?}");
-            assert!(text.contains("Alpha"), "heading entry rebuilt: {text:?}");
-            assert!(v.has_toc(), "other tables still stand");
-            v.undo().unwrap();
-            assert_eq!(
-                caches(&v),
-                ["FirstCache", "SecondCache", "ThirdCache"],
-                "one undo restores every cache"
-            );
-            assert!(
-                body_text(&v).contains("Old entry"),
-                "one undo restores the old entry: {:?}",
-                body_text(&v)
-            );
-            v.redo().unwrap();
-            assert_eq!(
-                caches(&v),
-                ["", "SecondCache", "ThirdCache"],
-                "redo keeps the other caches"
-            );
-            assert!(!body_text(&v).contains("Old entry"), "redo rebuilds again");
-
-            // The section-break carrier shape preserves
-            // in place too: no split, so the break and
-            // the rebuilt entries keep their sections.
-            let mut v =
-                DocumentView::from_session(Session::new(same_carrier_doc(true)), "b23".into());
-            v.nav("caret.docStart", false).unwrap();
-            assert_eq!(v.session.doc.sections().len(), 2);
-            assert!(v.update_toc().unwrap(), "carrier table updates");
-            assert_eq!(
-                caches(&v),
-                ["", "SecondCache", "ThirdCache"],
-                "carrier update keeps the other caches"
-            );
-            assert_eq!(v.session.doc.sections().len(), 2, "break kept");
-            assert!(
-                v.session.doc.body[0]
-                    .as_para()
-                    .is_some_and(|para| para.section.is_some()),
-                "break stays on the carrier"
-            );
-            assert!(
-                body_text(&v).contains("KeepBefore KeepAfter"),
-                "shared text stays in the carrier: {:?}",
-                body_text(&v)
-            );
-
-            // A protected update refuses and mutates
-            // nothing: caches, text, selection,
-            // revision, dirty flag, and redo exactly.
-            let mut v =
-                DocumentView::from_session(Session::new(same_carrier_doc(true)), "b23".into());
             v.nav("caret.docEnd", false).unwrap();
             v.insert_text(" Tail.").unwrap();
             v.undo().unwrap();
-            v.session.doc.settings.protection = Some("readOnly".into());
             v.nav("caret.docStart", false).unwrap();
             v.set_paragraph_selection_bytes(0, 4);
             let before = body_text(&v);
             let content = v.content_revision();
             let dirty = v.dirty();
-            assert!(v.update_toc().is_err(), "protected update refused");
+            let err = v.update_toc().unwrap_err();
+            assert!(
+                err.contains("shares this one's paragraph"),
+                "refusal says why: {err}"
+            );
             assert_eq!(body_text(&v), before, "refusal mutates nothing");
             assert_eq!(
                 caches(&v),
@@ -1829,16 +1767,104 @@ fn toc_insert_update_remove_and_honesty() {
             assert_eq!(
                 v.paragraph_selection_bytes(),
                 (0, 4),
-                "selection restored exactly"
+                "selection kept exactly"
             );
             assert_eq!(v.content_revision(), content, "refusal bumps nothing");
             assert_eq!(v.dirty(), dirty, "refusal records nothing");
-            v.session.doc.settings.protection = None;
+            assert!(v.has_toc(), "tables still stand");
             v.redo().unwrap();
             assert!(
                 body_text(&v).contains("Tail."),
                 "redo kept through the refusal: {:?}",
                 body_text(&v)
+            );
+
+            // The section-break carrier shape refuses the
+            // same way: break and caches stay put.
+            let mut v =
+                DocumentView::from_session(Session::new(same_carrier_doc(true)), "b23".into());
+            v.nav("caret.docStart", false).unwrap();
+            assert_eq!(v.session.doc.sections().len(), 2);
+            let before = body_text(&v);
+            assert!(v.update_toc().is_err(), "carrier update refused");
+            assert_eq!(body_text(&v), before, "refusal mutates nothing");
+            assert_eq!(
+                caches(&v),
+                ["FirstCache", "SecondCache", "ThirdCache"],
+                "carrier refusal keeps every cache"
+            );
+            assert_eq!(v.session.doc.sections().len(), 2, "break kept");
+            assert!(
+                v.session.doc.body[0]
+                    .as_para()
+                    .is_some_and(|para| para.section.is_some()),
+                "break stays on the carrier"
+            );
+
+            // Long-cache page boundary (round 6): the
+            // second cache is long enough to push the
+            // heading over the page boundary, so an
+            // update computing numbers with it cleared
+            // would write the entry as page 1 while the
+            // heading finally stands on page 2. The
+            // refusal leaves the old entry's final
+            // number (9) standing — no wrong number is
+            // ever written — with caches and
+            // instructions exactly as imported.
+            let long_cache = "CacheWord ".repeat(400);
+            let mut doc =
+                Document::from_text("KeepBefore KeepAfter\nOld entry\t9\nAlpha\nBody text.");
+            for (block, style) in [(0, "Normal"), (1, "TOC1"), (2, "Heading1")] {
+                doc.para_mut(StoryRef::Body, &Path::top(block))
+                    .unwrap()
+                    .props
+                    .style = Some(style.into());
+            }
+            {
+                let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                let n = para.len();
+                para.insert_object(n, cached(plain, &long_cache), &CharProps::default())
+                    .unwrap();
+                para.insert_object(11, cached(quoted, "FirstCache"), &CharProps::default())
+                    .unwrap();
+            }
+            let instrs = |v: &DocumentView| {
+                v.session.doc.body[0]
+                    .as_para()
+                    .unwrap()
+                    .objects
+                    .iter()
+                    .filter_map(|object| match object {
+                        InlineObject::Field { instr, .. } => Some(instr.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+            v.nav("caret.docStart", false).unwrap();
+            let before = body_text(&v);
+            let content = v.content_revision();
+            assert!(v.update_toc().is_err(), "long-cache update refused");
+            assert_eq!(body_text(&v), before, "refusal mutates nothing");
+            assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+            assert_eq!(
+                caches(&v),
+                ["FirstCache", long_cache.as_str()],
+                "long cache stands exactly"
+            );
+            assert_eq!(
+                instrs(&v),
+                [quoted, plain],
+                "instructions stand exactly as imported"
+            );
+            let text = body_text(&v);
+            assert!(
+                text.contains("Old entry\t9"),
+                "final number is the old entry's, untouched: {text:?}"
+            );
+            assert!(
+                !text.contains("Alpha\t1") && !text.contains("Alpha\t2"),
+                "no number computed from the cleared state: {text:?}"
             );
         }
 
