@@ -46,10 +46,13 @@ NVDA / VoiceOver session has been run against this shell.
 
 Same synthetic 46-page fixture as `bench-native` (19,657
 words, caret page 20), driven through `DocumentView` with
-the exact bridge calls the shell makes per keystroke /
-scroll step / repaint. Headless CPU only, shared VM
-(loadavg ≈ 4.3 during these runs; p95 spikes are VM noise,
-p50 is the readable number):
+a **selected** set of bridge calls — the per-keystroke /
+scroll-step / repaint reads itemised in the table below,
+not every bridge call a real shell frame makes (status,
+menus, find state, accessibility description, and GPUI
+paint are outside the timed rows). Headless CPU only,
+shared VM (loadavg ≈ 4.3 during these runs; p95 spikes
+are VM noise, p50 is the readable number):
 
 | Row | p50 ms |
 |---|---|
@@ -83,7 +86,10 @@ uses it rather than documenting its absence:
   controls, Enter / Space activates (GPUI synthesized
   click), Esc closes a panel or returns focus to the page.
   While a control holds focus, typing never reaches the
-  document; global shortcuts (Ctrl+S/F, zoom) still work.
+  document, and neither do editing chords (Ctrl+X/V/C/Z,
+  formatting, alignment): only an allowlist of global
+  shortcuts still works — Save (Ctrl+S / Ctrl+Shift+S),
+  Find (Ctrl+F), and zoom (Ctrl+= / Ctrl+- / Ctrl+0).
   Mouse activation returns focus to the document, so
   click-then-type keeps editing and a disappearing warning
   row cannot orphan focus.

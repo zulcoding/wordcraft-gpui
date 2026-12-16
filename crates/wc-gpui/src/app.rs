@@ -2367,10 +2367,26 @@ impl Shell {
                 // focused-click; swallow here so it can never
                 // also insert a paragraph/space in the document.
                 "enter" | "space" => return,
-                _ if ks.modifiers.control || ks.modifiers.platform => {
-                    // Global shortcuts (Ctrl+S, Ctrl+F, zoom)
-                    // still work from the toolbar: fall through.
-                }
+                // Allowlist, not "any Ctrl chord" (Dot PR #32
+                // P2): only the global Save / Find / Zoom
+                // shortcuts fall through from a focused
+                // control. Every document-editing chord —
+                // Ctrl+X/V/C/Z/Y, formatting, alignment,
+                // Ctrl+arrows, … — is swallowed here, so it
+                // can never cut/paste/undo/format the document
+                // behind the toolbar's back. Guards mirror the
+                // handlers below exactly (e.g. Ctrl+Shift+F
+                // is not Find and must not fall through to
+                // the navigation/typing paths either).
+                "s" if (ks.modifiers.control || ks.modifiers.platform) && !ks.modifiers.alt => {}
+                "f" if (ks.modifiers.control || ks.modifiers.platform)
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
+                "=" | "+" | "-"
+                    if (ks.modifiers.control || ks.modifiers.platform) && !ks.modifiers.alt => {}
+                "0" if (ks.modifiers.control || ks.modifiers.platform)
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
                 _ => return,
             }
         }
@@ -8127,6 +8143,96 @@ mod tests {
             view.read_with(cx, |shell, _| shell.fit),
             "Ctrl+0 fits width"
         );
+    }
+
+    /// Dot PR #32 P2: while a toolbar control holds focus,
+    /// editing chords must not leak into the document. With
+    /// a live selection, a dirty undoable edit, and a
+    /// clipboard sentinel arranged so any leak is visible,
+    /// Ctrl+X/V/C/Z/B each leave selection, clipboard, text,
+    /// revision, dirty, and undo/redo exactly as they were;
+    /// the allowlisted global chords (zoom, Find) still act.
+    #[gpui::test]
+    fn gpui_dispatch_toolbar_focus_blocks_editing_chords(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        // Focus the document canvas, as a user would.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        // Arrange: dirty undoable edit + selection over it.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Edited. ").unwrap();
+            doc.set_paragraph_selection_bytes(0, 6);
+            drop(doc);
+            cx.notify();
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("PASTE-SENTINEL".into()));
+        cx.run_until_parked();
+
+        let snapshot = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.paragraph_text(),
+                    doc.selected_text(),
+                    doc.paragraph_selection_bytes(),
+                    doc.revision(),
+                    doc.dirty(),
+                    doc.can_undo(),
+                    doc.can_redo(),
+                )
+            })
+        };
+        let before = snapshot(cx);
+        assert_eq!(before.1, "Edited", "selection arranged");
+        assert!(before.4 && before.5, "dirty + undoable arranged");
+
+        // F6 into the toolbar, flush a draw so focus lands.
+        cx.simulate_keystrokes("f6");
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+
+        for chord in ["ctrl-x", "ctrl-v", "ctrl-c", "ctrl-z", "ctrl-b"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(
+                snapshot(cx),
+                before,
+                "{chord} from toolbar focus must not edit the document"
+            );
+            assert_eq!(
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text().map(|t| t.to_string()))
+                    .as_deref(),
+                Some("PASTE-SENTINEL"),
+                "{chord} from toolbar focus must not touch the clipboard"
+            );
+        }
+
+        // Allowlist still acts from the toolbar: zoom, Find.
+        let zoom0 = view.read_with(cx, |shell, _| shell.zoom);
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.zoom) > zoom0,
+            "Ctrl+= zoom still works from toolbar focus"
+        );
+        assert_eq!(snapshot(cx), before, "zoom is not an edit");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.find_bar.is_some()),
+            "Ctrl+F still opens Find from toolbar focus"
+        );
+        assert_eq!(snapshot(cx), before, "opening Find is not an edit");
     }
 
     /// Dot PR #31 P3: a confirmed Markdown write that FAILS

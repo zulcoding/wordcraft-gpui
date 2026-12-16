@@ -552,11 +552,13 @@ fn bench_csv_lines(
     lines
 }
 
-/// Batch 15 headless shell-path bench: the exact bridge calls
-/// the GPUI shell makes per keystroke / scroll step / repaint,
-/// on the same 46-page fixture as `bench-native`, through
-/// `DocumentView` (scene cache, incremental unsupported scan,
-/// cached word count) instead of raw engine calls. CPU only —
+/// Batch 15 headless shell-path bench: a selected set of
+/// bridge calls (the per-keystroke / scroll-step / repaint
+/// reads timed below — not every call a real shell frame
+/// makes), on the same 46-page fixture as `bench-native`,
+/// through `DocumentView` (scene cache, incremental
+/// unsupported scan, cached word count) instead of raw
+/// engine calls. CPU only —
 /// no window, no GPU paint, no input-to-photon claim; the
 /// shared-VM load average is printed so numbers are never
 /// read as clean-machine results.
@@ -577,7 +579,7 @@ fn bench_bridge() {
         "bench-bridge fixture pages={pages} words={} caret_page={caret_page} loadavg={load}",
         view.word_count()
     );
-    println!("bench-bridge scope=headless-cpu-only no-gpu-paint shared-vm");
+    println!("bench-bridge scope=selected-bridge-calls headless-cpu-only no-gpu-paint shared-vm");
     let row = |name: &str, v: &[f64]| {
         println!(
             "CSV,{name},{pages},2,p50_p95,{:.3},{:.3}",
