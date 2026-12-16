@@ -64,13 +64,20 @@ engine's.
   engine would checkpoint a no-op delete); editing to
   the same text is a no-op with no checkpoint;
   resolve/reopen toggles the whole thread judged on
-  the target's own state; a resolved thread refuses
+  the effective thread status (the row or any
+  ancestor resolved); a resolved thread refuses
   replies and edits until it is reopened — judged on
-  the branch, nested replies included — because the
-  engine would otherwise add an unresolved reply
+  the same status, nested replies included — because
+  the engine would otherwise add an unresolved reply
   under a resolved root, a mixed thread that
   save/reopen preserves (Dot PR #38 P2; reopen first,
-  then reply, the typed field survives); delete
+  then reply, the typed field survives). A legacy
+  file that already carries that mix (resolved root,
+  unresolved nested reply) reads resolved on every
+  row — heading count, row label, and dimming alike —
+  and its nested row offers Reopen: one click
+  reopens the whole thread, then reply/edit work
+  (Dot PR #38 r2 P2, fixture-docx tested); delete
   removes the comment with its replies and anchor
   marks, the anchored
   text stays. A comment whose anchor sits in a story

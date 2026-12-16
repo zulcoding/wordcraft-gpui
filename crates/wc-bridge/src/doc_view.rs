@@ -374,7 +374,14 @@ pub struct NoteEntry {
 /// One comment or reply (batch 21), from the engine's
 /// pure `review.comments` in reading order: a reply
 /// carries its parent comment's id, `resolved` is the
-/// thread state the engine maintains, and `anchored` is
+/// row's own flag as the engine/file reports it, and
+/// `thread_resolved` is the effective thread status —
+/// this row or any ancestor resolved — which every
+/// label, guard, and toggle judges. The two differ
+/// only in a legacy mixed-state file (a resolved root
+/// over unresolved replies, Dot PR #38 r2): the row
+/// still reads resolved and one toggle reopens the
+/// whole thread. `anchored` is
 /// false for a comment whose anchor range sits in a
 /// story nothing shows (a removed header) — it still
 /// exists and can be replied to, resolved, or deleted,
@@ -389,6 +396,7 @@ pub struct CommentEntry {
     pub author: String,
     pub date: String,
     pub resolved: bool,
+    pub thread_resolved: bool,
     pub parent: Option<u32>,
     pub text: String,
     pub anchored: bool,
@@ -2181,7 +2189,8 @@ impl DocumentView {
         let Some(list) = value.as_array() else {
             return Vec::new();
         };
-        list.iter()
+        let mut entries: Vec<CommentEntry> = list
+            .iter()
             .filter_map(|entry| {
                 Some(CommentEntry {
                     id: u32::try_from(entry.get("id")?.as_u64()?).ok()?,
@@ -2208,10 +2217,25 @@ impl DocumentView {
                         .and_then(|t| t.as_str())
                         .unwrap_or_default()
                         .to_string(),
+                    thread_resolved: false,
                     anchored: entry.get("anchor").is_some_and(|a| !a.is_null()),
                 })
             })
-            .collect()
+            .collect();
+        // Effective status per row (see CommentEntry):
+        // a legacy mixed thread's unresolved nested
+        // reply under a resolved root is resolved for
+        // every label, guard, and toggle.
+        let by_id: HashMap<u32, &CommentEntry> =
+            entries.iter().map(|entry| (entry.id, entry)).collect();
+        let effective: Vec<bool> = entries
+            .iter()
+            .map(|entry| Self::comment_branch_resolved(&by_id, entry.id))
+            .collect();
+        for (entry, thread_resolved) in entries.iter_mut().zip(effective) {
+            entry.thread_resolved = thread_resolved;
+        }
+        entries
     }
 
     /// The comment text this bridge will hand the
@@ -2267,19 +2291,20 @@ impl DocumentView {
     /// Whether comment `id` or any ancestor above it
     /// is resolved, walking the parent chain (a cycle
     /// or a missing parent in a hostile file ends the
-    /// walk). The resolved policy judges the branch,
-    /// not just the target row: in a mixed-state file
-    /// whose root is resolved, replying to its one
-    /// unresolved reply would still add to a resolved
-    /// thread.
-    fn comment_branch_resolved(entries: &[CommentEntry], id: u32) -> bool {
+    /// walk). This is the effective thread status
+    /// `comments()` stamps on every row: policy judges
+    /// the branch, not just the target row — in a
+    /// mixed-state file whose root is resolved,
+    /// replying to its one unresolved reply would still
+    /// add to a resolved thread.
+    fn comment_branch_resolved(by_id: &HashMap<u32, &CommentEntry>, id: u32) -> bool {
         let mut seen = HashSet::new();
         let mut at = Some(id);
         while let Some(current) = at {
             if !seen.insert(current) {
                 break;
             }
-            let Some(entry) = entries.iter().find(|entry| entry.id == current) else {
+            let Some(entry) = by_id.get(&current) else {
                 break;
             };
             if entry.resolved {
@@ -2307,10 +2332,10 @@ impl DocumentView {
     pub fn reply_comment(&mut self, id: u32, text: &str) -> Result<u32, String> {
         let text = Self::comment_text(text)?;
         let entries = self.comments();
-        if !entries.iter().any(|entry| entry.id == id) {
+        let Some(target) = entries.iter().find(|entry| entry.id == id) else {
             return Err(format!("no comment {id} — it may have been deleted"));
-        }
-        if Self::comment_branch_resolved(&entries, id) {
+        };
+        if target.thread_resolved {
             return Err("comment thread is resolved — reopen it before replying".into());
         }
         let value = self.run(
@@ -2343,7 +2368,7 @@ impl DocumentView {
         if current.text.trim() == text {
             return Ok(());
         }
-        if Self::comment_branch_resolved(&entries, id) {
+        if current.thread_resolved {
             return Err("comment thread is resolved — reopen it before editing".into());
         }
         self.run(
@@ -2371,17 +2396,22 @@ impl DocumentView {
     /// Resolve or reopen a comment's whole thread
     /// (engine `review.resolveComment`, batch 21),
     /// returning the thread's new resolved state. The
-    /// toggle is judged on the target's own state, as
-    /// the engine does, so a mixed-state file's button
-    /// still does what its label said. An unknown id
-    /// refuses before any command.
+    /// toggle is judged on the effective thread status
+    /// (Dot PR #38 r2), not the target row's own flag:
+    /// a legacy mixed thread's unresolved nested reply
+    /// under a resolved root reads resolved, its button
+    /// says Reopen, and one click reopens the whole
+    /// thread so reply/edit work again — judging the
+    /// row alone would first re-resolve the thread and
+    /// need a second click. An unknown id refuses
+    /// before any command.
     pub fn toggle_comment_resolved(&mut self, id: u32) -> Result<bool, String> {
         let current = self
             .comments()
             .into_iter()
             .find(|entry| entry.id == id)
             .ok_or_else(|| format!("no comment {id} — it may have been deleted"))?;
-        let resolved = !current.resolved;
+        let resolved = !current.thread_resolved;
         self.run(
             "review.resolveComment",
             serde_json::json!({ "id": id, "value": resolved }),

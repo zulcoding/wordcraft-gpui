@@ -541,7 +541,7 @@ fn lists_survive_save_reopen_and_undo() {
 
 /// Minimal stored (uncompressed) ZIP writer for the fixture
 /// package: local headers + central directory, CRC-32.
-fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+pub(super) fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     fn crc32(bytes: &[u8]) -> u32 {
         let mut crc = 0xFFFF_FFFFu32;
         for &b in bytes {

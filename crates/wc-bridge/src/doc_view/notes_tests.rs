@@ -432,3 +432,110 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn legacy_mixed_thread_effective_status_one_click_reopen() {
+    // Dot PR #38 r2 P2: a legacy .docx can carry a
+    // mixed thread — root done=1 in commentsExtended,
+    // its reply and nested reply done=0. The guard
+    // already refused reply/edit on the branch, but
+    // the nested row read unresolved, its button said
+    // Resolve, and toggling it first re-resolved the
+    // thread: no one-click reopen from that row.
+    // Effective thread status now drives label, guard,
+    // and toggle alike. Fixture is a hand-written DOCX
+    // package (stored-zip entries), as a legacy file
+    // would arrive — this bridge never creates it.
+    use super::style_list_tests::stored_zip;
+
+    let dir = std::env::temp_dir().join(format!("wc-mixed21-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let document = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:commentRangeStart w:id="2"/><w:r><w:t>Alpha beta gamma.</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p></w:body></w:document>"#;
+    let comments = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:comment w:id="0" w:author="Ann" w:date="2026-01-02T10:00:00" w:initials="A"><w:p w14:paraId="11111111"><w:r><w:t>Root.</w:t></w:r></w:p></w:comment><w:comment w:id="1" w:author="Ben" w:date="2026-01-03T11:00:00" w:initials="B"><w:p w14:paraId="22222222"><w:r><w:t>Reply.</w:t></w:r></w:p></w:comment><w:comment w:id="2" w:author="Ann" w:date="2026-01-04T12:00:00" w:initials="A"><w:p w14:paraId="33333333"><w:r><w:t>Nested.</w:t></w:r></w:p></w:comment></w:comments>"#;
+    // The legacy mix: only the root is done.
+    let comments_ex = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="11111111" w15:done="1"/><w15:commentEx w15:paraId="22222222" w15:paraIdParent="11111111" w15:done="0"/><w15:commentEx w15:paraId="33333333" w15:paraIdParent="22222222" w15:done="0"/></w15:commentsEx>"#;
+    let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#;
+    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>"#;
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/></Types>"#;
+    let bytes = stored_zip(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/comments.xml", comments.as_bytes()),
+        ("word/commentsExtended.xml", comments_ex.as_bytes()),
+    ]);
+    let target = dir.join("legacy-mixed.docx");
+    std::fs::write(&target, &bytes).unwrap();
+    let mut v = DocumentView::open_path(&target).unwrap();
+
+    let entries = v.comments();
+    assert_eq!(entries.len(), 3, "{entries:?}");
+    let by_text = |text: &str| entries.iter().find(|c| c.text == text).unwrap().clone();
+    let (root, reply, nested) = (by_text("Root."), by_text("Reply."), by_text("Nested."));
+    assert_eq!(reply.parent, Some(root.id));
+    assert_eq!(nested.parent, Some(reply.id));
+    // Raw flags keep the legacy mix; effective status
+    // is resolved on every row of the thread.
+    assert!(
+        root.resolved && !reply.resolved && !nested.resolved,
+        "{entries:?}"
+    );
+    assert!(
+        entries.iter().all(|c| c.thread_resolved),
+        "effective status resolved thread-wide: {entries:?}"
+    );
+
+    // Guard: reply/edit refuse on the unresolved
+    // nested row too, changing nothing.
+    let content = v.content_revision();
+    for result in [
+        v.reply_comment(nested.id, "Late.").map(|_| ()),
+        v.reply_comment(reply.id, "Late.").map(|_| ()),
+        v.edit_comment(nested.id, "Edited while resolved."),
+    ] {
+        let err = result.expect_err("mixed resolved thread refuses");
+        assert!(err.contains("reopen"), "{err}");
+    }
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.comments(), entries, "refusals change no comment");
+
+    // One click from the nested row reopens the whole
+    // thread — not a first click that re-resolves it.
+    assert!(
+        !v.toggle_comment_resolved(nested.id).unwrap(),
+        "one toggle from the nested row reopens"
+    );
+    let entries = v.comments();
+    assert!(
+        entries.iter().all(|c| !c.resolved && !c.thread_resolved),
+        "thread reopened together: {entries:?}"
+    );
+
+    // Then reply and edit work again, and the healed
+    // thread round-trips unresolved through .docx.
+    let late = v.reply_comment(nested.id, "After reopen.").unwrap();
+    v.edit_comment(nested.id, "Nested, edited.").unwrap();
+    let target = dir.join("healed.docx");
+    v.save_to(&target).unwrap();
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    let entries = reopened.comments();
+    assert_eq!(entries.len(), 4, "{entries:?}");
+    assert!(
+        entries.iter().all(|c| !c.resolved && !c.thread_resolved),
+        "{entries:?}"
+    );
+    assert_eq!(
+        entries.iter().find(|c| c.id == late).unwrap().parent,
+        Some(nested.id)
+    );
+    assert_eq!(
+        entries.iter().find(|c| c.id == nested.id).unwrap().text,
+        "Nested, edited."
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

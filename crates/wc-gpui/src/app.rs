@@ -549,9 +549,12 @@ fn page_setup_heading(state: &PageSetupState, stale: bool) -> String {
 fn comments_heading(entries: &[CommentEntry], stale: bool) -> String {
     let threads = entries.iter().filter(|e| e.parent.is_none()).count();
     let replies = entries.len() - threads;
+    // Effective thread status, not the root row's own
+    // flag alone: a legacy mixed thread counts once,
+    // resolved, however its reply rows disagree.
     let resolved = entries
         .iter()
-        .filter(|e| e.parent.is_none() && e.resolved)
+        .filter(|e| e.parent.is_none() && e.thread_resolved)
         .count();
     let stale_note = if stale {
         " — changed since the panel opened; close and reopen"
@@ -586,7 +589,10 @@ fn comment_entry_label(entry: &CommentEntry) -> String {
         label.push_str("↳ Reply · ");
     }
     label.push_str(author);
-    if entry.resolved {
+    // Effective status: a legacy mixed thread's
+    // unresolved nested reply still reads resolved,
+    // matching the guard that refuses its reply/edit.
+    if entry.thread_resolved {
         label.push_str(" · resolved");
     }
     if !entry.anchored && entry.parent.is_none() {
@@ -599,6 +605,19 @@ fn comment_entry_label(entry: &CommentEntry) -> String {
         label.push('…');
     }
     label
+}
+
+/// Resolve/Reopen button label for a comment row,
+/// judged on the effective thread status: a legacy
+/// mixed thread's unresolved nested reply offers
+/// Reopen, and one click reopens the whole thread
+/// (the bridge toggle judges the same status).
+fn comment_toggle_label(entry: &CommentEntry) -> &'static str {
+    if entry.thread_resolved {
+        "Reopen"
+    } else {
+        "Resolve"
+    }
 }
 
 /// Where "Add to Dictionary" persists (batch 18):
@@ -3806,29 +3825,18 @@ impl Shell {
         if !self.comments_pin_current() {
             return;
         }
-        // Judged on the branch, like the bridge: a
-        // resolved ancestor (a mixed-state file's
-        // resolved root over an unresolved reply)
-        // refuses too, before any typing is spent.
+        // Judged on the effective thread status, like
+        // the bridge: a resolved ancestor (a legacy
+        // mixed file's resolved root over an unresolved
+        // reply) refuses too, before any typing is spent.
         let branch_resolved = match mode {
             CommentFieldMode::Reply(id) | CommentFieldMode::Edit(id) => {
                 self.comments_panel.as_ref().is_some_and(|panel| {
-                    let mut seen = std::collections::HashSet::new();
-                    let mut at = Some(id);
-                    while let Some(current) = at {
-                        if !seen.insert(current) {
-                            break;
-                        }
-                        let Some(entry) = panel.entries.iter().find(|entry| entry.id == current)
-                        else {
-                            break;
-                        };
-                        if entry.resolved {
-                            return true;
-                        }
-                        at = entry.parent;
-                    }
-                    false
+                    panel
+                        .entries
+                        .iter()
+                        .find(|entry| entry.id == id)
+                        .is_some_and(|entry| entry.thread_resolved)
                 })
             }
             CommentFieldMode::Add => false,
@@ -7211,7 +7219,7 @@ impl Render for Shell {
                     .child(
                         div()
                             .debug_selector(move || format!("comment-entry-{id}"))
-                            .text_color(if comment.resolved {
+                            .text_color(if comment.thread_resolved {
                                 rgb(palette::TEXT_DIM)
                             } else {
                                 rgb(palette::TEXT)
@@ -7245,19 +7253,8 @@ impl Render for Shell {
                     .child(
                         entry(
                             format!("comment-resolve-{id}"),
-                            if comment.resolved {
-                                "Reopen".to_string()
-                            } else {
-                                "Resolve".to_string()
-                            },
-                            format!(
-                                "{} comment thread {id}",
-                                if comment.resolved {
-                                    "Reopen"
-                                } else {
-                                    "Resolve"
-                                }
-                            ),
+                            comment_toggle_label(comment).to_string(),
+                            format!("{} comment thread {id}", comment_toggle_label(comment)),
                         )
                         .on_click(cx.listener(move |s, _, window, cx| {
                             s.comment_resolve_click(id);
@@ -12870,6 +12867,47 @@ mod tests {
             "{heading}"
         );
         assert!(comment_entry_label(&comments[1]).starts_with("↳ Reply"));
+
+        // Dot PR #38 r2 P2: a legacy mixed thread
+        // (resolved root, unresolved reply + nested
+        // reply) reads resolved on every row — heading
+        // counts it once, the nested label says
+        // resolved, and its button offers Reopen for
+        // the one-click reopen the bridge performs.
+        let mixed = |id: u32, parent: Option<u32>, resolved: bool| CommentEntry {
+            id,
+            author: "Ann".into(),
+            date: String::new(),
+            resolved,
+            thread_resolved: true,
+            parent,
+            text: format!("c{id}"),
+            anchored: true,
+        };
+        let mixed = vec![
+            mixed(1, None, true),
+            mixed(2, Some(1), false),
+            mixed(3, Some(2), false),
+        ];
+        let heading = comments_heading(&mixed, false);
+        assert!(
+            heading.contains("1 thread, 2 replies, 1 resolved"),
+            "{heading}"
+        );
+        assert!(
+            comment_entry_label(&mixed[2]).contains("· resolved"),
+            "{}",
+            comment_entry_label(&mixed[2])
+        );
+        assert_eq!(comment_toggle_label(&mixed[2]), "Reopen");
+        assert_eq!(comment_toggle_label(&mixed[0]), "Reopen");
+        let open = CommentEntry {
+            thread_resolved: false,
+            ..mixed[2].clone()
+        };
+        assert_eq!(comment_toggle_label(&open), "Resolve");
+        assert!(!comment_entry_label(&open).contains("resolved"));
+
         assert_eq!(control_spec("Footnote").0, "Insert footnote");
         assert_eq!(control_spec("Comments").2, Some("Ctrl+Alt+M"));
     }
