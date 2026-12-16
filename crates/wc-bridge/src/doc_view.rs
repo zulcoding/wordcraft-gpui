@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use wordcraft_engine::doc::StoryRef;
+use wordcraft_engine::doc::props::Align as EngineAlign;
+use wordcraft_engine::doc::{Pos, StoryRef};
 use wordcraft_engine::layout::DocLayout;
 use wordcraft_engine::layout::display::{DisplayOptions, page_display};
 use wordcraft_engine::render::{RenderOptions, render_page};
@@ -26,6 +27,52 @@ pub struct FormatState {
     pub bold: bool,
     pub italic: bool,
     pub underline: bool,
+}
+
+/// Paragraph alignment as seen on the page (toolbar active
+/// state). Engine `Distribute` has no toolbar button and
+/// reports as `Justify`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Alignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+impl Alignment {
+    fn value(self) -> &'static str {
+        match self {
+            Alignment::Left => "left",
+            Alignment::Center => "center",
+            Alignment::Right => "right",
+            Alignment::Justify => "justify",
+        }
+    }
+}
+
+/// Unit grabbed by a double/triple click: dragging after it
+/// extends the selection a whole word/paragraph at a time
+/// (Word behavior), anchored on the originally clicked unit.
+#[derive(Clone, Debug)]
+struct DragUnit {
+    start: Pos,
+    end: Pos,
+    paragraph: bool,
+}
+
+/// One armed mouse-drag gesture (Dot PR #26 P2): the raw
+/// anchor/unit `Pos` values are only meaningful at the
+/// document revision where the press landed. The gesture is
+/// fenced to that revision — any mutation (typing, toolbar
+/// formatting, undo, …) cancels it, and `drag_to` refuses to
+/// extend a selection from stale positions if a revision bump
+/// ever bypasses the explicit cancellation in `run`.
+#[derive(Clone, Debug)]
+struct DragGesture {
+    revision: u64,
+    unit: Option<DragUnit>,
 }
 
 /// Exact version of a recovery file (inode + length +
@@ -93,6 +140,12 @@ pub struct DocumentView {
     edits_since_save: u64,
     edits_since_autosave: u64,
     last_autosaved_revision: Option<u64>,
+    /// Armed drag gesture from the last successful `click`
+    /// (plain, shift, or double/triple unit drag), fenced to
+    /// the revision at press time. Cleared by mouse-up /
+    /// focus loss (`cancel_drag`), by any mutation, and by a
+    /// direct `hit`.
+    drag: Option<DragGesture>,
 }
 
 impl DocumentView {
@@ -130,6 +183,7 @@ impl DocumentView {
             edits_since_save: 0,
             edits_since_autosave: 0,
             last_autosaved_revision: None,
+            drag: None,
         }
     }
 
@@ -224,8 +278,29 @@ impl DocumentView {
 
     /// Click/drag hit-test: page points -> engine position. Without
     /// `extend` the selection collapses to the hit; with it the anchor
-    /// stays and only the focus moves (drag selection).
+    /// stays and only the focus moves (drag selection). A direct
+    /// `hit` ends any armed drag gesture.
     pub fn hit(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
+        self.drag = None;
+        self.hit_inner(page, x, y, extend)
+    }
+
+    /// End the armed drag gesture without touching the
+    /// selection: mouse-up, focus/window-activation loss, or
+    /// an editing key while the button is held (Dot PR #26
+    /// P2). Later `drag_to` calls are refused until the next
+    /// successful `click` arms a fresh gesture.
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
+    /// Whether a drag gesture is currently armed (shell/test
+    /// observability; the revision fence still applies).
+    pub fn drag_active(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn hit_inner(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
         let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
             return false;
         };
@@ -235,6 +310,105 @@ impl DocumentView {
         } else {
             self.session.sel = Selection::caret(pos);
         }
+        true
+    }
+
+    /// Mouse press (batch 9): single click places the caret,
+    /// double-click selects the word, triple-click (and beyond)
+    /// the paragraph — engine `select.word`/`select.paragraph`
+    /// at the hit position. Shift-click extends from the anchor
+    /// regardless of click count. A unit click arms unit-wise
+    /// drag extension (`drag_to`).
+    pub fn click(&mut self, page: usize, x: f32, y: f32, click_count: usize, shift: bool) -> bool {
+        self.drag = None;
+        if shift {
+            if !self.hit_inner(page, x, y, true) {
+                return false;
+            }
+            self.arm_drag(None);
+            return true;
+        }
+        if !self.hit_inner(page, x, y, false) {
+            return false;
+        }
+        let paragraph = match click_count {
+            0 | 1 => {
+                self.arm_drag(None);
+                return true;
+            }
+            2 => false,
+            _ => true,
+        };
+        let selected = if paragraph {
+            self.select_paragraph()
+        } else {
+            self.select_word()
+        };
+        let unit = if selected.is_ok() && self.has_selection() {
+            let (start, end) = self.session.sel.ordered();
+            Some(DragUnit {
+                start,
+                end,
+                paragraph,
+            })
+        } else {
+            None
+        };
+        self.arm_drag(unit);
+        true
+    }
+
+    /// Arm a drag gesture fenced to the current revision.
+    /// `select.word`/`select.paragraph` are pure commands, so
+    /// the revision captured here is the one the anchor/unit
+    /// positions were computed against.
+    fn arm_drag(&mut self, unit: Option<DragUnit>) {
+        self.drag = Some(DragGesture {
+            revision: self.revision,
+            unit,
+        });
+    }
+
+    /// Drag motion while the button is held. After a plain
+    /// click this is character-wise extension; after a
+    /// double/triple click the selection grows a whole
+    /// word/paragraph at a time from the clicked unit, in
+    /// either direction, and shrinks back to exactly that
+    /// unit when the pointer returns inside it.
+    pub fn drag_to(&mut self, page: usize, x: f32, y: f32) -> bool {
+        // Revision fence (Dot PR #26 P2): no armed gesture, or
+        // the document mutated since the press (edit while the
+        // button was held), means the anchor/unit positions
+        // are stale. Refuse and disarm — never extend a
+        // selection from positions computed against other text.
+        let Some(gesture) = self.drag.clone() else {
+            return false;
+        };
+        if gesture.revision != self.revision {
+            self.drag = None;
+            return false;
+        }
+        let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
+            // Pointer outside the text area: gesture stays
+            // armed and resumes when it re-enters, unlike a
+            // fence refusal above which disarms for good.
+            return true;
+        };
+        self.session.page_hint = page;
+        let Some(unit) = gesture.unit else {
+            self.session.sel.focus = pos;
+            return true;
+        };
+        // Engine `select.dragUnit` owns the unit semantics
+        // (anchor at the clicked unit's start/end by drag
+        // direction, whole units only).
+        let params = serde_json::json!({
+            "unit": if unit.paragraph { "paragraph" } else { "word" },
+            "start": serde_json::to_value(&unit.start).unwrap_or_default(),
+            "end": serde_json::to_value(&unit.end).unwrap_or_default(),
+            "pos": serde_json::to_value(&pos).unwrap_or_default(),
+        });
+        let _ = self.run("select.dragUnit", params);
         true
     }
 
@@ -310,6 +484,11 @@ impl DocumentView {
             .unwrap_or(true);
         let out = self.session.run(id, &params).map_err(|e| e.to_string())?;
         if mutates {
+            // Any mutation cancels an armed drag gesture: its
+            // anchor/unit positions describe the pre-edit text
+            // (Dot PR #26 P2). Pure commands (navigation,
+            // select.*, format.state) leave the gesture alone.
+            self.drag = None;
             self.layout = self.session.layout();
             self.revision += 1;
             self.edits_since_save += 1;
@@ -358,10 +537,8 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Unit selection at the caret (engine `select.*`). The
-    /// shell does not wire double/triple-click yet — these are
-    /// the bridge entry points for it, covered by tests so the
-    /// wiring is a shell-only change when it lands.
+    /// Unit selection at the caret (engine `select.*`).
+    /// Double/triple-click reach these through `click`.
     pub fn select_word(&mut self) -> Result<(), String> {
         self.run("select.word", serde_json::json!({}))?;
         Ok(())
@@ -421,6 +598,48 @@ impl DocumentView {
         self.run("format.underline", serde_json::json!({}))?;
         Ok(())
     }
+
+    /// Alignment of the caret paragraph as seen on the page,
+    /// style-resolved (toolbar active state). A selection
+    /// ending exactly at the next paragraph's start reports
+    /// the last paragraph it covers, matching the engine's
+    /// paragraph-formatting state.
+    pub fn alignment(&self) -> Alignment {
+        let (a, b) = self.session.sel.ordered();
+        let mut at = self.session.sel.focus.clone();
+        if let Some(last) = self.session.doc.para_paths_in(&a, &b).pop()
+            && last != at.path
+            && at == b
+        {
+            at = Pos {
+                path: last,
+                off: 0,
+                ..at
+            };
+        }
+        let props = self
+            .session
+            .doc
+            .para_at(&at)
+            .map(|p| p.props.clone())
+            .unwrap_or_default();
+        let resolved = self.session.doc.styles.resolve_para(&props);
+        match resolved.align.visual(resolved.bidi) {
+            EngineAlign::Left => Alignment::Left,
+            EngineAlign::Center => Alignment::Center,
+            EngineAlign::Right => Alignment::Right,
+            EngineAlign::Justify | EngineAlign::Distribute => Alignment::Justify,
+        }
+    }
+
+    /// Set alignment on every paragraph the selection touches
+    /// (engine `para.align`, explicit value: re-applying the
+    /// active alignment keeps it, unlike the toggling
+    /// `para.alignCenter` button commands). Undoable.
+    pub fn set_alignment(&mut self, align: Alignment) -> Result<(), String> {
+        self.run("para.align", serde_json::json!({ "value": align.value() }))?;
+        Ok(())
+    }
     pub fn can_undo(&self) -> bool {
         self.session.can_undo()
     }
@@ -474,6 +693,9 @@ impl DocumentView {
     }
 
     pub fn set_paragraph_selection_bytes(&mut self, start: usize, end: usize) {
+        // Direct selection replacement ends any drag gesture
+        // armed against the previous selection.
+        self.drag = None;
         let mut anchor = self.session.sel.focus.clone();
         anchor.off = start;
         let mut focus = self.session.sel.focus.clone();
