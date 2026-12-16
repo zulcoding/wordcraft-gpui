@@ -21,10 +21,10 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, CommentEntry, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor,
-    FontFamilies, FontState, HeaderFooterKind, ListKind, MarginPreset, NoteKind,
-    PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind,
-    ProofingState, SavedSelection, TableState, TrackedChange, TrackedResolve,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    FontFamilies, FontState, HeaderFooterKind, LinkDestination, LinkState, LinkTargets, ListKind,
+    MarginPreset, NoteKind, PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState,
+    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, TableState, TrackedChange,
+    TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -261,6 +261,21 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Changes" => (
             "Tracked changes panel",
             "Tracked changes in the body: previous/next, accept, reject",
+            None,
+        ),
+        "Link" => (
+            "Link panel",
+            "Insert or edit a hyperlink: address, or a place in this document",
+            Some("Ctrl+K"),
+        ),
+        "Bookmark" => (
+            "Bookmark panel",
+            "Bookmark the selection, jump to a bookmark, delete one",
+            Some("Ctrl+Shift+F5"),
+        ),
+        "TOC" => (
+            "Table of contents panel",
+            "Insert, update, or remove the table of contents",
             None,
         ),
         "Close H/F" => (
@@ -690,6 +705,76 @@ fn change_entry_label(entry: &TrackedChange) -> String {
     label
 }
 
+/// Which links-panel mode is open (batch 23): the
+/// hyperlink dialog, the bookmark dialog, or the table
+/// of contents controls — one panel, three toolbar
+/// buttons, like Word's Insert Link / Bookmark dialogs
+/// and References table controls sharing a surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinksMode {
+    Link,
+    Bookmark,
+    Toc,
+}
+
+/// Links panel heading (batch 23): what the snapshot
+/// holds for the open mode — the selection's link (or
+/// honestly none / mixed), the body bookmark count, or
+/// whether a table of contents stands and how many
+/// headings it would collect. A stale panel says so
+/// instead of describing state its buttons would
+/// refuse.
+fn links_heading(panel: &LinksPanel, stale: bool) -> String {
+    let stale_note = if stale {
+        " — changed since the panel opened; close and reopen"
+    } else {
+        ""
+    };
+    match panel.mode {
+        LinksMode::Link => match &panel.link_state {
+            LinkState::One(address) => {
+                format!("Link — selection links to {address}{stale_note}")
+            }
+            LinkState::Mixed => {
+                format!("Link — mixed links in the selection{stale_note}")
+            }
+            LinkState::None => format!(
+                "Link — no link at the selection; type an address or pick a place below{stale_note}"
+            ),
+        },
+        LinksMode::Bookmark => {
+            let count = panel.targets.bookmarks.len();
+            if count == 0 {
+                format!("Bookmarks — none in the body yet; name the selection below{stale_note}")
+            } else {
+                format!("Bookmarks — {count} in the body{stale_note}")
+            }
+        }
+        LinksMode::Toc => {
+            let headings = panel.targets.headings.len();
+            if panel.has_toc {
+                format!(
+                    "Table of contents — present; update it, or replace it at levels 1–{} ({headings} headings){stale_note}",
+                    panel.levels
+                )
+            } else {
+                format!(
+                    "Table of contents — none yet; insert at the caret, levels 1–{} ({headings} headings){stale_note}",
+                    panel.levels
+                )
+            }
+        }
+    }
+}
+
+/// One heading target row's label (batch 23): level and
+/// text, truncated for the row.
+fn heading_target_label(level: u8, text: &str) -> String {
+    let text: String = text.chars().take(80).collect();
+    let text = text.replace('\n', " ");
+    format!("H{level} {text}")
+}
+
 /// Where "Add to Dictionary" persists (batch 18):
 /// `WC_CUSTOM_DICTIONARY` when set (tests, screenshot
 /// isolation), else `$XDG_CONFIG_HOME/wordcraft-gpui/
@@ -933,6 +1018,7 @@ struct DemoFixture {
     batch20: bool,
     batch21: bool,
     batch22: bool,
+    batch23: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -959,6 +1045,7 @@ fn demo_fixture(
     demo_batch20: bool,
     demo_batch21: bool,
     demo_batch22: bool,
+    demo_batch23: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -975,7 +1062,8 @@ fn demo_fixture(
             || demo_batch19
             || demo_batch20
             || demo_batch21
-            || demo_batch22)
+            || demo_batch22
+            || demo_batch23)
     {
         return None;
     }
@@ -994,6 +1082,7 @@ fn demo_fixture(
         batch20: demo_batch20,
         batch21: demo_batch21,
         batch22: demo_batch22,
+        batch23: demo_batch23,
     })
 }
 
@@ -1198,6 +1287,27 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         doc.set_paragraph_selection_bytes(0, 5);
         let _ = doc.toggle_bold();
         let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch23 {
+        // Scripted evidence (screenshot): a bookmark and
+        // a hyperlink in the intro, a table of contents
+        // inserted at the top from the sample headings,
+        // then the linked word selected again — the link
+        // panel opens over it in `Shell::new` showing
+        // its address and the place targets.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        doc.set_paragraph_selection_bytes(0, 5);
+        let _ = doc.add_bookmark("IntroMark");
+        // "Thursday" after the bookmark's two 3-byte
+        // marks and "Every ".
+        doc.set_paragraph_selection_bytes(12, 20);
+        let _ = doc.insert_link(&LinkDestination::Url("https://example.com".into()), None);
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_toc(3);
+        let _ = doc.goto_bookmark("IntroMark");
+        doc.set_paragraph_selection_bytes(12, 20);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -2482,6 +2592,124 @@ impl ChangesPanel {
     }
 }
 
+/// Which links-panel field holds keyboard focus
+/// (batch 23): Tab cycles the mode's fields, Enter
+/// applies, Esc closes — the picture panel's model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LinksField {
+    Text,
+    Address,
+    Name,
+}
+
+/// Links panel state (batch 23): the mode, the place
+/// targets, the selection's link, and whether a table
+/// of contents stands, as of open / last successful
+/// apply, pinned to the exact document, content
+/// revision, and selection like the comments panel —
+/// Apply acts on the selection, so a moved caret must
+/// refuse instead of linking whatever is selected
+/// then. The text field prefills a one-line selection
+/// (Word's Text to display), the address field the
+/// selection's current link; a multi-paragraph
+/// selection prefills neither text claim.
+struct LinksPanel {
+    pin: ImagePickerPin,
+    mode: LinksMode,
+    field: LinksField,
+    text: TextField,
+    address: TextField,
+    name: TextField,
+    levels: u8,
+    targets: LinkTargets,
+    link_state: LinkState,
+    has_toc: bool,
+}
+
+impl LinksPanel {
+    fn capture(doc: &mut DocumentView, mode: LinksMode) -> Self {
+        let targets = doc.link_targets();
+        let link_state = doc.link_state();
+        let has_toc = doc.has_toc();
+        let selected = doc.selected_text();
+        let text = if !selected.is_empty()
+            && selected.len() <= 4096
+            && !selected.contains(['\n', '\r', '\u{fffc}'])
+        {
+            selected
+        } else {
+            String::new()
+        };
+        let address = match &link_state {
+            LinkState::One(address) => address.clone(),
+            _ => String::new(),
+        };
+        let field = match mode {
+            LinksMode::Link if text.is_empty() => LinksField::Text,
+            LinksMode::Link => LinksField::Address,
+            LinksMode::Bookmark => LinksField::Name,
+            LinksMode::Toc => LinksField::Text,
+        };
+        Self {
+            pin: ImagePickerPin::capture(doc),
+            mode,
+            field,
+            text: TextField::new(text),
+            address: TextField::new(address),
+            name: TextField::new(String::new()),
+            levels: 3,
+            targets,
+            link_state,
+            has_toc,
+        }
+    }
+
+    /// Re-pin and re-snapshot after a successful apply,
+    /// so the next click acts on the document as it now
+    /// is. Mode and chosen TOC levels survive; typed
+    /// field text survives only where the apply did not
+    /// consume it (`preserve_*`), like the picture
+    /// panel's unapplied alt text.
+    fn refresh(
+        &mut self,
+        doc: &mut DocumentView,
+        preserve_text: bool,
+        preserve_address: bool,
+        preserve_name: bool,
+    ) {
+        let mode = self.mode;
+        let levels = self.levels;
+        let field = self.field;
+        let text = preserve_text.then(|| self.text.clone());
+        let address = preserve_address.then(|| self.address.clone());
+        let name = preserve_name.then(|| self.name.clone());
+        *self = Self::capture(doc, mode);
+        self.levels = levels;
+        self.field = field;
+        if let Some(text) = text {
+            self.text = text;
+        }
+        if let Some(address) = address {
+            self.address = address;
+        }
+        if let Some(name) = name {
+            self.name = name;
+        }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.pin.is_current(doc)
+    }
+
+    fn active_field(&mut self) -> &mut TextField {
+        match self.field {
+            LinksField::Text => &mut self.text,
+            LinksField::Address => &mut self.address,
+            LinksField::Name => &mut self.name,
+        }
+    }
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
@@ -2553,6 +2781,13 @@ struct Shell {
     /// out of the document while it is open.
     changes_panel: Option<ChangesPanel>,
     changes_focus: FocusHandle,
+    /// Links panel (batch 23): hyperlink / bookmark /
+    /// table-of-contents modes, open under the toolbar
+    /// like a font menu (one panel at a time). `None`
+    /// when closed; its fields have their own focus
+    /// handle so typing never leaks into the document.
+    links_panel: Option<LinksPanel>,
+    links_focus: FocusHandle,
     /// Custom dictionary file for Add to Dictionary
     /// (batch 18), wired into every document this shell
     /// shows. `None` in tests and when no config folder
@@ -2722,6 +2957,13 @@ impl Shell {
         } else {
             None
         };
+        // Batch 23 screenshot fixture: link panel open
+        // over the scripted bookmark + hyperlink + TOC.
+        let links_panel = if fixture.is_some_and(|f| f.batch23) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Link))
+        } else {
+            None
+        };
         // Batch 14 screenshot fixture: the lossy Markdown
         // confirmation row armed over the sample (nothing
         // written — the row is the evidence), Export PDF in
@@ -2767,6 +3009,8 @@ impl Shell {
             comments_focus: cx.focus_handle(),
             changes_panel,
             changes_focus: cx.focus_handle(),
+            links_panel,
+            links_focus: cx.focus_handle(),
             dictionary_path,
             pending_lossy,
             markdown_confirmed: None,
@@ -2775,7 +3019,7 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
-            } else if fixture.is_some_and(|f| f.batch21 || f.batch22) {
+            } else if fixture.is_some_and(|f| f.batch21 || f.batch22 || f.batch23) {
                 // Batch 21 screenshot: 75% so the footnote
                 // text at the page bottom is in frame
                 // under the comments panel.
@@ -2855,6 +3099,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
@@ -2897,6 +3142,7 @@ impl Shell {
             self.page_setup_panel = None;
             self.comments_panel = None;
             self.changes_panel = None;
+            self.links_panel = None;
             self.table_hover = None;
         }
         window.focus(&self.focus, cx);
@@ -2944,6 +3190,7 @@ impl Shell {
             self.page_setup_panel = None;
             self.comments_panel = None;
             self.changes_panel = None;
+            self.links_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2976,6 +3223,7 @@ impl Shell {
             self.page_setup_panel = None;
             self.comments_panel = None;
             self.changes_panel = None;
+            self.links_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -3024,6 +3272,7 @@ impl Shell {
                 self.page_setup_panel = None;
                 self.comments_panel = None;
                 self.changes_panel = None;
+                self.links_panel = None;
                 self.suggestions_cache = None;
                 self.status = status;
             }
@@ -3092,6 +3341,7 @@ impl Shell {
                 self.page_setup_panel = None;
                 self.comments_panel = None;
                 self.changes_panel = None;
+                self.links_panel = None;
                 self.scroll_to_caret();
                 self.status = suggestions_heading(Some(&issue));
             }
@@ -3101,6 +3351,7 @@ impl Shell {
                 self.page_setup_panel = None;
                 self.comments_panel = None;
                 self.changes_panel = None;
+                self.links_panel = None;
                 self.status = "Spelling and grammar check complete".into();
             }
             Err(e) => self.status = e,
@@ -3178,6 +3429,7 @@ impl Shell {
             self.page_setup_panel = None;
             self.comments_panel = None;
             self.changes_panel = None;
+            self.links_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.font_menu = None;
@@ -3188,6 +3440,7 @@ impl Shell {
             self.page_setup_panel = None;
             self.comments_panel = None;
             self.changes_panel = None;
+            self.links_panel = None;
             self.picture_panel = Some(PicturePanel::capture(&self.doc.borrow()));
             window.focus(&self.picture_focus, cx);
         }
@@ -3199,6 +3452,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -3316,6 +3570,7 @@ impl Shell {
             self.page_setup_panel = None;
             self.comments_panel = None;
             self.changes_panel = None;
+            self.links_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.font_menu = None;
@@ -3324,6 +3579,9 @@ impl Shell {
             self.proofing_menu = false;
             self.suggestions_menu = false;
             self.picture_panel = None;
+            self.comments_panel = None;
+            self.changes_panel = None;
+            self.links_panel = None;
             self.page_setup_panel = Some(PageSetupPanel::capture(&mut self.doc.borrow_mut()));
             window.focus(&self.page_setup_focus, cx);
         }
@@ -3334,6 +3592,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -3794,6 +4053,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         let result = self.doc.borrow_mut().edit_header_footer(kind);
         match result {
             Ok(()) => {
@@ -3844,6 +4104,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         let result = self.doc.borrow_mut().insert_note(kind);
         match result {
             Ok(()) => {
@@ -3887,6 +4148,7 @@ impl Shell {
         if self.comments_panel.is_some() {
             self.comments_panel = None;
             self.changes_panel = None;
+            self.links_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.open_comments_panel(window, cx);
@@ -3904,6 +4166,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         if self.comments_panel.is_none() {
             self.comments_panel = Some(CommentsPanel::capture(&mut self.doc.borrow_mut()));
         }
@@ -3914,6 +4177,7 @@ impl Shell {
     fn close_comments_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -4272,6 +4536,7 @@ impl Shell {
     fn toggle_changes_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.changes_panel.is_some() {
             self.changes_panel = None;
+            self.links_panel = None;
             window.focus(&self.focus, cx);
             cx.notify();
         } else {
@@ -4297,6 +4562,7 @@ impl Shell {
 
     fn close_changes_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.changes_panel = None;
+        self.links_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -4483,6 +4749,410 @@ impl Shell {
         cx.notify();
     }
 
+    // --- Hyperlinks, bookmarks, TOC (batch 23) ---
+
+    /// Open/close the links panel from its toolbar
+    /// buttons: the same mode again closes it, another
+    /// mode switches to a fresh snapshot of that mode.
+    fn toggle_links_panel(&mut self, mode: LinksMode, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .links_panel
+            .as_ref()
+            .is_some_and(|panel| panel.mode == mode)
+        {
+            self.close_links_panel(window, cx);
+        } else {
+            self.open_links_panel(mode, window, cx);
+        }
+    }
+
+    /// Open the links panel in `mode`, closing every
+    /// other panel and focusing its field so typing
+    /// edits the panel, never the document. Already
+    /// open in that mode with a current pin (Ctrl+K
+    /// again), it only refocuses — typed field text is
+    /// never erased by reopening.
+    fn open_links_panel(&mut self, mode: LinksMode, window: &mut Window, cx: &mut Context<Self>) {
+        let already = self
+            .links_panel
+            .as_ref()
+            .is_some_and(|panel| panel.mode == mode && panel.is_current(&self.doc.borrow()));
+        if !already {
+            self.font_menu = None;
+            self.table_menu = false;
+            self.table_hover = None;
+            self.proofing_menu = false;
+            self.suggestions_menu = false;
+            self.picture_panel = None;
+            self.page_setup_panel = None;
+            self.comments_panel = None;
+            self.changes_panel = None;
+            self.links_panel = Some(LinksPanel::capture(&mut self.doc.borrow_mut(), mode));
+        }
+        window.focus(&self.links_focus, cx);
+        cx.notify();
+    }
+
+    fn close_links_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.links_panel = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the open panel still describes the exact
+    /// document / revision / selection it snapshot. A
+    /// stale apply refuses with the reason in the
+    /// status bar and changes nothing.
+    fn links_pin_current(&mut self) -> bool {
+        let current = self
+            .links_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_current(&self.doc.borrow()));
+        if !current && self.links_panel.is_some() {
+            self.status =
+                "Links changed since the panel opened — close and reopen the panel".into();
+        }
+        current
+    }
+
+    /// Bookkeep one links apply: success re-pins the
+    /// panel to the new revision/selection and says
+    /// what happened; a refusal (protected document,
+    /// invalid name/address) keeps the panel open with
+    /// the reason. Typed fields the apply did not
+    /// consume survive (`preserve_*`).
+    fn apply_links(
+        &mut self,
+        result: Result<String, String>,
+        preserve_text: bool,
+        preserve_address: bool,
+        preserve_name: bool,
+    ) {
+        match result {
+            Ok(status) => {
+                self.status = status;
+                if let Some(panel) = &mut self.links_panel {
+                    panel.refresh(
+                        &mut self.doc.borrow_mut(),
+                        preserve_text,
+                        preserve_address,
+                        preserve_name,
+                    );
+                }
+                self.scroll_to_caret();
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Apply link: the address field, or a place in
+    /// this document when a target row was clicked.
+    /// The display-text field rides along either way,
+    /// literally — its leading/trailing spaces are
+    /// never trimmed (Dot PR #40 P2), so an unedited
+    /// prefill that includes the selection's spaces
+    /// stays the bridge's same-address no-op and spaces
+    /// the user added are an edit; only an empty field
+    /// means keep-the-selection. The engine's kept-text
+    /// warning becomes the status instead of a success
+    /// claim.
+    fn link_apply_click(&mut self, place: Option<LinkDestination>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let (text, address) = self
+            .links_panel
+            .as_ref()
+            .map(|panel| (panel.text.text.clone(), panel.address.text.clone()))
+            .unwrap_or_default();
+        let destination = match place {
+            Some(destination) => destination,
+            None => {
+                if address.trim().is_empty() {
+                    self.status =
+                        "Type a link address, or pick a place in this document below".into();
+                    return;
+                }
+                LinkDestination::Url(address)
+            }
+        };
+        let label = match &destination {
+            LinkDestination::Url(url) => url.trim().to_string(),
+            LinkDestination::Top => "the top of the document".into(),
+            LinkDestination::Bookmark(name) => format!("bookmark {name}"),
+            LinkDestination::Heading(_) => "the heading".into(),
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_link(&destination, (!text.is_empty()).then_some(text.as_str()))
+            .map(|warning| match warning {
+                Some(warning) => warning,
+                None => format!("Linked to {label}"),
+            });
+        self.apply_links(result, false, false, true);
+    }
+
+    fn link_remove_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().remove_link().map(|removed| {
+            if removed {
+                "Link removed — text kept".to_string()
+            } else {
+                "No link at the selection to remove".to_string()
+            }
+        });
+        self.apply_links(result, false, false, true);
+    }
+
+    fn bookmark_add_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let name = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.name.text.trim().to_string())
+            .unwrap_or_default();
+        if name.is_empty() {
+            self.status = "Type a bookmark name first".into();
+            return;
+        }
+        let existed = self
+            .links_panel
+            .as_ref()
+            .is_some_and(|panel| panel.targets.bookmarks.contains(&name));
+        let result = self.doc.borrow_mut().add_bookmark(&name).map(|changed| {
+            if !changed {
+                format!("Bookmark {name} already covers the selection")
+            } else if existed {
+                format!("Bookmark {name} moved to the selection")
+            } else {
+                format!("Bookmark {name} added")
+            }
+        });
+        // The name was consumed; the field clears for
+        // the next bookmark.
+        self.apply_links(result, true, true, false);
+    }
+
+    fn bookmark_goto_click(&mut self, name: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().goto_bookmark(name).map(|moved| {
+            if moved {
+                format!("Jumped to bookmark {name} — its text is selected")
+            } else {
+                format!("Already at bookmark {name}")
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn bookmark_delete_click(&mut self, name: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .delete_bookmark(name)
+            .map(|()| format!("Bookmark {name} deleted — text kept"));
+        self.apply_links(result, true, true, true);
+    }
+
+    fn toc_insert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let levels = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.levels)
+            .unwrap_or(3);
+        let result = self.doc.borrow_mut().insert_toc(levels).map(|replaced| {
+            if replaced {
+                format!("Table of contents replaced (levels 1–{levels})")
+            } else {
+                format!("Table of contents inserted (levels 1–{levels})")
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn toc_update_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().update_toc().map(|updated| {
+            if updated {
+                "Table of contents updated".to_string()
+            } else {
+                "No table of contents to update".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn toc_remove_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().remove_toc().map(|removed| {
+            if removed {
+                "Table of contents removed".to_string()
+            } else {
+                "No table of contents to remove".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Keys while the links panel holds focus. Typing
+    /// edits the active field, Tab cycles the mode's
+    /// fields, Enter applies, Esc closes back to the
+    /// page; Ctrl+K / Ctrl+Shift+F5 switch modes, and
+    /// the global Save/undo chords behave as in the
+    /// comments panel (an undo makes the pin stale,
+    /// which the heading then says).
+    fn links_panel_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        if cmd_mod {
+            match ks.key.as_str() {
+                "s" if extend => self.save_as_dialog(cx),
+                "s" => self.save(cx),
+                "k" if !extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Link, window, cx);
+                    return;
+                }
+                "f5" if extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Bookmark, window, cx);
+                    return;
+                }
+                "z" | "y" => {
+                    let redo = ks.key == "y" || extend;
+                    let _ = if redo {
+                        self.doc.borrow_mut().redo()
+                    } else {
+                        self.doc.borrow_mut().undo()
+                    };
+                    self.scroll_to_caret();
+                }
+                "a" => {
+                    if let Some(panel) = &mut self.links_panel {
+                        panel.active_field().select_all();
+                    }
+                }
+                "c" | "x" => {
+                    let text = self
+                        .links_panel
+                        .as_mut()
+                        .map(|panel| panel.active_field().selected_text())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    if ks.key == "x"
+                        && let Some(panel) = &mut self.links_panel
+                    {
+                        panel.active_field().backspace();
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text().map(|t| t.to_string()))
+                        && let Some(panel) = &mut self.links_panel
+                    {
+                        // Fields are one line: a pasted
+                        // address/name keeps its first line
+                        // only, never a newline the bridge
+                        // would refuse whole.
+                        let line = text.lines().next().unwrap_or_default();
+                        panel.active_field().insert(line);
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.close_links_panel(window, cx);
+                return;
+            }
+            "enter" => {
+                match self.links_panel.as_ref().map(|panel| panel.mode) {
+                    Some(LinksMode::Link) => self.link_apply_click(None),
+                    Some(LinksMode::Bookmark) => self.bookmark_add_click(),
+                    Some(LinksMode::Toc) => {
+                        if self.links_panel.as_ref().is_some_and(|panel| panel.has_toc) {
+                            self.toc_update_click();
+                        } else {
+                            self.toc_insert_click();
+                        }
+                    }
+                    None => {}
+                }
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                if let Some(panel) = &mut self.links_panel {
+                    panel.field = match (panel.mode, panel.field) {
+                        (LinksMode::Link, LinksField::Text) => LinksField::Address,
+                        (LinksMode::Link, _) => LinksField::Text,
+                        (LinksMode::Bookmark, _) => LinksField::Name,
+                        (LinksMode::Toc, _) => LinksField::Text,
+                    };
+                    panel.active_field().select_all();
+                }
+                cx.notify();
+                return;
+            }
+            "backspace" | "delete" | "left" | "right" | "home" | "end" => {
+                if let Some(panel) = &mut self.links_panel {
+                    let field = panel.active_field();
+                    match ks.key.as_str() {
+                        "backspace" => field.backspace(),
+                        "delete" => field.delete(),
+                        "left" => field.move_left(extend),
+                        "right" => field.move_right(extend),
+                        "home" => field.move_cursor(0, extend),
+                        "end" => {
+                            let len = field.text.len();
+                            field.move_cursor(len, extend);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(text) = ordinary_key_text(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.platform,
+            ks.modifiers.alt,
+            ev.prefer_character_input,
+        ) && let Some(panel) = &mut self.links_panel
+            && panel.mode != LinksMode::Toc
+        {
+            panel.active_field().insert(&text);
+            cx.notify();
+        }
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
@@ -4495,6 +5165,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -4568,6 +5239,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -4936,6 +5608,7 @@ impl Shell {
         let page_setup_focused = self.page_setup_focus.is_focused(window);
         let comments_focused = self.comments_focus.is_focused(window);
         let changes_focused = self.changes_focus.is_focused(window);
+        let links_focused = self.links_focus.is_focused(window);
         if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
@@ -4951,6 +5624,7 @@ impl Shell {
             && !page_setup_focused
             && !comments_focused
             && !changes_focused
+            && !links_focused
         {
             match ks.key.as_str() {
                 "tab" if ks.modifiers.shift => {
@@ -4980,12 +5654,17 @@ impl Shell {
                         self.page_setup_panel = None;
                         self.comments_panel = None;
                         self.changes_panel = None;
+                        self.links_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.comments_panel.is_some() {
                         self.comments_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.changes_panel.is_some() {
                         self.changes_panel = None;
+                        self.links_panel = None;
+                        window.focus(&self.focus, cx);
+                    } else if self.links_panel.is_some() {
+                        self.links_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.picture_panel.is_some() {
                         self.picture_panel = None;
@@ -5026,6 +5705,14 @@ impl Shell {
                 // F7 next issue / Shift+F10 suggestions
                 // (batch 18) are panel keys, not edits.
                 "f7" if !ks.modifiers.control && !ks.modifiers.alt => {}
+                // Ctrl+K link / Ctrl+Shift+F5 bookmark
+                // (batch 23) open panels, not edits.
+                "k" if (ks.modifiers.control || ks.modifiers.platform)
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
+                "f5" if (ks.modifiers.control || ks.modifiers.platform)
+                    && ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
                 "f10" if ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt => {}
                 _ => return,
             }
@@ -5045,6 +5732,45 @@ impl Shell {
         }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // While the links panel is open its fields own
+        // typing and field chords even when focus sits
+        // on the document (a toolbar click's mouse-up
+        // refocuses the document after the panel
+        // opens): route them to the panel instead of
+        // editing behind it (batch 23).
+        if self.links_panel.is_some() && !links_focused {
+            let panel_key = if cmd_mod {
+                matches!(
+                    ks.key.as_str(),
+                    "a" | "c" | "x" | "v" | "k" | "f5" | "s" | "z" | "y"
+                )
+            } else {
+                ordinary_key_text(
+                    &ks.key,
+                    ks.key_char.as_deref(),
+                    ks.modifiers.control,
+                    ks.modifiers.platform,
+                    ks.modifiers.alt,
+                    ev.prefer_character_input,
+                )
+                .is_some()
+                    || matches!(
+                        ks.key.as_str(),
+                        "backspace"
+                            | "delete"
+                            | "enter"
+                            | "tab"
+                            | "left"
+                            | "right"
+                            | "home"
+                            | "end"
+                    )
+            };
+            if panel_key {
+                self.links_panel_key(ev, window, cx);
+                return;
+            }
+        }
         // Batch 18 proofing keys (Word): F7 selects the
         // next issue and opens suggestions over it;
         // Shift+F10 opens suggestions for the caret word.
@@ -5077,6 +5803,15 @@ impl Shell {
                 && !(ks.key == "e" && extend && !ks.modifiers.alt)
             {
                 self.status = "Changes panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
+            // Same rule for the links panel (batch 23):
+            // field chords were routed above; Find and
+            // zoom act, the rest wait for Esc.
+            if self.links_panel.is_some() && !matches!(ks.key.as_str(), "f" | "=" | "+" | "-" | "0")
+            {
+                self.status = "Links panel open — Esc closes it, then edit".into();
                 cx.notify();
                 return;
             }
@@ -5251,6 +5986,16 @@ impl Shell {
                     self.open_comments_panel(window, cx);
                     return;
                 }
+                // Link (Word: Ctrl+K) and Bookmark
+                // (Ctrl+Shift+F5) panels (batch 23).
+                "k" if !extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Link, window, cx);
+                    return;
+                }
+                "f5" if extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Bookmark, window, cx);
+                    return;
+                }
                 // Track Changes (Word: Ctrl+Shift+E); plain
                 // Ctrl+E below stays Align Center.
                 "e" if extend && !ks.modifiers.alt => {
@@ -5392,12 +6137,17 @@ impl Shell {
                     self.page_setup_panel = None;
                     self.comments_panel = None;
                     self.changes_panel = None;
+                    self.links_panel = None;
                     cx.notify();
                 } else if self.comments_panel.is_some() {
                     self.comments_panel = None;
                     cx.notify();
                 } else if self.changes_panel.is_some() {
                     self.changes_panel = None;
+                    self.links_panel = None;
+                    cx.notify();
+                } else if self.links_panel.is_some() {
+                    self.links_panel = None;
                     cx.notify();
                 } else if self.picture_panel.is_some() {
                     self.picture_panel = None;
@@ -5502,6 +6252,7 @@ impl Shell {
         self.page_setup_panel = None;
         self.comments_panel = None;
         self.changes_panel = None;
+        self.links_panel = None;
         // A pending lossy confirmation described the old
         // document; it never carries across a switch. Same
         // for recorded Markdown consent.
@@ -6254,7 +7005,7 @@ impl Render for Shell {
             // (expanded), Undo/Redo are plain buttons.
             el = match label {
                 "Table" | "Find" | "Language" | "Suggestions" | "Picture" | "Page setup"
-                | "Comments" | "Changes" => el.aria_expanded(active),
+                | "Comments" | "Changes" | "Link" | "Bookmark" | "TOC" => el.aria_expanded(active),
                 "Undo" | "Redo" => el,
                 _ => el.aria_toggled(if active {
                     Toggled::True
@@ -8042,6 +8793,459 @@ impl Render for Shell {
                 .child(list)
         });
 
+        // Links panel row (batch 23), built only when
+        // open: one panel, three modes. Link: display
+        // text + address fields, Apply / Remove, and
+        // place-in-document targets (top, headings,
+        // bookmarks — capped, remainder counted).
+        // Bookmark: name field + Add, one row per body
+        // bookmark with Go / Delete. TOC: level choice,
+        // Insert-or-Replace / Update / Remove. A stale
+        // pin disables every control — the heading says
+        // why, clicks change nothing.
+        let links_panel_row = self.links_panel.as_ref().map(|panel| {
+            let stale = !panel.is_current(&self.doc.borrow());
+            let entry = |selector: String,
+                         label: String,
+                         aria: String,
+                         enabled: bool|
+             -> gpui::Stateful<gpui::Div> {
+                let enabled = enabled && !stale;
+                div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector.clone())
+                    .role(Role::Button)
+                    .aria_label(if enabled {
+                        aria
+                    } else {
+                        format!("{aria} (unavailable)")
+                    })
+                    .focusable()
+                    .tab_stop(true)
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .bg(rgb(palette::CONTROL_BG))
+                    .text_color(if enabled {
+                        rgb(palette::TEXT)
+                    } else {
+                        rgb(palette::TEXT_DISABLED)
+                    })
+                    .when(enabled, |s| {
+                        s.cursor_pointer()
+                            .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                    })
+                    .child(label)
+            };
+            let body = match panel.mode {
+                LinksMode::Link => {
+                    let fields_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.text,
+                                "Text to display",
+                                panel.field == LinksField::Text,
+                                "link-text-field",
+                                260.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::Text;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            field_el(
+                                &panel.address,
+                                "Address",
+                                panel.field == LinksField::Address,
+                                "link-address-field",
+                                340.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::Address;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "link-apply".to_string(),
+                                "Apply link".to_string(),
+                                "Apply link to the selection (Enter)".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.link_apply_click(None);
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "link-remove".to_string(),
+                                "Remove link".to_string(),
+                                "Remove the hyperlink, keep the text".to_string(),
+                                panel.link_state != LinkState::None,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.link_remove_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    const MAX_PLACE_ROWS: usize = 20;
+                    let mut places = div().flex().flex_col().gap_1().child(
+                        div()
+                            .text_color(rgb(palette::TEXT_HEADING))
+                            .child("Place in this document:"),
+                    );
+                    places = places.child(
+                        div().flex().flex_row().items_center().gap_2().child(
+                            entry(
+                                "link-place-top".to_string(),
+                                "Top of the Document".to_string(),
+                                "Link to the top of the document".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.link_apply_click(Some(LinkDestination::Top));
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                    );
+                    for heading in panel.targets.headings.iter().take(MAX_PLACE_ROWS) {
+                        let block = heading.block;
+                        let label = heading_target_label(heading.level, &heading.text);
+                        places = places.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .when(heading.level > 1, |el| el.pl_6())
+                                .child(
+                                    entry(
+                                        format!("link-heading-{block}"),
+                                        label.clone(),
+                                        format!("Link to heading {label}"),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.link_apply_click(Some(LinkDestination::Heading(
+                                                block,
+                                            )));
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+                    if panel.targets.headings.len() > MAX_PLACE_ROWS {
+                        places =
+                            places.child(div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                                "… and {} more headings (first {MAX_PLACE_ROWS} shown)",
+                                panel.targets.headings.len() - MAX_PLACE_ROWS
+                            )));
+                    }
+                    for name in panel.targets.bookmarks.iter().take(MAX_PLACE_ROWS) {
+                        let target = name.clone();
+                        places = places.child(
+                            div().flex().flex_row().items_center().gap_2().child(
+                                entry(
+                                    format!("link-bookmark-{name}"),
+                                    format!("Bookmark: {name}"),
+                                    format!("Link to bookmark {name}"),
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, window, cx| {
+                                        s.link_apply_click(Some(LinkDestination::Bookmark(
+                                            target.clone(),
+                                        )));
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                        );
+                    }
+                    if panel.targets.bookmarks.len() > MAX_PLACE_ROWS {
+                        places =
+                            places.child(div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                                "… and {} more bookmarks (first {MAX_PLACE_ROWS} shown)",
+                                panel.targets.bookmarks.len() - MAX_PLACE_ROWS
+                            )));
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(fields_row)
+                        .child(places)
+                }
+                LinksMode::Bookmark => {
+                    let field_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.name,
+                                "Bookmark name",
+                                panel.field == LinksField::Name,
+                                "bookmark-name-field",
+                                300.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::Name;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "bookmark-add".to_string(),
+                                "Add bookmark".to_string(),
+                                "Bookmark the selection under this name (Enter)".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.bookmark_add_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Letters, numbers, underscores; starts with a letter; 40 max. \
+                             Re-adding a name moves it.",
+                        ));
+                    const MAX_BOOKMARK_ROWS: usize = 50;
+                    let mut list = div().flex().flex_col().gap_1();
+                    if panel.targets.bookmarks.is_empty() {
+                        list = list.child(
+                            div()
+                                .text_color(rgb(palette::TEXT_DIM))
+                                .child("No bookmarks in the body yet."),
+                        );
+                    }
+                    for name in panel.targets.bookmarks.iter().take(MAX_BOOKMARK_ROWS) {
+                        let go_name = name.clone();
+                        let delete_name = name.clone();
+                        list = list.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .debug_selector({
+                                            let selector = format!("bookmark-entry-{name}");
+                                            move || selector.clone()
+                                        })
+                                        .child(name.clone()),
+                                )
+                                .child(
+                                    entry(
+                                        format!("bookmark-go-{name}"),
+                                        "Go".to_string(),
+                                        format!("Go to bookmark {name}, select its text"),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.bookmark_goto_click(&go_name);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    entry(
+                                        format!("bookmark-delete-{name}"),
+                                        "Delete".to_string(),
+                                        format!("Delete bookmark {name}, keep its text"),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.bookmark_delete_click(&delete_name);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+                    if panel.targets.bookmarks.len() > MAX_BOOKMARK_ROWS {
+                        list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                            "… and {} more bookmarks (first {MAX_BOOKMARK_ROWS} shown)",
+                            panel.targets.bookmarks.len() - MAX_BOOKMARK_ROWS
+                        )));
+                    }
+                    div().flex().flex_col().gap_2().child(field_row).child(list)
+                }
+                LinksMode::Toc => {
+                    let mut levels_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Levels:"));
+                    for level in 1..=4u8 {
+                        let active = panel.levels == level;
+                        levels_row = levels_row.child(
+                            entry(
+                                format!("toc-level-{level}"),
+                                if active {
+                                    format!("✓ 1–{level}")
+                                } else {
+                                    format!("1–{level}")
+                                },
+                                format!("Table of contents heading levels 1 to {level}"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.levels = level;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    let actions_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "toc-insert".to_string(),
+                                if panel.has_toc {
+                                    "Replace TOC".to_string()
+                                } else {
+                                    "Insert TOC".to_string()
+                                },
+                                if panel.has_toc {
+                                    "Replace the table of contents where it stands".to_string()
+                                } else {
+                                    "Insert a table of contents at the caret".to_string()
+                                },
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.toc_insert_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "toc-update".to_string(),
+                                "Update TOC".to_string(),
+                                "Rebuild table of contents entries and page numbers".to_string(),
+                                panel.has_toc,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.toc_update_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "toc-remove".to_string(),
+                                "Remove TOC".to_string(),
+                                "Remove the table of contents, title and entries".to_string(),
+                                panel.has_toc,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.toc_remove_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Entries collect heading styles, hyperlinked, with page numbers.",
+                        ));
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(levels_row)
+                        .child(actions_row)
+                }
+            };
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(palette::PANEL_BG))
+                .text_color(rgb(palette::TEXT))
+                .track_focus(&self.links_focus)
+                .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                    // Panel keys never reach the document handler.
+                    cx.stop_propagation();
+                    s.links_panel_key(ev, window, cx);
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "links-heading".to_string())
+                        .text_color(rgb(palette::TEXT_HEADING))
+                        .child(links_heading(panel, stale)),
+                )
+                .child(body)
+        });
+
         div()
             .id("wordcraft-root")
             .role(Role::Application)
@@ -8347,6 +9551,15 @@ impl Render for Shell {
                     .child(toggle("Changes", self.changes_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_changes_panel(window, cx);
                     })))
+                    .child(toggle("Link", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Link), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Link, window, cx);
+                    })))
+                    .child(toggle("Bookmark", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Bookmark), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Bookmark, window, cx);
+                    })))
+                    .child(toggle("TOC", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Toc), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Toc, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -8496,6 +9709,7 @@ impl Render for Shell {
             .children(page_setup_panel_row)
             .children(comments_panel_row)
             .children(changes_panel_row)
+            .children(links_panel_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -8889,6 +10103,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH20"),
         env_flag_named("WC_DEMO_BATCH21"),
         env_flag_named("WC_DEMO_BATCH22"),
+        env_flag_named("WC_DEMO_BATCH23"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -8904,7 +10119,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH19")
             || env_flag_named("WC_DEMO_BATCH20")
             || env_flag_named("WC_DEMO_BATCH21")
-            || env_flag_named("WC_DEMO_BATCH22"))
+            || env_flag_named("WC_DEMO_BATCH22")
+            || env_flag_named("WC_DEMO_BATCH23"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -10146,7 +11362,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             None
         );
@@ -10154,7 +11370,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             None
         );
@@ -10162,7 +11378,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             None
         );
@@ -10170,7 +11386,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -10187,12 +11403,13 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -10209,12 +11426,13 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -10231,12 +11449,13 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -10253,12 +11472,13 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -10275,6 +11495,7 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             })
         );
     }
@@ -10360,6 +11581,7 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -10392,6 +11614,7 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -10462,6 +11685,7 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -10856,6 +12080,7 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             },
         );
         assert_eq!(
@@ -11789,7 +13014,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -11806,6 +13031,7 @@ mod tests {
                 batch20: false,
                 batch21: false,
                 batch22: false,
+                batch23: false,
             })
         );
     }
@@ -12256,7 +13482,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -12291,7 +13517,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -12668,7 +13894,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -13100,7 +14326,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false,
+            true, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -13399,7 +14625,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false,
+            false, true, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -13552,7 +14778,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false,
+            false, false, true, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -13769,7 +14995,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true,
+            false, false, false, true, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -14245,5 +15471,239 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn batch23_fixture_arms_links_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, true,
+        )
+        .expect("batch23 fixture");
+        assert!(fixture.batch23);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        assert!(doc.has_toc(), "fixture inserts the TOC");
+        assert_eq!(doc.bookmarks(), ["IntroMark"]);
+        assert_eq!(
+            doc.link_state(),
+            LinkState::One("https://example.com".into()),
+            "fixture leaves the linked word selected"
+        );
+        assert_eq!(doc.selected_text(), "Thursday");
+        let targets = doc.link_targets();
+        assert!(
+            targets
+                .headings
+                .iter()
+                .any(|h| h.level == 1 && h.text.contains("Why share a studio?")),
+            "heading targets: {targets:?}"
+        );
+        let panel = LinksPanel::capture(&mut doc, LinksMode::Link);
+        assert_eq!(panel.address.text, "https://example.com");
+        assert_eq!(panel.text.text, "Thursday");
+        let heading = links_heading(&panel, false);
+        assert!(
+            heading.contains("selection links to https://example.com"),
+            "{heading}"
+        );
+        assert_eq!(control_spec("Link").2, Some("Ctrl+K"));
+        assert_eq!(control_spec("Bookmark").2, Some("Ctrl+Shift+F5"));
+        assert_eq!(control_spec("TOC").0, "Table of contents panel");
+    }
+
+    /// Batch 23 hyperlink/bookmark/TOC through real
+    /// GPUI dispatch: Ctrl+K link panel (typing stays
+    /// in the field, Enter applies, Remove unlinks),
+    /// bookmark add/go/delete with a stale-pin refusal,
+    /// and TOC insert/update/remove.
+    #[gpui::test]
+    fn gpui_dispatch_links_bookmark_toc_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        // Select "The" in the title, Ctrl+K opens the
+        // link panel over it with the text prefilled.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(0, 3);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Link");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("links-heading").is_some(),
+            "link panel open"
+        );
+        assert!(
+            cx.debug_bounds("link-place-top").is_some(),
+            "place targets rendered"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .map(|panel| panel.text.text.clone())),
+            Some("The".to_string()),
+            "display text prefilled from the selection"
+        );
+        // Typing goes to the address field, never the
+        // document; Enter applies the link.
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("example.com");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().link_state()),
+            LinkState::One("example.com".into()),
+            "enter applies the typed address"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Linked to"),
+            "link status"
+        );
+
+        // Remove link from the same panel; text stays.
+        click(cx, "link-remove");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().link_state()),
+            LinkState::None,
+            "remove unlinks"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "text kept after remove"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "esc closes the panel"
+        );
+
+        // Ctrl+K reopens it from the document.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("links-heading").is_some(),
+            "ctrl-k opens the link panel"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Bookmark the selection: Ctrl+Shift+F5, type a
+        // name, Enter adds; Go and Delete act on the row.
+        cx.simulate_keystrokes("ctrl-shift-f5");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("bookmark-add").is_some(),
+            "bookmark panel open"
+        );
+        cx.simulate_keystrokes("titlemark");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().bookmarks()),
+            ["titlemark"],
+            "bookmark added"
+        );
+        assert!(
+            cx.debug_bounds("bookmark-entry-titlemark").is_some(),
+            "bookmark row rendered"
+        );
+        click(cx, "bookmark-go-titlemark");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("bookmark titlemark"),
+            "go status"
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, Add refuses and changes nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "bookmark-add");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel add changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Bookmark");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the panel closed"
+        );
+
+        // Delete the bookmark from a fresh panel.
+        click(cx, "toolbar-Bookmark");
+        click(cx, "bookmark-delete-titlemark");
+        assert!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().bookmarks())
+                .is_empty(),
+            "bookmark deleted"
+        );
+
+        // TOC: insert at the document start, update,
+        // remove — all from the panel.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-TOC");
+        assert!(cx.debug_bounds("toc-insert").is_some(), "toc panel open");
+        click(cx, "toc-level-2");
+        click(cx, "toc-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().has_toc()),
+            "toc inserted"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of contents inserted (levels 1–2)"),
+            "insert status"
+        );
+        click(cx, "toc-update");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of contents updated"),
+            "update status"
+        );
+        click(cx, "toc-remove");
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().has_toc()),
+            "toc removed"
+        );
+        click(cx, "toolbar-TOC");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the toc panel closed"
+        );
     }
 }

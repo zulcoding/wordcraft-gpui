@@ -680,3 +680,168 @@ fn no_change_and_next_false_collapse_preserve_exact_state() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn accept_all_header_and_note_revisions_with_clean_body() {
+    // P3 (Dot PR #39): revisions only in a header and a
+    // footnote, body clean. The body-anchored change
+    // list is empty, but Accept All must still resolve
+    // those stories and report Resolved — never a
+    // NoChange that leaves header/note markup pending
+    // while claiming nothing was there. Reject All
+    // after an undo restores them the same way.
+    use wordcraft_engine::doc::{PartKind, Path};
+
+    fn part_text(v: &DocumentView, kind: PartKind) -> String {
+        let (id, _) = v
+            .session
+            .doc
+            .parts
+            .iter()
+            .find(|(_, part)| part.kind == kind)
+            .expect("part exists");
+        v.session.doc.plain_text(StoryRef::Part(*id))
+    }
+
+    let dir = std::env::temp_dir().join(format!("wc-track23-p3-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = view("Alpha beta gamma.");
+    // Header and footnote first, untracked, so the body
+    // (note mark included) carries no revision at all.
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    v.insert_text("Header draft").unwrap();
+    v.close_header_footer().unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_note(NoteKind::Footnote).unwrap();
+    v.insert_text("Note draft.").unwrap();
+    assert!(v.return_to_body());
+
+    // Tracked edits in the header and the note only:
+    // an insertion and a deletion in each.
+    v.set_track_changes(true).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    v.set_paragraph_selection_bytes(0, 0);
+    v.insert_text("Final ").unwrap();
+    v.set_paragraph_selection_bytes(13, 18);
+    assert_eq!(v.selected_text(), "draft");
+    v.delete_forward().unwrap();
+    v.close_header_footer().unwrap();
+    let note_id = *v
+        .session
+        .doc
+        .parts
+        .iter()
+        .find(|(_, part)| part.kind == PartKind::Footnote)
+        .map(|(id, _)| id)
+        .expect("footnote part");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Part(note_id),
+        path: Path::top(0),
+        off: 0,
+    });
+    v.insert_text("Final ").unwrap();
+    // The note paragraph starts with its 3-byte mark
+    // object: "draft" sits at 15..20.
+    v.set_paragraph_selection_bytes(15, 20);
+    assert_eq!(v.selected_text(), "draft");
+    v.delete_forward().unwrap();
+    assert!(v.return_to_body());
+    v.nav("caret.docStart", false).unwrap();
+
+    // Body clean: the list the panel shows is empty,
+    // and the pending markup sits in header and note.
+    assert!(
+        v.tracked_changes().is_empty(),
+        "no body changes: {:?}",
+        v.tracked_changes()
+    );
+    assert!(body_text(&v).contains("Alpha beta gamma."));
+    assert!(
+        part_text(&v, PartKind::Header).contains("Final Header draft"),
+        "header markup pending: {:?}",
+        part_text(&v, PartKind::Header)
+    );
+    assert!(
+        v.notes()[0].text.contains("Final") && v.notes()[0].text.contains("Note draft."),
+        "note markup pending: {:?}",
+        v.notes()
+    );
+
+    // Accept All from the clean body resolves both
+    // stories: insertions kept, deletions gone.
+    v.save_to(&dir.join("clean-body.docx")).unwrap();
+    assert!(!v.dirty(), "saved clean");
+    let content = v.content_revision();
+    assert_eq!(
+        v.resolve_all_changes(true).unwrap(),
+        TrackedResolve::Resolved,
+        "accept all resolves header/note revisions"
+    );
+    assert!(v.content_revision() > content, "resolution bumps");
+    assert!(v.dirty(), "resolution dirties");
+    assert!(v.tracked_changes().is_empty());
+    assert!(
+        part_text(&v, PartKind::Header).contains("Final Header"),
+        "header accepted: {:?}",
+        part_text(&v, PartKind::Header)
+    );
+    assert!(
+        !part_text(&v, PartKind::Header).contains("draft"),
+        "header deletion accepted away"
+    );
+    assert!(
+        v.notes()[0].text.contains("Final") && v.notes()[0].text.contains("Note"),
+        "note accepted: {:?}",
+        v.notes()
+    );
+    assert!(!v.notes()[0].text.contains("draft"));
+    assert!(
+        body_text(&v).contains("Alpha beta gamma."),
+        "body untouched"
+    );
+
+    // Accept All again, with nothing pending anywhere,
+    // is the exact no-op.
+    let content = v.content_revision();
+    assert_eq!(
+        v.resolve_all_changes(true).unwrap(),
+        TrackedResolve::NoChange
+    );
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "second accept all bumps nothing"
+    );
+
+    // Undo brings the header/note revisions back (body
+    // still clean), and Reject All restores the
+    // original header and note text.
+    v.undo().unwrap();
+    assert!(
+        v.tracked_changes().is_empty(),
+        "body still clean after undo"
+    );
+    assert!(
+        part_text(&v, PartKind::Header).contains("Final Header draft"),
+        "undo restores header markup"
+    );
+    assert_eq!(
+        v.resolve_all_changes(false).unwrap(),
+        TrackedResolve::Resolved,
+        "reject all resolves header/note revisions"
+    );
+    assert!(
+        part_text(&v, PartKind::Header).contains("Header draft"),
+        "header rejected to original: {:?}",
+        part_text(&v, PartKind::Header)
+    );
+    assert!(!part_text(&v, PartKind::Header).contains("Final"));
+    assert!(
+        v.notes()[0].text.contains("Note draft."),
+        "note rejected to original: {:?}",
+        v.notes()
+    );
+    assert!(!v.notes()[0].text.contains("Final"));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
