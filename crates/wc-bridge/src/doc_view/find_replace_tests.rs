@@ -109,7 +109,8 @@ fn find_no_match_and_empty_query_keep_selection() {
         st,
         FindStatus {
             count: 0,
-            current: None
+            current: None,
+            total: 0
         }
     );
     assert_eq!(v.selected_text(), selected, "no match: selection stands");
@@ -254,6 +255,119 @@ fn replace_all_one_undo_step() {
     assert_eq!(all_text(&mut v), CATS, "one undo restores everything");
     v.redo().unwrap();
     assert_eq!(all_text(&mut v), "dog dog dog\ndog dog bird\ndog");
+}
+
+/// Document with a shown header and footer (Dot PR #28 P2):
+/// body, header, and footer each carry matches, so the
+/// body count/highlight scope and the Replace All
+/// all-story scope provably differ.
+fn header_footer_view(
+    body: &str,
+    header: &str,
+    footer: &str,
+) -> (DocumentView, StoryRef, StoryRef) {
+    use std::sync::Arc;
+    use wordcraft_engine::doc::{Block, Paragraph, PartKind};
+    let mut doc = Document::from_text(body);
+    let hid = doc.add_part(
+        PartKind::Header,
+        vec![Arc::new(Block::Para(Paragraph::with_text(
+            header,
+            Default::default(),
+        )))],
+    );
+    doc.last_section.headers.default = Some(hid);
+    let fid = doc.add_part(
+        PartKind::Footer,
+        vec![Arc::new(Block::Para(Paragraph::with_text(
+            footer,
+            Default::default(),
+        )))],
+    );
+    doc.last_section.footers.default = Some(fid);
+    let mut v = DocumentView::from_session(Session::new(doc), "hf".into());
+    nav(&mut v, "caret.docStart", false);
+    (v, StoryRef::Part(hid), StoryRef::Part(fid))
+}
+
+fn story_text(v: &DocumentView, story: StoryRef) -> String {
+    v.session.doc.plain_text(story).trim().to_string()
+}
+
+#[test]
+fn find_total_counts_header_footer_and_replace_all_matches_it_one_undo() {
+    // Body 2 + header 3 + footer 1 = 6 in Replace All scope.
+    let (mut v, header, footer) =
+        header_footer_view("cat body cat\ndog", "Cat header cat cat", "cat footer");
+    let st = v.find("cat", false).unwrap();
+    assert_eq!(st.count, 2, "body count is the highlight scope");
+    assert_eq!(st.total, 6, "exact all-story total before Replace All");
+    assert_eq!(st.current, Some(0));
+    assert_eq!(v.find_match_rects().len(), 2, "only body matches highlight");
+    assert!(
+        !v.dirty() && !v.can_undo(),
+        "counting stories is not an edit"
+    );
+
+    // Match case narrows every story, not just the body:
+    // body 2 + header 2 + footer 1; "Cat" lives only in the header.
+    let st = v.find("cat", true).unwrap();
+    assert_eq!((st.count, st.total), (2, 5), "match-case all-story total");
+    let st = v.find("Cat", true).unwrap();
+    assert_eq!((st.count, st.total), (0, 1), "header-only exact-case match");
+
+    // Refresh recounting must not move the selection.
+    v.find("cat", false).unwrap();
+    nav(&mut v, "caret.docEnd", false);
+    let st = v.find_refresh().unwrap();
+    assert_eq!((st.count, st.total, st.current), (2, 6, None));
+    assert_eq!(v.paragraph_text(), "dog", "selection unmoved by counting");
+    assert!(!v.has_selection());
+
+    // Replace All replaces exactly the total shown beforehand.
+    let replaced = v.replace_all("dog").unwrap();
+    assert_eq!(replaced, 6, "replaced == pre-shown all-story total");
+    assert_eq!(v.find_status().count, 0);
+    assert_eq!(v.find_status().total, 0, "no match left in any story");
+    assert_eq!(story_text(&v, header), "dog header dog dog");
+    assert_eq!(story_text(&v, footer), "dog footer");
+    assert_eq!(all_text(&mut v), "dog body dog\ndog");
+
+    // One undo restores body, header, and footer together.
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "all-story Replace All is one undo step");
+    assert_eq!(story_text(&v, header), "Cat header cat cat");
+    assert_eq!(story_text(&v, footer), "cat footer");
+    assert_eq!(all_text(&mut v), "cat body cat\ndog");
+    v.redo().unwrap();
+    assert_eq!(story_text(&v, header), "dog header dog dog");
+    assert_eq!(story_text(&v, footer), "dog footer");
+}
+
+#[test]
+fn find_header_only_matches_report_total_not_zero() {
+    // Worst silent-edit case: body has no match at all, yet
+    // Replace All would change the header. The status must
+    // say so, and stepping must not collapse it to 0.
+    let (mut v, header, _footer) = header_footer_view("dog bird", "cat cat", "fish");
+    let st = v.find("cat", false).unwrap();
+    assert_eq!(st.count, 0, "no body match");
+    assert_eq!(st.total, 2, "header matches explicit before Replace All");
+    assert_eq!(st.current, None);
+    assert!(v.find_match_rects().is_empty());
+    assert!(!v.has_selection(), "no body match: selection stands");
+    assert!(!v.dirty() && !v.can_undo());
+
+    let st = v.find_next().unwrap();
+    assert_eq!((st.count, st.total), (0, 2), "next keeps the total");
+    let st = v.find_previous().unwrap();
+    assert_eq!((st.count, st.total), (0, 2), "previous keeps the total");
+
+    assert_eq!(v.replace_all("dog").unwrap(), 2, "exactly the shown total");
+    assert_eq!(story_text(&v, header), "dog dog");
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "one undo step");
+    assert_eq!(story_text(&v, header), "cat cat", "undo restores header");
 }
 
 #[test]

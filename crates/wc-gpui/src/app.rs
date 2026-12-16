@@ -470,10 +470,19 @@ impl FindBar {
 /// Match-count label: empty query shows nothing, no matches
 /// says so, a current match reads "n of m", and matches
 /// with the selection elsewhere read as a plain count.
+/// Highlights/navigation cover the body, but Replace All
+/// covers every shown story (headers/footers/notes/text
+/// boxes): whenever the all-story total exceeds the body
+/// count, the label states that total before the click —
+/// including "No results in body" when only a header
+/// matches — so Replace All never edits silently outside
+/// the highlighted scope (Dot PR #28 P2).
 fn find_count_label(query: &str, status: FindStatus) -> String {
     if query.is_empty() {
-        String::new()
-    } else if status.count == 0 {
+        return String::new();
+    }
+    let outside = status.total.saturating_sub(status.count);
+    let base = if status.count == 0 {
         "No results".into()
     } else if let Some(current) = status.current {
         format!("{} of {}", current + 1, status.count)
@@ -481,6 +490,14 @@ fn find_count_label(query: &str, status: FindStatus) -> String {
         "1 result".into()
     } else {
         format!("{} results", status.count)
+    };
+    if outside > 0 {
+        format!(
+            "{base} in body · Replace All scope: {} total (+{outside} outside body)",
+            status.total
+        )
+    } else {
+        base
     }
 }
 
@@ -1399,8 +1416,11 @@ impl Shell {
 
     /// Close the bar: clear highlights, remember the fields,
     /// restore the pre-open selection (bridge refuses after
-    /// an edit, so a replace keeps its current match), and
-    /// return keyboard focus to the document.
+    /// an edit, so a replace keeps its current match),
+    /// scroll the restored caret back into the viewport
+    /// (find may have jumped pages away; Esc must not leave
+    /// the caret off-screen — Dot PR #28 P3), and return
+    /// keyboard focus to the document.
     fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(bar) = self.find_bar.take() {
             self.last_find = (bar.query.text, bar.replacement.text, bar.match_case);
@@ -1408,6 +1428,7 @@ impl Shell {
             doc.find_clear();
             doc.restore_selection(&bar.saved);
         }
+        self.scroll_to_caret();
         self.caret_on.set(true);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -1484,8 +1505,18 @@ impl Shell {
                     bar.status = self.doc.borrow().find_status();
                     bar.message = Some(if st.replaced > 0 {
                         "Replaced 1".into()
-                    } else {
+                    } else if st.remaining > 0 {
                         "Selected next match — Replace again to replace it".into()
+                    } else if bar.status.total > 0 {
+                        // Matches only outside the body: Replace
+                        // (one) has nothing to select, and must
+                        // not claim it selected a next match.
+                        format!(
+                            "No results in body — Replace All scope: {} total",
+                            bar.status.total
+                        )
+                    } else {
+                        "No results".into()
                     });
                 }
                 Err(e) => bar.message = Some(e),
@@ -1499,14 +1530,19 @@ impl Shell {
             return;
         };
         let with = bar.replacement.text.clone();
-        let before = bar.status.count;
+        // Replace All scope is every shown story, so the
+        // denominator is the all-story total the label
+        // showed before the click, not the body count.
+        let before = bar.status.total.max(bar.status.count);
         let result = self.doc.borrow_mut().replace_all(&with);
         if let Some(bar) = &mut self.find_bar {
             match result {
                 Ok(replaced) => {
                     bar.status = self.doc.borrow().find_status();
                     bar.message = Some(if replaced < before {
-                        format!("Replaced {replaced} of {before} — protected regions unchanged")
+                        format!(
+                            "Replaced {replaced} of {before} — protected/unchanged matches kept"
+                        )
                     } else {
                         format!("Replaced {replaced}")
                     });
@@ -4333,12 +4369,36 @@ mod tests {
 
     #[test]
     fn find_count_label_states() {
-        let st = |count, current| FindStatus { count, current };
+        let st = |count, current| FindStatus {
+            count,
+            current,
+            total: count,
+        };
         assert_eq!(find_count_label("", st(0, None)), "");
         assert_eq!(find_count_label("x", st(0, None)), "No results");
         assert_eq!(find_count_label("x", st(5, Some(2))), "3 of 5");
         assert_eq!(find_count_label("x", st(1, None)), "1 result");
         assert_eq!(find_count_label("x", st(4, None)), "4 results");
+        // Dot PR #28 P2: matches outside the body (header/
+        // footer/notes) must be explicit before Replace All,
+        // including when the body itself has none.
+        let wide = |count, current, total| FindStatus {
+            count,
+            current,
+            total,
+        };
+        assert_eq!(
+            find_count_label("x", wide(2, Some(0), 5)),
+            "1 of 2 in body · Replace All scope: 5 total (+3 outside body)"
+        );
+        assert_eq!(
+            find_count_label("x", wide(0, None, 2)),
+            "No results in body · Replace All scope: 2 total (+2 outside body)"
+        );
+        assert_eq!(
+            find_count_label("x", wide(1, None, 3)),
+            "1 result in body · Replace All scope: 3 total (+2 outside body)"
+        );
     }
 
     #[test]
@@ -4918,6 +4978,89 @@ mod tests {
             view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
             title,
             "esc restores the pre-open selection"
+        );
+    }
+
+    /// Dot PR #28 P3: find jumps pages away; Esc restores
+    /// the pre-open selection AND scrolls the viewport back
+    /// so the restored caret is actually visible.
+    #[gpui::test]
+    fn gpui_find_esc_restores_viewport_across_pages(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().page_count()) > 1,
+            "sample is multi-page"
+        );
+
+        // Focus the document with the caret at the start.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.scroll_y = 0.0;
+        });
+
+        // Open find and step to the last match, pages away
+        // ("the" matches throughout, including the last page).
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("t h e");
+        let count = view.read_with(cx, |shell, _| {
+            shell.find_bar.as_ref().expect("bar open").status.count
+        });
+        assert!(count > 1, "the matches: {count}");
+        for _ in 1..count {
+            cx.simulate_keystrokes("enter");
+        }
+        let (scroll_before, caret_page_before) = view.read_with(cx, |shell, _| {
+            (
+                shell.scroll_y,
+                shell.doc.borrow().caret_rect().expect("caret").0,
+            )
+        });
+        assert!(
+            caret_page_before > 0,
+            "last match is on a later page: {caret_page_before}"
+        );
+        assert!(scroll_before > 0.0, "viewport followed the match");
+
+        // Esc: bar closes, selection returns to doc start,
+        // and the viewport scrolls back to show it.
+        cx.simulate_keystrokes("escape");
+        let (bar_open, scroll_after, caret_in_viewport, selected, para) =
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                let (page, r) = doc.caret_rect().expect("caret");
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                let y = offsets[page] + r.y * zoom;
+                let in_viewport =
+                    y >= shell.scroll_y && y <= shell.scroll_y + shell.viewport.get().1;
+                (
+                    shell.find_bar.is_some(),
+                    shell.scroll_y,
+                    in_viewport,
+                    doc.selected_text(),
+                    doc.paragraph_text(),
+                )
+            });
+        assert!(!bar_open, "esc closes bar");
+        assert!(
+            scroll_after < scroll_before,
+            "esc scrolls back: {scroll_before} -> {scroll_after}"
+        );
+        assert!(caret_in_viewport, "restored caret inside the viewport");
+        assert!(
+            selected.is_empty(),
+            "caret restored, no stale match selection"
+        );
+        assert!(
+            para.contains("Studio Handbook"),
+            "selection back at document start: {para:?}"
         );
     }
 }

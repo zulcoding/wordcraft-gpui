@@ -20,10 +20,13 @@ limits, no daily-driver claim.
   and Replace All (one undo step) through the engine
   commands; protected documents only change inside editable
   regions and the bar says how many actually changed; Esc
-  closes, restores the pre-open selection, and returns
-  focus to the document. Search and highlights cover the
-  body text (headers/footers are not searched; Replace All
-  follows the engine and also replaces there). No
+  closes, restores the pre-open selection and scrolls it
+  back into view, and returns focus to the document.
+  Highlights and next/previous cover the body text;
+  Replace All follows the engine across headers, footers,
+  footnotes, endnotes, and text boxes, and the bar states
+  that exact all-story total before the click whenever it
+  exceeds the body count. No
   whole-word/regex/wildcard options in the bar yet, and
   `^p`-style codes are literal text
 - Atomic .docx save (tmp + fsync + ZIP check + rename),

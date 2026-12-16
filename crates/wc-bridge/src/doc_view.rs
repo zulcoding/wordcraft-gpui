@@ -99,12 +99,20 @@ impl ListKind {
 }
 
 /// Find-bar state reported to the shell (batch 11): how many
-/// matches the current query has in the body, and which one
-/// (0-based) the selection currently sits on, if any.
+/// matches the current query has in the body (`count`, the
+/// highlighted/navigable scope), which one (0-based) the
+/// selection currently sits on, if any, and `total` — every
+/// match in every shown story (body + headers/footers/
+/// footnotes/endnotes/text boxes), which is the wider scope
+/// engine `edit.replaceAll` actually replaces in. The shell
+/// must show `total` before Replace All whenever it exceeds
+/// `count`, so a header match is never edited silently
+/// (Dot PR #28 P2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FindStatus {
     pub count: usize,
     pub current: Option<usize>,
+    pub total: usize,
 }
 
 /// Outcome of one Replace click (batch 11), from the engine
@@ -229,6 +237,9 @@ pub struct DocumentView {
     /// the shell refreshes them — stale ranges are never
     /// painted.
     find_matches: Vec<(Pos, Pos)>,
+    /// Matches in every shown story at `find_revision`
+    /// (Replace All scope; `find_matches` is body-only).
+    find_total: usize,
     find_query: String,
     find_match_case: bool,
     find_revision: u64,
@@ -271,6 +282,7 @@ impl DocumentView {
             last_autosaved_revision: None,
             drag: None,
             find_matches: Vec::new(),
+            find_total: 0,
             find_query: String::new(),
             find_match_case: false,
             find_revision: 0,
@@ -1195,6 +1207,10 @@ impl DocumentView {
     // `edit.replace` / `edit.replaceAll` (one undo step for
     // Replace All; the engine's protected-document guard
     // refuses or limits them — nothing is faked here).
+    // Scope honesty (Dot PR #28 P2): highlights/navigation
+    // cover the body, but `edit.replaceAll` covers every
+    // shown story, so every status also carries the exact
+    // all-story `total` counted before the click.
     // Queries and replacements are literal text
     // (`special: false`): `^p` typed in the bar is two
     // characters, not a paragraph mark.
@@ -1212,16 +1228,56 @@ impl DocumentView {
 
     /// Re-run the body search without moving the selection
     /// and adopt the engine's match list at this revision.
+    /// Also count every match in every other shown story —
+    /// exactly the stories engine `edit.replaceAll` covers
+    /// (`doc.shown_stories()`: headers, footers, footnotes,
+    /// endnotes, text boxes) — so the shell can state the
+    /// Replace All total before the click instead of letting
+    /// it silently edit outside the highlighted body scope
+    /// (Dot PR #28 P2). Per-story counting uses the engine's
+    /// own pure `edit.find`, which searches the caret's
+    /// story: park a caret at each story's start, count,
+    /// then restore the selection exactly and re-run the
+    /// body search last so the engine's find state is the
+    /// body list the bar highlights. No mutation, no dirty
+    /// flag, no undo step, no revision bump.
     fn find_refresh_matches(&mut self) -> Result<(), String> {
         if self.find_query.is_empty() {
             self.find_matches.clear();
+            self.find_total = 0;
             self.find_revision = self.revision;
             return Ok(());
         }
+        let saved_sel = self.session.sel.clone();
+        let mut outside_body = 0usize;
+        let mut count_result: Result<(), String> = Ok(());
+        for story in self.session.doc.shown_stories() {
+            if story == StoryRef::Body {
+                continue;
+            }
+            let Some(path) = self.session.doc.para_paths(story).into_iter().next() else {
+                continue;
+            };
+            self.session.sel = Selection::caret(Pos {
+                story,
+                path,
+                off: 0,
+            });
+            match self.run("edit.find", self.find_params()) {
+                Ok(_) => outside_body += self.session.find.results.len(),
+                Err(e) => {
+                    count_result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.session.sel = saved_sel;
+        count_result?;
         let mut params = self.find_params();
         params["in"] = serde_json::json!("main");
         self.run("edit.advancedFind", params)?;
         self.find_matches = self.session.find.results.clone();
+        self.find_total = self.find_matches.len() + outside_body;
         self.find_revision = self.revision;
         Ok(())
     }
@@ -1240,6 +1296,7 @@ impl DocumentView {
                 .find_matches
                 .iter()
                 .position(|(a, b)| *a == ordered.0 && *b == ordered.1),
+            total: self.find_total,
         }
     }
 
@@ -1296,6 +1353,12 @@ impl DocumentView {
         if self.find_query.is_empty() {
             return Ok(FindStatus::default());
         }
+        // Stepping after an edit outside the bar must recount
+        // first, or the all-story total would describe the
+        // pre-edit document.
+        if self.find_stale() {
+            self.find_refresh_matches()?;
+        }
         let id = if next {
             "edit.findNext"
         } else {
@@ -1312,9 +1375,17 @@ impl DocumentView {
                 Ok(self.find_status())
             }
             Err(e) if e.contains("no matches") => {
+                // No body match to step to; matches outside
+                // the body may still exist and Replace All
+                // would change them, so the total must stand
+                // (never report a plain 0 here).
                 self.find_matches.clear();
                 self.find_revision = self.revision;
-                Ok(FindStatus::default())
+                Ok(FindStatus {
+                    count: 0,
+                    current: None,
+                    total: self.find_total,
+                })
             }
             Err(e) => Err(e),
         }
@@ -1332,6 +1403,7 @@ impl DocumentView {
     /// the shell's to keep for the next open.
     pub fn find_clear(&mut self) {
         self.find_matches.clear();
+        self.find_total = 0;
         self.find_query.clear();
         self.find_revision = self.revision;
     }
@@ -1420,10 +1492,11 @@ impl DocumentView {
     }
 
     /// Replace every match (engine `edit.replaceAll`): one
-    /// undo step for the whole batch. In a protected
-    /// document only editable regions change; the returned
-    /// count is what actually changed, so the shell can say
-    /// so when it is fewer than the match count.
+    /// undo step for the whole batch, across every shown
+    /// story — the `total` the status reported beforehand.
+    /// In a protected document only editable regions change;
+    /// the returned count is what actually changed, so the
+    /// shell can say so when it is fewer than that total.
     pub fn replace_all(&mut self, with: &str) -> Result<usize, String> {
         if self.find_query.is_empty() {
             return Err("enter text to find first".into());
