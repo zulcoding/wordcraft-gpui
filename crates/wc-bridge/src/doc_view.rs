@@ -763,19 +763,23 @@ impl DocumentView {
     }
 
     /// Increase indent (engine `para.indent`): in a list this
-    /// demotes the item one level (capped at 8); outside a
-    /// list it moves the paragraph indent one tab stop.
-    /// Undoable.
+    /// demotes the item one level, capped at the last level
+    /// the list actually defines with a visible marker (an
+    /// imported single-level list stays at level 0 rather
+    /// than climbing into undefined levels and losing its
+    /// marker); outside a list it moves the paragraph indent
+    /// one tab stop. Undoable.
     pub fn indent(&mut self) -> Result<(), String> {
-        self.run_list_command("para.indent", "Increase Indent", Some(8))
+        self.run_list_command("para.indent", "Increase Indent", Some(1))
     }
 
     /// Decrease indent (engine `para.outdent`): in a list this
     /// promotes the item one level (floored at 0, staying in
-    /// the list); outside a list it moves the paragraph
-    /// indent back one tab stop. Undoable.
+    /// the list, and never into a marker-less level);
+    /// outside a list it moves the paragraph indent back one
+    /// tab stop. Undoable.
     pub fn outdent(&mut self) -> Result<(), String> {
-        self.run_list_command("para.outdent", "Decrease Indent", Some(0))
+        self.run_list_command("para.outdent", "Decrease Indent", Some(-1))
     }
 
     /// Run a list command (`para.bullets` / `para.numbering` /
@@ -787,29 +791,49 @@ impl DocumentView {
     /// style) was indented as a plain paragraph and converted
     /// at level 0 instead of its nested level (Dot PR #27 P2).
     ///
-    /// Before the command, every selected paragraph whose
-    /// visible list comes from its style gets that effective
-    /// numbering written as direct numbering — the same list
-    /// at the same level, so nothing on the page changes —
-    /// and the engine command then joins the normalization's
-    /// undo checkpoint: one undo step restores the exact
-    /// pre-command document, style-only numbering included.
-    /// A refused command restores the pre-command snapshot,
-    /// so normalization never leaks out of a failed edit.
+    /// Normalization is part of the same guarded transaction
+    /// as the engine command, never a write before it (Dot
+    /// PR #27 round 2 P1): the engine's protected-edit check
+    /// compares against the document as the command starts,
+    /// so writing direct numbering first moved that baseline
+    /// and let a mixed selection retain normalization on a
+    /// protected paragraph outside the editable exceptions
+    /// (the capped item the engine itself left unchanged).
+    /// Here the guard is evaluated on the pre-command
+    /// document before any write — normalization may only
+    /// touch a paragraph whose mark is inside an editable
+    /// exception, and formatting-restricted documents refuse
+    /// outright, mirroring the engine — then the engine
+    /// command runs under its own guard for everything else,
+    /// joining the normalization's undo checkpoint: one undo
+    /// step restores the exact pre-command document,
+    /// style-only numbering included. A refused command
+    /// restores the pre-command snapshot, so neither
+    /// normalization nor a cleared redo stack leaks out of a
+    /// failed edit.
     ///
-    /// `noop_level` is the indent cap (8) / outdent floor (0):
-    /// when every selected paragraph is already a visible
-    /// list item at that level the command can change
-    /// nothing, so it returns without mutating (normalizing
-    /// alone would dirty the document for a Tab that did
-    /// nothing). Mixed selections still normalize the capped
-    /// items, or the engine would paragraph-indent them.
+    /// `shift` is the indent/outdent level step (`None` for a
+    /// list toggle). A list item may only move to a level its
+    /// list defines with a visible marker: the engine alone
+    /// increments toward 8 whether or not the level exists,
+    /// so an imported single-level list lost its marker on
+    /// the first Tab (Dot PR #27 round 2 P2). An item at its
+    /// defined visible boundary — cap, floor, undefined or
+    /// marker-less adjacent level — is blocked: it keeps its
+    /// numbering and indents exactly, while movable
+    /// paragraphs in a mixed selection still move. A
+    /// paragraph whose direct numbering shows no marker is
+    /// likewise blocked rather than level-shifted behind the
+    /// toolbar's back. When nothing selected can move, the
+    /// command is a total no-op: no normalization residue,
+    /// no dirty flag, no undo step for a dead Tab.
     fn run_list_command(
         &mut self,
         command: &str,
         label: &str,
-        noop_level: Option<u8>,
+        shift: Option<i8>,
     ) -> Result<(), String> {
+        use wordcraft_engine::doc::Path;
         use wordcraft_engine::doc::props::NumRef;
         use wordcraft_engine::doc::section::NumFormat;
 
@@ -818,7 +842,7 @@ impl DocumentView {
         // included).
         let (a, b) = self.session.sel.ordered();
         let story = a.story;
-        let paths: Vec<wordcraft_engine::doc::Path> = if self.session.cell_range().is_some()
+        let paths: Vec<Path> = if self.session.cell_range().is_some()
             && let Some(segs) = self.session.column_segments()
         {
             segs.iter().map(|(a, _)| a.path.clone()).collect()
@@ -826,58 +850,103 @@ impl DocumentView {
             self.session.doc.para_paths_in(&a, &b)
         };
 
-        // Visible effective numbering per selected paragraph:
-        // resolved numbering naming a defined level with a
-        // marker — exactly what `list_kind` reports, so the
-        // mutation can never disagree with the toolbar about
-        // being in a list. Numbering with no defined level
-        // shows no marker and stays a plain paragraph here,
-        // as it does for Tab.
-        let effective: Vec<Option<NumRef>> = paths
+        // A level the list defines with a marker — exactly
+        // what `list_kind` reports, so the mutation can never
+        // disagree with the toolbar about being in a list.
+        let visible_level = |num: u32, level: u8| {
+            self.session
+                .doc
+                .numbering
+                .level(num, level)
+                .is_some_and(|l| l.format != NumFormat::None)
+        };
+
+        struct Plan {
+            path: Path,
+            /// Style-resolved visible numbering, if any.
+            effective: Option<NumRef>,
+            /// Direct numbering as the engine command sees it.
+            direct: Option<NumRef>,
+            /// Direct indents, restored on a blocked item (the
+            /// engine drops them when it shifts a level).
+            indents: [Option<f32>; 4],
+            blocked: bool,
+            movable: bool,
+        }
+        let plans: Vec<Plan> = paths
             .iter()
             .map(|path| {
-                let para = self.session.doc.para(story, path)?;
-                let numbering = self
-                    .session
-                    .doc
-                    .styles
-                    .resolve_para(&para.props)
-                    .numbering?;
-                let level = self
-                    .session
-                    .doc
-                    .numbering
-                    .level(numbering.num, numbering.level)?;
-                (level.format != NumFormat::None).then_some(numbering)
+                let para = self.session.doc.para(story, path);
+                let direct = para.and_then(|p| p.props.numbering);
+                let effective = para.and_then(|p| {
+                    let numbering = self.session.doc.styles.resolve_para(&p.props).numbering?;
+                    visible_level(numbering.num, numbering.level).then_some(numbering)
+                });
+                let indents = para.map_or([None; 4], |p| {
+                    [
+                        p.props.indent_left,
+                        p.props.indent_first,
+                        p.props.indent_left_chars,
+                        p.props.indent_first_chars,
+                    ]
+                });
+                let (blocked, movable) = match (shift, effective) {
+                    (None, _) => (false, true),
+                    (Some(step), Some(n)) => {
+                        let target = (i16::from(n.level) + i16::from(step)).clamp(0, 8) as u8;
+                        let blocked =
+                            n.level > 8 || target == n.level || !visible_level(n.num, target);
+                        (blocked, !blocked)
+                    }
+                    // No visible marker, but direct numbering
+                    // the engine would level-shift: block it,
+                    // so Indent cannot mutate a paragraph the
+                    // toolbar reports as plain.
+                    (Some(_), None) if direct.is_some_and(|n| n.num != 0) => (true, false),
+                    (Some(_), None) => (false, true),
+                };
+                Plan {
+                    path: path.clone(),
+                    effective,
+                    direct,
+                    indents,
+                    blocked,
+                    movable,
+                }
             })
             .collect();
 
-        if let Some(level) = noop_level
-            && !effective.is_empty()
-            && effective
-                .iter()
-                .all(|n| n.is_some_and(|n| n.level == level))
-        {
+        if shift.is_some() && !plans.is_empty() && plans.iter().all(|p| !p.movable) {
             return Ok(());
         }
 
-        let normalize: Vec<(wordcraft_engine::doc::Path, NumRef)> = paths
+        // Style-only items get their effective numbering
+        // written as direct numbering — the same list at the
+        // same level, so nothing on the page changes — or the
+        // engine would paragraph-indent them. Blocked items
+        // are normalized too, then restored below after the
+        // engine shifts them past their defined boundary.
+        let normalize: Vec<(Path, NumRef)> = plans
             .iter()
-            .zip(&effective)
-            .filter_map(|(path, numbering)| {
-                let numbering = (*numbering)?;
-                let direct = self
-                    .session
-                    .doc
-                    .para(story, path)
-                    .and_then(|p| p.props.numbering);
-                (direct != Some(numbering)).then(|| (path.clone(), numbering))
+            .filter_map(|p| {
+                let numbering = p.effective?;
+                (p.direct != Some(numbering)).then(|| (p.path.clone(), numbering))
             })
             .collect();
-        if normalize.is_empty() {
+        let blocked: Vec<(Path, Option<NumRef>, [Option<f32>; 4])> = plans
+            .iter()
+            .filter(|p| p.blocked)
+            .map(|p| (p.path.clone(), p.direct, p.indents))
+            .collect();
+        if normalize.is_empty() && blocked.is_empty() {
             self.run(command, serde_json::json!({}))?;
             return Ok(());
         }
+
+        // The guard runs on the pre-command document, before
+        // the first normalization write: a refusal here has
+        // mutated nothing, undo/redo included.
+        self.check_normalization_allowed(command, story, &normalize)?;
 
         let snapshot = self.session.edit_snapshot();
         self.session.checkpoint(label);
@@ -893,13 +962,150 @@ impl DocumentView {
         // a single undo step.
         self.session.join_next_undo();
         match self.run(command, serde_json::json!({})) {
-            Ok(_) => Ok(()),
+            Ok(_) => {
+                // Put blocked items back exactly as they were:
+                // the engine shifted them toward 8 (or below
+                // a marker-less level) and dropped their
+                // direct indents; neither may survive. This
+                // is inside the same undo step, so redo
+                // reapplies the corrected document.
+                if !blocked.is_empty() {
+                    for (path, numbering, indents) in &blocked {
+                        if let Ok(para) = self.session.doc.para_mut(story, path) {
+                            para.props.numbering = *numbering;
+                            para.props.indent_left = indents[0];
+                            para.props.indent_first = indents[1];
+                            para.props.indent_left_chars = indents[2];
+                            para.props.indent_first_chars = indents[3];
+                            para.touch();
+                        }
+                    }
+                    // `run` laid out the shifted document.
+                    self.layout = self.session.layout();
+                }
+                Ok(())
+            }
             Err(e) => {
                 // Refused (protected document, …): the
                 // normalization must not survive the failure.
                 self.session.restore(snapshot);
                 Err(e)
             }
+        }
+    }
+
+    /// May normalization write direct numbering to these
+    /// paragraphs? Mirrors the engine's protected-edit guard
+    /// for the one write that happens outside its command:
+    /// formatting-restricted documents refuse direct
+    /// formatting outright, and in a read-only / comments /
+    /// forms document a paragraph's formatting may only
+    /// change when its mark is inside an editable exception
+    /// (the engine's outside-unchanged walk treats the mark
+    /// as protected unless an editable range is still open
+    /// at the end of the paragraph, or the innermost open
+    /// content control is fillable). Everything else the
+    /// command changes stays under the engine's own guard,
+    /// whose baseline then differs from the pre-command
+    /// document only inside those exceptions.
+    fn check_normalization_allowed(
+        &self,
+        command: &str,
+        story: StoryRef,
+        normalize: &[(
+            wordcraft_engine::doc::Path,
+            wordcraft_engine::doc::props::NumRef,
+        )],
+    ) -> Result<(), String> {
+        use wordcraft_engine::doc::InlineObject;
+
+        let settings = &self.session.doc.settings;
+        if settings.protect_formatting {
+            return Err(format!(
+                "{command}: formatting is limited to the document's styles"
+            ));
+        }
+        let mode = settings.protection.as_deref();
+        if !matches!(mode, Some("readOnly" | "comments" | "forms")) {
+            return Ok(());
+        }
+        let targets: HashSet<&wordcraft_engine::doc::Path> =
+            normalize.iter().map(|(path, _)| path).collect();
+        // Editable exception ids, as the engine computes
+        // them: for everyone, or for this author by name.
+        let editable: HashSet<u32> = self
+            .session
+            .doc
+            .perm_ranges()
+            .iter()
+            .filter(|r| {
+                r.everyone()
+                    || (!r.editor.is_empty()
+                        && r.editor.eq_ignore_ascii_case(self.session.author.trim()))
+            })
+            .map(|r| r.id)
+            .collect();
+        // Paired content-control markers (orphans open no
+        // hole), for forms mode.
+        let paired: HashSet<(wordcraft_engine::doc::Path, usize)> = if mode == Some("forms") {
+            self.session
+                .doc
+                .control_ranges(story)
+                .into_iter()
+                .flat_map(|r| [(r.start.path, r.start.off), (r.end.path, r.end.off)])
+                .collect()
+        } else {
+            HashSet::new()
+        };
+
+        let mut open: Vec<u32> = Vec::new();
+        let mut fillable: Vec<bool> = Vec::new();
+        let mut allowed: HashSet<&wordcraft_engine::doc::Path> = HashSet::new();
+        for path in self.session.doc.para_paths(story) {
+            let Some(para) = self.session.doc.para(story, &path) else {
+                continue;
+            };
+            for (off, object) in para.objects_with_offsets() {
+                match object {
+                    InlineObject::PermStart { id, .. } if editable.contains(id) => {
+                        open.push(*id);
+                    }
+                    InlineObject::PermEnd { id } if editable.contains(id) => {
+                        if let Some(j) = open.iter().rposition(|x| x == id) {
+                            open.remove(j);
+                        }
+                    }
+                    InlineObject::ControlStart { control }
+                        if paired.contains(&(path.clone(), off)) =>
+                    {
+                        fillable.push(control.lock.can_edit());
+                    }
+                    InlineObject::ControlEnd if paired.contains(&(path.clone(), off)) => {
+                        fillable.pop();
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(target) = targets.get(&path) {
+                let mark_editable = if mode == Some("forms") {
+                    fillable.last() == Some(&true)
+                } else {
+                    !open.is_empty()
+                };
+                if mark_editable {
+                    allowed.insert(*target);
+                }
+                if allowed.len() == targets.len() {
+                    break;
+                }
+            }
+        }
+        if allowed.len() == targets.len() {
+            Ok(())
+        } else {
+            Err(format!(
+                "{command}: only the editable regions of this protected document can change"
+            ))
         }
     }
     pub fn can_undo(&self) -> bool {

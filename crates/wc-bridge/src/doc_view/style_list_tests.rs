@@ -539,23 +539,20 @@ fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     out
 }
 
-/// DOCX whose first two paragraphs are a style-only nested
-/// list at `level` (numbered or bullet by `format`), followed
-/// by one plain paragraph. The style carries the only
-/// `w:numPr`; the paragraphs carry only `w:pStyle`.
-fn style_only_docx(level: u8, format: &str) -> Vec<u8> {
-    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
-    let marker = if format == "bullet" {
-        "•".to_string()
-    } else {
-        "%1.".to_string()
-    };
-    let levels: String = (0..9)
-        .map(|i| {
-            let text = if format == "bullet" {
-                marker.clone()
-            } else {
-                format!("%{}.", i + 1)
+const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+
+/// Numbering part defining exactly `formats.len()` levels of
+/// list 7 — a single-entry slice is an imported single-level
+/// list, whose deeper levels do not exist at all.
+fn numbering_xml(formats: &[&str]) -> String {
+    let levels: String = formats
+        .iter()
+        .enumerate()
+        .map(|(i, format)| {
+            let text = match *format {
+                "bullet" => "•".to_string(),
+                "none" => String::new(),
+                _ => format!("%{}.", i + 1),
             };
             format!(
                 r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{format}"/><w:lvlText w:val="{text}"/><w:pPr><w:ind w:left="{}" w:hanging="360"/></w:pPr></w:lvl>"#,
@@ -563,26 +560,79 @@ fn style_only_docx(level: u8, format: &str) -> Vec<u8> {
             )
         })
         .collect();
-    let numbering = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering {W}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>{levels}</w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
-    );
-    let styles = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="NestedList"><w:name w:val="Nested List"/><w:basedOn w:val="Normal"/><w:next w:val="NestedList"/><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="7"/></w:numPr></w:pPr></w:style></w:styles>"#
-    );
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering {W_NS}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>{levels}</w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    )
+}
+
+/// Styles part whose NestedList style carries the only
+/// `w:numPr`, at `level` of list 7.
+fn nested_styles_xml(level: u8) -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W_NS}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="NestedList"><w:name w:val="Nested List"/><w:basedOn w:val="Normal"/><w:next w:val="NestedList"/><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="7"/></w:numPr></w:pPr></w:style></w:styles>"#
+    )
+}
+
+/// Minimal DOCX package around a document body, with an
+/// optional settings part (document protection).
+fn docx_package(body: &str, styles: &str, numbering: &str, settings: Option<&str>) -> Vec<u8> {
     let document = format!(
-        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested two</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p></w:body></w:document>"#
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W_NS}><w:body>{body}</w:body></w:document>"#
     );
     let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
-    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
-    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#;
-    stored_zip(&[
+    let settings_rel = if settings.is_some() {
+        r#"<Relationship Id="rId3" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings" Target="settings.xml"/>"#
+    } else {
+        ""
+    };
+    let doc_rels = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>{settings_rel}</Relationships>"#
+    );
+    let settings_override = if settings.is_some() {
+        r#"<Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/>"#
+    } else {
+        ""
+    };
+    let content_types = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/>{settings_override}</Types>"#
+    );
+    let mut entries: Vec<(&str, &[u8])> = vec![
         ("[Content_Types].xml", content_types.as_bytes()),
         ("_rels/.rels", root_rels.as_bytes()),
         ("word/document.xml", document.as_bytes()),
         ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
         ("word/styles.xml", styles.as_bytes()),
         ("word/numbering.xml", numbering.as_bytes()),
-    ])
+    ];
+    if let Some(settings) = settings {
+        entries.push(("word/settings.xml", settings.as_bytes()));
+    }
+    stored_zip(&entries)
+}
+
+/// Open a fixture package with the caret at the start.
+fn fixture_view(body: &str, styles: &str, numbering: &str, settings: Option<&str>) -> DocumentView {
+    let doc = io::open_bytes(
+        "fixture.docx",
+        &docx_package(body, styles, numbering, settings),
+    )
+    .expect("fixture opens");
+    let mut v = DocumentView::from_session(Session::new(doc), "fixture".into());
+    nav(&mut v, "caret.docStart", false);
+    v
+}
+
+/// DOCX whose first two paragraphs are a style-only nested
+/// list at `level` (numbered or bullet by `format`), followed
+/// by one plain paragraph. The style carries the only
+/// `w:numPr`; the paragraphs carry only `w:pStyle`.
+fn style_only_docx(level: u8, format: &str) -> Vec<u8> {
+    docx_package(
+        r#"<w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested two</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p>"#,
+        &nested_styles_xml(level),
+        &numbering_xml(&[format; 9]),
+        None,
+    )
 }
 
 fn style_only_view(level: u8, format: &str) -> DocumentView {
@@ -874,4 +924,358 @@ fn style_only_list_edit_survives_save_reopen() {
         "untouched style-only item after reopen"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+// --- Defined visible levels only (Dot PR #27 round 2 P2) ---
+//
+// An imported list may define fewer than nine levels, or a
+// marker-less level next to a visible one. Indent/outdent
+// must cap at the defined visible boundary without changing
+// anything — the engine alone increments toward 8 and the
+// marker is lost.
+
+/// Resolved left indent of the caret paragraph.
+fn indent_left(v: &DocumentView) -> f32 {
+    let para = v.session.doc.para_at(&v.session.sel.focus).unwrap();
+    v.session.doc.styles.resolve_para(&para.props).indent_left
+}
+
+#[test]
+fn single_level_imported_list_indent_caps_without_change() {
+    // The numbering part defines level 0 only; level 1 does
+    // not exist, so Tab can never demote the item.
+    let mut v = fixture_view(
+        r#"<w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested two</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p>"#,
+        &nested_styles_xml(0),
+        &numbering_xml(&["decimal"]),
+        None,
+    );
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(0))
+    );
+    assert_eq!(direct_numbering(&v), None, "fixture is style-only");
+    nav(&mut v, "caret.docEnd", false);
+    let plain_indent = indent_left(&v);
+    nav(&mut v, "caret.docStart", false);
+
+    let rev = v.revision();
+    for _ in 0..3 {
+        v.indent().unwrap();
+        assert_eq!(
+            (v.list_kind(), v.list_level()),
+            (Some(ListKind::Numbered), Some(0)),
+            "single-level item keeps its marker at level 0"
+        );
+    }
+    v.outdent().unwrap();
+    assert_eq!(v.list_level(), Some(0), "floor holds too");
+    assert_eq!(direct_numbering(&v), None, "no normalization residue");
+    assert_eq!(v.revision(), rev, "capped indent bumps no revision");
+    assert!(!v.dirty() && !v.can_undo(), "capped indent is not an edit");
+
+    // Mixed selection: the capped items stay at level 0 with
+    // their marker while the plain paragraph indents — one
+    // edit, one undo back to the exact style-only document.
+    v.select_all().unwrap();
+    v.indent().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..2 {
+        assert_eq!(
+            (v.list_kind(), v.list_level()),
+            (Some(ListKind::Numbered), Some(0)),
+            "capped paragraph {para} keeps its marker"
+        );
+        assert_eq!(
+            direct_numbering(&v),
+            None,
+            "capped paragraph {para} stays style-only in a mixed indent"
+        );
+        nav(&mut v, "caret.paraDown", false);
+    }
+    assert_eq!(v.paragraph_text(), "plain para");
+    assert!(
+        indent_left(&v) > plain_indent + 10.0,
+        "plain paragraph indented"
+    );
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "mixed indent was a single undo step");
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..2 {
+        assert_eq!(v.list_level(), Some(0), "paragraph {para} restored");
+        assert_eq!(
+            direct_numbering(&v),
+            None,
+            "paragraph {para} style-only again"
+        );
+        nav(&mut v, "caret.paraDown", false);
+    }
+    assert!(
+        (indent_left(&v) - plain_indent).abs() < 0.1,
+        "plain paragraph indent restored"
+    );
+    v.redo().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(0)),
+        "redo keeps the capped marker"
+    );
+}
+
+#[test]
+fn marker_less_adjacent_level_blocks_indent_and_outdent() {
+    // Levels: 0 numbered, 1 marker-less, 2 numbered. Neither
+    // visible level may move into the marker-less one, and
+    // level 2 may not climb into the undefined level 3.
+    for (level, shift) in [(0u8, "indent"), (2, "outdent"), (2, "indent")] {
+        let mut v = fixture_view(
+            r#"<w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested one</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p>"#,
+            &nested_styles_xml(level),
+            &numbering_xml(&["decimal", "none", "decimal"]),
+            None,
+        );
+        assert_eq!(
+            (v.list_kind(), v.list_level()),
+            (Some(ListKind::Numbered), Some(level))
+        );
+        let rev = v.revision();
+        match shift {
+            "indent" => v.indent().unwrap(),
+            _ => v.outdent().unwrap(),
+        }
+        assert_eq!(
+            (v.list_kind(), v.list_level()),
+            (Some(ListKind::Numbered), Some(level)),
+            "{shift} from level {level} keeps its marker"
+        );
+        assert_eq!(direct_numbering(&v), None, "no normalization residue");
+        assert_eq!(v.revision(), rev, "blocked {shift} bumps no revision");
+        assert!(
+            !v.dirty() && !v.can_undo(),
+            "blocked {shift} is not an edit"
+        );
+    }
+
+    // A marker-less paragraph next to a plain one: the
+    // toolbar reports no list, so Indent must not silently
+    // level-shift its direct numbering into a visible level
+    // while the plain paragraph indents.
+    let mut v = fixture_view(
+        r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="1"/><w:numId w:val="7"/></w:numPr></w:pPr><w:r><w:t>markerless</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p>"#,
+        &nested_styles_xml(0),
+        &numbering_xml(&["decimal", "none", "decimal"]),
+        None,
+    );
+    assert_eq!(v.list_kind(), None, "marker-less level shows no list");
+    assert_eq!(direct_numbering(&v), Some((7, 1)));
+    let rev = v.revision();
+    v.indent().unwrap();
+    assert_eq!(direct_numbering(&v), Some((7, 1)), "no silent level shift");
+    assert_eq!(v.revision(), rev, "blocked indent bumps no revision");
+    assert!(!v.dirty() && !v.can_undo(), "blocked indent is not an edit");
+
+    nav(&mut v, "caret.docEnd", false);
+    let plain_indent = indent_left(&v);
+    v.select_all().unwrap();
+    v.indent().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.paragraph_text(), "markerless");
+    assert_eq!(v.list_kind(), None, "still marker-less after mixed indent");
+    assert_eq!(
+        direct_numbering(&v),
+        Some((7, 1)),
+        "marker-less numbering unchanged by mixed indent"
+    );
+    nav(&mut v, "caret.paraDown", false);
+    assert!(
+        indent_left(&v) > plain_indent + 10.0,
+        "plain paragraph indented"
+    );
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "mixed indent was a single undo step");
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(direct_numbering(&v), Some((7, 1)), "undo keeps numbering");
+    nav(&mut v, "caret.paraDown", false);
+    assert!(
+        (indent_left(&v) - plain_indent).abs() < 0.1,
+        "undo restores plain indent"
+    );
+    v.redo().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(
+        direct_numbering(&v),
+        Some((7, 1)),
+        "redo does not resurrect a level shift"
+    );
+}
+
+// --- Protected documents (Dot PR #27 round 2 P1) ---
+//
+// Normalization must not write outside an editable
+// exception: a mixed selection of an editable paragraph and
+// a protected style-only item at its cap used to succeed
+// (the engine left the capped item unchanged against the
+// already-normalized baseline) and retain direct numbering
+// on the protected paragraph.
+
+fn read_only_settings() -> String {
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS}><w:documentProtection w:edit="readOnly" w:enforcement="1"/></w:settings>"#
+    )
+}
+
+#[test]
+fn protected_mixed_selection_refuses_without_leaking_normalization() {
+    // Paragraph 1 is inside the editable exception (the
+    // range runs through its mark and ends at the start of
+    // paragraph 2); paragraph 2 is a protected style-only
+    // item at the level-8 cap; paragraph 3 is protected
+    // plain text.
+    let mut v = fixture_view(
+        r#"<w:p><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>editable plain</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:permEnd w:id="1"/><w:r><w:t>protected nested</w:t></w:r></w:p><w:p><w:r><w:t>protected plain</w:t></w:r></w:p>"#,
+        &nested_styles_xml(8),
+        &numbering_xml(&["decimal"; 9]),
+        Some(&read_only_settings()),
+    );
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("readOnly"),
+        "fixture protection imported"
+    );
+    assert_eq!(v.paragraph_text(), "editable plain");
+    assert_eq!(v.list_kind(), None);
+    let editable_indent = indent_left(&v);
+
+    // Arrange a redo step: indenting the editable paragraph
+    // alone is allowed, then undo it.
+    v.indent().unwrap();
+    assert!(
+        indent_left(&v) > editable_indent + 10.0,
+        "editable paragraph indents inside the exception"
+    );
+    v.undo().unwrap();
+    assert!(!v.can_undo() && v.can_redo(), "redo arranged");
+    assert!(
+        (indent_left(&v) - editable_indent).abs() < 0.1,
+        "undo restores editable indent"
+    );
+
+    // Select the editable paragraph and the protected
+    // capped item, then indent: the editable half could
+    // move and the capped half would not change under the
+    // engine, so only the normalization guard can refuse
+    // this — without mutating anything at all.
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.paraDown", true);
+    nav(&mut v, "caret.end", true);
+    let selected = v.selected_text();
+    let rev = v.revision();
+    let dirty = v.dirty();
+    let err = v.indent().unwrap_err();
+    assert!(
+        err.contains("only the editable regions"),
+        "refusal names the protection: {err}"
+    );
+    assert_eq!(v.revision(), rev, "refused indent bumps no revision");
+    assert_eq!(v.dirty(), dirty, "refused indent keeps dirty state");
+    assert!(
+        !v.can_undo() && v.can_redo(),
+        "refused indent leaves undo/redo untouched"
+    );
+    assert_eq!(v.selected_text(), selected, "selection untouched");
+
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.paragraph_text(), "editable plain");
+    assert!(
+        (indent_left(&v) - editable_indent).abs() < 0.1,
+        "editable paragraph unchanged by refused indent"
+    );
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.paragraph_text(), "protected nested");
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(8)),
+        "protected item keeps its style list"
+    );
+    assert_eq!(
+        direct_numbering(&v),
+        None,
+        "no normalization leaked onto the protected paragraph"
+    );
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.paragraph_text(), "protected plain");
+    assert_eq!(direct_numbering(&v), None);
+
+    // The arranged redo still applies exactly the editable
+    // indent, and undoing it still leaves the protected
+    // paragraph style-only.
+    v.redo().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert!(
+        indent_left(&v) > editable_indent + 10.0,
+        "redo reapplies the editable indent"
+    );
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(direct_numbering(&v), None, "redo leaks no normalization");
+    v.undo().unwrap();
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.paragraph_text(), "protected nested");
+    assert_eq!(direct_numbering(&v), None, "undo leaks no normalization");
+    assert!(v.can_redo(), "redo survives the refused edit");
+
+    // Converting the protected item alone is refused the
+    // same way, redo stack included.
+    let rev = v.revision();
+    let err = v.toggle_list(ListKind::Bullet).unwrap_err();
+    assert!(
+        err.contains("only the editable regions"),
+        "convert refusal names the protection: {err}"
+    );
+    assert_eq!(v.revision(), rev, "refused convert bumps no revision");
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(8)),
+        "protected item unchanged by refused convert"
+    );
+    assert_eq!(direct_numbering(&v), None, "no normalization residue");
+    assert!(v.can_redo(), "refused convert keeps redo");
+}
+
+#[test]
+fn protected_exception_inside_normalization_still_works() {
+    // The style-only item itself is inside the exception
+    // (the range runs through its mark), so indenting it is
+    // a normal one-undo edit; the guard is not a blanket
+    // refusal of protected documents.
+    let mut v = fixture_view(
+        r#"<w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:permStart w:id="1" w:edGrp="everyone"/><w:r><w:t>editable nested</w:t></w:r></w:p><w:p><w:permEnd w:id="1"/><w:r><w:t>protected plain</w:t></w:r></w:p>"#,
+        &nested_styles_xml(2),
+        &numbering_xml(&["decimal"; 9]),
+        Some(&read_only_settings()),
+    );
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("readOnly")
+    );
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(2))
+    );
+    assert_eq!(direct_numbering(&v), None, "fixture is style-only");
+
+    v.indent().unwrap();
+    assert_eq!(v.list_level(), Some(3), "indent inside the exception");
+    assert_eq!(direct_numbering(&v), Some((7, 3)));
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.paragraph_text(), "protected plain");
+    assert_eq!(direct_numbering(&v), None, "protected paragraph untouched");
+    nav(&mut v, "caret.paraUp", false);
+
+    v.undo().unwrap();
+    assert_eq!(v.list_level(), Some(2), "undo indent inside exception");
+    assert_eq!(direct_numbering(&v), None, "undo removes normalization");
+    assert!(!v.can_undo(), "indent was a single undo step");
+    v.redo().unwrap();
+    assert_eq!(v.list_level(), Some(3), "redo indent inside exception");
 }
