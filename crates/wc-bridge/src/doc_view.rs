@@ -358,6 +358,27 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Unit selection at the caret (engine `select.*`). The
+    /// shell does not wire double/triple-click yet — these are
+    /// the bridge entry points for it, covered by tests so the
+    /// wiring is a shell-only change when it lands.
+    pub fn select_word(&mut self) -> Result<(), String> {
+        self.run("select.word", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn select_sentence(&mut self) -> Result<(), String> {
+        self.run("select.sentence", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn select_paragraph(&mut self) -> Result<(), String> {
+        self.run("select.paragraph", serde_json::json!({}))?;
+        Ok(())
+    }
+    pub fn select_line(&mut self) -> Result<(), String> {
+        self.run("select.line", serde_json::json!({}))?;
+        Ok(())
+    }
+
     /// Plain-text copy: returns text for the system clipboard.
     pub fn copy_plain(&mut self) -> Result<String, String> {
         self.run("edit.copy", serde_json::json!({}))?;
@@ -823,6 +844,12 @@ pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<()
     }
     Ok(())
 }
+
+/// Batch 8 selection/caret expansion (plan Batch 1): hit-test,
+/// drag, keyboard extension, word/line units, replace/delete,
+/// undo restore. Separate module so doc_view tests stay readable.
+#[cfg(test)]
+mod selection_tests;
 
 #[cfg(test)]
 mod tests {
