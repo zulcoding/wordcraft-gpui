@@ -77,6 +77,13 @@ and `.docx` round-trip are the engine's.
   simulates the deletion on a clone with the picked
   paragraph probe-marked, so the bookmark can never
   land on a different target than the row picked.
+  The simulation is the engine's own selection
+  deletion under the real author, so Track Changes
+  is exact: text this author inserted is physically
+  removed (a tracked-inserted "Extra" shifts the
+  lookup and refuses, with document, selection, and
+  revision log unchanged), while other text is only
+  marked deleted, stands, and still inserts.
   Only label and number refuses where the engine's
   first-colon cut would truncate or overrun the
   caption's label and number — a chapter separator
@@ -100,9 +107,20 @@ and `.docx` round-trip are the engine's.
   the regenerate would clear before computing page
   numbers) or a table inside the first one's
   entries refuses and mutates nothing, on this path
-  exactly as on Update Table. A protected document
-  refuses caption, cross-reference, and field
-  update alike, mutating nothing.
+  exactly as on Update Table. The table is then
+  regenerated before the fields update: the engine
+  computes `PAGEREF` page numbers before its own
+  closing table regenerate, so a table that grows
+  (headings added since its entries were built)
+  would otherwise push a target to a later page
+  while its page cross-reference kept the old page
+  until a second update. Regenerating the table
+  first — only the table runs ahead, the fields
+  themselves run once, all in one undo step — lands
+  the `PAGEREF` on the final page in one click. A
+  protected document refuses caption,
+  cross-reference, and field update alike, mutating
+  nothing.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH24=1` scripts two Figure captions in
   the sample and a label-and-number cross-reference

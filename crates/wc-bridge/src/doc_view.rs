@@ -3832,7 +3832,6 @@ impl DocumentView {
         }
         if kind != &CrossRefKind::Bookmark
             && from != to
-            && !self.track_changes_enabled()
             && let Some(pos) = &target_pos
             && self.selection_deletion_shifts_target(kind, target, pos, &from, &to)
         {
@@ -3939,12 +3938,21 @@ impl DocumentView {
     /// so identity is bound through the deletion
     /// itself, duplicates created by it included; a
     /// simulation that cannot prove the same
-    /// paragraph is found refuses. Bookmarks need no
-    /// simulation (the engine points at the name,
-    /// never re-looks it up), and neither does a
-    /// tracked deletion (the text stands, so the
-    /// lookup cannot shift) — the caller skips both.
-    /// The real document is never touched here.
+    /// paragraph is found refuses. The simulation is
+    /// the engine's own `delete_selection` on the
+    /// clone, under the real session's author, so
+    /// Track Changes is simulated exactly as the
+    /// engine deletes (Dot PR #41 round 2 P2): text
+    /// this author inserted is physically removed —
+    /// a same-author inserted "Extra" shifts the
+    /// lookup exactly as an untracked deletion
+    /// would — other text is marked deleted and
+    /// stands, and paragraph marks join or stand
+    /// likewise. Bookmarks need no simulation (the
+    /// engine points at the name, never re-looks it
+    /// up) — the caller skips those. The real
+    /// document, its selection, and its revision
+    /// log are never touched here.
     fn selection_deletion_shifts_target(
         &self,
         kind: &CrossRefKind,
@@ -3976,15 +3984,34 @@ impl DocumentView {
                 &wordcraft_engine::doc::props::CharProps::default(),
             )
             .is_err()
-            || doc.delete_range(from, to).is_err()
         {
             return true;
         }
-        let Some((_, probe_pos)) = doc.bookmarks().into_iter().find(|(name, _)| name == &probe)
+        // The engine's own selection deletion, under
+        // the real author: untracked it removes the
+        // range, tracked it physically removes this
+        // author's insertions and marks the rest
+        // deleted (see above). A deletion the engine
+        // itself would refuse (a content control, a
+        // canvas member) cannot prove the target
+        // stands, so it refuses here too.
+        let mut scratch = Session::new(doc);
+        scratch.author = self.session.author.clone();
+        scratch.sel = Selection {
+            anchor: from.clone(),
+            focus: to.clone(),
+        };
+        if wordcraft_engine::cmd::delete_selection(&mut scratch).is_err() {
+            return true;
+        }
+        let Some((_, probe_pos)) = scratch
+            .doc
+            .bookmarks()
+            .into_iter()
+            .find(|(name, _)| name == &probe)
         else {
             return true;
         };
-        let scratch = Session::new(doc);
         let found = wordcraft_engine::cmd::citations::ref_targets(&scratch, &kind.value())
             .into_iter()
             .find(|(text, _)| text == target || text.starts_with(target));
@@ -4010,6 +4037,27 @@ impl DocumentView {
     /// exactly as on [`Self::update_toc`]. Any
     /// refusal restores everything exactly, the
     /// split included.
+    ///
+    /// Ordering (Dot PR #41 round 2 P2): the engine
+    /// computes `PAGEREF` page numbers from the
+    /// layout before it regenerates the table of
+    /// contents at the end of its field update, so a
+    /// table that grows — headings added since its
+    /// entries were built — would push a target to a
+    /// later page while its `PAGEREF` kept the page
+    /// from before the growth, stale until a second
+    /// update. So the table is regenerated first
+    /// (the engine's own `references.updateToc`,
+    /// after the preflight above), and only then do
+    /// the fields update, against the table's final
+    /// size; the field update's own closing
+    /// regenerate rebuilds that same-size table.
+    /// Only the table runs ahead — the fields
+    /// themselves run once, so no date, property,
+    /// or citation side effect is doubled. The
+    /// split, the table, and the fields are one
+    /// undo step, with layout/revision bookkeeping
+    /// once, on the final state.
     pub fn update_fields(&mut self) -> Result<(), String> {
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
@@ -4022,17 +4070,37 @@ impl DocumentView {
                     return Err(e);
                 }
             };
-        if preserved {
-            self.session.join_next_undo();
-        }
-        if let Err(e) = self.run(
-            "references.updateFields",
-            serde_json::json!({ "all": true }),
-        ) {
+        // Run on the session directly, not through
+        // `run`, so bookkeeping happens once, on the
+        // final state (`finish_mutation` below), as
+        // in `remove_toc`'s convert-then-remove.
+        let result = (|| -> Result<(), String> {
+            if self.has_toc() {
+                if preserved {
+                    self.session.join_next_undo();
+                }
+                self.session
+                    .run("references.updateToc", &serde_json::json!({}))
+                    .map_err(|e| e.to_string())?;
+                self.session.join_next_undo();
+            } else if preserved {
+                self.session.join_next_undo();
+            }
+            self.session
+                .run(
+                    "references.updateFields",
+                    &serde_json::json!({ "all": true }),
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })();
+        if let Err(e) = result {
             self.session.restore(snapshot);
             self.change_target = change_target;
             return Err(e);
         }
+        self.change_target = None;
+        self.finish_mutation();
         Ok(())
     }
 

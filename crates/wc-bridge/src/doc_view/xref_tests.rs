@@ -342,6 +342,126 @@ fn cross_reference_insert_targets_and_honesty() {
         text.starts_with("Alpha stuff\nAlpha\nBody."),
         "selection replaced, field on Alpha after update: {text:?}"
     );
+
+    // Track Changes does not exempt the shift (Dot
+    // PR #41 round 2 P2): "Extra" inserted by this
+    // author under tracking is physically removed
+    // when the engine deletes the selection, so
+    // replacing it would leave "Alpha beta" standing
+    // before "Alpha" and the second lookup would
+    // bookmark the earlier heading. The simulation
+    // is the engine's own deletion under the real
+    // author, so this refuses exactly as the
+    // untracked case above — document, selection,
+    // content revision, tracked changes, and the
+    // revision log all unchanged.
+    let mut v = view("Alpha beta\nAlpha\nBody.");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.set_track_changes(true).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("Extra").unwrap();
+    assert!(body_text(&v).starts_with("ExtraAlpha beta\nAlpha"));
+    v.set_paragraph_selection_bytes(0, 5);
+    assert_eq!(v.selected_text(), "Extra");
+    let changes = |v: &mut DocumentView| {
+        v.tracked_changes()
+            .into_iter()
+            .map(|c| (format!("{:?}", c.kind), c.author, c.text))
+            .collect::<Vec<_>>()
+    };
+    let before = body_text(&v);
+    let content = v.content_revision();
+    let revisions = v.session.doc.revisions.len();
+    let tracked_before = changes(&mut v);
+    assert_eq!(tracked_before.len(), 1, "the inserted Extra is tracked");
+    let err = v
+        .insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Text)
+        .unwrap_err();
+    assert!(
+        err.contains("replacing the selection"),
+        "refusal says why: {err}"
+    );
+    assert_eq!(body_text(&v), before, "refusal mutates nothing");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(v.selected_text(), "Extra", "selection kept exactly");
+    assert_eq!(
+        v.session.doc.revisions.len(),
+        revisions,
+        "refusal writes no revision"
+    );
+    assert_eq!(changes(&mut v), tracked_before, "tracked changes kept");
+    // The same target from a plain caret still
+    // inserts under tracking, and Update Fields
+    // keeps it on "Alpha", never the earlier
+    // heading.
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(
+        v.insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Text)
+            .unwrap(),
+        "Alpha"
+    );
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.contains("Body.Alpha") && !text.contains("Body.Alpha beta"),
+        "updated field still points at Alpha: {text:?}"
+    );
+
+    // A tracked deletion the engine only marks —
+    // "Extra" is original text, not this author's
+    // insertion — leaves the heading standing, so
+    // the lookup cannot shift and the replacement
+    // still inserts; the field stays on "Alpha"
+    // after Update Fields. (A simulation that
+    // physically deleted every tracked selection
+    // would refuse this safe case.)
+    let mut v = view("ExtraAlpha beta\nAlpha\nBody.");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.set_track_changes(true).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    assert_eq!(
+        v.insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Text)
+            .unwrap(),
+        "Alpha",
+        "marked-deleted Extra still inserts"
+    );
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.starts_with("AlphaExtraAlpha beta\nAlpha\nBody."),
+        "Extra stands marked deleted, field on Alpha after update: {text:?}"
+    );
+
+    // A same-author inserted selection whose
+    // physical removal shifts nothing — "Extra"
+    // before a body paragraph, not a heading —
+    // likewise still inserts under tracking, and
+    // the field stays on the picked heading after
+    // Update Fields.
+    let mut v = view("Alpha beta\nAlpha\nBody.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.set_track_changes(true).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("Extra").unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    assert_eq!(
+        v.insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Text)
+            .unwrap(),
+        "Alpha",
+        "safe tracked replacement still inserts"
+    );
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.starts_with("AlphaAlpha beta\nAlpha\nBody."),
+        "Extra physically gone, field on Alpha after update: {text:?}"
+    );
 }
 
 #[test]
@@ -591,4 +711,138 @@ fn caption_xref_update_fields_protected_and_roundtrip() {
     assert!(v.update_fields().is_err(), "protected update refused");
     assert_eq!(body_text(&v), before, "refusals mutate nothing");
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
+
+    // Protected with a table of contents: Update
+    // Fields regenerates the table first, so that
+    // refusal too restores everything exactly.
+    let mut v = view("Kilns\nBody.");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    assert!(!v.insert_toc(1).unwrap(), "table inserted");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let before = body_text(&v);
+    let content = v.content_revision();
+    assert!(v.update_fields().is_err(), "protected table update refused");
+    assert_eq!(body_text(&v), before, "refusal mutates nothing");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+}
+
+#[test]
+fn update_fields_pageref_follows_toc_growth_in_one_click() {
+    // The engine computes PAGEREF page numbers
+    // before it regenerates the table of contents
+    // at the end of its field update, so a table
+    // that grows by more than a page would leave a
+    // page cross-reference stale — the page from
+    // before the growth — until a second update
+    // (Dot PR #41 round 2 P2). Update Fields
+    // regenerates the table first, so one click
+    // lands the PAGEREF on the target's final page,
+    // matching the table's own entry, and the
+    // result survives save/reopen.
+    let chapters: Vec<String> = (1..=80).map(|n| format!("Chapter {n:02}")).collect();
+    let text = format!("See page \nTarget\n{}", chapters.join("\n"));
+    let mut v = view(&text);
+    // Only "Target" is a heading when the table is
+    // built and the page reference inserted, so
+    // both start on page 1 with a one-entry table.
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(v.paragraph_text(), "Target");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    assert!(!v.insert_toc(1).unwrap(), "table inserted");
+    for _ in 0..10 {
+        if v.paragraph_text().starts_with("See page") {
+            break;
+        }
+        v.nav("caret.paraDown", false).unwrap();
+    }
+    assert!(v.paragraph_text().starts_with("See page"));
+    let end = v.paragraph_text().len();
+    v.set_paragraph_selection_bytes(end, end);
+    assert_eq!(
+        v.insert_cross_reference(&CrossRefKind::Heading, "Target", CrossRefShow::Page)
+            .unwrap(),
+        "1",
+        "target starts on page 1"
+    );
+    // The chapters become headings after the
+    // target, so they do not move it themselves —
+    // only the table's growth on update can, by
+    // more than a page of new entries.
+    for _ in 0..10 {
+        if v.paragraph_text().starts_with("Chapter") {
+            break;
+        }
+        v.nav("caret.paraDown", false).unwrap();
+    }
+    for _ in 0..chapters.len() {
+        assert!(v.paragraph_text().starts_with("Chapter"));
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+        let _ = v.nav("caret.paraDown", false);
+    }
+    let before = body_text(&v);
+    assert!(
+        before.contains("See page 1"),
+        "stale page stands: {before:?}"
+    );
+    assert!(
+        !before.contains("Chapter 01\t"),
+        "table still has its one entry: {before:?}"
+    );
+
+    // One click: the table grows past a page, the
+    // target moves with it, and the PAGEREF reads
+    // the final page — the same page the table's
+    // own Target entry reads.
+    v.update_fields().unwrap();
+    let page_of = |text: &str, prefix: &str| -> String {
+        text.lines()
+            .find_map(|line| line.strip_prefix(prefix))
+            .unwrap_or_else(|| panic!("no line {prefix:?} in {text:?}"))
+            .trim()
+            .to_string()
+    };
+    let text = body_text(&v);
+    let pageref = page_of(&text, "See page ");
+    let entry = page_of(&text, "Target\t");
+    assert_ne!(pageref, "1", "target moved off page 1: {text:?}");
+    assert_eq!(pageref, entry, "PAGEREF matches the final layout: {text:?}");
+    assert!(
+        text.contains("Chapter 80\t"),
+        "table grew to every chapter: {text:?}"
+    );
+
+    // The table, the fields, and the growth are one
+    // undo step: one undo restores the one-entry
+    // table and the page-1 reference, redo replays
+    // the final state.
+    v.undo().unwrap();
+    assert_eq!(
+        body_text(&v),
+        before,
+        "one undo restores the pre-update state"
+    );
+    v.redo().unwrap();
+    assert_eq!(body_text(&v), text, "redo replays the final state");
+
+    // Save/reopen keeps the final page, and a
+    // further update there is stable.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-xref-toc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("toc-pageref.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    let text = body_text(&reopened);
+    assert_eq!(
+        page_of(&text, "See page "),
+        pageref,
+        "reopened PAGEREF final"
+    );
+    assert_eq!(page_of(&text, "Target\t"), pageref, "reopened entry final");
+    reopened.update_fields().unwrap();
+    let text = body_text(&reopened);
+    assert_eq!(page_of(&text, "See page "), pageref, "second update stable");
+    assert_eq!(page_of(&text, "Target\t"), pageref, "entry stable");
+    std::fs::remove_dir_all(&dir).ok();
 }
