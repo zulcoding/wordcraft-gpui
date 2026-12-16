@@ -62,6 +62,19 @@ struct DragUnit {
     paragraph: bool,
 }
 
+/// One armed mouse-drag gesture (Dot PR #26 P2): the raw
+/// anchor/unit `Pos` values are only meaningful at the
+/// document revision where the press landed. The gesture is
+/// fenced to that revision — any mutation (typing, toolbar
+/// formatting, undo, …) cancels it, and `drag_to` refuses to
+/// extend a selection from stale positions if a revision bump
+/// ever bypasses the explicit cancellation in `run`.
+#[derive(Clone, Debug)]
+struct DragGesture {
+    revision: u64,
+    unit: Option<DragUnit>,
+}
+
 /// Exact version of a recovery file (inode + length +
 /// timestamps): a rename promotion onto the same path
 /// changes it, so stale ownership can be told apart from
@@ -127,10 +140,12 @@ pub struct DocumentView {
     edits_since_save: u64,
     edits_since_autosave: u64,
     last_autosaved_revision: Option<u64>,
-    /// Word/paragraph unit from the last double/triple click,
-    /// for unit-wise drag extension; cleared by any plain
-    /// click or direct `hit`.
-    drag_unit: Option<DragUnit>,
+    /// Armed drag gesture from the last successful `click`
+    /// (plain, shift, or double/triple unit drag), fenced to
+    /// the revision at press time. Cleared by mouse-up /
+    /// focus loss (`cancel_drag`), by any mutation, and by a
+    /// direct `hit`.
+    drag: Option<DragGesture>,
 }
 
 impl DocumentView {
@@ -168,7 +183,7 @@ impl DocumentView {
             edits_since_save: 0,
             edits_since_autosave: 0,
             last_autosaved_revision: None,
-            drag_unit: None,
+            drag: None,
         }
     }
 
@@ -264,10 +279,25 @@ impl DocumentView {
     /// Click/drag hit-test: page points -> engine position. Without
     /// `extend` the selection collapses to the hit; with it the anchor
     /// stays and only the focus moves (drag selection). A direct
-    /// `hit` ends any double/triple-click unit drag.
+    /// `hit` ends any armed drag gesture.
     pub fn hit(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
-        self.drag_unit = None;
+        self.drag = None;
         self.hit_inner(page, x, y, extend)
+    }
+
+    /// End the armed drag gesture without touching the
+    /// selection: mouse-up, focus/window-activation loss, or
+    /// an editing key while the button is held (Dot PR #26
+    /// P2). Later `drag_to` calls are refused until the next
+    /// successful `click` arms a fresh gesture.
+    pub fn cancel_drag(&mut self) {
+        self.drag = None;
+    }
+
+    /// Whether a drag gesture is currently armed (shell/test
+    /// observability; the revision fence still applies).
+    pub fn drag_active(&self) -> bool {
+        self.drag.is_some()
     }
 
     fn hit_inner(&mut self, page: usize, x: f32, y: f32, extend: bool) -> bool {
@@ -290,15 +320,22 @@ impl DocumentView {
     /// regardless of click count. A unit click arms unit-wise
     /// drag extension (`drag_to`).
     pub fn click(&mut self, page: usize, x: f32, y: f32, click_count: usize, shift: bool) -> bool {
-        self.drag_unit = None;
+        self.drag = None;
         if shift {
-            return self.hit_inner(page, x, y, true);
+            if !self.hit_inner(page, x, y, true) {
+                return false;
+            }
+            self.arm_drag(None);
+            return true;
         }
         if !self.hit_inner(page, x, y, false) {
             return false;
         }
         let paragraph = match click_count {
-            0 | 1 => return true,
+            0 | 1 => {
+                self.arm_drag(None);
+                return true;
+            }
             2 => false,
             _ => true,
         };
@@ -307,15 +344,29 @@ impl DocumentView {
         } else {
             self.select_word()
         };
-        if selected.is_ok() && self.has_selection() {
+        let unit = if selected.is_ok() && self.has_selection() {
             let (start, end) = self.session.sel.ordered();
-            self.drag_unit = Some(DragUnit {
+            Some(DragUnit {
                 start,
                 end,
                 paragraph,
-            });
-        }
+            })
+        } else {
+            None
+        };
+        self.arm_drag(unit);
         true
+    }
+
+    /// Arm a drag gesture fenced to the current revision.
+    /// `select.word`/`select.paragraph` are pure commands, so
+    /// the revision captured here is the one the anchor/unit
+    /// positions were computed against.
+    fn arm_drag(&mut self, unit: Option<DragUnit>) {
+        self.drag = Some(DragGesture {
+            revision: self.revision,
+            unit,
+        });
     }
 
     /// Drag motion while the button is held. After a plain
@@ -325,11 +376,26 @@ impl DocumentView {
     /// either direction, and shrinks back to exactly that
     /// unit when the pointer returns inside it.
     pub fn drag_to(&mut self, page: usize, x: f32, y: f32) -> bool {
-        let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
+        // Revision fence (Dot PR #26 P2): no armed gesture, or
+        // the document mutated since the press (edit while the
+        // button was held), means the anchor/unit positions
+        // are stale. Refuse and disarm — never extend a
+        // selection from positions computed against other text.
+        let Some(gesture) = self.drag.clone() else {
             return false;
         };
+        if gesture.revision != self.revision {
+            self.drag = None;
+            return false;
+        }
+        let Some(pos) = self.layout.hit(page, x, y, StoryRef::Body) else {
+            // Pointer outside the text area: gesture stays
+            // armed and resumes when it re-enters, unlike a
+            // fence refusal above which disarms for good.
+            return true;
+        };
         self.session.page_hint = page;
-        let Some(unit) = self.drag_unit.clone() else {
+        let Some(unit) = gesture.unit else {
             self.session.sel.focus = pos;
             return true;
         };
@@ -418,6 +484,11 @@ impl DocumentView {
             .unwrap_or(true);
         let out = self.session.run(id, &params).map_err(|e| e.to_string())?;
         if mutates {
+            // Any mutation cancels an armed drag gesture: its
+            // anchor/unit positions describe the pre-edit text
+            // (Dot PR #26 P2). Pure commands (navigation,
+            // select.*, format.state) leave the gesture alone.
+            self.drag = None;
             self.layout = self.session.layout();
             self.revision += 1;
             self.edits_since_save += 1;
@@ -622,6 +693,9 @@ impl DocumentView {
     }
 
     pub fn set_paragraph_selection_bytes(&mut self, start: usize, end: usize) {
+        // Direct selection replacement ends any drag gesture
+        // armed against the previous selection.
+        self.drag = None;
         let mut anchor = self.session.sel.focus.clone();
         anchor.off = start;
         let mut focus = self.session.sel.focus.clone();

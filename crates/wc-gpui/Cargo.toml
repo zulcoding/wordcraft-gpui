@@ -12,3 +12,9 @@ gpui_platform.workspace = true
 wc-bridge = { path = "../wc-bridge" }
 image = { version = "0.25", default-features = false }
 smallvec = "1"
+
+# Binding-level dispatch smoke tests (Dot PR #26 P3): real
+# GPUI mouse/keyboard/toolbar event dispatch via
+# TestAppContext. Same pinned GPUI; test-only feature.
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

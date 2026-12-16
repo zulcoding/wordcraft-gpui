@@ -1194,3 +1194,95 @@ fn alignment_survives_save_reopen() {
     }
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// Dot PR #26 P2: edit during a held drag must not extend a
+// selection from the stale pre-edit anchor/unit positions.
+#[test]
+fn edit_during_unit_drag_cancels_gesture_no_stale_selection() {
+    let mut v = view(THREE);
+    let (page, x_beta, y) = point_at(&mut v, 0, 8);
+    let (_, x_gamma, _) = point_at(&mut v, 0, 13);
+    assert!(v.click(page, x_beta + 0.1, y, 2, false));
+    assert_eq!(v.selected_text(), "beta ");
+    assert!(v.drag_active());
+
+    // Typing while the button is still held replaces the
+    // selected word; the gesture dies with the mutation.
+    v.insert_text("X").unwrap();
+    assert_eq!(v.paragraph_text(), "alpha Xgamma");
+    assert!(!v.has_selection());
+    assert!(!v.drag_active(), "mutation cancels the gesture");
+
+    // Further drag motion is refused: no selection is rebuilt
+    // from the stale word-unit anchor.
+    assert!(!v.drag_to(page, x_gamma + 0.1, y));
+    assert!(!v.has_selection());
+    assert_eq!(v.selected_text(), "");
+    assert_eq!(v.paragraph_text(), "alpha Xgamma");
+}
+
+#[test]
+fn edit_during_plain_drag_and_toolbar_mutation_cancel_gesture() {
+    // Plain character drag + typing.
+    let mut v = view(THREE);
+    let (page, x2, y) = point_at(&mut v, 0, 2);
+    let (_, x_end, _) = point_at(&mut v, 0, 16);
+    assert!(v.click(page, x2 + 0.1, y, 1, false));
+    assert!(v.drag_to(page, x_end, y));
+    assert_eq!(v.selected_text(), "pha beta gamma");
+    v.backspace().unwrap();
+    assert!(!v.drag_active());
+    assert!(!v.drag_to(page, x2 + 0.1, y), "stale anchor refused");
+    assert!(!v.has_selection());
+
+    // Triple-click paragraph drag + alignment mutation.
+    let mut v = view(THREE);
+    let (page, x_delta, y_delta) = point_at(&mut v, 1, 3);
+    let (_, x_eta, y_eta) = point_at(&mut v, 2, 2);
+    assert!(v.click(page, x_delta + 0.1, y_delta, 3, false));
+    assert_eq!(v.selected_text(), "delta epsilon zeta\n");
+    v.set_alignment(Alignment::Center).unwrap();
+    assert!(!v.drag_active(), "toolbar mutation cancels gesture");
+    assert!(!v.drag_to(page, x_eta + 0.1, y_eta));
+    assert_eq!(
+        v.selected_text(),
+        "delta epsilon zeta\n",
+        "selection stays exactly as the mutation left it"
+    );
+}
+
+#[test]
+fn drag_revision_fence_refuses_stale_unit() {
+    // Defense in depth: even if a revision bump ever bypasses
+    // the explicit cancellation in `run`, the fence in
+    // `drag_to` refuses the stale unit and disarms.
+    let mut v = view(THREE);
+    let (page, x_beta, y) = point_at(&mut v, 0, 8);
+    let (_, x_gamma, _) = point_at(&mut v, 0, 13);
+    assert!(v.click(page, x_beta + 0.1, y, 2, false));
+    assert_eq!(v.selected_text(), "beta ");
+    v.revision += 1; // simulate a mutation path that skipped cancel
+    assert!(!v.drag_to(page, x_gamma + 0.1, y));
+    assert!(!v.drag_active(), "fence disarms the gesture");
+    assert_eq!(v.selected_text(), "beta ", "selection untouched");
+    // A fresh click re-arms at the new revision and drags fine.
+    assert!(v.click(page, x_beta + 0.1, y, 2, false));
+    assert!(v.drag_to(page, x_gamma + 0.1, y));
+    assert_eq!(v.selected_text(), "beta gamma");
+}
+
+#[test]
+fn cancel_drag_and_unarmed_drag_to_are_refused() {
+    let mut v = view(THREE);
+    let (page, x_beta, y) = point_at(&mut v, 0, 8);
+    let (_, x_gamma, _) = point_at(&mut v, 0, 13);
+    // No press yet: drag motion alone selects nothing.
+    assert!(!v.drag_to(page, x_gamma + 0.1, y));
+    assert!(!v.has_selection());
+    // Mouse-up / focus loss path: cancel, then motion refused.
+    assert!(v.click(page, x_beta + 0.1, y, 2, false));
+    v.cancel_drag();
+    assert!(!v.drag_active());
+    assert!(!v.drag_to(page, x_gamma + 0.1, y));
+    assert_eq!(v.selected_text(), "beta ");
+}

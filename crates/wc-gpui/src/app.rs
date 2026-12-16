@@ -204,6 +204,85 @@ fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
     true
 }
 
+/// Boolean env flag for the screenshot harness: present and
+/// not an explicit off value. `WC_SHOT=0` (or `false`/`no`/
+/// `off`/empty) does NOT enable anything (Dot PR #26 P2) —
+/// mere presence used to turn scripted edits on.
+fn env_flag(value: Option<&std::ffi::OsStr>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    !matches!(
+        value.to_string_lossy().trim().to_ascii_lowercase().as_str(),
+        "" | "0" | "false" | "no" | "off"
+    )
+}
+
+fn env_flag_named(name: &str) -> bool {
+    env_flag(std::env::var_os(name).as_deref())
+}
+
+/// Scripted screenshot state (typed text / centered paragraph
+/// + word selection). Fixture-only harness (Dot PR #26 P2):
+/// it can only ever operate on the built-in sample fixture,
+/// never on a document the user supplied — see
+/// `demo_fixture`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DemoFixture {
+    edit: bool,
+    batch9: bool,
+}
+
+/// Decide whether the scripted-edit harness may run. All of:
+/// screenshot mode (`WC_SHOT`) explicitly on, a demo flag
+/// explicitly on, and NO supplied document (the sample
+/// fixture is the only thing it may edit). A supplied path —
+/// even one that fails to open and falls back to the sample —
+/// disables the harness entirely.
+fn demo_fixture(
+    supplied_document: bool,
+    shot: bool,
+    demo_edit: bool,
+    demo_batch9: bool,
+) -> Option<DemoFixture> {
+    if supplied_document || !shot || !(demo_edit || demo_batch9) {
+        return None;
+    }
+    Some(DemoFixture {
+        edit: demo_edit,
+        batch9: demo_batch9,
+    })
+}
+
+/// Apply the scripted screenshot state to the fixture
+/// document. Called once from `Shell::new`, only with a
+/// `DemoFixture` produced by `demo_fixture` — there is no
+/// path from a supplied document to here.
+fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
+    if fixture.edit {
+        // Scripted evidence: type + select (screenshot).
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_text("Typed in GPUI: ");
+        let _ = doc.nav("caret.home", false);
+        let _ = doc.nav("caret.end", true);
+    }
+    if fixture.batch9 {
+        // Scripted evidence (screenshot): center a body
+        // paragraph (toolbar Center active), then a
+        // double-click word selection inside it.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.set_alignment(Alignment::Center);
+        if let Some((page, r)) = doc.caret_rect() {
+            doc.click(page, r.x + 40.0, r.y + r.h / 2.0, 2, false);
+        }
+        // The scripted click arms a drag gesture; the harness
+        // is not holding the mouse, so disarm it.
+        doc.cancel_drag();
+    }
+}
+
 /// Which destructive action a discard confirmation authorizes.
 /// Dot PR #21 round 2 P1: confirmation used to match only
 /// (document, revision), so arming via one Open click let a
@@ -886,22 +965,33 @@ struct Shell {
     /// own Recover/Discard and its own origin document; none
     /// is overwritten or deleted before the user decides.
     recovery: RecoveryState,
+    /// Focus-loss / window-deactivation listeners that cancel
+    /// an in-flight drag gesture; kept alive with the shell.
+    _gesture_subscriptions: Vec<gpui::Subscription>,
     last_revision: u64,
     last_edit_at: std::time::Instant,
     last_autosave_at: std::time::Instant,
 }
 
 impl Shell {
-    fn new(mut doc: DocumentView, cx: &mut Context<Self>) -> Self {
+    fn new(mut doc: DocumentView, fixture: Option<DemoFixture>, cx: &mut Context<Self>) -> Self {
         // Crash recovery offers (#15): leftover recovery files
         // (possibly two after a second crash) are offered,
         // never silently applied, overwritten, or deleted.
         let recovery = RecoveryState::new(&mut doc);
+        // Fixture-only screenshot harness (Dot PR #26 P2):
+        // `fixture` is `Some` only when no document was
+        // supplied and WC_SHOT + a demo flag are explicitly
+        // on, so scripted edits can never touch a user file.
+        if let Some(fixture) = fixture {
+            apply_demo_fixture(&mut doc, fixture);
+        }
         let last_revision = doc.revision();
         let doc = Rc::new(RefCell::new(doc));
         Self {
             active_doc: Rc::new(RefCell::new(doc.clone())),
             recovery,
+            _gesture_subscriptions: Vec::new(),
             last_revision,
             last_edit_at: std::time::Instant::now(),
             last_autosave_at: std::time::Instant::now(),
@@ -976,20 +1066,58 @@ impl Shell {
         }
     }
 
+    /// Cancel an in-flight drag gesture (Dot PR #26 P2):
+    /// mouse-up anywhere, focus/window-activation loss, or
+    /// an editing key while the button is held. The bridge
+    /// gesture is disarmed too, so later motion cannot extend
+    /// a selection from the stale press anchor.
+    fn cancel_gesture(&mut self) {
+        self.selecting = false;
+        self.doc.borrow_mut().cancel_drag();
+    }
+
+    fn on_mouse_up(&mut self) {
+        self.cancel_gesture();
+    }
+
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.selecting
-            && ev.pressed_button == Some(MouseButton::Left)
-            && let Some((page, x, y)) = self.page_point(ev.position)
-        {
+        if !self.selecting {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            // The release happened where we never saw it
+            // (outside the window / over the toolbar): the
+            // gesture is over, not resumable on re-entry.
+            self.cancel_gesture();
+            return;
+        }
+        if let Some((page, x, y)) = self.page_point(ev.position) {
             // Character-wise after a plain click, word/
-            // paragraph-wise after a double/triple click.
-            self.doc.borrow_mut().drag_to(page, x, y);
+            // paragraph-wise after a double/triple click. A
+            // refused drag (revision fence tripped) ends the
+            // gesture instead of retrying every motion.
+            if !self.doc.borrow_mut().drag_to(page, x, y) {
+                self.selecting = false;
+            }
             cx.notify();
         }
     }
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        // Editing/navigation key while the mouse button is
+        // held cancels the drag gesture first (Dot PR #26
+        // P2): the key then acts on the current selection,
+        // and later mouse motion cannot resurrect the stale
+        // press anchor. Pure modifier presses don't cancel.
+        if self.selecting
+            && !matches!(
+                ks.key.as_str(),
+                "shift" | "control" | "alt" | "platform" | "capslock"
+            )
+        {
+            self.cancel_gesture();
+        }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         // Ordinary typing inserts from the physical key_char
@@ -1467,30 +1595,25 @@ impl Render for Shell {
                 }
             })
             .detach();
-            if std::env::var_os("WC_DEMO_EDIT").is_some() {
-                // Scripted evidence: type + select (screenshot).
-                let mut doc = self.doc.borrow_mut();
-                let _ = doc.nav("caret.docStart", false);
-                let _ = doc.insert_text("Typed in GPUI: ");
-                let _ = doc.nav("caret.home", false);
-                let _ = doc.nav("caret.end", true);
-                drop(doc);
-            }
-            if std::env::var_os("WC_DEMO_BATCH9").is_some() {
-                // Scripted evidence (screenshot): center a body
-                // paragraph (toolbar Center active), then a
-                // double-click word selection inside it.
-                let mut doc = self.doc.borrow_mut();
-                let _ = doc.nav("caret.docStart", false);
-                let _ = doc.nav("caret.paraDown", false);
-                let _ = doc.nav("caret.paraDown", false);
-                let _ = doc.set_alignment(Alignment::Center);
-                if let Some((page, r)) = doc.caret_rect() {
-                    doc.click(page, r.x + 40.0, r.y + r.h / 2.0, 2, false);
-                }
-                drop(doc);
-            }
-            if std::env::var_os("WC_SHOT").is_some() {
+            // Focus loss / window deactivation cancels an
+            // in-flight drag gesture (Dot PR #26 P2): a
+            // release outside the window must not leave a
+            // stale anchor armed for the next motion.
+            let focus = self.focus.clone();
+            self._gesture_subscriptions
+                .push(cx.on_blur(&focus, window, |shell, _, _| shell.cancel_gesture()));
+            self._gesture_subscriptions
+                .push(cx.observe_window_activation(window, |shell, window, _| {
+                    if !window.is_window_active() {
+                        shell.cancel_gesture();
+                    }
+                }));
+            // Scripted demo edits live in the fixture-only
+            // harness (`apply_demo_fixture`, from `Shell::new`);
+            // render never edits the document. WC_SHOT only
+            // schedules the screenshot quit, and `WC_SHOT=0`
+            // does not enable it.
+            if env_flag_named("WC_SHOT") {
                 cx.spawn(async move |_, cx| {
                     cx.background_executor()
                         .timer(std::time::Duration::from_secs(4))
@@ -1561,6 +1684,7 @@ impl Render for Shell {
         let button = |label: &'static str| {
             div()
                 .id(label)
+                .debug_selector(move || format!("toolbar-{label}"))
                 .px_3()
                 .py_1()
                 .rounded_md()
@@ -1587,6 +1711,7 @@ impl Render for Shell {
         let toggle = |label: &'static str, active: bool, enabled: bool| {
             div()
                 .id(label)
+                .debug_selector(move || format!("toolbar-{label}"))
                 .px_3()
                 .py_1()
                 .rounded_md()
@@ -1613,6 +1738,13 @@ impl Render for Shell {
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                 s.on_key_down(ev, window, cx)
             }))
+            // Mouse-up at the root: releasing over the toolbar
+            // or banner ends the drag too, not only releasing
+            // over the canvas (Dot PR #26 P2).
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _: &MouseUpEvent, _, _| s.on_mouse_up()),
+            )
             .child(
                 div()
                     .flex()
@@ -1740,7 +1872,7 @@ impl Render for Shell {
                     }))
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|s, _: &MouseUpEvent, _, _| s.selecting = false),
+                        cx.listener(|s, _: &MouseUpEvent, _, _| s.on_mouse_up()),
                     )
                     .on_scroll(cx.listener(
                         move |s, ev: &ScrollEvent, _, cx| {
@@ -2004,6 +2136,22 @@ impl EntityInputHandler for Shell {
 }
 
 pub fn run(path: Option<PathBuf>) {
+    // Fixture-only screenshot harness (Dot PR #26 P2):
+    // scripted edits require WC_SHOT + a demo flag explicitly
+    // on (`=0` is off) and no supplied document. With a
+    // supplied document the harness is disabled outright —
+    // it can never edit the user's file.
+    let fixture = demo_fixture(
+        path.is_some(),
+        env_flag_named("WC_SHOT"),
+        env_flag_named("WC_DEMO_EDIT"),
+        env_flag_named("WC_DEMO_BATCH9"),
+    );
+    if fixture.is_none() && (env_flag_named("WC_DEMO_EDIT") || env_flag_named("WC_DEMO_BATCH9")) {
+        eprintln!(
+            "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
+        );
+    }
     let doc = match &path {
         Some(p) => DocumentView::open_path(p).unwrap_or_else(|e| {
             eprintln!("open {} failed: {e}; falling back to sample", p.display());
@@ -2024,7 +2172,7 @@ pub fn run(path: Option<PathBuf>) {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| Shell::new(doc, cx)),
+            move |_, cx| cx.new(|cx| Shell::new(doc, fixture, cx)),
         )
         .detach_and_log_err(cx);
     });
@@ -3162,5 +3310,170 @@ mod tests {
 
     fn recovery_path_for_test(doc: &Path) -> PathBuf {
         doc.with_extension("wc-recovery.docx")
+    }
+
+    // Dot PR #26 P2: scripted demo edits are fixture-only.
+    #[test]
+    fn env_flag_zero_and_off_values_do_not_enable() {
+        use std::ffi::OsStr;
+        for off in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("NO"),
+            Some(" off "),
+        ] {
+            assert!(!env_flag(off.map(OsStr::new)), "{off:?} must be off");
+        }
+        for on in ["1", "true", "yes"] {
+            assert!(env_flag(Some(OsStr::new(on))), "{on:?} must be on");
+        }
+    }
+
+    #[test]
+    fn demo_fixture_requires_shot_and_no_supplied_document() {
+        // Supplied document: never, whatever the flags say.
+        assert_eq!(demo_fixture(true, true, true, true), None);
+        // No screenshot mode: demo flags alone do nothing.
+        assert_eq!(demo_fixture(false, false, true, true), None);
+        // Screenshot mode without a demo flag: no scripted edit.
+        assert_eq!(demo_fixture(false, true, false, false), None);
+        // Fixture + WC_SHOT + demo flag: harness armed.
+        assert_eq!(
+            demo_fixture(false, true, false, true),
+            Some(DemoFixture {
+                edit: false,
+                batch9: true
+            })
+        );
+        assert_eq!(
+            demo_fixture(false, true, true, false),
+            Some(DemoFixture {
+                edit: true,
+                batch9: false
+            })
+        );
+    }
+
+    #[test]
+    fn apply_demo_fixture_edits_only_the_fixture_state() {
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(
+            &mut doc,
+            DemoFixture {
+                edit: false,
+                batch9: true,
+            },
+        );
+        assert_eq!(doc.alignment(), Alignment::Center);
+        assert!(doc.has_selection(), "word selection for screenshot");
+        assert!(!doc.drag_active(), "harness leaves no armed gesture");
+        assert!(
+            !doc.selected_text().trim().is_empty(),
+            "batch9 script selects a word, got {:?}",
+            doc.selected_text()
+        );
+    }
+
+    /// Dot PR #26 P3: binding-level smoke through real GPUI
+    /// dispatch — mouse press/drag/release on the canvas,
+    /// keyboard typing + alignment shortcut, and toolbar
+    /// button clicks — asserting shell/bridge state after
+    /// each dispatched event, not direct handler calls.
+    #[gpui::test]
+    fn gpui_dispatch_mouse_keyboard_toolbar(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+
+        // A point inside the first line of text, from the
+        // shell's own page geometry after the first draw.
+        let (press, drag) = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let y = origin.y + px(r.y + r.h / 2.0);
+            (
+                point(origin.x + px(r.x + 30.0), y),
+                point(origin.x + px(r.x + 230.0), y),
+            )
+        });
+
+        // Mouse: press + drag selects; release clears the
+        // gesture so later motion cannot extend it.
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(drag, Some(MouseButton::Left), gpui::Modifiers::default());
+        let (selecting, selected) = view.read_with(cx, |shell, _| {
+            (shell.selecting, shell.doc.borrow().selected_text())
+        });
+        assert!(selecting, "drag gesture armed after press");
+        assert!(!selected.is_empty(), "drag selected text: {selected:?}");
+        cx.simulate_mouse_up(drag, MouseButton::Left, gpui::Modifiers::default());
+        let (selecting, drag_active) = view.read_with(cx, |shell, _| {
+            (shell.selecting, shell.doc.borrow().drag_active())
+        });
+        assert!(!selecting && !drag_active, "mouse-up clears gesture");
+        cx.simulate_mouse_move(press, Some(MouseButton::Left), gpui::Modifiers::default());
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            selected,
+            "motion after mouse-up must not change selection"
+        );
+
+        // Double-click (click_count=2 through dispatch) selects
+        // a word; typing while the button is still held
+        // cancels the gesture (P2) and replaces the word once.
+        cx.simulate_event(MouseDownEvent {
+            button: MouseButton::Left,
+            position: press,
+            modifiers: gpui::Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        let (selecting, word) = view.read_with(cx, |shell, _| {
+            (shell.selecting, shell.doc.borrow().selected_text())
+        });
+        assert!(
+            selecting && !word.trim().is_empty(),
+            "word selected: {word:?}"
+        );
+        cx.simulate_keystrokes("x");
+        let (selecting, has_selection, para) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (shell.selecting, doc.has_selection(), doc.paragraph_text())
+        });
+        assert!(!selecting, "editing key cancels held drag");
+        assert!(!has_selection, "typed char replaced the word");
+        assert!(para.contains('x'), "typing reached document: {para:?}");
+        cx.simulate_mouse_move(drag, Some(MouseButton::Left), gpui::Modifiers::default());
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().has_selection()),
+            "no stale selection after edit-during-drag"
+        );
+        cx.simulate_mouse_up(drag, MouseButton::Left, gpui::Modifiers::default());
+
+        // Keyboard: Ctrl+E centers via the shell key binding.
+        cx.simulate_keystrokes("ctrl-e");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment()),
+            Alignment::Center,
+            "ctrl-e dispatch"
+        );
+
+        // Toolbar: real clicks on the Right and B buttons.
+        let right = cx
+            .debug_bounds("toolbar-Right")
+            .expect("Right button painted");
+        cx.simulate_click(right.center(), gpui::Modifiers::default());
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment()),
+            Alignment::Right,
+            "toolbar Right click dispatch"
+        );
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        cx.simulate_click(bold.center(), gpui::Modifiers::default());
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow_mut().format_state().bold),
+            "toolbar B click dispatch"
+        );
     }
 }
