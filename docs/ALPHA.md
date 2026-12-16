@@ -12,7 +12,9 @@ limits, no daily-driver claim.
 - Rich font formatting from the toolbar: separate Latin
   (also complex-script) and East Asian (`w:eastAsia`)
   family dropdowns — each lists that slot's document
-  fonts first, then every available family, and picking
+  fonts first, then every available family (deduplicated
+  per menu, so a family used only in the other slot is
+  still offered in this one), and picking
   in one targets only that slot (except Word's rule that
   picking an installed East Asian face as the Latin
   family also sets the East Asian slot) — size dropdown

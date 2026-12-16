@@ -2636,8 +2636,10 @@ impl Render for Shell {
 
         // Font menu row (batch 12), built only when a menu is
         // open: a family dropdown per script slot (that
-        // slot's document fonts first, then every available
-        // family, scrollable), size dropdown (Word's list),
+        // slot's document fonts first, then that menu's
+        // available families — deduped per menu, so a family
+        // used only in the other slot stays selectable here —
+        // scrollable), size dropdown (Word's list),
         // or color palette. The active entry is highlighted
         // per slot — a named East Asian face only in the EA
         // menu, never the Latin family standing in for it;
@@ -2698,17 +2700,19 @@ impl Render for Shell {
                                 cx.notify();
                             }))
                     };
-                    let (list_id, heading, document) = if east_asian {
+                    let (list_id, heading, document, available) = if east_asian {
                         (
                             "font-east-asian-family-list",
                             "East Asian — in document",
                             &self.font_families.document_east_asian,
+                            &self.font_families.available_east_asian,
                         )
                     } else {
                         (
                             "font-family-list",
                             "Latin / complex script — in document",
                             &self.font_families.document,
+                            &self.font_families.available,
                         )
                     };
                     let mut list = div()
@@ -2725,7 +2729,7 @@ impl Render for Shell {
                         list = list.child(row(family, "doc"));
                     }
                     list = list.child(div().text_color(rgb(0x999999)).child("All fonts"));
-                    for family in &self.font_families.available {
+                    for family in available {
                         list = list.child(row(family, "all"));
                     }
                     panel.child(list)
@@ -5087,9 +5091,9 @@ mod tests {
         let ea_other = view.read_with(cx, |shell, _| {
             shell
                 .font_families
-                .available
+                .available_east_asian
                 .first()
-                .expect("available families listed")
+                .expect("East Asian available families listed")
                 .clone()
         });
         let ea_row: &'static str =

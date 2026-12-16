@@ -262,20 +262,141 @@ fn font_families_document_first_then_available_unique() {
         !families.available.is_empty(),
         "engine lists available families"
     );
-    // No family appears twice across the Latin document
-    // section and the available section (an East Asian
-    // document family is a separate slot's list).
-    let mut seen: Vec<String> = Vec::new();
-    for family in families.document.iter().chain(&families.available) {
-        let key = family.to_lowercase();
-        assert!(!seen.contains(&key), "duplicate family {family}");
-        seen.push(key);
+    // No family appears twice within either menu: each
+    // menu's document section plus its own available
+    // section is duplicate-free (dedupe is per menu, so a
+    // family may still appear once in each menu).
+    for (menu, document, available) in [
+        ("Latin", &families.document, &families.available),
+        (
+            "East Asian",
+            &families.document_east_asian,
+            &families.available_east_asian,
+        ),
+    ] {
+        let mut seen: Vec<String> = Vec::new();
+        for family in document.iter().chain(available) {
+            let key = family.to_lowercase();
+            assert!(
+                !seen.contains(&key),
+                "duplicate family {family} in {menu} menu"
+            );
+            seen.push(key);
+        }
     }
     // Listing is read-only.
     assert_eq!(v.revision(), rev, "listing bumps no revision");
     assert!(v.can_undo(), "only the Georgia edit is undoable");
     v.undo().unwrap();
     assert!(!v.can_undo(), "listing recorded no undo step");
+}
+
+#[test]
+fn font_families_available_deduped_per_menu_opposite_slot_installed() {
+    // Dot PR #29 r2 P2: dedupe is per menu, separately. An
+    // installed family the document uses in one slot only
+    // must remain selectable — exactly once — in the other
+    // slot's menu (under "All fonts"), in both directions.
+    // A shared available list deduped against both slots
+    // dropped it from the opposite menu entirely.
+    use std::sync::Arc;
+    use wordcraft_engine::doc::{Block, CharProps, Paragraph};
+
+    // An installed family in neither document list of a
+    // plain document, taken from the engine's own listing
+    // so the test holds on any machine/CI font set.
+    let mut probe = view("alpha beta");
+    let listed = probe.font_families();
+    let installed = listed
+        .available
+        .iter()
+        .find(|f| {
+            listed
+                .available_east_asian
+                .iter()
+                .any(|g| g.eq_ignore_ascii_case(f))
+        })
+        .expect("engine lists an installed family for both menus")
+        .clone();
+
+    let count = |list: &[String]| {
+        list.iter()
+            .filter(|f| f.eq_ignore_ascii_case(&installed))
+            .count()
+    };
+    // A document whose only run uses `installed` in exactly
+    // one slot, as an opened .docx would carry it (built
+    // directly, so Word's "Latin pick of an East Asian face
+    // also sets the East Asian slot" rule cannot put it in
+    // both slots and mask the opposite-menu assertion).
+    let families_for = |props: CharProps| {
+        let mut doc = Document::from_text("alpha beta");
+        doc.body = vec![Arc::new(Block::Para(Paragraph::with_text(
+            "alpha beta",
+            props,
+        )))];
+        let mut v = DocumentView::from_session(Session::new(doc), "families".into());
+        v.font_families()
+    };
+
+    // East Asian slot only: once in the East Asian menu
+    // (document section, not duplicated as available) and
+    // still exactly once in the Latin menu (available
+    // section, not a Latin document font).
+    let families = families_for(CharProps {
+        font_ea: Some(installed.clone()),
+        ..Default::default()
+    });
+    assert_eq!(
+        count(&families.document_east_asian),
+        1,
+        "East Asian document section: {:?}",
+        families.document_east_asian
+    );
+    assert_eq!(
+        count(&families.available_east_asian),
+        0,
+        "not duplicated in its own menu's available section"
+    );
+    assert_eq!(
+        count(&families.document),
+        0,
+        "not a Latin document font: {:?}",
+        families.document
+    );
+    assert_eq!(
+        count(&families.available),
+        1,
+        "installed East Asian-only family remains selectable exactly once as Latin"
+    );
+
+    // Latin slot only: the mirror image.
+    let families = families_for(CharProps {
+        font: Some(installed.clone()),
+        ..Default::default()
+    });
+    assert_eq!(
+        count(&families.document),
+        1,
+        "Latin document section: {:?}",
+        families.document
+    );
+    assert_eq!(
+        count(&families.available),
+        0,
+        "not duplicated in its own menu's available section"
+    );
+    assert_eq!(
+        count(&families.document_east_asian),
+        0,
+        "not an East Asian document font: {:?}",
+        families.document_east_asian
+    );
+    assert_eq!(
+        count(&families.available_east_asian),
+        1,
+        "installed Latin-only family remains selectable exactly once as East Asian"
+    );
 }
 
 #[test]
@@ -402,9 +523,12 @@ fn font_mixed_script_latin_and_east_asian_slots_target_separately() {
     assert_eq!(st.east_asian_family.as_deref(), Some("Noto Sans CJK SC"));
 
     // Document lists are per slot: the East Asian family is
-    // re-appliable from its own list (installed or not) and
-    // is not presented as a Latin document font, nor
-    // duplicated under available.
+    // re-appliable from its own list (installed or not), is
+    // not presented as a Latin document font, and is not
+    // duplicated under the East Asian menu's available
+    // section (per-menu dedupe; the Latin menu's available
+    // section is a separate list — see the opposite-slot
+    // installed-family test above).
     let families = v.font_families();
     assert!(
         families
@@ -420,8 +544,11 @@ fn font_mixed_script_latin_and_east_asian_slots_target_separately() {
         families.document
     );
     assert!(
-        !families.available.iter().any(|f| f == "Noto Sans CJK SC"),
-        "document East Asian family not duplicated as available"
+        !families
+            .available_east_asian
+            .iter()
+            .any(|f| f == "Noto Sans CJK SC"),
+        "document East Asian family not duplicated in its own menu's available section"
     );
 
     // Each slot change is its own undo step.

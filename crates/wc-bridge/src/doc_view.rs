@@ -75,25 +75,30 @@ pub struct FontState {
     pub color: Option<FontColor>,
 }
 
-/// Font families for the toolbar dropdowns (batch 12):
-/// `document` is every Latin/complex-script family the
-/// shown stories' text actually resolves to and
-/// `document_east_asian` every named/theme-resolved East
-/// Asian family (body, headers/footers, notes, text boxes
-/// — first-seen order each), `available` every family the
-/// engine can draw with (`font.list` with `all`), minus
-/// the document ones already listed in either slot. The
-/// slots are listed separately because the dropdowns
-/// target separately: an East Asian-only document family
-/// is offered by the East Asian dropdown, not presented
-/// as a Latin choice. A family the document asks for but
-/// that is not installed still appears under its slot's
-/// document list, so re-applying it is never impossible.
+/// Font families for the toolbar dropdowns (batch 12),
+/// per menu: `document` is every Latin/complex-script
+/// family the shown stories' text actually resolves to
+/// and `document_east_asian` every named/theme-resolved
+/// East Asian family (body, headers/footers, notes, text
+/// boxes — first-seen order each); `available` /
+/// `available_east_asian` are every family the engine can
+/// draw with (`font.list` with `all`) for the Latin /
+/// East Asian menu. Deduplication is per menu, separately:
+/// each available list drops only its own slot's document
+/// families, so an installed family the document uses in
+/// one slot only is still offered — exactly once, under
+/// "All fonts" — in the other slot's menu, and a family
+/// used in both slots appears in both document sections
+/// and in neither available list. A family the document
+/// asks for but that is not installed still appears under
+/// its slot's document list, so re-applying it is never
+/// impossible.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FontFamilies {
     pub document: Vec<String>,
     pub document_east_asian: Vec<String>,
     pub available: Vec<String>,
+    pub available_east_asian: Vec<String>,
 }
 
 /// Word's font size list, as the engine steps through it
@@ -916,7 +921,9 @@ impl DocumentView {
     /// the East Asian list is the named/theme-resolved
     /// `w:eastAsia` face, never the Latin family standing
     /// in for an unset slot), then every available family
-    /// the engine lists. Read-only: no mutation, dirty
+    /// the engine lists, deduped per menu against that
+    /// menu's document list only (see [`FontFamilies`]).
+    /// Read-only: no mutation, dirty
     /// flag, undo step, or revision bump — `font.list` is
     /// a pure engine command and the document scan only
     /// reads.
@@ -955,15 +962,24 @@ impl DocumentView {
         let listed = self
             .run("font.list", serde_json::json!({ "all": true }))
             .unwrap_or_default();
+        // Dedupe per menu, separately: each available list
+        // drops only its own slot's document families. A
+        // shared list deduped against both slots would make
+        // an installed family used in one slot unselectable
+        // in the other slot's menu.
         let mut available: Vec<String> = Vec::new();
+        let mut available_east_asian: Vec<String> = Vec::new();
         if let Some(families) = listed.get("families").and_then(|x| x.as_array()) {
             for family in families.iter().filter_map(|x| x.as_str()) {
-                if !document
-                    .iter()
-                    .chain(&document_east_asian)
-                    .any(|f| f.eq_ignore_ascii_case(family.trim()))
-                {
+                let family = family.trim();
+                if !document.iter().any(|f| f.eq_ignore_ascii_case(family)) {
                     push(family, &mut available);
+                }
+                if !document_east_asian
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(family))
+                {
+                    push(family, &mut available_east_asian);
                 }
             }
         }
@@ -971,6 +987,7 @@ impl DocumentView {
             document,
             document_east_asian,
             available,
+            available_east_asian,
         }
     }
 
