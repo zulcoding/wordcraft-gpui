@@ -77,9 +77,11 @@ limits, no daily-driver claim.
   the Save As default; Markdown opens and saves as a
   working format but is lossy (fonts, colors, underline,
   page setup, headers/footers, protection do not survive)
-  — the first Markdown save and every PDF export show a
-  lossy warning row that must be confirmed explicitly,
-  bound to the exact document state warned about. Export
+  — every Markdown save (Save As and Ctrl+S alike, per
+  revision) and every PDF export show a lossy warning row
+  that must be confirmed explicitly, bound to the exact
+  document state warned about; nothing is written and the
+  recovery copy is not cleared before that consent. Export
   PDF (toolbar) writes a fixed-layout copy through the
   engine's PDF writer; it never becomes the document's
   path, never clears dirty, and PDFs cannot be opened

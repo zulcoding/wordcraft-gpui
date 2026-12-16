@@ -758,13 +758,18 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
 }
 
 /// A lossy write waiting for explicit confirmation (batch
-/// 14): Save As to Markdown or an Export PDF target picked
-/// in a dialog. Nothing is written until the user clicks
-/// the confirmation row's button. Bound to the exact
-/// document and revision the warning was shown for — an
-/// edit (or a different document) after arming makes the
-/// confirmation stale, so the warning is re-shown for the
-/// new state instead of silently covering it.
+/// 14): Save As to Markdown, Ctrl+S on a Markdown working
+/// document, or an Export PDF target picked in a dialog.
+/// Nothing is written — and no recovery copy is cleared —
+/// until the user clicks the confirmation row's button.
+/// Bound to the exact document and revision the warning
+/// was shown for — an edit (or a different document) after
+/// arming makes the confirmation stale, so the warning is
+/// re-shown for the new state instead of silently covering
+/// it. Consent is per revision: confirming one Markdown
+/// save never covers the next edit's Ctrl+S (Dot PR #31
+/// P1 — a reopened .md edited with underline/color used to
+/// lose them silently on Ctrl+S, recovery included).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingLossy {
     path: PathBuf,
@@ -800,7 +805,7 @@ impl PendingLossy {
             "{} {}",
             self.format.lossy_warning().unwrap_or_default(),
             match self.format {
-                DocFormat::Markdown => format!("Save as {}?", self.path.display()),
+                DocFormat::Markdown => format!("Save {}?", self.path.display()),
                 DocFormat::Pdf => format!("Export {}?", self.path.display()),
                 DocFormat::Docx => String::new(),
             }
@@ -1426,6 +1431,14 @@ struct Shell {
     /// Lossy Markdown save / PDF export awaiting the
     /// confirmation row's explicit click (batch 14).
     pending_lossy: Option<PendingLossy>,
+    /// The one Markdown revision the user explicitly
+    /// consented to write lossily: (document id, revision,
+    /// path), recorded only after that confirmed write
+    /// succeeds. Ctrl+S on a Markdown document whose
+    /// current revision is not exactly this one arms the
+    /// confirmation row instead of writing — consent never
+    /// carries to a later edit (Dot PR #31 P1).
+    markdown_confirmed: Option<(u64, u64, PathBuf)>,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
@@ -1532,6 +1545,7 @@ impl Shell {
             table_menu,
             table_hover,
             pending_lossy,
+            markdown_confirmed: None,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
@@ -2414,8 +2428,10 @@ impl Shell {
         self.table_menu = false;
         self.table_hover = None;
         // A pending lossy confirmation described the old
-        // document; it never carries across a switch.
+        // document; it never carries across a switch. Same
+        // for recorded Markdown consent.
         self.pending_lossy = None;
+        self.markdown_confirmed = None;
     }
 
     fn after_save(&mut self, path: &Path) {
@@ -2544,9 +2560,38 @@ impl Shell {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if self.doc.borrow().path().is_none() {
+        let (path, format) = {
+            let doc = self.doc.borrow();
+            (doc.path().map(|p| p.to_path_buf()), doc.format())
+        };
+        let Some(path) = path else {
             self.save_as_dialog(cx);
             return;
+        };
+        // Dot PR #31 P1: Ctrl+S on a Markdown working
+        // document is a lossy write, so it needs the same
+        // explicit confirmation as Save As .md — per
+        // revision. Editing a reopened .md with underline
+        // or color and pressing Ctrl+S used to write the
+        // .md (dropping them) and clear the .docx recovery
+        // copy with no warning at all. Until the user
+        // confirms this exact revision, nothing is written
+        // and the recovery copy stays intact; only the
+        // already-consented revision saves directly.
+        if format == Some(DocFormat::Markdown) {
+            let doc = self.doc.borrow();
+            let consented = self.markdown_confirmed.as_ref().is_some_and(
+                |(doc_id, revision, confirmed_path)| {
+                    *doc_id == doc.id() && *revision == doc.revision() && *confirmed_path == path
+                },
+            );
+            if !consented {
+                self.pending_lossy = Some(PendingLossy::arm(&doc, path, DocFormat::Markdown));
+                self.status =
+                    "Markdown is lossy — confirm in the warning row; nothing written yet".into();
+                cx.notify();
+                return;
+            }
         }
         match save_active(&self.doc, None) {
             Ok(path) => self.after_save(&path),
@@ -2619,6 +2664,14 @@ impl Shell {
         match pending.format {
             DocFormat::Markdown => match save_active(&self.doc, Some(&pending.path)) {
                 Ok(saved) => {
+                    // Consent recorded only now, after the
+                    // confirmed write succeeded, and only for
+                    // this exact revision: the next edit's
+                    // Ctrl+S arms the warning again. Recovery
+                    // cleanup happens inside the save above /
+                    // after_save below — never before consent.
+                    self.markdown_confirmed =
+                        Some((pending.doc_id, pending.revision, saved.clone()));
                     self.after_save(&saved);
                     self.status = format!(
                         "Saved {} (Markdown, lossy — .docx stays primary)",
@@ -2976,8 +3029,8 @@ impl Render for Shell {
 
         let unsupported = self.doc.borrow_mut().unsupported_elements();
         // A Markdown working document keeps its lossy
-        // nature in the banner, not only in the one-time
-        // Save As warning: Ctrl+S writes .md again.
+        // nature in the banner, not only in the warning
+        // row: every Ctrl+S revision needs consent first.
         let format_note = if self.doc.borrow().format() == Some(DocFormat::Markdown) {
             "Markdown document (lossy) · "
         } else {
@@ -7077,6 +7130,173 @@ mod tests {
         view.update(cx, |shell, _| shell.request_save_as(txt.clone()));
         assert!(!txt.exists());
         assert!(view.read_with(cx, |shell, _| shell.pending_lossy.is_none()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Dot PR #31 P1 through real GPUI dispatch: reopen a
+    /// Markdown file, add underline + color (which .md
+    /// cannot represent), autosave the recovery copy, then
+    /// Ctrl+S. Before explicit consent the .md file is
+    /// byte-identical, the document stays dirty, and the
+    /// recovery copy is intact — Cancel changes none of
+    /// that. Confirming writes lossily and only then clears
+    /// recovery; the next edit's Ctrl+S arms the warning
+    /// again (consent is per revision, never carried).
+    #[gpui::test]
+    fn gpui_dispatch_markdown_ctrl_s_lossy_confirm_per_revision(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-shell-md-ctrl-s-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("notes.md");
+        std::fs::write(&md, "Hello plain.\n").unwrap();
+        let doc = DocumentView::open_path(&md).unwrap();
+        assert_eq!(doc.format(), Some(DocFormat::Markdown));
+        assert!(!doc.dirty(), "reopened markdown is clean");
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        // Focus the document canvas, as a user would.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        // Lossy edit + timer-style autosave of the recovery
+        // copy, exactly as the shell's autosave tick does.
+        let recovery = view.update(cx, |shell, cx| {
+            {
+                let mut doc = shell.doc.borrow_mut();
+                doc.nav("caret.docStart", false).unwrap();
+                doc.select_paragraph().unwrap();
+                doc.toggle_underline().unwrap();
+                doc.set_font_color(FontColor::Rgb(0xC00000)).unwrap();
+                assert!(doc.format_state().underline, "underline edit present");
+                assert_eq!(
+                    doc.font_state().color,
+                    Some(FontColor::Rgb(0xC00000)),
+                    "color edit present"
+                );
+                assert!(doc.dirty(), "lossy edit dirties the .md document");
+            }
+            let target = shell
+                .recovery
+                .autosave_target(&mut shell.doc.borrow_mut())
+                .expect("session recovery slot");
+            shell
+                .doc
+                .borrow_mut()
+                .autosave_recovery_to(&target)
+                .unwrap();
+            shell.recovery.note_autosave_written(&target);
+            cx.notify();
+            target
+        });
+        cx.run_until_parked();
+        let md_before = std::fs::read(&md).unwrap();
+        let recovery_before = std::fs::read(&recovery).unwrap();
+        assert!(!recovery_before.is_empty(), "recovery copy written");
+
+        // Ctrl+S arms the warning and writes nothing:
+        // file identical, still dirty, recovery intact.
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.pending_lossy.is_some()),
+            "Ctrl+S on .md arms the lossy confirmation"
+        );
+        assert_eq!(std::fs::read(&md).unwrap(), md_before, "md untouched");
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().dirty()),
+            "still dirty before consent"
+        );
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            recovery_before,
+            "recovery not cleared before consent"
+        );
+
+        // Cancel: still nothing written, dirty, recovery kept.
+        click(cx, "toolbar-Cancel lossy write");
+        assert!(view.read_with(cx, |shell, _| shell.pending_lossy.is_none()));
+        assert_eq!(
+            std::fs::read(&md).unwrap(),
+            md_before,
+            "cancel writes nothing"
+        );
+        assert!(view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
+        assert_eq!(std::fs::read(&recovery).unwrap(), recovery_before);
+
+        // Ctrl+S again + explicit confirm: now the lossy
+        // write happens and recovery is cleared after it.
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        click(cx, "toolbar-Save Markdown anyway");
+        let saved = std::fs::read_to_string(&md).unwrap();
+        assert!(saved.contains("Hello plain."), "text saved: {saved}");
+        assert!(
+            !saved.contains("C00000") && !saved.contains("<u>"),
+            "underline/color dropped only after consent: {saved}"
+        );
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().dirty()),
+            "clean after confirmed save"
+        );
+        assert!(!recovery.exists(), "recovery cleared after consent + write");
+
+        // Per revision: a new edit needs fresh consent —
+        // the previous confirmation does not cover it.
+        let recovery = view.update(cx, |shell, cx| {
+            {
+                let mut doc = shell.doc.borrow_mut();
+                doc.nav("caret.docStart", false).unwrap();
+                doc.insert_text("Again. ").unwrap();
+                assert!(doc.dirty());
+            }
+            let target = shell
+                .recovery
+                .autosave_target(&mut shell.doc.borrow_mut())
+                .expect("session recovery slot");
+            shell
+                .doc
+                .borrow_mut()
+                .autosave_recovery_to(&target)
+                .unwrap();
+            shell.recovery.note_autosave_written(&target);
+            cx.notify();
+            target
+        });
+        cx.run_until_parked();
+        let md_before = std::fs::read(&md).unwrap();
+        let recovery_before = std::fs::read(&recovery).unwrap();
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.pending_lossy.is_some()),
+            "next revision's Ctrl+S arms the warning again"
+        );
+        assert_eq!(std::fs::read(&md).unwrap(), md_before, "md untouched again");
+        assert!(view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            recovery_before,
+            "recovery intact before the second consent"
+        );
+        click(cx, "toolbar-Save Markdown anyway");
+        assert!(
+            std::fs::read_to_string(&md).unwrap().contains("Again."),
+            "second confirmed save writes the new edit"
+        );
+        assert!(!view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
+        assert!(!recovery.exists(), "recovery cleared after second consent");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
