@@ -188,5 +188,5 @@ are the engine's.
   leader, page-number, or style-level choices yet
   (the engine parameters exist), and no Add Text
   outline-level control. Cross-references and captions
-  are a later batch.
+  shipped in batch 24 (`docs/CAPTIONS-XREF.md`).
 - Screenshot is Xvfb/lavapipe, not real-display proof.

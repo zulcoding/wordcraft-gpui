@@ -20,11 +20,12 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    Alignment, CommentEntry, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor,
-    FontFamilies, FontState, HeaderFooterKind, LinkDestination, LinkState, LinkTargets, ListKind,
-    MarginPreset, NoteKind, PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState,
-    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, TableState, TrackedChange,
-    TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    Alignment, CaptionFormat, CaptionOptions, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
+    DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind,
+    LinkDestination, LinkState, LinkTargets, ListKind, MarginPreset, NoteKind, PROOFING_LANGUAGES,
+    PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind, ProofingState,
+    SavedSelection, TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -276,6 +277,16 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "TOC" => (
             "Table of contents panel",
             "Insert, update, or remove the table of contents",
+            None,
+        ),
+        "Caption" => (
+            "Caption panel",
+            "Insert a numbered caption below or above the caret paragraph, table, or object",
+            None,
+        ),
+        "Cross-ref" => (
+            "Cross-reference panel",
+            "Insert a cross-reference to a heading, bookmark, or caption",
             None,
         ),
         "Close H/F" => (
@@ -705,16 +716,21 @@ fn change_entry_label(entry: &TrackedChange) -> String {
     label
 }
 
-/// Which links-panel mode is open (batch 23): the
-/// hyperlink dialog, the bookmark dialog, or the table
-/// of contents controls — one panel, three toolbar
-/// buttons, like Word's Insert Link / Bookmark dialogs
-/// and References table controls sharing a surface.
+/// Which links-panel mode is open (batch 23, caption
+/// and cross-reference batch 24): the hyperlink
+/// dialog, the bookmark dialog, the table of contents
+/// controls, the caption dialog, or the
+/// cross-reference dialog — one panel, five toolbar
+/// buttons, like Word's Insert Link / Bookmark /
+/// Caption / Cross-reference dialogs and References
+/// table controls sharing a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LinksMode {
     Link,
     Bookmark,
     Toc,
+    Caption,
+    Xref,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -763,6 +779,29 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                     panel.levels
                 )
             }
+        }
+        LinksMode::Caption => {
+            let labels = if panel.caption_labels.is_empty() {
+                "no captions in the body yet".to_string()
+            } else {
+                format!("labels in use: {}", panel.caption_labels.join(", "))
+            };
+            format!(
+                "Caption — {} the caret paragraph, table, or object; {labels}{stale_note}",
+                if panel.caption_above {
+                    "above"
+                } else {
+                    "below"
+                }
+            )
+        }
+        LinksMode::Xref => {
+            let count = panel.xref_targets.len();
+            format!(
+                "Cross-reference — {count} {} target{}; pick one to insert it at the caret{stale_note}",
+                panel.xref_kind.label(),
+                if count == 1 { "" } else { "s" }
+            )
         }
     }
 }
@@ -1019,6 +1058,7 @@ struct DemoFixture {
     batch21: bool,
     batch22: bool,
     batch23: bool,
+    batch24: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1046,6 +1086,7 @@ fn demo_fixture(
     demo_batch21: bool,
     demo_batch22: bool,
     demo_batch23: bool,
+    demo_batch24: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1063,7 +1104,8 @@ fn demo_fixture(
             || demo_batch20
             || demo_batch21
             || demo_batch22
-            || demo_batch23)
+            || demo_batch23
+            || demo_batch24)
     {
         return None;
     }
@@ -1083,6 +1125,7 @@ fn demo_fixture(
         batch21: demo_batch21,
         batch22: demo_batch22,
         batch23: demo_batch23,
+        batch24: demo_batch24,
     })
 }
 
@@ -1308,6 +1351,39 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.insert_toc(3);
         let _ = doc.goto_bookmark("IntroMark");
         doc.set_paragraph_selection_bytes(12, 20);
+    }
+    if fixture.batch24 {
+        // Scripted evidence (screenshot): a Figure
+        // caption below the intro and a second below
+        // the next paragraph, then a label-and-number
+        // cross-reference to the first at the intro's
+        // end — the cross-reference panel opens over it
+        // in `Shell::new` listing both captions.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.insert_caption(&CaptionOptions {
+            label: "Figure".to_string(),
+            text: "The shared studio".to_string(),
+            ..CaptionOptions::default()
+        });
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.insert_caption(&CaptionOptions {
+            label: "Figure".to_string(),
+            text: "Thursday, every week".to_string(),
+            ..CaptionOptions::default()
+        });
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.end", false);
+        let _ = doc.insert_text(" See ");
+        let _ = doc.insert_cross_reference(
+            &CrossRefKind::Caption("Figure".to_string()),
+            "Figure 1: The shared studio",
+            CrossRefShow::Number,
+        );
+        let _ = doc.insert_text(".");
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -2624,6 +2700,29 @@ struct LinksPanel {
     targets: LinkTargets,
     link_state: LinkState,
     has_toc: bool,
+    /// Caption mode (batch 24): the chosen label
+    /// (Figure/Table/Equation, a label already in use,
+    /// or the custom-label field's text when
+    /// `caption_custom_label`), position, exclude-label,
+    /// number format, chapter level (0 = none, else
+    /// heading level 1–3) and separator, plus the
+    /// labels the body's captions already use. The
+    /// caption text rides in `text`, the custom label
+    /// in `name`.
+    caption_label: String,
+    caption_custom_label: bool,
+    caption_above: bool,
+    caption_exclude_label: bool,
+    caption_format: CaptionFormat,
+    caption_chapter: u8,
+    caption_separator: String,
+    caption_labels: Vec<String>,
+    /// Cross-reference mode (batch 24): the chosen
+    /// target kind and what it shows, and that kind's
+    /// targets as of open / last apply / kind switch.
+    xref_kind: CrossRefKind,
+    xref_show: CrossRefShow,
+    xref_targets: Vec<String>,
 }
 
 impl LinksPanel {
@@ -2649,7 +2748,20 @@ impl LinksPanel {
             LinksMode::Link => LinksField::Address,
             LinksMode::Bookmark => LinksField::Name,
             LinksMode::Toc => LinksField::Text,
+            // Caption text starts empty — the selection
+            // is not caption text, and prefill would
+            // claim it is.
+            LinksMode::Caption => LinksField::Text,
+            LinksMode::Xref => LinksField::Text,
         };
+        let text = if mode == LinksMode::Caption {
+            String::new()
+        } else {
+            text
+        };
+        let caption_labels = doc.caption_labels();
+        let xref_kind = CrossRefKind::Heading;
+        let xref_targets = doc.cross_ref_targets(&xref_kind);
         Self {
             pin: ImagePickerPin::capture(doc),
             mode,
@@ -2661,15 +2773,29 @@ impl LinksPanel {
             targets,
             link_state,
             has_toc,
+            caption_label: "Figure".to_string(),
+            caption_custom_label: false,
+            caption_above: false,
+            caption_exclude_label: false,
+            caption_format: CaptionFormat::Arabic,
+            caption_chapter: 0,
+            caption_separator: "-".to_string(),
+            caption_labels,
+            xref_kind,
+            xref_show: CrossRefShow::Text,
+            xref_targets,
         }
     }
 
     /// Re-pin and re-snapshot after a successful apply,
     /// so the next click acts on the document as it now
-    /// is. Mode and chosen TOC levels survive; typed
-    /// field text survives only where the apply did not
-    /// consume it (`preserve_*`), like the picture
-    /// panel's unapplied alt text.
+    /// is. Mode, chosen TOC levels, and the caption /
+    /// cross-reference choices survive (the target list
+    /// is re-read for the surviving kind, never the
+    /// capture default's); typed field text survives
+    /// only where the apply did not consume it
+    /// (`preserve_*`), like the picture panel's
+    /// unapplied alt text.
     fn refresh(
         &mut self,
         doc: &mut DocumentView,
@@ -2683,9 +2809,28 @@ impl LinksPanel {
         let text = preserve_text.then(|| self.text.clone());
         let address = preserve_address.then(|| self.address.clone());
         let name = preserve_name.then(|| self.name.clone());
+        let caption_label = self.caption_label.clone();
+        let caption_custom_label = self.caption_custom_label;
+        let caption_above = self.caption_above;
+        let caption_exclude_label = self.caption_exclude_label;
+        let caption_format = self.caption_format;
+        let caption_chapter = self.caption_chapter;
+        let caption_separator = self.caption_separator.clone();
+        let xref_kind = self.xref_kind.clone();
+        let xref_show = self.xref_show;
         *self = Self::capture(doc, mode);
         self.levels = levels;
         self.field = field;
+        self.caption_label = caption_label;
+        self.caption_custom_label = caption_custom_label;
+        self.caption_above = caption_above;
+        self.caption_exclude_label = caption_exclude_label;
+        self.caption_format = caption_format;
+        self.caption_chapter = caption_chapter;
+        self.caption_separator = caption_separator;
+        self.xref_kind = xref_kind;
+        self.xref_show = xref_show;
+        self.xref_targets = doc.cross_ref_targets(&self.xref_kind);
         if let Some(text) = text {
             self.text = text;
         }
@@ -2959,8 +3104,17 @@ impl Shell {
         };
         // Batch 23 screenshot fixture: link panel open
         // over the scripted bookmark + hyperlink + TOC.
+        // Batch 24: cross-reference panel open over the
+        // scripted captions, Figure kind + label-and-
+        // number chosen so both caption targets list.
         let links_panel = if fixture.is_some_and(|f| f.batch23) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Link))
+        } else if fixture.is_some_and(|f| f.batch24) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::Xref);
+            panel.xref_kind = CrossRefKind::Caption("Figure".to_string());
+            panel.xref_show = CrossRefShow::Number;
+            panel.xref_targets = doc.cross_ref_targets(&panel.xref_kind);
+            Some(panel)
         } else {
             None
         };
@@ -3019,6 +3173,11 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
+            } else if fixture.is_some_and(|f| f.batch24) {
+                // Batch 24 screenshot: 60% so both
+                // scripted captions are in frame under
+                // the cross-reference panel.
+                0.6
             } else if fixture.is_some_and(|f| f.batch21 || f.batch22 || f.batch23) {
                 // Batch 21 screenshot: 75% so the footnote
                 // text at the page bottom is in frame
@@ -5012,6 +5171,82 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Insert caption (batch 24): the chosen label
+    /// (or the custom-label field's text, literally —
+    /// the bridge refuses what the engine would
+    /// silently rewrite), the caption text field, and
+    /// the position / exclude-label / format / chapter
+    /// choices. The status is the inserted caption
+    /// with its number, read back from the document.
+    /// The caption text was consumed and clears; the
+    /// custom label survives for the next caption.
+    fn caption_insert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let options = CaptionOptions {
+            label: if panel.caption_custom_label {
+                panel.name.text.clone()
+            } else {
+                panel.caption_label.clone()
+            },
+            text: panel.text.text.clone(),
+            above: panel.caption_above,
+            exclude_label: panel.caption_exclude_label,
+            format: panel.caption_format,
+            chapter: (panel.caption_chapter > 0).then_some(panel.caption_chapter),
+            separator: panel.caption_separator.clone(),
+        };
+        if options.label.trim().is_empty() {
+            self.status = "Type a caption label, or pick Figure, Table, or Equation".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_caption(&options)
+            .map(|caption| format!("Caption inserted: {caption}"));
+        self.apply_links(result, false, true, true);
+    }
+
+    /// Insert cross-reference (batch 24) to the picked
+    /// target row, showing the chosen text / page /
+    /// label-and-number. The status is the field's
+    /// result text; a duplicated or prefix-shadowed
+    /// target is the bridge's refusal, unchanged.
+    fn xref_insert_click(&mut self, target: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let kind = panel.xref_kind.clone();
+        let show = panel.xref_show;
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_cross_reference(&kind, target, show)
+            .map(|inserted| format!("Cross-reference inserted: {inserted}"));
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Update every field (batch 24): caption numbers,
+    /// cross-reference results, TOC entries — Word's
+    /// Ctrl+A, F9, from either new mode.
+    fn update_fields_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().update_fields().map(|()| {
+            "Fields updated — caption numbers and cross-references refreshed".to_string()
+        });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Keys while the links panel holds focus. Typing
     /// edits the active field, Tab cycles the mode's
     /// fields, Enter applies, Esc closes back to the
@@ -5099,6 +5334,10 @@ impl Shell {
                             self.toc_insert_click();
                         }
                     }
+                    Some(LinksMode::Caption) => self.caption_insert_click(),
+                    Some(LinksMode::Xref) => {
+                        self.status = "Pick a cross-reference target below to insert it".into();
+                    }
                     None => {}
                 }
                 cx.notify();
@@ -5111,6 +5350,12 @@ impl Shell {
                         (LinksMode::Link, _) => LinksField::Text,
                         (LinksMode::Bookmark, _) => LinksField::Name,
                         (LinksMode::Toc, _) => LinksField::Text,
+                        (LinksMode::Caption, LinksField::Text) => {
+                            panel.caption_custom_label = true;
+                            LinksField::Name
+                        }
+                        (LinksMode::Caption, _) => LinksField::Text,
+                        (LinksMode::Xref, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
@@ -5146,7 +5391,7 @@ impl Shell {
             ks.modifiers.alt,
             ev.prefer_character_input,
         ) && let Some(panel) = &mut self.links_panel
-            && panel.mode != LinksMode::Toc
+            && !matches!(panel.mode, LinksMode::Toc | LinksMode::Xref)
         {
             panel.active_field().insert(&text);
             cx.notify();
@@ -7005,7 +7250,8 @@ impl Render for Shell {
             // (expanded), Undo/Redo are plain buttons.
             el = match label {
                 "Table" | "Find" | "Language" | "Suggestions" | "Picture" | "Page setup"
-                | "Comments" | "Changes" | "Link" | "Bookmark" | "TOC" => el.aria_expanded(active),
+                | "Comments" | "Changes" | "Link" | "Bookmark" | "TOC" | "Caption"
+                | "Cross-ref" => el.aria_expanded(active),
                 "Undo" | "Redo" => el,
                 _ => el.aria_toggled(if active {
                     Toggled::True
@@ -9222,6 +9468,519 @@ impl Render for Shell {
                         .child(levels_row)
                         .child(actions_row)
                 }
+                LinksMode::Caption => {
+                    // Label row: Figure / Table / Equation,
+                    // labels already in use, and a custom
+                    // label (Word's New Label) typed in the
+                    // field below.
+                    let mut label_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Label:"));
+                    let mut labels = vec![
+                        "Figure".to_string(),
+                        "Table".to_string(),
+                        "Equation".to_string(),
+                    ];
+                    for label in &panel.caption_labels {
+                        if !labels.contains(label) {
+                            labels.push(label.clone());
+                        }
+                    }
+                    const MAX_LABELS: usize = 13;
+                    for label in labels.iter().take(MAX_LABELS) {
+                        let active = !panel.caption_custom_label && &panel.caption_label == label;
+                        let choice = label.clone();
+                        label_row = label_row.child(
+                            entry(
+                                format!("caption-label-{label}"),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.clone()
+                                },
+                                format!("Caption label {label}"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.caption_label = choice.clone();
+                                        panel.caption_custom_label = false;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    if labels.len() > MAX_LABELS {
+                        label_row = label_row.child(
+                            div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                                "… and {} more labels (first {MAX_LABELS} shown)",
+                                labels.len() - MAX_LABELS
+                            )),
+                        );
+                    }
+                    label_row = label_row.child(
+                        entry(
+                            "caption-label-custom".to_string(),
+                            if panel.caption_custom_label {
+                                "✓ New label".to_string()
+                            } else {
+                                "New label".to_string()
+                            },
+                            "Caption label of your own, typed in the field below".to_string(),
+                            true,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.caption_custom_label = true;
+                                panel.field = LinksField::Name;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        })),
+                    );
+                    let fields_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.name,
+                                "New label",
+                                panel.field == LinksField::Name,
+                                "caption-custom-label-field",
+                                180.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.caption_custom_label = true;
+                                        panel.field = LinksField::Name;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            field_el(
+                                &panel.text,
+                                "Caption text",
+                                panel.field == LinksField::Text,
+                                "caption-text-field",
+                                340.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::Text;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "caption-insert".to_string(),
+                                "Insert caption".to_string(),
+                                "Insert the caption at the caret (Enter)".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.caption_insert_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "update-fields".to_string(),
+                                "Update fields".to_string(),
+                                "Update caption numbers, cross-references, and tables of contents"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.update_fields_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    // Position, exclude-label, number
+                    // format, chapter number + separator.
+                    let mut options_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Position:"));
+                    for (above, selector, label) in [
+                        (false, "caption-position-below", "Below"),
+                        (true, "caption-position-above", "Above"),
+                    ] {
+                        let active = panel.caption_above == above;
+                        options_row = options_row.child(
+                            entry(
+                                selector.to_string(),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                                format!("Caption {label} the caret paragraph, table, or object"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.caption_above = above;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    options_row = options_row
+                        .child(
+                            entry(
+                                "caption-exclude-label".to_string(),
+                                if panel.caption_exclude_label {
+                                    "✓ Exclude label".to_string()
+                                } else {
+                                    "Exclude label".to_string()
+                                },
+                                "Show only the number, without the label".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.caption_exclude_label = !panel.caption_exclude_label;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().child("Number:"));
+                    for (index, format) in CaptionFormat::ALL.iter().enumerate() {
+                        let format = *format;
+                        let active = panel.caption_format == format;
+                        options_row = options_row.child(
+                            entry(
+                                format!("caption-format-{index}"),
+                                if active {
+                                    format!("✓ {}", format.label())
+                                } else {
+                                    format.label().to_string()
+                                },
+                                format!("Caption number format {}", format.label()),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.caption_format = format;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    let mut chapter_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Chapter number:"));
+                    for level in 0..=3u8 {
+                        let active = panel.caption_chapter == level;
+                        let label = if level == 0 {
+                            "None".to_string()
+                        } else {
+                            format!("Heading {level}")
+                        };
+                        chapter_row = chapter_row.child(
+                            entry(
+                                format!("caption-chapter-{level}"),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.clone()
+                                },
+                                format!("Caption chapter number: {label}"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.caption_chapter = level;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    if panel.caption_chapter > 0 {
+                        chapter_row = chapter_row.child(div().child("Separator:"));
+                        for (index, separator) in ["-", ".", ":", "—", "–"].iter().enumerate() {
+                            let separator = separator.to_string();
+                            let active = panel.caption_separator == separator;
+                            let choice = separator.clone();
+                            chapter_row = chapter_row.child(
+                                entry(
+                                    format!("caption-separator-{index}"),
+                                    if active {
+                                        format!("✓ {separator}")
+                                    } else {
+                                        separator.clone()
+                                    },
+                                    format!("Chapter separator {separator}"),
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, window, cx| {
+                                        if let Some(panel) = &mut s.links_panel {
+                                            panel.caption_separator = choice.clone();
+                                        }
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(label_row)
+                        .child(fields_row)
+                        .child(options_row)
+                        .child(chapter_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Following captions of the label renumber. \
+                             Captions insert from the body text.",
+                        ))
+                }
+                LinksMode::Xref => {
+                    // Reference type row: headings,
+                    // bookmarks, caption labels (the three
+                    // built in, plus labels in use).
+                    let mut kinds = vec![
+                        CrossRefKind::Heading,
+                        CrossRefKind::Bookmark,
+                        CrossRefKind::Caption("Figure".to_string()),
+                        CrossRefKind::Caption("Table".to_string()),
+                        CrossRefKind::Caption("Equation".to_string()),
+                    ];
+                    for label in &panel.caption_labels {
+                        let kind = CrossRefKind::Caption(label.clone());
+                        if !kinds.contains(&kind) {
+                            kinds.push(kind);
+                        }
+                    }
+                    const MAX_KINDS: usize = 15;
+                    let mut kind_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Reference type:"));
+                    for (index, kind) in kinds.iter().take(MAX_KINDS).enumerate() {
+                        let active = &panel.xref_kind == kind;
+                        let choice = kind.clone();
+                        let label = kind.label();
+                        kind_row = kind_row.child(
+                            entry(
+                                format!("xref-kind-{index}"),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.clone()
+                                },
+                                format!("Cross-reference to: {label}"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    let targets = s.doc.borrow().cross_ref_targets(&choice);
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.xref_kind = choice.clone();
+                                        panel.xref_targets = targets;
+                                        // Label-and-number is
+                                        // captions only.
+                                        if panel.xref_show == CrossRefShow::Number
+                                            && !matches!(panel.xref_kind, CrossRefKind::Caption(_))
+                                        {
+                                            panel.xref_show = CrossRefShow::Text;
+                                        }
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    if kinds.len() > MAX_KINDS {
+                        kind_row = kind_row.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            format!(
+                                "… and {} more labels (first {MAX_KINDS} shown)",
+                                kinds.len() - MAX_KINDS
+                            ),
+                        ));
+                    }
+                    // What it shows: entire text/caption,
+                    // page number, label-and-number
+                    // (captions only — disabled otherwise,
+                    // never silently mapped).
+                    let caption_kind = matches!(panel.xref_kind, CrossRefKind::Caption(_));
+                    let mut show_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Insert reference to:"));
+                    for (show, selector, label, enabled) in [
+                        (
+                            CrossRefShow::Text,
+                            "xref-show-text",
+                            if caption_kind {
+                                "Entire caption"
+                            } else {
+                                "Entire text"
+                            },
+                            true,
+                        ),
+                        (CrossRefShow::Page, "xref-show-page", "Page number", true),
+                        (
+                            CrossRefShow::Number,
+                            "xref-show-number",
+                            "Only label and number",
+                            caption_kind,
+                        ),
+                    ] {
+                        let active = panel.xref_show == show;
+                        show_row = show_row.child(
+                            entry(
+                                selector.to_string(),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                                format!("Cross-reference shows: {label}"),
+                                enabled,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if enabled && let Some(panel) = &mut s.links_panel {
+                                        panel.xref_show = show;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    show_row = show_row.child(
+                        entry(
+                            "update-fields".to_string(),
+                            "Update fields".to_string(),
+                            "Update caption numbers, cross-references, and tables of contents"
+                                .to_string(),
+                            true,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            s.update_fields_click();
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        })),
+                    );
+                    const MAX_XREF_ROWS: usize = 50;
+                    let mut list = div().flex().flex_col().gap_1();
+                    if panel.xref_targets.is_empty() {
+                        list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                            "No {} targets in the body yet.",
+                            panel.xref_kind.label()
+                        )));
+                    }
+                    for (index, target) in panel.xref_targets.iter().take(MAX_XREF_ROWS).enumerate()
+                    {
+                        let ambiguous = !DocumentView::cross_ref_target_unambiguous(
+                            &panel.xref_targets,
+                            target,
+                        );
+                        let label: String = target.chars().take(80).collect();
+                        let label = label.replace('\n', " ");
+                        let choice = target.clone();
+                        list = list.child(
+                            div().flex().flex_row().items_center().gap_2().child(
+                                entry(
+                                    format!("xref-target-{index}"),
+                                    if ambiguous {
+                                        format!("{label} (ambiguous)")
+                                    } else {
+                                        label.clone()
+                                    },
+                                    if ambiguous {
+                                        format!(
+                                            "{label} matches more than one target — \
+                                             rename or edit one first"
+                                        )
+                                    } else {
+                                        format!("Insert cross-reference to {label}")
+                                    },
+                                    !ambiguous,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, window, cx| {
+                                        s.xref_insert_click(&choice);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            ),
+                        );
+                    }
+                    if panel.xref_targets.len() > MAX_XREF_ROWS {
+                        list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                            "… and {} more targets (first {MAX_XREF_ROWS} shown)",
+                            panel.xref_targets.len() - MAX_XREF_ROWS
+                        )));
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(kind_row)
+                        .child(show_row)
+                        .child(list)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Inserting replaces the selection. \
+                             Ambiguous targets stay disabled until renamed.",
+                        ))
+                }
             };
             div()
                 .flex()
@@ -9559,6 +10318,12 @@ impl Render for Shell {
                     })))
                     .child(toggle("TOC", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Toc), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Toc, window, cx);
+                    })))
+                    .child(toggle("Caption", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Caption), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Caption, window, cx);
+                    })))
+                    .child(toggle("Cross-ref", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Xref), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Xref, window, cx);
                     })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
@@ -10104,6 +10869,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH21"),
         env_flag_named("WC_DEMO_BATCH22"),
         env_flag_named("WC_DEMO_BATCH23"),
+        env_flag_named("WC_DEMO_BATCH24"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -10120,7 +10886,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH20")
             || env_flag_named("WC_DEMO_BATCH21")
             || env_flag_named("WC_DEMO_BATCH22")
-            || env_flag_named("WC_DEMO_BATCH23"))
+            || env_flag_named("WC_DEMO_BATCH23")
+            || env_flag_named("WC_DEMO_BATCH24"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -11362,7 +12129,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             None
         );
@@ -11370,7 +12137,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false
+                false, false, false, false, false
             ),
             None
         );
@@ -11378,7 +12145,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             None
         );
@@ -11386,7 +12153,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -11404,12 +12171,13 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -11427,12 +12195,13 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -11450,12 +12219,13 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -11473,12 +12243,13 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -11496,6 +12267,7 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             })
         );
     }
@@ -11582,6 +12354,7 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -11615,6 +12388,7 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -11686,6 +12460,7 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -12081,6 +12856,7 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             },
         );
         assert_eq!(
@@ -13014,7 +13790,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -13032,6 +13808,7 @@ mod tests {
                 batch21: false,
                 batch22: false,
                 batch23: false,
+                batch24: false,
             })
         );
     }
@@ -13482,7 +14259,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -13517,7 +14294,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -13894,7 +14671,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -14326,7 +15103,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false,
+            true, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -14625,7 +15402,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false,
+            false, true, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -14778,7 +15555,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false,
+            false, false, true, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -14995,7 +15772,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false,
+            false, false, false, true, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -15476,7 +16253,7 @@ mod tests {
     fn batch23_fixture_arms_links_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true,
+            false, false, false, false, true, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -15704,6 +16481,160 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the toc panel closed"
+        );
+    }
+
+    #[test]
+    fn batch24_fixture_arms_xref_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, true,
+        )
+        .expect("batch24 fixture");
+        assert!(fixture.batch24);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        assert_eq!(doc.caption_labels(), ["Figure"]);
+        assert_eq!(
+            doc.cross_ref_targets(&CrossRefKind::Caption("Figure".to_string())),
+            [
+                "Figure 1: The shared studio",
+                "Figure 2: Thursday, every week"
+            ],
+            "fixture captions numbered in order"
+        );
+        assert!(
+            doc.paragraph_text().contains("See Figure 1."),
+            "fixture cross-reference at the intro end: {:?}",
+            doc.paragraph_text()
+        );
+        assert_eq!(control_spec("Caption").0, "Caption panel");
+        assert_eq!(control_spec("Cross-ref").0, "Cross-reference panel");
+    }
+
+    /// Batch 24 caption/cross-reference through real
+    /// GPUI dispatch: toolbar Caption (typing stays in
+    /// the field, Enter inserts numbered), toolbar
+    /// Cross-ref (kind + label-and-number + target row
+    /// inserts), stale-pin refusal, Update fields.
+    #[gpui::test]
+    fn gpui_dispatch_caption_xref_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Caption");
+        assert!(
+            cx.debug_bounds("caption-insert").is_some(),
+            "caption panel open"
+        );
+        assert!(
+            cx.debug_bounds("caption-label-Figure").is_some(),
+            "label choices rendered"
+        );
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("kiln");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Caption inserted: Figure 1: kiln"),
+            "caption status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow().caption_labels()),
+            ["Figure"]
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "esc closes the panel"
+        );
+
+        // Cross-reference to the caption from the
+        // document end, label-and-number.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Cross-ref");
+        assert!(
+            cx.debug_bounds("xref-kind-2").is_some(),
+            "xref panel open with kind choices"
+        );
+        click(cx, "xref-kind-2");
+        click(cx, "xref-show-number");
+        assert!(
+            cx.debug_bounds("xref-target-0").is_some(),
+            "caption target rendered"
+        );
+        click(cx, "xref-target-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Cross-reference inserted: Figure 1"),
+            "xref status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, a target click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "xref-target-0");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel insert changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Cross-ref");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the panel closed"
+        );
+
+        // Update fields from a fresh panel.
+        click(cx, "toolbar-Cross-ref");
+        click(cx, "update-fields");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Fields updated"),
+            "update fields status"
+        );
+        click(cx, "toolbar-Cross-ref");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the xref panel closed"
         );
     }
 }

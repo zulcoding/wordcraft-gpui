@@ -574,6 +574,150 @@ pub enum LinkState {
     Mixed,
 }
 
+/// Caption number format (batch 24), exactly the
+/// engine's `references.caption` `format` values (the
+/// `SEQ` field's `\*` switch): 1, 2, 3 / a, b, c /
+/// A, B, C / i, ii, iii / I, II, III.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CaptionFormat {
+    #[default]
+    Arabic,
+    LowerLetter,
+    UpperLetter,
+    LowerRoman,
+    UpperRoman,
+}
+
+impl CaptionFormat {
+    pub const ALL: [CaptionFormat; 5] = [
+        CaptionFormat::Arabic,
+        CaptionFormat::LowerLetter,
+        CaptionFormat::UpperLetter,
+        CaptionFormat::LowerRoman,
+        CaptionFormat::UpperRoman,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            CaptionFormat::Arabic => "1, 2, 3",
+            CaptionFormat::LowerLetter => "a, b, c",
+            CaptionFormat::UpperLetter => "A, B, C",
+            CaptionFormat::LowerRoman => "i, ii, iii",
+            CaptionFormat::UpperRoman => "I, II, III",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            CaptionFormat::Arabic => "ARABIC",
+            CaptionFormat::LowerLetter => "alphabetic",
+            CaptionFormat::UpperLetter => "ALPHABETIC",
+            CaptionFormat::LowerRoman => "roman",
+            CaptionFormat::UpperRoman => "ROMAN",
+        }
+    }
+}
+
+/// One caption to insert (batch 24), the engine's
+/// `references.caption` parameters: label (Figure /
+/// Table / Equation / a label of the user's own),
+/// caption text after the number, below or above the
+/// caret paragraph / table / object, label excluded
+/// or not, number format, and an optional chapter
+/// number (heading level 1–9 + separator).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CaptionOptions {
+    pub label: String,
+    pub text: String,
+    pub above: bool,
+    pub exclude_label: bool,
+    pub format: CaptionFormat,
+    pub chapter: Option<u8>,
+    pub separator: String,
+}
+
+impl Default for CaptionOptions {
+    fn default() -> Self {
+        Self {
+            label: "Figure".to_string(),
+            text: String::new(),
+            above: false,
+            exclude_label: false,
+            format: CaptionFormat::Arabic,
+            chapter: None,
+            separator: "-".to_string(),
+        }
+    }
+}
+
+/// What a cross-reference points at (batch 24), the
+/// engine's `insert.crossReference` `to` kinds:
+/// headings, visible bookmarks, or the captions using
+/// one label (Figure / Table / Equation / a custom
+/// label, by the engine's `label:<Name>` exact-label
+/// match — its `figure` / `table` / `equation` kinds
+/// prefix-match the caption text instead, so a
+/// `Figurehead` caption or an exclude-label caption
+/// would be claimed or missed wrongly).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CrossRefKind {
+    Heading,
+    Bookmark,
+    Caption(String),
+}
+
+impl CrossRefKind {
+    fn value(&self) -> String {
+        match self {
+            CrossRefKind::Heading => "heading".to_string(),
+            CrossRefKind::Bookmark => "bookmark".to_string(),
+            CrossRefKind::Caption(label) => format!("label:{label}"),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            CrossRefKind::Heading => "Heading".to_string(),
+            CrossRefKind::Bookmark => "Bookmark".to_string(),
+            CrossRefKind::Caption(label) => label.clone(),
+        }
+    }
+}
+
+/// What a cross-reference shows (batch 24): the
+/// target's whole text, its page number (`PAGEREF`),
+/// or — captions only — its label and number (the
+/// text before the caption's colon). Word's
+/// above/below is not offered: the engine writes it
+/// as a plain `REF` result with no `\p` switch, so
+/// the next field update would replace "above" with
+/// the target's whole text.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CrossRefShow {
+    #[default]
+    Text,
+    Page,
+    Number,
+}
+
+impl CrossRefShow {
+    pub fn label(self) -> &'static str {
+        match self {
+            CrossRefShow::Text => "Entire caption / text",
+            CrossRefShow::Page => "Page number",
+            CrossRefShow::Number => "Only label and number",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            CrossRefShow::Text => "text",
+            CrossRefShow::Page => "page",
+            CrossRefShow::Number => "number",
+        }
+    }
+}
+
 /// Word's margin presets (batch 20), exactly the engine's
 /// `layout.margins` presets: id and top / bottom / left /
 /// right in points. `Mirrored` also turns the document's
@@ -3460,6 +3604,236 @@ impl DocumentView {
             }
         }
         Ok(moved)
+    }
+
+    // --- Captions and cross-references (batch 24):
+    // the engine's `references.caption` /
+    // `insert.crossReference` / `references.updateFields`,
+    // with target and label lists read through the
+    // engine's own `ref_targets` / `caption_labels`
+    // (the list form of `insert.crossReference` is a
+    // mutating command spec, so listing through `run`
+    // would bump the revision for a read). Caption
+    // style, `SEQ` numbering and renumbering, chapter
+    // `STYLEREF`, hidden `_Ref` bookmarks, `REF` /
+    // `PAGEREF` fields, undo grouping, the protected
+    // guard, and `.docx` round-trip are the engine's.
+
+    /// The labels the body's captions use, first seen
+    /// first (batch 24), from the engine's own
+    /// `caption_labels`. Read-only: no dirty flag, no
+    /// revision bump.
+    pub fn caption_labels(&self) -> Vec<String> {
+        wordcraft_engine::cmd::citations::caption_labels(&self.session)
+    }
+
+    /// Insert a caption below (or above) the caret
+    /// paragraph, table, or selected object (engine
+    /// `references.caption`, batch 24), returning the
+    /// inserted caption's text with its number — the
+    /// caret lands at its end, as Word leaves it, and
+    /// following captions of the label renumber. The
+    /// selection's text is kept (only the caret moves).
+    /// A caret outside the body is refused: `SEQ`
+    /// numbering and cross-reference targets are
+    /// body-anchored, so a header/note caption would
+    /// stand unnumbered and unlistable. A label or
+    /// text the engine would silently rewrite (over
+    /// 40 label characters, quotes/backslashes/control
+    /// characters it strips, an empty label it replaces
+    /// with Figure) is refused here instead, so what
+    /// the panel showed is what lands.
+    pub fn insert_caption(&mut self, options: &CaptionOptions) -> Result<String, String> {
+        if self.session.sel.focus.story != StoryRef::Body
+            || self.session.sel.anchor.story != StoryRef::Body
+        {
+            return Err(
+                "insert a caption from the body text — captions in headers, \
+                 footers, and notes cannot be numbered or cross-referenced"
+                    .into(),
+            );
+        }
+        let label = options.label.trim();
+        if label.is_empty()
+            || label.chars().count() > 40
+            || label
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err("caption label must be 1–40 characters without quotes, \
+                 backslashes, or control characters"
+                .into());
+        }
+        if options.text.len() > 4096 || options.text.chars().any(|c| c.is_control()) {
+            return Err("caption text must be one line of at most 4096 bytes".into());
+        }
+        if let Some(chapter) = options.chapter
+            && !(1..=9).contains(&chapter)
+        {
+            return Err("caption chapter level must be 1–9".into());
+        }
+        if options.chapter.is_some()
+            && !matches!(options.separator.as_str(), "-" | "." | ":" | "—" | "–")
+        {
+            return Err("caption chapter separator must be one of - . : — –".into());
+        }
+        let mut params = serde_json::json!({
+            "label": label,
+            "text": options.text,
+            "position": if options.above { "above" } else { "below" },
+            "excludeLabel": options.exclude_label,
+            "format": options.format.value(),
+        });
+        if let Some(chapter) = options.chapter {
+            params["chapter"] = serde_json::json!(chapter);
+            params["separator"] = serde_json::json!(options.separator);
+        }
+        self.run("references.caption", params)?;
+        Ok(self.paragraph_text())
+    }
+
+    /// Cross-reference targets of one kind, in document
+    /// order (batch 24), from the engine's own
+    /// `ref_targets`: heading texts, visible bookmark
+    /// names (hidden `_Toc`/`_Ref` names are the
+    /// engine's own and never listed), or caption
+    /// texts using exactly that label. Read-only.
+    pub fn cross_ref_targets(&self, kind: &CrossRefKind) -> Vec<String> {
+        wordcraft_engine::cmd::citations::ref_targets(&self.session, &kind.value())
+            .into_iter()
+            .map(|(text, _)| text)
+            .filter(|text| kind != &CrossRefKind::Bookmark || !text.starts_with('_'))
+            .collect()
+    }
+
+    /// Whether `target` in `targets` is one the engine
+    /// would resolve to exactly that entry (batch 24).
+    /// The engine finds a target by exact text *or
+    /// prefix*, first match wins, so a duplicated text
+    /// (two identical headings/captions) or an earlier
+    /// entry the target is a prefix of (`Alpha beta`
+    /// standing before `Alpha`) would silently point
+    /// at the wrong place. Those refuse instead of
+    /// inserting a reference to a different target
+    /// than the row that was picked.
+    pub fn cross_ref_target_unambiguous(targets: &[String], target: &str) -> bool {
+        let mut exact = 0;
+        for entry in targets {
+            if entry == target {
+                exact += 1;
+            } else if exact == 0 && entry.starts_with(target) {
+                return false;
+            }
+        }
+        exact == 1
+    }
+
+    /// Insert a cross-reference field at the caret,
+    /// replacing the selection (engine
+    /// `insert.crossReference`, batch 24), returning
+    /// the text it shows. `target` must be one exact
+    /// entry of [`Self::cross_ref_targets`] for the
+    /// kind — a missing, duplicated, or
+    /// prefix-shadowed target refuses and changes
+    /// nothing (see `cross_ref_target_unambiguous`),
+    /// as does a caret/selection inside the target
+    /// itself (the field would stand inside the
+    /// bookmark it points at) and label-and-number for
+    /// a heading/bookmark (the engine would show the
+    /// text before its first colon, which is not a
+    /// number there).
+    pub fn insert_cross_reference(
+        &mut self,
+        kind: &CrossRefKind,
+        target: &str,
+        show: CrossRefShow,
+    ) -> Result<String, String> {
+        if show == CrossRefShow::Number && !matches!(kind, CrossRefKind::Caption(_)) {
+            return Err("only label and number is for captions — headings and \
+                 bookmarks show their text or page number"
+                .into());
+        }
+        if kind == &CrossRefKind::Bookmark && target.starts_with('_') {
+            return Err("hidden bookmarks (table of contents, cross-references) \
+                 cannot be cross-referenced here"
+                .into());
+        }
+        let entries = wordcraft_engine::cmd::citations::ref_targets(&self.session, &kind.value());
+        let targets: Vec<String> = entries
+            .iter()
+            .map(|(text, _)| text.clone())
+            .filter(|text| kind != &CrossRefKind::Bookmark || !text.starts_with('_'))
+            .collect();
+        if !targets.iter().any(|entry| entry == target) {
+            return Err(format!(
+                "no {} `{target}` in this document",
+                kind.label().to_lowercase()
+            ));
+        }
+        if !Self::cross_ref_target_unambiguous(&targets, target) {
+            return Err(format!(
+                "`{target}` matches more than one {} — rename or edit one so the \
+                 cross-reference points at exactly the one picked",
+                kind.label().to_lowercase()
+            ));
+        }
+        // The caret/selection must not stand inside the
+        // target: the field would land inside the
+        // `_Ref` bookmark (or the named bookmark) it
+        // points at, and replacing a selection there
+        // would rewrite the target the result was read
+        // from.
+        let (from, to) = self.session.sel.ordered();
+        let inside = if kind == &CrossRefKind::Bookmark {
+            self.bookmark_range(target).is_some_and(|(start, end)| {
+                from.story == StoryRef::Body
+                    && to.story == StoryRef::Body
+                    && from <= end
+                    && start <= to
+            })
+        } else {
+            entries
+                .iter()
+                .find(|(text, _)| text == target)
+                .is_some_and(|(_, pos)| {
+                    from.story == StoryRef::Body
+                        && to.story == StoryRef::Body
+                        && from.path <= pos.path
+                        && pos.path <= to.path
+                })
+        };
+        if inside {
+            return Err(format!(
+                "the caret is inside `{target}` — move it outside the target \
+                 before inserting a cross-reference to it"
+            ));
+        }
+        let out = self.run(
+            "insert.crossReference",
+            serde_json::json!({
+                "to": kind.value(),
+                "target": target,
+                "show": show.value(),
+            }),
+        )?;
+        Ok(out
+            .get("inserted")
+            .and_then(|text| text.as_str())
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Update every field in the document — caption
+    /// `SEQ` numbers, cross-reference `REF`/`PAGEREF`
+    /// results, table-of-contents entries — wherever
+    /// the caret is (engine `references.updateFields`
+    /// with `all`, batch 24), as Word's Ctrl+A, F9.
+    pub fn update_fields(&mut self) -> Result<(), String> {
+        self.run(
+            "references.updateFields",
+            serde_json::json!({ "all": true }),
+        )?;
+        Ok(())
     }
 
     /// A `TOC` field instruction that is a table of
@@ -7024,6 +7398,14 @@ mod track_tests;
 /// .docx round-trips.
 #[cfg(test)]
 mod link_tests;
+
+/// Batch 24 caption/cross-reference tests: caption
+/// insert/numbering/options, cross-reference targets
+/// and insert, ambiguity and inside-target refusals,
+/// field update, protected honesty, `.docx`
+/// round-trips.
+#[cfg(test)]
+mod xref_tests;
 
 #[cfg(test)]
 mod tests {
