@@ -169,7 +169,7 @@ fn fuzz_docx_malformed_never_panics() {
         cases.push(seed[..cut].to_vec());
     }
 
-    let mut rng = Rng::new(0xD0C5_16);
+    let mut rng = Rng::new(0xD0C5_0016);
     for _ in 0..160 {
         cases.push(mutate(&mut rng, &seed));
     }
