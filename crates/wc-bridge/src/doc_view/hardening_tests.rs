@@ -541,7 +541,7 @@ fn soak_autosave_recovery_cycles() {
         );
         // Crash simulation: a fresh view recovers exactly
         // this cycle's state, dirty, bound to the original.
-        let mut recovered = DocumentView::open_recovery(&recovery, Some(&target)).unwrap();
+        let recovered = DocumentView::open_recovery(&recovery, Some(&target)).unwrap();
         assert!(recovered.dirty(), "cycle {cycle}: recovered doc is dirty");
         assert_eq!(recovered.path(), Some(target.as_path()));
         assert!(
