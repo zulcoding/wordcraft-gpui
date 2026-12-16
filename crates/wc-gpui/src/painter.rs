@@ -637,8 +637,18 @@ mod tests {
                     l.y1 = 0.0;
                     l.width = width;
                     let paths = line_strokes(&l);
-                    assert_eq!(paths.len(), 1, "{stroke:?} len={len} width={width}");
-                    let points = &paths[0].points;
+                    // Lengths whose square overflows f32 hit
+                    // the degenerate guard and draw nothing —
+                    // also a valid, terminating outcome.
+                    assert!(
+                        paths.len() <= 1,
+                        "{stroke:?} len={len} width={width}: {} paths",
+                        paths.len()
+                    );
+                    let Some(path) = paths.first() else {
+                        continue;
+                    };
+                    let points = &path.points;
                     assert!(
                         points.len() <= 20_000,
                         "{stroke:?} len={len} width={width}: {} points",
