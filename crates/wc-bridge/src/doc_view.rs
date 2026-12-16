@@ -1438,6 +1438,7 @@ impl DocumentView {
             "review.language",
             serde_json::json!({ "lang": lang, "noProof": false }),
         )?;
+        self.refresh_proofing_layout();
         Ok(())
     }
 
@@ -1452,7 +1453,22 @@ impl DocumentView {
             "review.language",
             serde_json::json!({ "noProof": no_proof }),
         )?;
+        self.refresh_proofing_layout();
         Ok(())
+    }
+
+    /// Force a fresh layout after a proofing-format change:
+    /// clearing `noProof` by re-picking the same language
+    /// left the paragraph's cached layout (and its absent
+    /// squiggles) in place even though the format state
+    /// already reported proofing active — the engine's
+    /// paragraph cache does not key on proofing props
+    /// alone. A language pick is a deliberate user action,
+    /// so a full relayout is the honest price; typing
+    /// never pays it.
+    fn refresh_proofing_layout(&mut self) {
+        self.session.relayout();
+        self.layout = self.session.layout();
     }
 
     fn checked_family(family: &str) -> Result<&str, String> {
