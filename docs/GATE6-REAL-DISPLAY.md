@@ -20,13 +20,27 @@ WC_GATE6_FRAMES=600 scripts/gate6.sh
   WAYLAND_DISPLAY / session type / scale factor), `real_display_paint_ms`
   and `real_display_frame_ms` CSV p50/p95, glyph count/errors, RSS
   start/end/max. Frames via `WC_GATE6_FRAMES` (default 300; must be a
-  positive integer — `0` or an unparseable value exits nonzero with
-  `gate6 INVALID` before any window opens, since a zero-frame run
-  paints nothing and must never report DONE). The wait for the last
-  frame's paint callback is bounded by `WC_GATE6_PAINT_TIMEOUT_MS`
-  (default 10000): if the callback never lands, the run finalizes
-  `gate6 INVALID paint callback timeout …` and exits nonzero instead
-  of hanging.
+  positive integer — `0`, an unparseable value, or a set-but-non-Unicode
+  value exits nonzero with `gate6 INVALID` before any window opens,
+  since a zero-frame run paints nothing and must never report DONE;
+  only a genuinely unset variable uses the default).
+
+  DONE is per-frame evidence, not an aggregate count: every frame is
+  submitted under a unique id `1..=target` with the exact glyph-item
+  count it must draw, and DONE requires exactly one paint callback
+  per id, each with that many successful glyph draws (> 0), zero
+  glyph errors, completed by its deadline. A duplicate callback
+  masking a missing frame, a zero/short glyph draw, or a late
+  callback finalizes INVALID.
+
+  Each frame's deadline (`WC_GATE6_PAINT_TIMEOUT_MS`, default 10000)
+  is armed at submission, and the same bound covers start -> first
+  submission and paint -> next submission. A watchdog thread
+  independent of GPUI rendering/executor enforces the deadlines, so
+  a stalled or wedged renderer — including no subsequent render
+  after the last submission — finalizes `gate6 INVALID … timeout …`
+  and exits nonzero within the deadline plus one 10 ms poll,
+  instead of hanging with no verdict.
 
 ## Checklist to close #6 (real machine)
 
