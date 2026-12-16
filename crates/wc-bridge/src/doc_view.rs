@@ -718,6 +718,187 @@ impl CrossRefShow {
     }
 }
 
+/// Tab leader before a generated list's page numbers
+/// (batch 25), exactly the engine's `tabLeader` values
+/// for `references.tableOfFigures` / `references.index`
+/// (its `leader` parse: anything else would silently
+/// become dot, so the choice is an enum, never a string
+/// the panel could mistype).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ListTabLeader {
+    #[default]
+    Dot,
+    Hyphen,
+    Underscore,
+    None,
+}
+
+impl ListTabLeader {
+    pub const ALL: [ListTabLeader; 4] = [
+        ListTabLeader::Dot,
+        ListTabLeader::Hyphen,
+        ListTabLeader::Underscore,
+        ListTabLeader::None,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ListTabLeader::Dot => "Dot",
+            ListTabLeader::Hyphen => "Hyphen",
+            ListTabLeader::Underscore => "Underscore",
+            ListTabLeader::None => "None",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            ListTabLeader::Dot => "dot",
+            ListTabLeader::Hyphen => "hyphen",
+            ListTabLeader::Underscore => "underscore",
+            ListTabLeader::None => "none",
+        }
+    }
+}
+
+/// One table of figures to insert (batch 25), the
+/// engine's `references.tableOfFigures` parameters: the
+/// caption label it lists (`TOC \c "<label>"`, or
+/// `\a` without label and number), page numbers or not
+/// (`\n`), right-aligned with a tab leader or right
+/// after the text (`\p " "`). The engine writes no
+/// title paragraph for it, so none is offered.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FiguresOptions {
+    pub label: String,
+    pub include_label: bool,
+    pub page_numbers: bool,
+    pub right_align: bool,
+    pub leader: ListTabLeader,
+}
+
+impl Default for FiguresOptions {
+    fn default() -> Self {
+        Self {
+            label: "Figure".to_string(),
+            include_label: true,
+            page_numbers: true,
+            right_align: true,
+            leader: ListTabLeader::Dot,
+        }
+    }
+}
+
+/// The tables of figures the document holds (batch 25),
+/// as the panel heading reports them: the caption
+/// labels the main-text tables list (the `TOC \c`/`\a`
+/// argument, in document order, one per table), and
+/// whether a generated list stands where the engine's
+/// rebuild cannot reach it — in a table, text box,
+/// header, or footer, nested in another field, or a
+/// range field following text in its paragraph — or
+/// locked, so an insert/update that rebuilds every
+/// generated list would leave it stale or rewrite a
+/// locked result. Either blocks insert/update with
+/// the reason (see
+/// [`DocumentView::generated_list_blocker`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FiguresState {
+    pub labels: Vec<String>,
+    pub unreachable: bool,
+    pub locked: bool,
+}
+
+/// How index subentries are laid out (batch 25), the
+/// engine's `references.index` `type`: indented under
+/// their main entry, or run in on its line (`INDEX \r`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IndexType {
+    #[default]
+    Indented,
+    RunIn,
+}
+
+impl IndexType {
+    pub fn label(self) -> &'static str {
+        match self {
+            IndexType::Indented => "Indented",
+            IndexType::RunIn => "Run-in",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            IndexType::Indented => "indented",
+            IndexType::RunIn => "runIn",
+        }
+    }
+}
+
+/// The index to insert, or the settings to give the
+/// index that stands (batch 25), the engine's
+/// `references.index` parameters: type, columns 1–4
+/// (more than one puts the entries in a continuous
+/// section of their own, as Word), right-aligned page
+/// numbers with a tab leader or after a comma, and
+/// letter headings (`INDEX \h "A"`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IndexOptions {
+    pub kind: IndexType,
+    pub columns: u8,
+    pub right_align: bool,
+    pub leader: ListTabLeader,
+    pub headings: bool,
+}
+
+impl Default for IndexOptions {
+    fn default() -> Self {
+        Self {
+            kind: IndexType::Indented,
+            columns: 1,
+            right_align: true,
+            leader: ListTabLeader::Dot,
+            headings: true,
+        }
+    }
+}
+
+/// The index the document holds (batch 25): none, one
+/// in the main text the panel's insert-settings/update
+/// would rebuild, or one only where the engine cannot
+/// rebuild it (see [`FiguresState`]) — the heading and
+/// buttons never claim the last as present-and-updatable.
+/// `marked` counts the `XE` entry marks in the body,
+/// the entries an insert/update would collect; marks
+/// in headers/notes are not collected and not counted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IndexState {
+    pub present: bool,
+    pub unreachable: bool,
+    pub locked: bool,
+    pub marked: usize,
+}
+
+/// One index entry to mark (batch 25), the engine's
+/// `references.markEntry` parameters: main entry and
+/// optional subentry (`XE "Main:Sub"`), a cross-reference
+/// (`\t "See …"`) or a page-range bookmark (`\r`) —
+/// never both, the engine would silently drop the
+/// bookmark — bold/italic page number (`\b`/`\i`), and
+/// Mark All (the first whole-word, same-case match of
+/// the selection's text, or of the entry at a caret, in
+/// every body paragraph that does not already carry
+/// this entry).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct IndexEntryOptions {
+    pub entry: String,
+    pub subentry: String,
+    pub cross_reference: String,
+    pub bookmark: Option<String>,
+    pub bold: bool,
+    pub italic: bool,
+    pub all: bool,
+}
+
 /// Word's margin presets (batch 20), exactly the engine's
 /// `layout.margins` presets: id and top / bottom / left /
 /// right in points. `Mirrored` also turns the document's
@@ -4018,11 +4199,17 @@ impl DocumentView {
         found.is_none_or(|(_, pos)| pos.path != probe_pos.path)
     }
 
-    /// Update every field in the document — caption
-    /// `SEQ` numbers, cross-reference `REF`/`PAGEREF`
+    /// Update the document's fields — caption `SEQ`
+    /// numbers, cross-reference `REF`/`PAGEREF`
     /// results, table-of-contents entries — wherever
     /// the caret is (engine `references.updateFields`
     /// with `all`, batch 24), as Word's Ctrl+A, F9.
+    /// Generated lists (table of figures, index,
+    /// bibliography, table of authorities) are not
+    /// rebuilt by the engine's field update; their
+    /// own insert/update commands rebuild them
+    /// (batch 25), and the panels say so instead of
+    /// this button claiming every field.
     /// The engine's field update regenerates the
     /// table of contents exactly as Update Table
     /// does, so it runs the same TOC preflight
@@ -4137,6 +4324,754 @@ impl DocumentView {
         self.change_target = None;
         self.finish_mutation();
         Ok(())
+    }
+
+    // --- Table of figures and index (batch 25): the
+    // engine's `references.tableOfFigures` /
+    // `references.updateFigures` / `references.markEntry`
+    // / `references.index` / `references.updateIndex`.
+    // Caption collection, entry sorting and page
+    // numbers, letter headings, columns, undo grouping,
+    // the protected guard, and `.docx` round-trip are
+    // the engine's. Bibliography is not offered: it
+    // needs the source manager (add/edit/cite sources,
+    // citation styles) to be more than an empty list,
+    // which is its own slice.
+    //
+    // Every one of these commands except Mark Entry
+    // rebuilds *every* generated list in the main text
+    // (the engine's `update_generated`: table of
+    // figures, index, bibliography, table of
+    // authorities), so the guards below are about all
+    // of them, not only the list the button names: a
+    // list the rebuild cannot reach would stand stale
+    // behind a success claim, and a locked list in the
+    // main text would have its result rewritten despite
+    // the lock (the engine's rebuild does not check
+    // `w:fldLock`). A locked list outside the main text
+    // is frozen exactly as its lock asks and blocks
+    // nothing.
+
+    /// Whether `instr` is a generated list's field, by
+    /// the engine rebuild's own detection: a table of
+    /// figures by its `FieldCode` parse (`TOC \c`/`\a`),
+    /// the others by the instruction prefix the engine's
+    /// `list_kind` / `wrapped_list` match — so a field
+    /// the rebuild would treat as a list is guarded as
+    /// one here, never claimed as something else.
+    fn is_generated_instr(instr: &str) -> bool {
+        let trimmed = instr.trim_start();
+        trimmed.starts_with("BIBLIOGRAPHY")
+            || trimmed.starts_with("INDEX")
+            || trimmed.starts_with("TOA")
+            || wordcraft_engine::cmd::references::FieldCode::parse(instr).is_table_of_figures()
+    }
+
+    /// Scan the shown stories for generated lists (see
+    /// [`FiguresState`]): main-text tables of figures
+    /// and whether an index stands there, plus the two
+    /// blockers — a locked main-text list the rebuild
+    /// would rewrite, and an unlocked list it cannot
+    /// reach (outside the main text, nested in another
+    /// generated list, sharing its paragraph with one,
+    /// a range field following text in its paragraph,
+    /// or an unbalanced range start). Read-only.
+    fn generated_scan(&self) -> (Vec<String>, bool, bool, bool) {
+        use wordcraft_engine::doc::InlineObject;
+        let doc = &self.session.doc;
+        let obj = wordcraft_engine::doc::para::OBJ;
+        // Closed range fields per story, and the spans of
+        // the generated ones in the body: an inline list
+        // inside a generated range's result is deleted
+        // with that result on rebuild, and a generated
+        // range nested in one likewise.
+        let mut closed: Vec<(
+            StoryRef,
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+        )> = Vec::new();
+        let mut generated_spans: Vec<(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )> = Vec::new();
+        for story in doc.shown_stories() {
+            for range in doc.field_ranges(story) {
+                closed.push((
+                    story,
+                    range.start.path.clone(),
+                    range.start.off,
+                    range.end.path.clone(),
+                ));
+                if story == StoryRef::Body && Self::is_generated_instr(&range.instr) {
+                    generated_spans.push((
+                        range.start.path.clone(),
+                        range.start.off,
+                        range.end.path.clone(),
+                        range.end.off,
+                    ));
+                }
+            }
+        }
+        let in_generated_span = |path: &wordcraft_engine::doc::Path, off: usize| {
+            generated_spans
+                .iter()
+                .any(|(start_path, start_off, end_path, end_off)| {
+                    (path, off) > (start_path, *start_off) && (path, off) < (end_path, *end_off)
+                })
+        };
+        let mut figures: Vec<(usize, usize, String)> = Vec::new();
+        let mut index_present = false;
+        let mut unreachable = false;
+        let mut locked = false;
+        for story in doc.shown_stories() {
+            for path in doc.para_paths(story) {
+                let Some(para) = doc.para(story, &path) else {
+                    continue;
+                };
+                let main = story == StoryRef::Body && path.depth() == 0;
+                let lists: Vec<(usize, &str, bool, bool)> = para
+                    .objects_with_offsets()
+                    .filter_map(|(off, object)| match object {
+                        InlineObject::Field { instr, locked, .. }
+                            if Self::is_generated_instr(instr) =>
+                        {
+                            Some((off, instr.as_str(), *locked, false))
+                        }
+                        InlineObject::FieldStart { instr, locked, .. }
+                            if Self::is_generated_instr(instr) =>
+                        {
+                            Some((off, instr.as_str(), *locked, true))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for (off, instr, field_locked, is_range) in &lists {
+                    let field = wordcraft_engine::cmd::references::FieldCode::parse(instr);
+                    let after_text = para
+                        .text
+                        .get(..*off)
+                        .is_none_or(|t| !t.chars().all(|c| c.is_whitespace() || c == obj));
+                    let reachable = main
+                        && lists.len() == 1
+                        && !in_generated_span(&path, *off)
+                        && (!*is_range
+                            || (!after_text
+                                && closed.iter().any(|(closed_story, start, start_off, end)| {
+                                    *closed_story == story
+                                        && start == &path
+                                        && start_off == off
+                                        && end.depth() == 0
+                                        // The engine searches
+                                        // at most 10,000 blocks
+                                        // for the closing field
+                                        // end (`MAX_WRAPPED`):
+                                        // a range closed beyond
+                                        // that is never
+                                        // converted, so its
+                                        // cache would stand
+                                        // stale behind an
+                                        // update claim.
+                                        && end.last() - path.last() < 10_000
+                                })));
+                    // A locked list in the main text
+                    // blocks however it stands there: the
+                    // rebuild does not check the lock, and
+                    // a shared-paragraph carrier, a list
+                    // nested in another's entries, or a
+                    // range it converts all have their
+                    // cached result cleared or deleted
+                    // with the list it does reach (Dot
+                    // PR #42 P2). A locked list inside a
+                    // wrapped range's result blocks too,
+                    // table cell included: the conversion
+                    // deletes every block between the
+                    // range's ends, table and locked field
+                    // with it (Dot PR #42 round 2 P2).
+                    // Only a locked list outside the main
+                    // text and outside every range result
+                    // — header, footer, note, independent
+                    // table cell — is frozen as its lock
+                    // asks and blocks nothing.
+                    // Span identity includes the story:
+                    // the spans are body ranges, so a
+                    // header/footer/note field whose
+                    // (path, offset) merely overlaps a
+                    // body span's coordinates is not in
+                    // it — the rebuild never touches that
+                    // story (Dot PR #42 round 3 P2).
+                    if *field_locked
+                        && (main || (story == StoryRef::Body && in_generated_span(&path, *off)))
+                    {
+                        locked = true;
+                    }
+                    if reachable {
+                        if field.is_table_of_figures() {
+                            let label = field
+                                .arg('c')
+                                .or_else(|| field.arg('a'))
+                                .unwrap_or("Figure")
+                                .to_string();
+                            figures.push((path.last(), *off, label));
+                        }
+                        if field.name == "INDEX" {
+                            index_present = true;
+                        }
+                    } else if !*field_locked {
+                        unreachable = true;
+                    }
+                }
+            }
+        }
+        figures.sort();
+        (
+            figures.into_iter().map(|(_, _, label)| label).collect(),
+            index_present,
+            unreachable,
+            locked,
+        )
+    }
+
+    /// The body spans a generated list's rebuild owns:
+    /// a wrapped range field's result (start to end),
+    /// and an inline carrier paragraph with the
+    /// `ListEntry` entry paragraphs after it. Inserting
+    /// a list — or marking an index entry — inside one
+    /// puts the new field where the next rebuild
+    /// deletes it with the old entries: inside a range
+    /// the conversion deletes every block between its
+    /// ends, new carrier included, and the insert would
+    /// report success for a list that no longer stands
+    /// (Dot PR #42 P2). Read-only.
+    fn generated_regions(
+        &self,
+    ) -> Vec<(
+        wordcraft_engine::doc::Path,
+        usize,
+        wordcraft_engine::doc::Path,
+        usize,
+    )> {
+        use wordcraft_engine::doc::InlineObject;
+        let doc = &self.session.doc;
+        let mut regions: Vec<(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )> = doc
+            .field_ranges(StoryRef::Body)
+            .into_iter()
+            .filter(|range| Self::is_generated_instr(&range.instr))
+            .map(|range| {
+                (
+                    range.start.path,
+                    range.start.off,
+                    range.end.path,
+                    range.end.off,
+                )
+            })
+            .collect();
+        let mut carrier: Option<(
+            wordcraft_engine::doc::Path,
+            wordcraft_engine::doc::Path,
+            usize,
+        )> = None;
+        for (index, block) in doc.body.iter().enumerate() {
+            let Some(para) = block.as_para() else {
+                if let Some((start, end_path, end_off)) = carrier.take() {
+                    regions.push((start, 0, end_path, end_off));
+                }
+                continue;
+            };
+            let path = wordcraft_engine::doc::Path::top(index);
+            let has_list = para.objects.iter().any(|object| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if Self::is_generated_instr(instr))
+            });
+            let is_entry = para.props.style.as_deref() == Some("ListEntry") && !has_list;
+            if has_list {
+                if let Some((start, end_path, end_off)) = carrier.take() {
+                    regions.push((start, 0, end_path, end_off));
+                }
+                carrier = Some((path.clone(), path, para.len()));
+            } else if is_entry && carrier.is_some() {
+                let (_, end_path, end_off) = carrier.as_mut().unwrap();
+                *end_path = path;
+                *end_off = para.len();
+            } else if let Some((start, end_path, end_off)) = carrier.take() {
+                regions.push((start, 0, end_path, end_off));
+            }
+        }
+        if let Some((start, end_path, end_off)) = carrier.take() {
+            regions.push((start, 0, end_path, end_off));
+        }
+        regions
+    }
+
+    /// The reason inserting at the selection's end — or
+    /// marking there — must refuse because the point
+    /// stands inside a generated list's own span (see
+    /// [`DocumentView::generated_regions`]), if any.
+    fn generated_span_blocker(&self, what: &str) -> Option<String> {
+        let (_, end) = self.session.sel.ordered();
+        if end.story != StoryRef::Body {
+            return None;
+        }
+        self.generated_regions()
+            .iter()
+            .any(|(start_path, start_off, end_path, end_off)| {
+                (end.path.0.as_slice(), end.off) > (start_path.0.as_slice(), *start_off)
+                    && (end.path.0.as_slice(), end.off) < (end_path.0.as_slice(), *end_off)
+                    || end.path == *start_path && *start_off == 0
+                    || end.path == *end_path && end.off <= *end_off && start_path != end_path
+            })
+            .then(|| {
+                format!(
+                    "{what} outside a generated list's entries — inside them                      the next update deletes it with the old entries; move the                      caret into the main text first"
+                )
+            })
+    }
+
+    /// How many `XE` marks stand inside a generated
+    /// list's span, where the next rebuild deletes
+    /// them with the old entries. Mark All searches
+    /// the body and skips only `ListEntry`/TOC-styled
+    /// paragraphs, so a match in an imported range's
+    /// entries (Word styles) would land there; the
+    /// mark path compares this count before/after and
+    /// rolls back instead of reporting a mark the
+    /// next update erases. Read-only.
+    fn xe_in_generated_regions(&self) -> usize {
+        use wordcraft_engine::doc::InlineObject;
+        let regions = self.generated_regions();
+        if regions.is_empty() {
+            return 0;
+        }
+        self.session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| {
+                self.session
+                    .doc
+                    .para(StoryRef::Body, path)
+                    .map(|para| (path, para))
+            })
+            .flat_map(|(path, para)| {
+                para.objects_with_offsets()
+                    .filter(|(_, object)| {
+                        matches!(object, InlineObject::Field { instr, .. }
+                            if wordcraft_engine::cmd::references::FieldCode::parse(instr)
+                                .name
+                                == "XE")
+                    })
+                    .map(move |(off, _)| (path.clone(), off))
+            })
+            .filter(|(path, off)| {
+                regions
+                    .iter()
+                    .any(|(start_path, start_off, end_path, end_off)| {
+                        (path.0.as_slice(), *off) > (start_path.0.as_slice(), *start_off)
+                            && (path.0.as_slice(), *off) < (end_path.0.as_slice(), *end_off)
+                    })
+            })
+            .count()
+    }
+
+    /// The reason an insert/update that rebuilds every
+    /// generated list must refuse, if any (see the
+    /// batch-25 note above): a locked main-text list
+    /// first, then an unreachable one. `None` when every
+    /// list stands where the rebuild reaches it.
+    fn generated_list_blocker(&self) -> Option<String> {
+        let (_, _, unreachable, locked) = self.generated_scan();
+        if locked {
+            Some(
+                "a generated list (table of figures, index, bibliography, or table \
+                 of authorities) is locked — unlock it before inserting or updating \
+                 a list, so its result is not rewritten"
+                    .into(),
+            )
+        } else if unreachable {
+            Some(
+                "a generated list (table of figures, index, bibliography, or table \
+                 of authorities) is in a table, text box, header, footer, or note, \
+                 nested in another list, sharing a paragraph with one, or follows \
+                 text in its paragraph, where it can't be updated; move it into the \
+                 main text in its own paragraph first"
+                    .into(),
+            )
+        } else {
+            None
+        }
+    }
+
+    /// The tables of figures the document holds (see
+    /// [`FiguresState`]). Read-only: no dirty flag, no
+    /// revision bump.
+    pub fn figures_state(&self) -> FiguresState {
+        let (labels, _, unreachable, locked) = self.generated_scan();
+        FiguresState {
+            labels,
+            unreachable,
+            locked,
+        }
+    }
+
+    /// The index the document holds and its marked
+    /// entries (see [`IndexState`]). Read-only.
+    pub fn index_state(&self) -> IndexState {
+        use wordcraft_engine::doc::InlineObject;
+        let (_, present, unreachable, locked) = self.generated_scan();
+        let marked = self
+            .session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| self.session.doc.para(StoryRef::Body, path))
+            .flat_map(|para| para.objects.iter())
+            .filter(|object| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if wordcraft_engine::cmd::references::FieldCode::parse(instr).name
+                        == "XE")
+            })
+            .count();
+        IndexState {
+            present,
+            unreachable,
+            locked,
+            marked,
+        }
+    }
+
+    /// Whether the selection stands in the main text
+    /// (body, not in a table) — where a generated list
+    /// goes. The engine command deletes the selection
+    /// before checking, so this refusal runs first and
+    /// mutates nothing.
+    fn selection_in_main_text(&self) -> bool {
+        let sel = &self.session.sel;
+        sel.anchor.story == StoryRef::Body
+            && sel.focus.story == StoryRef::Body
+            && sel.anchor.path.depth() == 0
+            && sel.focus.path.depth() == 0
+    }
+
+    /// Insert a table of figures at the caret (engine
+    /// `references.tableOfFigures`, batch 25), listing
+    /// the captions of the chosen label with their page
+    /// numbers. Inserting again adds another table —
+    /// a second label's table is legitimate, and the
+    /// heading lists the tables that stand — it never
+    /// replaces one. A selection is never deleted by
+    /// the insert: it collapses to its end first, as
+    /// with the table of contents, and a refusal
+    /// restores it exactly. A label the engine would
+    /// silently rewrite (empty replaced with Figure,
+    /// over 40 characters, quotes/backslashes/control
+    /// characters stripped) is refused before any
+    /// command runs, so what the panel showed is what
+    /// lands. The insert rebuilds every generated list,
+    /// so a locked or unreachable one refuses it (see
+    /// the batch-25 note above).
+    pub fn insert_figures(&mut self, options: &FiguresOptions) -> Result<(), String> {
+        let label = options.label.trim();
+        if label.is_empty()
+            || label.chars().count() > 40
+            || label
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err("table of figures label must be 1–40 characters without \
+                 quotes, backslashes, or control characters"
+                .into());
+        }
+        if !self.selection_in_main_text() {
+            return Err("insert a table of figures in the main text — a list in a \
+                 table, header, footer, or note cannot be updated"
+                .into());
+        }
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert a table of figures") {
+            return Err(blocker);
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let (_, end) = self.session.sel.ordered();
+        self.session.sel = Selection::caret(end);
+        let params = serde_json::json!({
+            "label": label,
+            "includeLabel": options.include_label,
+            "pageNumbers": options.page_numbers,
+            "rightAlign": options.right_align,
+            "tabLeader": options.leader.value(),
+        });
+        if let Err(e) = self.run("references.tableOfFigures", params) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(())
+    }
+
+    /// Rebuild the tables of figures' entries and page
+    /// numbers (engine `references.updateFigures`,
+    /// batch 25), wherever the caret is. With no table
+    /// this is `Ok(false)` and changes nothing — the
+    /// engine command would otherwise count as a
+    /// mutation for a no-op. The rebuild covers every
+    /// generated list, so a locked or unreachable one
+    /// refuses and mutates nothing, even beside a
+    /// table that could update.
+    pub fn update_figures(&mut self) -> Result<bool, String> {
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if self.figures_state().labels.is_empty() {
+            return Ok(false);
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if let Err(e) = self.run("references.updateFigures", serde_json::json!({})) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    /// One index entry text the engine would silently
+    /// rewrite — over 200 characters, quotes or control
+    /// characters it strips, a backslash its field-code
+    /// parse would read as an escape, a colon that
+    /// would split it into another level than the
+    /// panel's fields show — refused here instead.
+    /// Leading/trailing spaces are trimmed, as the
+    /// engine trims.
+    fn index_entry_text(value: &str, what: &str, allow_colon: bool) -> Result<String, String> {
+        let text = value.trim();
+        if text.chars().count() > 200
+            || text
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+            || (!allow_colon && text.contains(':'))
+        {
+            return Err(format!(
+                "index {what} must be at most 200 characters without quotes, \
+                 backslashes, or control characters{}",
+                if allow_colon {
+                    ""
+                } else {
+                    " or a colon (a colon starts another index level)"
+                }
+            ));
+        }
+        Ok(text.to_string())
+    }
+
+    /// Mark an index entry at the selection (engine
+    /// `references.markEntry`, batch 25), returning how
+    /// many `XE` marks landed — one, or under Mark All
+    /// one per body paragraph carrying the text without
+    /// this entry yet (zero is reported, never dressed
+    /// as a mark). The selection's text is kept; the
+    /// mark stands at its end, hidden as Word's. A
+    /// caret outside the body is refused: the index
+    /// collects body marks only, so a header/note mark
+    /// would never be listed. A cross-reference and a
+    /// page-range bookmark together refuse — the engine
+    /// would silently drop the bookmark — as does a
+    /// hidden or missing bookmark, and entry text the
+    /// engine would silently rewrite.
+    pub fn mark_index_entry(&mut self, options: &IndexEntryOptions) -> Result<usize, String> {
+        if self.session.sel.focus.story != StoryRef::Body
+            || self.session.sel.anchor.story != StoryRef::Body
+        {
+            return Err(
+                "mark an index entry from the body text — marks in headers, \
+                 footers, and notes are not collected into the index"
+                    .into(),
+            );
+        }
+        if let Some(blocker) = self.generated_span_blocker("mark an index entry") {
+            return Err(blocker);
+        }
+        let entry = Self::index_entry_text(&options.entry, "entry", false)?;
+        if entry.is_empty() {
+            return Err("type an index entry, or select the text to mark".into());
+        }
+        let subentry = Self::index_entry_text(&options.subentry, "subentry", false)?;
+        let cross_reference =
+            Self::index_entry_text(&options.cross_reference, "cross-reference", true)?;
+        let bookmark = options
+            .bookmark
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if !cross_reference.is_empty() && bookmark.is_some() {
+            return Err("an index entry shows a cross-reference or a bookmark page \
+                 range, not both — clear one first"
+                .into());
+        }
+        if let Some(name) = bookmark
+            && (name.starts_with('_')
+                || !self
+                    .session
+                    .doc
+                    .bookmarks()
+                    .iter()
+                    .any(|(existing, _)| existing == name))
+        {
+            return Err(format!(
+                "no visible bookmark `{name}` for the index page range"
+            ));
+        }
+        let mut params = serde_json::json!({
+            "entry": entry,
+            "bold": options.bold,
+            "italic": options.italic,
+        });
+        if !subentry.is_empty() {
+            params["subentry"] = serde_json::json!(subentry);
+        }
+        if !cross_reference.is_empty() {
+            params["crossReference"] = serde_json::json!(cross_reference);
+        }
+        if let Some(name) = bookmark {
+            params["bookmark"] = serde_json::json!(name);
+        }
+        if options.all {
+            // Mark All searches the selection's text, or
+            // the entry itself at a caret (Word's dialog).
+            // A selection spanning paragraphs or objects
+            // can never match a paragraph, so it refuses
+            // instead of reporting zero marks as success.
+            let selected = self.selected_text();
+            let search = selected.trim();
+            if search.contains(['\n', '\r', '\u{fffc}']) {
+                return Err("mark all needs a one-line selection, or a caret to \
+                     search for the entry text"
+                    .into());
+            }
+            params["all"] = serde_json::json!(true);
+            params["text"] = serde_json::json!(if search.is_empty() {
+                entry.as_str()
+            } else {
+                search
+            });
+        }
+        let xe_inside_before = self.xe_in_generated_regions();
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        match self.run("references.markEntry", params) {
+            Ok(out) => {
+                if self.xe_in_generated_regions() > xe_inside_before {
+                    self.session.restore(snapshot);
+                    self.change_target = change_target;
+                    return Err("mark an index entry outside a generated list's entries — \
+                         a match inside them would be deleted with the old entries \
+                         on the next update"
+                        .into());
+                }
+                Ok(out
+                    .get("marked")
+                    .and_then(|marked| marked.as_u64())
+                    .unwrap_or(0) as usize)
+            }
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                Err(e)
+            }
+        }
+    }
+
+    /// Insert the index at the caret, or give the
+    /// index that stands these settings and rebuild it
+    /// where it stands (engine `references.index`,
+    /// batch 25), returning whether an existing index
+    /// was re-set. A new index never deletes the
+    /// selection: it collapses to its end first, as
+    /// with the table of contents, and a refusal
+    /// restores it exactly; re-setting an existing
+    /// index leaves the selection where it is. A new
+    /// index goes in the main text only. The insert
+    /// rebuilds every generated list, so a locked or
+    /// unreachable one refuses it.
+    pub fn insert_index(&mut self, options: &IndexOptions) -> Result<bool, String> {
+        if !(1..=4).contains(&options.columns) {
+            return Err(format!(
+                "index columns must be 1–4, not {}",
+                options.columns
+            ));
+        }
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert the index") {
+            return Err(blocker);
+        }
+        let present = self.index_state().present;
+        if !present && !self.selection_in_main_text() {
+            return Err("insert the index in the main text — a list in a table, \
+                 header, footer, or note cannot be updated"
+                .into());
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if !present {
+            let (_, end) = self.session.sel.ordered();
+            self.session.sel = Selection::caret(end);
+        }
+        let params = serde_json::json!({
+            "type": options.kind.value(),
+            "columns": options.columns,
+            "rightAlign": options.right_align,
+            "tabLeader": options.leader.value(),
+            "headings": options.headings,
+        });
+        if let Err(e) = self.run("references.index", params) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(present)
+    }
+
+    /// Rebuild the index's entries and page numbers
+    /// (engine `references.updateIndex`, batch 25),
+    /// wherever the caret is. With no index this is
+    /// `Ok(false)` and changes nothing. The rebuild
+    /// covers every generated list, so a locked or
+    /// unreachable one refuses and mutates nothing —
+    /// the engine's own unreachable-index refusal,
+    /// extended to the lists its rebuild would leave
+    /// stale beside the index.
+    pub fn update_index(&mut self) -> Result<bool, String> {
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if !self.index_state().present {
+            return Ok(false);
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if let Err(e) = self.run("references.updateIndex", serde_json::json!({})) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        Ok(true)
     }
 
     /// A `TOC` field instruction that is a table of
@@ -7761,6 +8696,15 @@ mod link_tests;
 /// round-trips.
 #[cfg(test)]
 mod xref_tests;
+
+/// Batch 25 table-of-figures/index tests: insert and
+/// update with options, index entry marking (single,
+/// Mark All, cross-reference, bookmark range),
+/// wrapped-range conversion, locked/unreachable
+/// generated-list refusals, protected honesty, `.docx`
+/// round-trips.
+#[cfg(test)]
+mod figures_index_tests;
 
 #[cfg(test)]
 mod tests {

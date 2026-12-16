@@ -21,11 +21,12 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, CaptionFormat, CaptionOptions, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
-    DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind,
-    LinkDestination, LinkState, LinkTargets, ListKind, MarginPreset, NoteKind, PROOFING_LANGUAGES,
-    PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind, ProofingState,
-    SavedSelection, TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
-    autosave_due,
+    DocumentView, FONT_SIZES, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
+    FontState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState, IndexType,
+    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MarginPreset, NoteKind,
+    PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind,
+    ProofingState, SavedSelection, TableState, TrackedChange, TrackedResolve,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -288,6 +289,16 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Cross-reference panel",
             "Insert a cross-reference to a heading, bookmark, or caption",
             None,
+        ),
+        "Figures" => (
+            "Table of figures panel",
+            "Insert or update a table of figures for a caption label",
+            None,
+        ),
+        "Index" => (
+            "Index panel",
+            "Mark index entries and insert or update the index",
+            Some("Alt+Shift+X"),
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -717,13 +728,14 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 }
 
 /// Which links-panel mode is open (batch 23, caption
-/// and cross-reference batch 24): the hyperlink
-/// dialog, the bookmark dialog, the table of contents
-/// controls, the caption dialog, or the
-/// cross-reference dialog — one panel, five toolbar
-/// buttons, like Word's Insert Link / Bookmark /
-/// Caption / Cross-reference dialogs and References
-/// table controls sharing a surface.
+/// and cross-reference batch 24, table of figures and
+/// index batch 25): the hyperlink dialog, the bookmark
+/// dialog, the table of contents controls, the caption
+/// dialog, the cross-reference dialog, the table of
+/// figures controls, or the index dialog — one panel,
+/// seven toolbar buttons, like Word's Insert Link /
+/// Bookmark / Caption / Cross-reference dialogs and
+/// References table controls sharing a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LinksMode {
     Link,
@@ -731,6 +743,8 @@ enum LinksMode {
     Toc,
     Caption,
     Xref,
+    Figures,
+    Index,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -802,6 +816,46 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                 panel.xref_kind.label(),
                 if count == 1 { "" } else { "s" }
             )
+        }
+        LinksMode::Figures => {
+            if panel.figures_state.locked {
+                format!(
+                    "Table of figures — a generated list is locked; unlock it before inserting or updating{stale_note}"
+                )
+            } else if panel.figures_state.unreachable {
+                format!(
+                    "Table of figures — a generated list stands where it can't be updated; move it into the main text in its own paragraph first{stale_note}"
+                )
+            } else if panel.figures_state.labels.is_empty() {
+                format!(
+                    "Table of figures — none yet; insert at the caret for a caption label{stale_note}"
+                )
+            } else {
+                format!(
+                    "Table of figures — present ({}); update it, or insert another at the caret{stale_note}",
+                    panel.figures_state.labels.join(", ")
+                )
+            }
+        }
+        LinksMode::Index => {
+            let marked = panel.index_state.marked;
+            if panel.index_state.locked {
+                format!(
+                    "Index — {marked} marked entries; a generated list is locked, unlock it before inserting or updating{stale_note}"
+                )
+            } else if panel.index_state.unreachable {
+                format!(
+                    "Index — {marked} marked entries; a generated list stands where it can't be updated, move it into the main text in its own paragraph first{stale_note}"
+                )
+            } else if panel.index_state.present {
+                format!(
+                    "Index — present, {marked} marked entries; update it, or re-set its settings{stale_note}"
+                )
+            } else {
+                format!(
+                    "Index — none yet, {marked} marked entries; mark entries, then insert at the caret{stale_note}"
+                )
+            }
         }
     }
 }
@@ -1059,6 +1113,7 @@ struct DemoFixture {
     batch22: bool,
     batch23: bool,
     batch24: bool,
+    batch25: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1087,6 +1142,7 @@ fn demo_fixture(
     demo_batch22: bool,
     demo_batch23: bool,
     demo_batch24: bool,
+    demo_batch25: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1105,7 +1161,8 @@ fn demo_fixture(
             || demo_batch21
             || demo_batch22
             || demo_batch23
-            || demo_batch24)
+            || demo_batch24
+            || demo_batch25)
     {
         return None;
     }
@@ -1126,6 +1183,7 @@ fn demo_fixture(
         batch22: demo_batch22,
         batch23: demo_batch23,
         batch24: demo_batch24,
+        batch25: demo_batch25,
     })
 }
 
@@ -1384,6 +1442,41 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
             CrossRefShow::Number,
         );
         let _ = doc.insert_text(".");
+    }
+    if fixture.batch25 {
+        // Scripted evidence (screenshot): two Figure
+        // captions below the intro paragraphs, a table
+        // of figures for them at the top, and index
+        // entries marked on two words — the index panel
+        // opens over it in `Shell::new` with the marked
+        // count and the entry field prefilled.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.insert_caption(&CaptionOptions {
+            label: "Figure".to_string(),
+            text: "The shared studio".to_string(),
+            ..CaptionOptions::default()
+        });
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.insert_caption(&CaptionOptions {
+            label: "Figure".to_string(),
+            text: "Thursday, every week".to_string(),
+            ..CaptionOptions::default()
+        });
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_figures(&FiguresOptions::default());
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.mark_index_entry(&IndexEntryOptions {
+            entry: "Studio".to_string(),
+            ..IndexEntryOptions::default()
+        });
+        let _ = doc.mark_index_entry(&IndexEntryOptions {
+            entry: "Thursday".to_string(),
+            subentry: "weekly".to_string(),
+            ..IndexEntryOptions::default()
+        });
+        let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -2723,6 +2816,36 @@ struct LinksPanel {
     xref_kind: CrossRefKind,
     xref_show: CrossRefShow,
     xref_targets: Vec<String>,
+    /// Table-of-figures mode (batch 25): the chosen
+    /// label (Figure/Table/Equation, a label already in
+    /// use, or the custom-label field's text when
+    /// `figures_custom_label`), include-label, page
+    /// numbers, right-align, and tab leader, plus the
+    /// tables that stand. The custom label rides in
+    /// `name`.
+    figures_label: String,
+    figures_custom_label: bool,
+    figures_include_label: bool,
+    figures_page_numbers: bool,
+    figures_right_align: bool,
+    figures_leader: ListTabLeader,
+    figures_state: FiguresState,
+    /// Index mode (batch 25): the index that stands and
+    /// its marked count, the insert/settings choices,
+    /// and the mark-entry choices. The entry rides in
+    /// `text` (prefilled from a one-line selection, as
+    /// Word's Mark Entry dialog), the subentry in
+    /// `address`, the cross-reference in `name`.
+    index_state: IndexState,
+    index_kind: IndexType,
+    index_columns: u8,
+    index_right_align: bool,
+    index_leader: ListTabLeader,
+    index_headings: bool,
+    index_bookmark: Option<String>,
+    index_bold: bool,
+    index_italic: bool,
+    index_all: bool,
 }
 
 impl LinksPanel {
@@ -2753,8 +2876,10 @@ impl LinksPanel {
             // claim it is.
             LinksMode::Caption => LinksField::Text,
             LinksMode::Xref => LinksField::Text,
+            LinksMode::Figures => LinksField::Name,
+            LinksMode::Index => LinksField::Text,
         };
-        let text = if mode == LinksMode::Caption {
+        let text = if matches!(mode, LinksMode::Caption | LinksMode::Figures) {
             String::new()
         } else {
             text
@@ -2784,6 +2909,23 @@ impl LinksPanel {
             xref_kind,
             xref_show: CrossRefShow::Text,
             xref_targets,
+            figures_label: "Figure".to_string(),
+            figures_custom_label: false,
+            figures_include_label: true,
+            figures_page_numbers: true,
+            figures_right_align: true,
+            figures_leader: ListTabLeader::Dot,
+            figures_state: doc.figures_state(),
+            index_state: doc.index_state(),
+            index_kind: IndexType::Indented,
+            index_columns: 1,
+            index_right_align: true,
+            index_leader: ListTabLeader::Dot,
+            index_headings: true,
+            index_bookmark: None,
+            index_bold: false,
+            index_italic: false,
+            index_all: false,
         }
     }
 
@@ -2818,6 +2960,21 @@ impl LinksPanel {
         let caption_separator = self.caption_separator.clone();
         let xref_kind = self.xref_kind.clone();
         let xref_show = self.xref_show;
+        let figures_label = self.figures_label.clone();
+        let figures_custom_label = self.figures_custom_label;
+        let figures_include_label = self.figures_include_label;
+        let figures_page_numbers = self.figures_page_numbers;
+        let figures_right_align = self.figures_right_align;
+        let figures_leader = self.figures_leader;
+        let index_kind = self.index_kind;
+        let index_columns = self.index_columns;
+        let index_right_align = self.index_right_align;
+        let index_leader = self.index_leader;
+        let index_headings = self.index_headings;
+        let index_bookmark = self.index_bookmark.clone();
+        let index_bold = self.index_bold;
+        let index_italic = self.index_italic;
+        let index_all = self.index_all;
         *self = Self::capture(doc, mode);
         self.levels = levels;
         self.field = field;
@@ -2831,6 +2988,23 @@ impl LinksPanel {
         self.xref_kind = xref_kind;
         self.xref_show = xref_show;
         self.xref_targets = doc.cross_ref_targets(&self.xref_kind);
+        self.figures_label = figures_label;
+        self.figures_custom_label = figures_custom_label;
+        self.figures_include_label = figures_include_label;
+        self.figures_page_numbers = figures_page_numbers;
+        self.figures_right_align = figures_right_align;
+        self.figures_leader = figures_leader;
+        self.index_kind = index_kind;
+        self.index_columns = index_columns;
+        self.index_right_align = index_right_align;
+        self.index_leader = index_leader;
+        self.index_headings = index_headings;
+        // A bookmark choice the apply deleted (or that
+        // never stood) does not survive as a claim.
+        self.index_bookmark = index_bookmark.filter(|name| self.targets.bookmarks.contains(name));
+        self.index_bold = index_bold;
+        self.index_italic = index_italic;
+        self.index_all = index_all;
         if let Some(text) = text {
             self.text = text;
         }
@@ -2927,7 +3101,8 @@ struct Shell {
     changes_panel: Option<ChangesPanel>,
     changes_focus: FocusHandle,
     /// Links panel (batch 23): hyperlink / bookmark /
-    /// table-of-contents modes, open under the toolbar
+    /// table-of-contents / caption / cross-reference /
+    /// table-of-figures / index modes, open under the toolbar
     /// like a font menu (one panel at a time). `None`
     /// when closed; its fields have their own focus
     /// handle so typing never leaks into the document.
@@ -3115,6 +3290,8 @@ impl Shell {
             panel.xref_show = CrossRefShow::Number;
             panel.xref_targets = doc.cross_ref_targets(&panel.xref_kind);
             Some(panel)
+        } else if fixture.is_some_and(|f| f.batch25) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Index))
         } else {
             None
         };
@@ -3173,10 +3350,10 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
-            } else if fixture.is_some_and(|f| f.batch24) {
-                // Batch 24 screenshot: 60% so both
+            } else if fixture.is_some_and(|f| f.batch24 || f.batch25) {
+                // Batch 24/25 screenshot: 60% so both
                 // scripted captions are in frame under
-                // the cross-reference panel.
+                // the panel.
                 0.6
             } else if fixture.is_some_and(|f| f.batch21 || f.batch22 || f.batch23) {
                 // Batch 21 screenshot: 75% so the footnote
@@ -5234,9 +5411,181 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
-    /// Update every field (batch 24): caption numbers,
-    /// cross-reference results, TOC entries — Word's
-    /// Ctrl+A, F9, from either new mode.
+    /// Insert a table of figures (batch 25): the chosen
+    /// label (or the custom-label field's text,
+    /// literally — the bridge refuses what the engine
+    /// would silently rewrite) and the include-label /
+    /// page-number / right-align / leader choices. The
+    /// status names the label, and says when no caption
+    /// carries it yet, so an empty table is never
+    /// dressed as a populated one.
+    fn figures_insert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let options = FiguresOptions {
+            label: if panel.figures_custom_label {
+                panel.name.text.clone()
+            } else {
+                panel.figures_label.clone()
+            },
+            include_label: panel.figures_include_label,
+            page_numbers: panel.figures_page_numbers,
+            right_align: panel.figures_right_align,
+            leader: panel.figures_leader,
+        };
+        if options.label.trim().is_empty() {
+            self.status = "Type a caption label, or pick Figure, Table, or Equation".into();
+            return;
+        }
+        // The engine matches a caption label by its SEQ
+        // identifier, case-insensitively with whitespace
+        // joined, so the empty-table warning compares
+        // the same way.
+        let normalize = |label: &str| {
+            label
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        };
+        let has_captions = panel
+            .caption_labels
+            .iter()
+            .any(|label| normalize(label) == normalize(&options.label));
+        let label = options.label.trim().to_string();
+        let result = self.doc.borrow_mut().insert_figures(&options).map(|()| {
+            if has_captions {
+                format!("Table of figures inserted ({label})")
+            } else {
+                format!(
+                    "Table of figures inserted ({label}) — no {label} captions yet, so it is empty"
+                )
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn figures_update_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().update_figures().map(|updated| {
+            if updated {
+                "Table of figures updated".to_string()
+            } else {
+                "No table of figures to update".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Mark an index entry (batch 25): the entry,
+    /// subentry, and cross-reference fields, the chosen
+    /// page-range bookmark, bold/italic page number,
+    /// and Mark All. The status is the mark count read
+    /// back from the engine — zero is said, not dressed
+    /// as a mark. The fields survive for the next mark,
+    /// as Word's dialog stays open.
+    fn index_mark_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let options = IndexEntryOptions {
+            entry: panel.text.text.clone(),
+            subentry: panel.address.text.clone(),
+            cross_reference: panel.name.text.clone(),
+            bookmark: panel.index_bookmark.clone(),
+            bold: panel.index_bold,
+            italic: panel.index_italic,
+            all: panel.index_all,
+        };
+        if options.entry.trim().is_empty() {
+            self.status = "Type an index entry, or select the text to mark".into();
+            return;
+        }
+        let entry = options.entry.trim().to_string();
+        let all = options.all;
+        let result = self
+            .doc
+            .borrow_mut()
+            .mark_index_entry(&options)
+            .map(|marked| {
+                if all {
+                    if marked == 0 {
+                        format!("Marked 0 paragraphs for {entry} — no unmarked match found")
+                    } else {
+                        format!(
+                            "Index entry marked in {marked} paragraph{}: {entry}",
+                            if marked == 1 { "" } else { "s" }
+                        )
+                    }
+                } else {
+                    format!("Index entry marked: {entry}")
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Insert the index, or re-set the standing index's
+    /// settings (batch 25). The status says which, and
+    /// when no entry is marked yet, so an empty index
+    /// is never dressed as a populated one.
+    fn index_insert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let options = IndexOptions {
+            kind: panel.index_kind,
+            columns: panel.index_columns,
+            right_align: panel.index_right_align,
+            leader: panel.index_leader,
+            headings: panel.index_headings,
+        };
+        let marked = panel.index_state.marked;
+        let result = self.doc.borrow_mut().insert_index(&options).map(|present| {
+            if present {
+                "Index settings updated".to_string()
+            } else if marked == 0 {
+                "Index inserted — no marked entries yet, so it is empty".to_string()
+            } else {
+                format!(
+                    "Index inserted ({marked} marked entr{})",
+                    if marked == 1 { "y" } else { "ies" }
+                )
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn index_update_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().update_index().map(|updated| {
+            if updated {
+                "Index updated".to_string()
+            } else {
+                "No index to update".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Update the document's fields (batch 24): caption
+    /// numbers, cross-reference results, TOC entries —
+    /// Word's Ctrl+A, F9, from either mode. Generated
+    /// lists (table of figures, index) keep their own
+    /// Update buttons; this never claims them.
     fn update_fields_click(&mut self) {
         if !self.links_pin_current() {
             return;
@@ -5258,6 +5607,12 @@ impl Shell {
         let ks = &ev.keystroke;
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // Mark Entry (Word: Alt+Shift+X) switches to the
+        // index mode, like Ctrl+K / Ctrl+Shift+F5.
+        if ks.key == "x" && ks.modifiers.alt && extend && !cmd_mod {
+            self.open_links_panel(LinksMode::Index, window, cx);
+            return;
+        }
         if cmd_mod {
             match ks.key.as_str() {
                 "s" if extend => self.save_as_dialog(cx),
@@ -5310,6 +5665,9 @@ impl Shell {
                         // only, never a newline the bridge
                         // would refuse whole.
                         let line = text.lines().next().unwrap_or_default();
+                        if panel.mode == LinksMode::Figures {
+                            panel.figures_custom_label = true;
+                        }
                         panel.active_field().insert(line);
                     }
                 }
@@ -5338,6 +5696,8 @@ impl Shell {
                     Some(LinksMode::Xref) => {
                         self.status = "Pick a cross-reference target below to insert it".into();
                     }
+                    Some(LinksMode::Figures) => self.figures_insert_click(),
+                    Some(LinksMode::Index) => self.index_mark_click(),
                     None => {}
                 }
                 cx.notify();
@@ -5356,6 +5716,13 @@ impl Shell {
                         }
                         (LinksMode::Caption, _) => LinksField::Text,
                         (LinksMode::Xref, _) => LinksField::Text,
+                        (LinksMode::Figures, _) => {
+                            panel.figures_custom_label = true;
+                            LinksField::Name
+                        }
+                        (LinksMode::Index, LinksField::Text) => LinksField::Address,
+                        (LinksMode::Index, LinksField::Address) => LinksField::Name,
+                        (LinksMode::Index, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
@@ -5393,6 +5760,12 @@ impl Shell {
         ) && let Some(panel) = &mut self.links_panel
             && !matches!(panel.mode, LinksMode::Toc | LinksMode::Xref)
         {
+            // Typing in the figures custom-label field
+            // chooses it, so typed text is never ignored
+            // behind the Figure/Table/Equation choice.
+            if panel.mode == LinksMode::Figures {
+                panel.figures_custom_label = true;
+            }
             panel.active_field().insert(&text);
             cx.notify();
         }
@@ -5958,6 +6331,12 @@ impl Shell {
                 "f5" if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.modifiers.shift
                     && !ks.modifiers.alt => {}
+                // Alt+Shift+X mark index entry (batch 25)
+                // opens the index panel, not an edit.
+                "x" if ks.modifiers.alt
+                    && ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 "f10" if ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt => {}
                 _ => return,
             }
@@ -6021,6 +6400,12 @@ impl Shell {
         // Shift+F10 opens suggestions for the caret word.
         if ks.key == "f7" && !cmd_mod && !ks.modifiers.alt {
             self.next_issue(window, cx);
+            return;
+        }
+        // Mark Entry (Word: Alt+Shift+X, batch 25) opens
+        // the index panel over the selection.
+        if ks.key == "x" && extend && ks.modifiers.alt && !cmd_mod {
+            self.open_links_panel(LinksMode::Index, window, cx);
             return;
         }
         if ks.key == "f10" && extend && !cmd_mod && !ks.modifiers.alt {
@@ -9040,15 +9425,17 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, three modes. Link: display
+        // open: one panel, seven modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
         // Bookmark: name field + Add, one row per body
         // bookmark with Go / Delete. TOC: level choice,
-        // Insert-or-Replace / Update / Remove. A stale
-        // pin disables every control — the heading says
-        // why, clicks change nothing.
+        // Insert-or-Replace / Update / Remove. Caption
+        // and Cross-ref (batch 24), Figures and Index
+        // (batch 25) follow the same shape. A stale pin
+        // disables every control — the heading says why,
+        // clicks change nothing.
         let links_panel_row = self.links_panel.as_ref().map(|panel| {
             let stale = !panel.is_current(&self.doc.borrow());
             let entry = |selector: String,
@@ -9981,6 +10368,646 @@ impl Render for Shell {
                              Ambiguous targets stay disabled until renamed.",
                         ))
                 }
+                LinksMode::Figures => {
+                    // Label row: Figure / Table / Equation,
+                    // labels already in use, and a custom
+                    // label typed in the field below — the
+                    // caption panel's row, for the table
+                    // that lists that label's captions.
+                    let blocked = panel.figures_state.locked || panel.figures_state.unreachable;
+                    let mut label_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Caption label:"));
+                    let mut labels = vec![
+                        "Figure".to_string(),
+                        "Table".to_string(),
+                        "Equation".to_string(),
+                    ];
+                    for label in &panel.caption_labels {
+                        if !labels.contains(label) {
+                            labels.push(label.clone());
+                        }
+                    }
+                    const MAX_FIGURE_LABELS: usize = 13;
+                    for label in labels.iter().take(MAX_FIGURE_LABELS) {
+                        let active = !panel.figures_custom_label && &panel.figures_label == label;
+                        let choice = label.clone();
+                        label_row = label_row.child(
+                            entry(
+                                format!("figures-label-{label}"),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.clone()
+                                },
+                                format!("Table of figures caption label {label}"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.figures_label = choice.clone();
+                                        panel.figures_custom_label = false;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    if labels.len() > MAX_FIGURE_LABELS {
+                        label_row = label_row.child(
+                            div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                                "… and {} more labels (first {MAX_FIGURE_LABELS} shown)",
+                                labels.len() - MAX_FIGURE_LABELS
+                            )),
+                        );
+                    }
+                    label_row = label_row.child(
+                        entry(
+                            "figures-label-custom".to_string(),
+                            if panel.figures_custom_label {
+                                "✓ New label".to_string()
+                            } else {
+                                "New label".to_string()
+                            },
+                            "Table of figures caption label of your own, typed in the field below"
+                                .to_string(),
+                            true,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.figures_custom_label = true;
+                                panel.field = LinksField::Name;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        })),
+                    );
+                    let actions_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.name,
+                                "New label",
+                                panel.field == LinksField::Name,
+                                "figures-custom-label-field",
+                                180.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.figures_custom_label = true;
+                                        panel.field = LinksField::Name;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "figures-insert".to_string(),
+                                "Insert table of figures".to_string(),
+                                "Insert a table of figures at the caret (Enter)".to_string(),
+                                !blocked,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.figures_insert_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "figures-update".to_string(),
+                                "Update table of figures".to_string(),
+                                "Rebuild table of figures entries and page numbers".to_string(),
+                                !blocked && !panel.figures_state.labels.is_empty(),
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.figures_update_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    // Include-label, page numbers, and —
+                    // only where they take effect, disabled
+                    // rather than silently mapped otherwise
+                    // — right-align and tab leader.
+                    let mut options_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "figures-include-label".to_string(),
+                                if panel.figures_include_label {
+                                    "✓ Include label and number".to_string()
+                                } else {
+                                    "Include label and number".to_string()
+                                },
+                                "Entries show the caption label and number".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.figures_include_label = !panel.figures_include_label;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "figures-page-numbers".to_string(),
+                                if panel.figures_page_numbers {
+                                    "✓ Show page numbers".to_string()
+                                } else {
+                                    "Show page numbers".to_string()
+                                },
+                                "Entries show the caption page number".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.figures_page_numbers = !panel.figures_page_numbers;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "figures-right-align".to_string(),
+                                if panel.figures_right_align {
+                                    "✓ Right align page numbers".to_string()
+                                } else {
+                                    "Right align page numbers".to_string()
+                                },
+                                "Page numbers right-aligned with a tab leader".to_string(),
+                                panel.figures_page_numbers,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel
+                                        && panel.figures_page_numbers
+                                    {
+                                        panel.figures_right_align = !panel.figures_right_align;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().child("Tab leader:"));
+                    for (index, leader) in ListTabLeader::ALL.iter().enumerate() {
+                        let leader = *leader;
+                        let active = panel.figures_leader == leader;
+                        let enabled = panel.figures_page_numbers && panel.figures_right_align;
+                        options_row = options_row.child(
+                            entry(
+                                format!("figures-leader-{index}"),
+                                if active {
+                                    format!("✓ {}", leader.label())
+                                } else {
+                                    leader.label().to_string()
+                                },
+                                format!("Table of figures tab leader {}", leader.label()),
+                                enabled,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel
+                                        && panel.figures_page_numbers
+                                        && panel.figures_right_align
+                                    {
+                                        panel.figures_leader = leader;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(label_row)
+                        .child(actions_row)
+                        .child(options_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Entries collect that label's captions. Inserting adds \
+                             another table; Update fields does not rebuild it — \
+                             use Update table of figures.",
+                        ))
+                }
+                LinksMode::Index => {
+                    let blocked = panel.index_state.locked || panel.index_state.unreachable;
+                    // Mark-entry fields: entry, subentry,
+                    // cross-reference, and the page-range
+                    // bookmark choices (a cross-reference
+                    // and a bookmark together refuse at
+                    // Mark entry — the engine would drop
+                    // the bookmark — with the reason as
+                    // the status).
+                    let fields_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.text,
+                                "Main entry",
+                                panel.field == LinksField::Text,
+                                "index-entry-field",
+                                200.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::Text;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            field_el(
+                                &panel.address,
+                                "Subentry",
+                                panel.field == LinksField::Address,
+                                "index-subentry-field",
+                                180.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::Address;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            field_el(
+                                &panel.name,
+                                "Cross-reference (See …)",
+                                panel.field == LinksField::Name,
+                                "index-crossref-field",
+                                200.0,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::Name;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "index-mark".to_string(),
+                                "Mark entry".to_string(),
+                                "Mark this index entry at the selection (Enter)".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.index_mark_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    let mut mark_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Page range bookmark:"))
+                        .child(
+                            entry(
+                                "index-bookmark-none".to_string(),
+                                if panel.index_bookmark.is_none() {
+                                    "✓ None".to_string()
+                                } else {
+                                    "None".to_string()
+                                },
+                                "No bookmark page range".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.index_bookmark = None;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    const MAX_INDEX_BOOKMARKS: usize = 10;
+                    for bookmark in panel.targets.bookmarks.iter().take(MAX_INDEX_BOOKMARKS) {
+                        let active = panel.index_bookmark.as_ref() == Some(bookmark);
+                        let choice = bookmark.clone();
+                        mark_row = mark_row.child(
+                            entry(
+                                format!("index-bookmark-{bookmark}"),
+                                if active {
+                                    format!("✓ {bookmark}")
+                                } else {
+                                    bookmark.clone()
+                                },
+                                format!("Index page range over bookmark {bookmark}"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.index_bookmark = Some(choice.clone());
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    if panel.targets.bookmarks.len() > MAX_INDEX_BOOKMARKS {
+                        mark_row = mark_row.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            format!(
+                                "… and {} more bookmarks (first {MAX_INDEX_BOOKMARKS} shown)",
+                                panel.targets.bookmarks.len() - MAX_INDEX_BOOKMARKS
+                            ),
+                        ));
+                    }
+                    for (selector, label, aria, active, toggle) in [
+                        (
+                            "index-bold",
+                            "Bold page number",
+                            "Index page number in bold",
+                            panel.index_bold,
+                            0u8,
+                        ),
+                        (
+                            "index-italic",
+                            "Italic page number",
+                            "Index page number in italic",
+                            panel.index_italic,
+                            1u8,
+                        ),
+                        (
+                            "index-all",
+                            "Mark all",
+                            "Mark every paragraph carrying the text",
+                            panel.index_all,
+                            2u8,
+                        ),
+                    ] {
+                        mark_row = mark_row.child(
+                            entry(
+                                selector.to_string(),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                                aria.to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        match toggle {
+                                            0 => panel.index_bold = !panel.index_bold,
+                                            1 => panel.index_italic = !panel.index_italic,
+                                            _ => panel.index_all = !panel.index_all,
+                                        }
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    // Insert/settings row: type, columns,
+                    // letter headings, right-align and —
+                    // only where it takes effect — leader.
+                    let mut settings_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Type:"));
+                    for (kind, selector) in [
+                        (IndexType::Indented, "index-type-indented"),
+                        (IndexType::RunIn, "index-type-runin"),
+                    ] {
+                        let active = panel.index_kind == kind;
+                        settings_row = settings_row.child(
+                            entry(
+                                selector.to_string(),
+                                if active {
+                                    format!("✓ {}", kind.label())
+                                } else {
+                                    kind.label().to_string()
+                                },
+                                format!("Index type {}", kind.label()),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.index_kind = kind;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    settings_row = settings_row.child(div().child("Columns:"));
+                    for columns in 1..=4u8 {
+                        let active = panel.index_columns == columns;
+                        settings_row = settings_row.child(
+                            entry(
+                                format!("index-columns-{columns}"),
+                                if active {
+                                    format!("✓ {columns}")
+                                } else {
+                                    columns.to_string()
+                                },
+                                format!("Index columns {columns}"),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.index_columns = columns;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    settings_row = settings_row
+                        .child(
+                            entry(
+                                "index-headings".to_string(),
+                                if panel.index_headings {
+                                    "✓ Letter headings".to_string()
+                                } else {
+                                    "Letter headings".to_string()
+                                },
+                                "Letter headings between index groups".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.index_headings = !panel.index_headings;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "index-right-align".to_string(),
+                                if panel.index_right_align {
+                                    "✓ Right align page numbers".to_string()
+                                } else {
+                                    "Right align page numbers".to_string()
+                                },
+                                "Page numbers right-aligned with a tab leader".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.index_right_align = !panel.index_right_align;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(div().child("Tab leader:"));
+                    for (index, leader) in ListTabLeader::ALL.iter().enumerate() {
+                        let leader = *leader;
+                        let active = panel.index_leader == leader;
+                        settings_row = settings_row.child(
+                            entry(
+                                format!("index-leader-{index}"),
+                                if active {
+                                    format!("✓ {}", leader.label())
+                                } else {
+                                    leader.label().to_string()
+                                },
+                                format!("Index tab leader {}", leader.label()),
+                                panel.index_right_align,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel
+                                        && panel.index_right_align
+                                    {
+                                        panel.index_leader = leader;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    let actions_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "index-insert".to_string(),
+                                if panel.index_state.present {
+                                    "Apply index settings".to_string()
+                                } else {
+                                    "Insert index".to_string()
+                                },
+                                if panel.index_state.present {
+                                    "Give the standing index these settings and rebuild it"
+                                        .to_string()
+                                } else {
+                                    "Insert the index at the caret".to_string()
+                                },
+                                !blocked,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.index_insert_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(
+                            entry(
+                                "index-update".to_string(),
+                                "Update index".to_string(),
+                                "Rebuild index entries and page numbers".to_string(),
+                                !blocked && panel.index_state.present,
+                            )
+                            .on_click(cx.listener(
+                                |s, _, window, cx| {
+                                    s.index_update_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(fields_row)
+                        .child(mark_row)
+                        .child(settings_row)
+                        .child(actions_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Marking keeps the selection; marks in the body are \
+                             collected. Update fields does not rebuild the index — \
+                             use Update index.",
+                        ))
+                }
             };
             div()
                 .flex()
@@ -10324,6 +11351,12 @@ impl Render for Shell {
                     })))
                     .child(toggle("Cross-ref", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Xref), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Xref, window, cx);
+                    })))
+                    .child(toggle("Figures", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Figures), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Figures, window, cx);
+                    })))
+                    .child(toggle("Index", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Index), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Index, window, cx);
                     })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
@@ -10870,6 +11903,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH22"),
         env_flag_named("WC_DEMO_BATCH23"),
         env_flag_named("WC_DEMO_BATCH24"),
+        env_flag_named("WC_DEMO_BATCH25"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -10887,7 +11921,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH21")
             || env_flag_named("WC_DEMO_BATCH22")
             || env_flag_named("WC_DEMO_BATCH23")
-            || env_flag_named("WC_DEMO_BATCH24"))
+            || env_flag_named("WC_DEMO_BATCH24")
+            || env_flag_named("WC_DEMO_BATCH25"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -12129,7 +13164,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             None
         );
@@ -12137,7 +13172,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false
+                false, false, false, false, false, false
             ),
             None
         );
@@ -12145,7 +13180,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             None
         );
@@ -12153,7 +13188,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -12172,12 +13207,13 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -12196,12 +13232,13 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -12220,12 +13257,13 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -12244,12 +13282,13 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -12268,6 +13307,7 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             })
         );
     }
@@ -12355,6 +13395,7 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -12389,6 +13430,7 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -12461,6 +13503,7 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -12857,6 +13900,7 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             },
         );
         assert_eq!(
@@ -13790,7 +14834,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -13809,6 +14853,7 @@ mod tests {
                 batch22: false,
                 batch23: false,
                 batch24: false,
+                batch25: false,
             })
         );
     }
@@ -14259,7 +15304,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -14294,7 +15339,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -14671,7 +15716,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -15103,7 +16148,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false,
+            true, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -15402,7 +16447,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false,
+            false, true, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -15555,7 +16600,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false,
+            false, false, true, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -15772,7 +16817,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false,
+            false, false, false, true, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -16253,7 +17298,7 @@ mod tests {
     fn batch23_fixture_arms_links_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false,
+            false, false, false, false, true, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -16488,7 +17533,7 @@ mod tests {
     fn batch24_fixture_arms_xref_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true,
+            false, false, false, false, false, true, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -16612,7 +17657,8 @@ mod tests {
         assert_eq!(
             view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
             content,
-            "stale panel insert changes nothing"
+            "stale panel insert changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
         );
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
@@ -16711,5 +17757,169 @@ mod tests {
                 "both tables still stand"
             );
         }
+    }
+    #[test]
+    fn batch25_fixture_arms_index_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, true,
+        )
+        .expect("batch25 fixture");
+        assert!(fixture.batch25);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        assert_eq!(doc.figures_state().labels, ["Figure"]);
+        assert_eq!(doc.index_state().marked, 2);
+        assert!(!doc.index_state().present);
+        assert_eq!(control_spec("Figures").0, "Table of figures panel");
+        assert_eq!(control_spec("Index").0, "Index panel");
+        assert_eq!(control_spec("Index").2, Some("Alt+Shift+X"));
+    }
+
+    /// Batch 25 table of figures / index through real
+    /// GPUI dispatch: toolbar Caption then Figures
+    /// (insert lists the caption, Update rebuilds),
+    /// toolbar Index (typing stays in the entry field,
+    /// Enter marks, Insert index lists it), Alt+Shift+X
+    /// opens the index panel, and a stale-pin click
+    /// refuses and changes nothing.
+    #[gpui::test]
+    fn gpui_dispatch_figures_index_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        // A caption first, through the caption panel.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Caption");
+        cx.simulate_keystrokes("kiln");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Caption inserted: Figure 1: kiln"),
+            "caption status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Table of figures at the top lists it.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Figures");
+        assert!(
+            cx.debug_bounds("figures-insert").is_some(),
+            "figures panel open"
+        );
+        assert!(
+            cx.debug_bounds("figures-label-Figure").is_some(),
+            "label choices rendered"
+        );
+        click(cx, "figures-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of figures inserted (Figure)"),
+            "figures status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow().figures_state().labels),
+            ["Figure"]
+        );
+        click(cx, "figures-update");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of figures updated"),
+            "figures update status"
+        );
+        click(cx, "toolbar-Figures");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the figures panel closed"
+        );
+
+        // Index: Alt+Shift+X opens it, typing stays in
+        // the entry field, Enter marks, Insert lists.
+        cx.simulate_keystrokes("alt-shift-x");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("index-mark").is_some(),
+            "alt-shift-x opens the index panel"
+        );
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("studio");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Index entry marked: studio"),
+            "mark status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "index-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Index inserted (1 marked entry)"),
+            "index status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().index_state().present),
+            "index present"
+        );
+        click(cx, "index-update");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Index updated"),
+            "index update status"
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, an insert click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "index-insert");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel insert changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Index");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the index panel closed"
+        );
     }
 }
