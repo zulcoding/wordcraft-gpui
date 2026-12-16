@@ -531,3 +531,134 @@ fn replace_all_survives_save_reopen() {
     assert_eq!(all_text(&mut reopened), "dog dog dog\ndog dog bird\ndog");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- Mixed shown/hidden stories (Dot PR #28 P3) ---
+
+/// One document carrying every story kind at once: shown
+/// footnote, endnote, text box, and header beside hidden
+/// parts (unreferenced note/box/header, a comment, and
+/// first-page/even-page headers whose options are off).
+/// The pre-shown Replace All total must count exactly the
+/// shown stories — no hidden part may inflate the total or
+/// be edited, and no shown note/box may be missed.
+#[test]
+fn find_total_mixed_notes_textbox_vs_hidden_parts() {
+    use std::sync::Arc;
+    use wordcraft_engine::doc::para::{InlineObject, NoteKind, ShapeKind};
+    use wordcraft_engine::doc::{Block, CharProps, Paragraph, PartKind};
+
+    let para = |text: &str| {
+        vec![Arc::new(Block::Para(Paragraph::with_text(
+            text,
+            Default::default(),
+        )))]
+    };
+    let mut doc = Document::from_text("cat body");
+    // Shown stories: footnote 2 + endnote 1 + text box 3 +
+    // header 1, plus the body's own 1 = 8 in scope.
+    let footnote = doc.add_part(PartKind::Footnote, para("cat foot cat"));
+    let endnote = doc.add_part(PartKind::Endnote, para("cat end"));
+    let textbox = doc.add_part(PartKind::TextBox, para("cat box cat cat"));
+    let header = doc.add_part(PartKind::Header, para("cat head"));
+    doc.last_section.headers.default = Some(header);
+    // Hidden parts: each carries a match that must neither
+    // count toward the total nor change on Replace All.
+    let hidden_note = doc.add_part(PartKind::Footnote, para("cat hidden note"));
+    let orphan_box = doc.add_part(PartKind::TextBox, para("cat orphan"));
+    let comment = doc.add_part(PartKind::Comment, para("cat comment"));
+    let removed_header = doc.add_part(PartKind::Header, para("cat removed"));
+    let first_header = doc.add_part(PartKind::Header, para("cat first"));
+    doc.last_section.headers.first = Some(first_header);
+    assert!(!doc.last_section.title_page, "first-page header off");
+    let even_header = doc.add_part(PartKind::Header, para("cat even"));
+    doc.last_section.headers.even = Some(even_header);
+    assert!(!doc.settings.even_odd_headers, "even-page header off");
+
+    // Anchor the shown note/box stories in the body.
+    for object in [
+        InlineObject::NoteRef {
+            kind: NoteKind::Footnote,
+            id: footnote,
+            custom: String::new(),
+        },
+        InlineObject::NoteRef {
+            kind: NoteKind::Endnote,
+            id: endnote,
+            custom: String::new(),
+        },
+        InlineObject::Shape {
+            kind: ShapeKind::TextBox,
+            w: 144.0,
+            h: 72.0,
+            fill: None,
+            stroke: None,
+            stroke_width: 0.75,
+            float: Default::default(),
+            story: Some(textbox),
+            freeform: None,
+            effects: Default::default(),
+            extra: Default::default(),
+        },
+    ] {
+        doc.insert_object(&Pos::body(0, 0), object, &CharProps::default())
+            .unwrap();
+    }
+
+    let mut v = DocumentView::from_session(Session::new(doc), "mixed".into());
+    nav(&mut v, "caret.docStart", false);
+    let st = v.find("cat", false).unwrap();
+    assert_eq!(st.count, 1, "body count is the highlight scope");
+    assert_eq!(
+        st.total, 8,
+        "shown total: body 1 + footnote 2 + endnote 1 + box 3 + header 1, hidden parts excluded"
+    );
+    assert_eq!(v.find_match_rects().len(), 1, "only body highlights");
+    assert!(!v.dirty() && !v.can_undo(), "counting is not an edit");
+
+    let replaced = v.replace_all("dog").unwrap();
+    assert_eq!(replaced, 8, "replaced == pre-shown shown-story total");
+    assert_eq!(story_text(&v, StoryRef::Part(footnote)), "dog foot dog");
+    assert_eq!(story_text(&v, StoryRef::Part(endnote)), "dog end");
+    assert_eq!(story_text(&v, StoryRef::Part(textbox)), "dog box dog dog");
+    assert_eq!(story_text(&v, StoryRef::Part(header)), "dog head");
+    // The orphan text box is the one exception to
+    // "unchanged": the engine prunes text-box stories no
+    // box shows on any edit, so it is gone rather than
+    // edited — its match was never counted or replaced.
+    assert!(
+        matches!(
+            story_text(&v, StoryRef::Part(orphan_box)).as_str(),
+            "" | "cat orphan"
+        ),
+        "orphan box pruned or untouched, never replaced"
+    );
+    for (id, text) in [
+        (hidden_note, "cat hidden note"),
+        (comment, "cat comment"),
+        (removed_header, "cat removed"),
+        (first_header, "cat first"),
+        (even_header, "cat even"),
+    ] {
+        assert_eq!(
+            story_text(&v, StoryRef::Part(id)),
+            text,
+            "hidden part {id} unchanged by Replace All"
+        );
+    }
+    assert_eq!(v.find_status().total, 0, "no shown match left");
+
+    // One undo restores every shown story together; the
+    // hidden parts were never touched in either direction.
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "mixed Replace All is one undo step");
+    assert_eq!(story_text(&v, StoryRef::Part(footnote)), "cat foot cat");
+    assert_eq!(story_text(&v, StoryRef::Part(textbox)), "cat box cat cat");
+    assert_eq!(story_text(&v, StoryRef::Part(header)), "cat head");
+    assert_eq!(
+        story_text(&v, StoryRef::Part(hidden_note)),
+        "cat hidden note"
+    );
+    v.redo().unwrap();
+    assert_eq!(story_text(&v, StoryRef::Part(endnote)), "dog end");
+    assert_eq!(story_text(&v, StoryRef::Part(comment)), "cat comment");
+}

@@ -29,6 +29,51 @@ pub struct FormatState {
     pub underline: bool,
 }
 
+/// Font color on the toolbar (batch 12): `Auto` is the
+/// document's automatic text color, `Rgb` an explicit
+/// `0xRRGGBB` value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontColor {
+    Auto,
+    Rgb(u32),
+}
+
+/// Rich font state from engine `format.state` (batch 12):
+/// the selection's family / size (points) / color, or the
+/// pending caret format at a collapsed caret. Each field is
+/// `None` exactly when the selection is mixed for it — the
+/// toolbar shows "Mixed" and no active entry, never the
+/// first run's value dressed up as the whole selection's.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FontState {
+    pub family: Option<String>,
+    pub size: Option<f32>,
+    pub color: Option<FontColor>,
+}
+
+/// Font families for the toolbar dropdown (batch 12):
+/// `document` is every family the shown stories' text
+/// actually resolves to (body, headers/footers, notes, text
+/// boxes — first-seen order), `available` every family the
+/// engine can draw with (`font.list` with `all`), minus the
+/// document ones already listed. A family the document asks
+/// for but that is not installed still appears under
+/// `document`, so re-applying it is never impossible.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontFamilies {
+    pub document: Vec<String>,
+    pub available: Vec<String>,
+}
+
+/// Word's font size list, as the engine steps through it
+/// (`format.growFont` / `format.shrinkFont`): the size
+/// dropdown offers exactly these, so a picked size and a
+/// stepped size always land on the same values.
+pub const FONT_SIZES: [f32; 17] = [
+    8.0, 9.0, 10.0, 10.5, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0, 36.0, 48.0,
+    72.0,
+];
+
 /// Paragraph alignment as seen on the page (toolbar active
 /// state). Engine `Distribute` has no toolbar button and
 /// reports as `Justify`.
@@ -710,6 +755,137 @@ impl DocumentView {
     pub fn toggle_underline(&mut self) -> Result<(), String> {
         self.run("format.underline", serde_json::json!({}))?;
         Ok(())
+    }
+
+    /// Rich font state (batch 12) from the same engine
+    /// `format.state` the B/I/U toggles read: mixed values
+    /// come back `null` and stay `None` here. At a collapsed
+    /// caret this is the pending format the next typed text
+    /// inherits, exactly as the toolbar must show it.
+    pub fn font_state(&mut self) -> FontState {
+        let v = self
+            .run("format.state", serde_json::json!({}))
+            .unwrap_or_default();
+        FontState {
+            family: v.get("font").and_then(|x| x.as_str()).map(str::to_string),
+            size: v.get("size").and_then(|x| x.as_f64()).map(|x| x as f32),
+            color: match v.get("color").and_then(|x| x.as_str()) {
+                Some("auto") => Some(FontColor::Auto),
+                Some(hex) => u32::from_str_radix(hex, 16).ok().map(FontColor::Rgb),
+                None => None,
+            },
+        }
+    }
+
+    /// Set the font family on the selection, the word at a
+    /// collapsed caret, or the pending caret format (engine
+    /// `format.font`). Undoable; a protected document
+    /// refuses through the engine guard with no mutation.
+    /// An empty/overlong name is refused here, before any
+    /// command runs, so it cannot dirty or checkpoint.
+    pub fn set_font_family(&mut self, family: &str) -> Result<(), String> {
+        let family = family.trim();
+        if family.is_empty() || family.len() > 128 {
+            return Err("font family must be a non-empty name of at most 128 bytes".into());
+        }
+        self.run("format.font", serde_json::json!({ "name": family }))?;
+        Ok(())
+    }
+
+    /// Set the font size in points (engine `format.size`,
+    /// which rounds to half points) on the selection / word
+    /// at caret / pending caret format. Undoable, protected
+    /// guard applies. Non-finite or out-of-range sizes are
+    /// refused before any command runs.
+    pub fn set_font_size(&mut self, size: f32) -> Result<(), String> {
+        if !size.is_finite() || !(1.0..=1638.0).contains(&size) {
+            return Err("font size must be between 1 and 1638 points".into());
+        }
+        self.run("format.size", serde_json::json!({ "size": size }))?;
+        Ok(())
+    }
+
+    /// Step the font size to the next value in
+    /// [`FONT_SIZES`] (engine `format.growFont`): each run
+    /// steps from its own size, so a mixed selection keeps
+    /// its relative sizes instead of flattening to one.
+    pub fn grow_font(&mut self) -> Result<(), String> {
+        self.run("format.growFont", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Step the font size down [`FONT_SIZES`] (engine
+    /// `format.shrinkFont`), per run like [`Self::grow_font`].
+    pub fn shrink_font(&mut self) -> Result<(), String> {
+        self.run("format.shrinkFont", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Set the font color (engine `format.color`): `Auto`
+    /// restores the automatic color, `Rgb` is `0xRRGGBB`.
+    /// Undoable, protected guard applies. A value wider
+    /// than 24 bits is refused before any command runs.
+    pub fn set_font_color(&mut self, color: FontColor) -> Result<(), String> {
+        let value = match color {
+            FontColor::Auto => "auto".to_string(),
+            FontColor::Rgb(rgb) if rgb <= 0xFF_FFFF => format!("{rgb:06X}"),
+            FontColor::Rgb(_) => {
+                return Err("font color must be a 0xRRGGBB value".into());
+            }
+        };
+        self.run("format.color", serde_json::json!({ "color": value }))?;
+        Ok(())
+    }
+
+    /// Families for the font dropdown: the document's own
+    /// first (style-resolved, so a heading's family counts
+    /// even with no direct run formatting), then every
+    /// available family the engine lists. Read-only: no
+    /// mutation, dirty flag, undo step, or revision bump —
+    /// `font.list` is a pure engine command and the document
+    /// scan only reads.
+    pub fn font_families(&mut self) -> FontFamilies {
+        let mut document: Vec<String> = Vec::new();
+        let push = |family: &str, list: &mut Vec<String>| {
+            let family = family.trim();
+            if !family.is_empty() && !list.iter().any(|f| f.eq_ignore_ascii_case(family)) {
+                list.push(family.to_string());
+            }
+        };
+        for story in self.session.doc.shown_stories() {
+            for path in self.session.doc.para_paths(story) {
+                let Some(para) = self.session.doc.para(story, &path) else {
+                    continue;
+                };
+                let style = para.props.style.as_deref();
+                // The paragraph mark too: an empty paragraph's
+                // family is what its caret shows.
+                let mark = self.session.doc.styles.resolve_char(style, &para.mark);
+                push(&mark.font, &mut document);
+                for (_, props) in para.run_ranges() {
+                    let resolved = self.session.doc.styles.resolve_char(style, props);
+                    push(&resolved.font, &mut document);
+                }
+            }
+        }
+        let listed = self
+            .run("font.list", serde_json::json!({ "all": true }))
+            .unwrap_or_default();
+        let mut available: Vec<String> = Vec::new();
+        if let Some(families) = listed.get("families").and_then(|x| x.as_array()) {
+            for family in families.iter().filter_map(|x| x.as_str()) {
+                if !document
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(family.trim()))
+                {
+                    push(family, &mut available);
+                }
+            }
+        }
+        FontFamilies {
+            document,
+            available,
+        }
     }
 
     /// Style-resolved paragraph formatting of the caret
@@ -2001,6 +2177,13 @@ mod style_list_tests;
 /// snapshot, save/reopen.
 #[cfg(test)]
 mod find_replace_tests;
+
+/// Batch 12 rich font tests: family/size/color apply,
+/// mixed state, per-run stepper, pending caret format,
+/// invalid-input refusal, document/available family list,
+/// protected guard, save/reopen.
+#[cfg(test)]
+mod font_tests;
 
 #[cfg(test)]
 mod tests {

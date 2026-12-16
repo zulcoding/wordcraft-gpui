@@ -9,6 +9,14 @@ limits, no daily-driver claim.
   paragraph, unit-wise drag), keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
+- Rich font formatting from the toolbar: family dropdown
+  (fonts used in the document first, then every available
+  family), size dropdown (Word's size list) with A−/A+
+  stepper (Ctrl+Shift+, / Ctrl+Shift+.), and a named color
+  palette with Auto; mixed selections show "Mixed" with no
+  active entry, a collapsed caret sets the pending format
+  typed text inherits, and protected documents refuse
+  outside editable regions with the reason in the status bar
 - Heading styles (Normal, H1–H3) and bullet/numbered lists
   with indent/outdent levels from the toolbar and keyboard
   (Ctrl+Alt+1/2/3, Ctrl+Shift+N/L, Ctrl+M / Ctrl+Shift+M);
