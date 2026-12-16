@@ -246,3 +246,160 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- Batch 18: suggestions / ignore / add to dictionary ---
+//
+// Ignore and custom-dictionary words are process-global in
+// the engine, so these tests use unique nonsense words no
+// other fixture contains: ignoring/adding one can never
+// un-flag another test's squiggle, whatever order the
+// parallel test threads run in.
+
+#[test]
+fn suggestions_at_caret_and_apply() {
+    let mut v = view("The quik brown fox.");
+    // Caret inside "quik" (bytes 4..8).
+    v.set_paragraph_selection_bytes(5, 5);
+    let content = v.content_revision();
+    let issue = v.proofing_issue().unwrap().expect("quik is an issue");
+    assert_eq!(issue.text, "quik");
+    assert_eq!(issue.kind, ProofingIssueKind::Spelling);
+    assert!(
+        !issue.suggestions.is_empty(),
+        "suggestions offered for quik"
+    );
+    let suggestion = issue.suggestions[0].clone();
+    // Reading suggestions is pure.
+    assert_eq!(v.content_revision(), content);
+    assert!(!v.dirty() && !v.can_undo());
+
+    // Stale expected word and non-suggestion are refused
+    // before any command runs: text, dirty, undo unmoved.
+    assert!(v.apply_suggestion("browm", "brown").is_err());
+    assert!(v.apply_suggestion("quik", "banana").is_err());
+    assert_eq!(v.paragraph_text(), "The quik brown fox.");
+    assert!(!v.dirty() && !v.can_undo());
+
+    // Applying a real suggestion replaces exactly the
+    // flagged word, undoable as one step.
+    v.apply_suggestion("quik", &suggestion).unwrap();
+    assert_eq!(v.paragraph_text(), format!("The {suggestion} brown fox."));
+    assert!(v.dirty() && v.can_undo());
+    assert_eq!(squiggles(&mut v), 0, "fixed word no longer flagged");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "The quik brown fox.");
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), format!("The {suggestion} brown fox."));
+}
+
+#[test]
+fn no_issue_at_caret_refuses_every_action() {
+    let mut v = view("The quick brown fox.");
+    v.set_paragraph_selection_bytes(5, 5);
+    assert_eq!(v.proofing_issue().unwrap(), None);
+    let content = v.content_revision();
+    // The engine's apply command alone would type at the
+    // caret; the bridge guard must refuse all three.
+    assert!(v.apply_suggestion("quick", "quik").is_err());
+    assert!(v.ignore_all("quick").is_err());
+    assert!(v.add_to_dictionary("quick").is_err());
+    assert_eq!(v.paragraph_text(), "The quick brown fox.");
+    assert_eq!(v.content_revision(), content);
+    assert!(!v.dirty() && !v.can_undo());
+}
+
+#[test]
+fn ignore_all_is_paint_only_and_session_wide() {
+    let word = "zxqignorbatchzz";
+    let mut v = view(&format!("A {word} here and {word} there."));
+    assert!(squiggles(&mut v) >= 1, "nonsense word flagged");
+    v.set_paragraph_selection_bytes(3, 3);
+    let paint = v.paint_generation();
+    let content = v.content_revision();
+    let autosave_edits = v.edits_since_autosave();
+
+    assert_eq!(v.ignore_all(word).unwrap(), word);
+    assert_eq!(squiggles(&mut v), 0, "both occurrences ignored");
+    assert!(v.paint_generation() > paint, "scenes refreshed");
+    assert_eq!(v.content_revision(), content, "content unmoved");
+    assert!(!v.dirty() && !v.can_undo(), "ignore is not an edit");
+    assert_eq!(v.edits_since_autosave(), autosave_edits);
+
+    // Session-wide (Word semantics): a fresh document
+    // with the same word is not flagged either.
+    let mut other = view(&format!("Another {word} entirely."));
+    assert_eq!(squiggles(&mut other), 0, "ignored for the session");
+}
+
+#[test]
+fn add_to_dictionary_persists_only_when_wired() {
+    // Unwired: kept in memory, honestly reported as not
+    // persisted.
+    let session_word = "zxqsessionbatchzz";
+    let mut v = view(&format!("A {session_word} word."));
+    v.set_paragraph_selection_bytes(3, 3);
+    assert!(squiggles(&mut v) >= 1);
+    let (added, persisted) = v.add_to_dictionary(session_word).unwrap();
+    assert_eq!(added, session_word);
+    assert!(!persisted, "no dictionary file wired, no persistence claim");
+    assert_eq!(squiggles(&mut v), 0, "word accepted in memory");
+
+    // Wired: persisted to the file, paint-only, and a
+    // fresh view wiring the same file loads it back.
+    let word = "zxqdictbatchzz";
+    let dir = std::env::temp_dir().join(format!("wc-dict-{}", std::process::id()));
+    let dict = dir.join("nested").join("custom-dictionary.txt");
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(v.custom_dictionary_path(), Some(dict.as_path()));
+    // Wiring again is a no-op; wiring must not truncate.
+    v.wire_custom_dictionary(&dict).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    assert!(squiggles(&mut v) >= 1, "flagged before adding");
+    let paint = v.paint_generation();
+    let content = v.content_revision();
+    let (added, persisted) = v.add_to_dictionary(word).unwrap();
+    assert_eq!(added, word);
+    assert!(persisted, "wired dictionary persists");
+    assert_eq!(squiggles(&mut v), 0, "added word accepted");
+    assert!(v.paint_generation() > paint, "scenes refreshed");
+    assert_eq!(v.content_revision(), content, "content unmoved");
+    assert!(!v.dirty() && !v.can_undo(), "adding is not an edit");
+
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(saved.contains(word), "word in dictionary file: {saved:?}");
+    assert!(
+        !saved.contains(session_word),
+        "session-only word never reached the file: {saved:?}"
+    );
+
+    let mut reopened = view(&format!("A {word} again."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut reopened), 0, "dictionary reloads");
+
+    // Clean the process-global dictionary back up so no
+    // other test inherits these words.
+    reopened
+        .run("file.options", serde_json::json!({ "removeWords": [word] }))
+        .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn next_proofing_issue_selects_each_issue() {
+    let mut v = view("The quik browm fox.");
+    let first = v.next_proofing_issue().unwrap().expect("first issue");
+    assert_eq!(first.text, "quik");
+    assert_eq!(v.selected_text(), "quik", "issue selected (F7)");
+    assert!(!v.dirty() && !v.can_undo(), "navigation is not an edit");
+    let second = v.next_proofing_issue().unwrap().expect("second issue");
+    assert_eq!(second.text, "browm");
+    assert_eq!(v.selected_text(), "browm");
+    // Wraps to the first issue rather than reporting done
+    // while issues remain.
+    let wrapped = v.next_proofing_issue().unwrap().expect("wraps");
+    assert_eq!(wrapped.text, "quik");
+
+    let mut clean = view("The quick brown fox.");
+    assert_eq!(clean.next_proofing_issue().unwrap(), None, "check complete");
+}

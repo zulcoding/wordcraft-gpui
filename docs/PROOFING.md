@@ -1,4 +1,4 @@
-# Proofing / spellcheck (batch 17)
+# Proofing / spellcheck (batches 17–18)
 
 Check-spelling-as-you-type in the GPUI frontend, on the
 engine's own proofing: embedded SCOWL English
@@ -51,13 +51,55 @@ proofing logic is reimplemented in the bridge or shell.
   scripts a misspelled en-US sentence, selected, with
   the language panel open (fixture-only harness, same
   guards as every demo flag).
+- **Suggestions panel** (batch 18): toolbar
+  **Suggestions** (Shift+F10) shows the spelling/grammar
+  issue at the caret with the engine's suggestions
+  (`review.suggestions`); clicking one replaces exactly
+  the flagged text (`review.applySuggestion`, one undo
+  step). The bridge re-verifies the flagged word and
+  that the pick is a current suggestion before acting,
+  so a stale panel can never type into the document.
+  **F7** selects the next issue and opens the panel
+  over it; a clean document reports the check complete.
+- **Ignore All / Add to Dictionary** (batch 18,
+  spelling only): Ignore All (`review.ignoreAll`) is
+  session-wide and unsaved, as in Word. Add to
+  Dictionary (`review.addToDictionary`) persists to
+  `$XDG_CONFIG_HOME/wordcraft-gpui/custom-dictionary.txt`
+  (else `~/.config/wordcraft-gpui/custom-dictionary.txt`;
+  `WC_CUSTOM_DICTIONARY` overrides), loaded at startup when it exists (created on the
+  first add, never by merely launching) and wired
+  into every document the shell shows, so added words
+  survive restarts and Open/Recover. Persistence is
+  verified against the file after each add — the
+  engine swallows save failures, so wiring alone is
+  never claimed as saved. With
+  no config folder known, the status bar honestly says
+  the word was added for this session only. Both are
+  paint-only: squiggles refresh, document/dirty/undo/
+  autosave do not move.
+- **Insert picture** (batch 18): toolbar **Image**
+  opens a file picker; the engine (`insert.picture`)
+  probes the file's magic bytes (PNG, JPEG, GIF, WebP,
+  BMP, TIFF, WMF, EMF — the extension is never trusted),
+  inserts inline at natural size fitted to the text
+  column, file name as alt text. Missing/non-file/
+  over-200 MB paths are refused in the bridge before
+  any command runs. Undoable, .docx round-trips, and
+  the hybrid-raster banner counts it as an image.
+- **Screenshot fixture** (batch 18):
+  `WC_SHOT=1 WC_DEMO_BATCH18=1` scripts the misspelled
+  en-US sentence with a generated BMP picture inserted
+  after it, caret inside "quik", suggestions panel open.
 
 ## Honest limits
 
-- No suggestions/ignore/add-to-dictionary UI yet
-  (engine commands `review.suggestions`,
-  `review.ignoreAll`, `review.addToDictionary` exist;
-  wiring them is a later batch).
+- No right-click context menu yet: suggestions live in
+  the toolbar panel (Shift+F10 / F7), not on the
+  squiggle itself. No custom-dictionary editor UI
+  (add/remove via the panel/bridge only), and picture
+  resize/crop/wrap controls are not wired — insert
+  only, at natural size.
 - No language-pack/dictionary installation, and no
   document-scope language apply in the panel (selection
   scope only, like Word's default).
