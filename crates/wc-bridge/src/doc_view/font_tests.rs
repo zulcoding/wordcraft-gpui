@@ -1,11 +1,12 @@
-//! Batch 12 rich font tests: family / size / color through
-//! the bridge API the GPUI toolbar uses, on real engine
-//! documents — every mutation is an engine command
-//! (`format.font`, `format.size`, `format.growFont`,
-//! `format.shrinkFont`, `format.color`), never reimplemented
-//! here, so pending caret format, mixed state, undo
-//! grouping, the protected guard, and .docx round-trip are
-//! the engine's own.
+//! Batch 12 rich font tests: Latin and East Asian family /
+//! size / color through the bridge API the GPUI toolbar
+//! uses, on real engine documents — every mutation is an
+//! engine command (`format.font` `name` / `eastAsia`,
+//! `format.size`, `format.growFont`, `format.shrinkFont`,
+//! `format.color`), never reimplemented here, so the
+//! script-specific slots, pending-vs-inside-word caret
+//! targeting, mixed state, undo grouping, the protected
+//! guard, and .docx round-trip are the engine's own.
 
 use super::style_list_tests::{fixture_view, nested_styles_xml, numbering_xml, read_only_settings};
 use super::*;
@@ -39,6 +40,8 @@ fn font_apply_selection_state_and_undo_redo() {
         v.font_state(),
         FontState {
             family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
         }
@@ -64,6 +67,8 @@ fn font_apply_selection_state_and_undo_redo() {
         v.font_state(),
         FontState {
             family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
         },
@@ -148,6 +153,8 @@ fn font_pending_caret_format_inherited_by_typing() {
         v.font_state(),
         FontState {
             family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
             size: Some(24.0),
             color: Some(FontColor::Rgb(0x00_70C0)),
         },
@@ -161,6 +168,8 @@ fn font_pending_caret_format_inherited_by_typing() {
         v.font_state(),
         FontState {
             family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
             size: Some(24.0),
             color: Some(FontColor::Rgb(0x00_70C0)),
         },
@@ -193,6 +202,10 @@ fn font_invalid_inputs_refuse_without_mutation() {
     }
     for family in ["", "   ", &"x".repeat(129)] {
         assert!(v.set_font_family(family).is_err(), "family refused");
+        assert!(
+            v.set_east_asian_font_family(family).is_err(),
+            "East Asian family refused"
+        );
     }
     assert!(v.set_font_color(FontColor::Rgb(0x100_0000)).is_err());
 
@@ -249,7 +262,9 @@ fn font_families_document_first_then_available_unique() {
         !families.available.is_empty(),
         "engine lists available families"
     );
-    // No family appears twice across both sections.
+    // No family appears twice across the Latin document
+    // section and the available section (an East Asian
+    // document family is a separate slot's list).
     let mut seen: Vec<String> = Vec::new();
     for family in families.document.iter().chain(&families.available) {
         let key = family.to_lowercase();
@@ -285,6 +300,7 @@ fn font_protected_guard_refuses_and_editable_region_works() {
     let before = v.font_state();
     let rev = v.revision();
     assert!(v.set_font_family("Georgia").is_err());
+    assert!(v.set_east_asian_font_family("SimSun").is_err());
     assert!(v.set_font_size(20.0).is_err());
     assert!(v.set_font_color(FontColor::Rgb(0xFF_0000)).is_err());
     assert!(v.grow_font().is_err());
@@ -335,6 +351,8 @@ fn font_save_reopen_round_trip() {
         reopened.font_state(),
         FontState {
             family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
             size: Some(18.0),
             color: Some(FontColor::Rgb(0xC0_0000)),
         },
@@ -344,4 +362,187 @@ fn font_save_reopen_round_trip() {
     reopened.select_all().unwrap();
     assert_eq!(reopened.font_state(), FontState::default());
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn font_mixed_script_latin_and_east_asian_slots_target_separately() {
+    // Dot PR #29 P2: one selection, two scripts, two
+    // families. The Latin control must not claim or clobber
+    // the East Asian family, and vice versa.
+    let mut v = view("Hello \u{4f60}\u{597d}\u{4e16}\u{754c}");
+    v.select_all().unwrap();
+    assert_eq!(
+        v.font_state().east_asian_family,
+        None,
+        "East Asian slot unset before any East Asian choice"
+    );
+    assert!(!v.font_state().east_asian_named);
+
+    v.set_font_family("Georgia").unwrap();
+    v.set_east_asian_font_family("SimSun").unwrap();
+    let st = v.font_state();
+    assert_eq!(st.family.as_deref(), Some("Georgia"), "Latin slot");
+    assert_eq!(
+        st.east_asian_family.as_deref(),
+        Some("SimSun"),
+        "East Asian slot reported separately, not as the Latin family"
+    );
+    assert!(st.east_asian_named, "SimSun is a named East Asian face");
+
+    // Changing the Latin family leaves the East Asian one.
+    v.set_font_family("Arial").unwrap();
+    let st = v.font_state();
+    assert_eq!(st.family.as_deref(), Some("Arial"));
+    assert_eq!(st.east_asian_family.as_deref(), Some("SimSun"));
+
+    // Changing the East Asian family leaves the Latin one.
+    v.set_east_asian_font_family("Noto Sans CJK SC").unwrap();
+    let st = v.font_state();
+    assert_eq!(st.family.as_deref(), Some("Arial"));
+    assert_eq!(st.east_asian_family.as_deref(), Some("Noto Sans CJK SC"));
+
+    // Document lists are per slot: the East Asian family is
+    // re-appliable from its own list (installed or not) and
+    // is not presented as a Latin document font, nor
+    // duplicated under available.
+    let families = v.font_families();
+    assert!(
+        families
+            .document_east_asian
+            .iter()
+            .any(|f| f == "Noto Sans CJK SC"),
+        "East Asian document list: {:?}",
+        families.document_east_asian
+    );
+    assert!(
+        !families.document.iter().any(|f| f == "Noto Sans CJK SC"),
+        "East Asian family not a Latin document font: {:?}",
+        families.document
+    );
+    assert!(
+        !families.available.iter().any(|f| f == "Noto Sans CJK SC"),
+        "document East Asian family not duplicated as available"
+    );
+
+    // Each slot change is its own undo step.
+    v.undo().unwrap();
+    assert_eq!(v.font_state().east_asian_family.as_deref(), Some("SimSun"));
+    assert_eq!(v.font_state().family.as_deref(), Some("Arial"));
+    v.undo().unwrap();
+    assert_eq!(v.font_state().family.as_deref(), Some("Georgia"));
+    assert_eq!(v.font_state().east_asian_family.as_deref(), Some("SimSun"));
+    v.undo().unwrap();
+    assert_eq!(
+        v.font_state().east_asian_family,
+        None,
+        "undoing the East Asian choice unsets the slot again"
+    );
+    assert_eq!(v.font_state().family.as_deref(), Some("Georgia"));
+
+    // Mixed East Asian slot, uniform Latin: East Asian
+    // reports the engine null (mixed-or-unset, never the
+    // first run's face) while Latin stays uniform.
+    let cjk = "Hello ".len();
+    select(&mut v, cjk, cjk + "\u{4f60}\u{597d}".len());
+    v.set_east_asian_font_family("SimSun").unwrap();
+    let end = v.paragraph_text().len();
+    select(&mut v, cjk + "\u{4f60}\u{597d}".len(), end);
+    v.set_east_asian_font_family("Noto Sans CJK SC").unwrap();
+    v.select_all().unwrap();
+    let st = v.font_state();
+    assert_eq!(st.family.as_deref(), Some("Georgia"), "Latin uniform");
+    assert_eq!(st.east_asian_family, None, "East Asian mixed");
+    assert!(!st.east_asian_named);
+}
+
+#[test]
+fn font_east_asian_save_reopen_round_trip() {
+    let dir = std::env::temp_dir().join(format!("wc-font-ea-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("font-ea.docx");
+
+    let mut v = view("Hello \u{4f60}\u{597d}");
+    v.select_all().unwrap();
+    v.set_font_family("Georgia").unwrap();
+    v.set_east_asian_font_family("SimSun").unwrap();
+    v.save_to(&target).unwrap();
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    reopened.select_all().unwrap();
+    let st = reopened.font_state();
+    assert_eq!(st.family.as_deref(), Some("Georgia"));
+    assert_eq!(
+        st.east_asian_family.as_deref(),
+        Some("SimSun"),
+        "w:eastAsia survives save/reopen"
+    );
+    assert!(st.east_asian_named);
+    assert!(
+        reopened
+            .font_families()
+            .document_east_asian
+            .iter()
+            .any(|f| f == "SimSun"),
+        "reopened East Asian family is a document font"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn font_caret_inside_word_formats_word_between_words_is_pending() {
+    // The pending claim, precisely: a caret inside a word
+    // formats that whole word; only a caret between words
+    // sets pending format for typed text.
+    let mut v = view("plain words");
+    let original = v.font_state().family;
+
+    // Inside "plain" (between p and l): the whole word
+    // takes the family, in both slots; "words" does not.
+    select(&mut v, 2, 2);
+    assert!(!v.has_selection(), "collapsed caret inside a word");
+    v.set_font_family("Georgia").unwrap();
+    v.set_east_asian_font_family("SimSun").unwrap();
+    assert_eq!(v.paragraph_text(), "plain words", "no text edited");
+    select(&mut v, 0, 5);
+    let st = v.font_state();
+    assert_eq!(
+        st.family.as_deref(),
+        Some("Georgia"),
+        "whole word formatted"
+    );
+    assert_eq!(st.east_asian_family.as_deref(), Some("SimSun"));
+    select(&mut v, 6, 11);
+    assert_eq!(v.font_state().family, original, "next word untouched");
+    assert_eq!(v.font_state().east_asian_family, None);
+
+    // Between words (after the space, before "words" is
+    // still a word edge; use the paragraph start): pending
+    // only — the existing word keeps its format and typed
+    // text inherits the pending one.
+    let mut v = view("plain");
+    select(&mut v, 0, 0);
+    v.set_font_family("Georgia").unwrap();
+    v.set_east_asian_font_family("SimSun").unwrap();
+    select(&mut v, 0, 5);
+    assert_eq!(
+        v.font_state().family,
+        original,
+        "pending at a word edge formats no existing text"
+    );
+    assert_eq!(v.font_state().east_asian_family, None);
+    select(&mut v, 0, 0);
+    v.insert_text("\u{4f60}").unwrap();
+    select(&mut v, 0, "\u{4f60}".len());
+    let st = v.font_state();
+    assert_eq!(
+        st.family.as_deref(),
+        Some("Georgia"),
+        "typed text inherits pending Latin"
+    );
+    assert_eq!(
+        st.east_asian_family.as_deref(),
+        Some("SimSun"),
+        "typed CJK inherits pending East Asian"
+    );
+    assert!(st.east_asian_named);
 }

@@ -9,12 +9,22 @@ limits, no daily-driver claim.
   paragraph, unit-wise drag), keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
-- Rich font formatting from the toolbar: family dropdown
-  (fonts used in the document first, then every available
-  family), size dropdown (Word's size list) with A−/A+
-  stepper (Ctrl+Shift+, / Ctrl+Shift+.), and a named color
-  palette with Auto; mixed selections show "Mixed" with no
-  active entry, a collapsed caret sets the pending format
+- Rich font formatting from the toolbar: separate Latin
+  (also complex-script) and East Asian (`w:eastAsia`)
+  family dropdowns — each lists that slot's document
+  fonts first, then every available family, and picking
+  in one targets only that slot (except Word's rule that
+  picking an installed East Asian face as the Latin
+  family also sets the East Asian slot) — size dropdown
+  (Word's size list) with A−/A+ stepper (Ctrl+Shift+, /
+  Ctrl+Shift+.), and a named color palette with Auto;
+  mixed selections show "Mixed" with no active entry
+  (the East Asian button shows "Mixed/unset", since the
+  engine does not distinguish a mixed East Asian slot
+  from an unset one, and an unresolved East Asian theme
+  slot is marked "(fallback)"), a caret inside a word
+  formats that whole word while a caret between words
+  (or in an empty paragraph) sets the pending format
   typed text inherits, and protected documents refuse
   outside editable regions with the reason in the status bar
 - Heading styles (Normal, H1–H3) and bullet/numbered lists

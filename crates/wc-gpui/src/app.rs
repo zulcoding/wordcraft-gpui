@@ -52,10 +52,14 @@ const FONT_COLORS: [(&str, FontColor); 16] = [
 ];
 
 /// Which font dropdown/palette is open under the toolbar
-/// (batch 12). One at a time, like the find bar row.
+/// (batch 12). One at a time, like the find bar row. The
+/// Latin and East Asian families are separate menus
+/// because they target separate script slots: picking in
+/// one never silently rewrites the other (Dot PR #29 P2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FontMenu {
     Family,
+    EastAsianFamily,
     Size,
     Color,
 }
@@ -70,10 +74,29 @@ fn font_size_label(size: f32) -> String {
     }
 }
 
-/// Family button label: the uniform family, or "Mixed" —
-/// never the first run's family for a mixed selection.
+/// Latin family button label: the uniform Latin (and
+/// complex-script) family, or "Mixed" — never the first
+/// run's family for a mixed selection, and never the East
+/// Asian family dressed up as the Latin one.
 fn font_family_label(state: &FontState) -> String {
-    state.family.clone().unwrap_or_else(|| "Mixed".into())
+    match &state.family {
+        Some(family) => format!("Latin: {family}"),
+        None => "Latin: Mixed".into(),
+    }
+}
+
+/// East Asian family button label. A named/theme-resolved
+/// face shows plainly; the engine's fallback report (an
+/// unresolved East Asian theme slot drawn in the Latin
+/// family) is marked `(fallback)` so it is not claimed as
+/// a named East Asian choice; the engine's null is mixed
+/// *or* unset, and the label says exactly that.
+fn east_asian_family_label(state: &FontState) -> String {
+    match (&state.east_asian_family, state.east_asian_named) {
+        (Some(family), true) => format!("EA: {family}"),
+        (Some(family), false) => format!("EA: {family} (fallback)"),
+        (None, _) => "EA: Mixed/unset".into(),
+    }
 }
 
 /// Size button label, mixed-honest like the family label.
@@ -372,14 +395,17 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
-        // selected in Georgia 16 dark red — toolbar family /
-        // size / color bar show the uniform state, and the
-        // family dropdown opens over it in `Shell::new`.
+        // selected in Georgia 16 dark red with SimSun as its
+        // East Asian family — toolbar Latin / EA / size /
+        // color bar show the uniform per-slot state, and the
+        // East Asian dropdown opens over it in `Shell::new`
+        // with SimSun checked under its own document list.
         let _ = doc.nav("caret.docStart", false);
         let _ = doc.nav("caret.paraDown", false);
         let _ = doc.nav("caret.paraDown", false);
         let _ = doc.select_paragraph();
         let _ = doc.set_font_family("Georgia");
+        let _ = doc.set_east_asian_font_family("SimSun");
         let _ = doc.set_font_size(16.0);
         let _ = doc.set_font_color(FontColor::Rgb(0xC00000));
     }
@@ -1314,11 +1340,11 @@ impl Shell {
         } else {
             None
         };
-        // Batch 12 screenshot fixture: family dropdown open
-        // over the scripted Georgia selection, document
-        // fonts first.
+        // Batch 12 screenshot fixture: East Asian family
+        // dropdown open over the scripted Georgia/SimSun
+        // selection, its document fonts first.
         let (font_menu, font_families) = if fixture.is_some_and(|f| f.batch12) {
-            (Some(FontMenu::Family), doc.font_families())
+            (Some(FontMenu::EastAsianFamily), doc.font_families())
         } else {
             (None, FontFamilies::default())
         };
@@ -1404,7 +1430,7 @@ impl Shell {
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
-            if menu == FontMenu::Family {
+            if matches!(menu, FontMenu::Family | FontMenu::EastAsianFamily) {
                 self.font_families = self.doc.borrow_mut().font_families();
             }
             self.font_menu = Some(menu);
@@ -2609,10 +2635,13 @@ impl Render for Shell {
         };
 
         // Font menu row (batch 12), built only when a menu is
-        // open: family dropdown (document fonts first, then
-        // every available family, scrollable), size dropdown
-        // (Word's list), or color palette. The active entry
-        // is highlighted; a mixed selection highlights none.
+        // open: a family dropdown per script slot (that
+        // slot's document fonts first, then every available
+        // family, scrollable), size dropdown (Word's list),
+        // or color palette. The active entry is highlighted
+        // per slot — a named East Asian face only in the EA
+        // menu, never the Latin family standing in for it;
+        // a mixed selection highlights none.
         let font_menu_row = self.font_menu.map(|menu| {
             let panel = div()
                 .flex()
@@ -2621,16 +2650,31 @@ impl Render for Shell {
                 .bg(rgb(0x2a2d2e))
                 .text_color(rgb(0xeeeeee));
             match menu {
-                FontMenu::Family => {
+                FontMenu::Family | FontMenu::EastAsianFamily => {
+                    let east_asian = menu == FontMenu::EastAsianFamily;
                     let row = |family: &String, section: &'static str| {
-                        let active = font
-                            .family
-                            .as_deref()
-                            .is_some_and(|f| f.eq_ignore_ascii_case(family));
+                        let active = if east_asian {
+                            font.east_asian_named
+                                && font
+                                    .east_asian_family
+                                    .as_deref()
+                                    .is_some_and(|f| f.eq_ignore_ascii_case(family))
+                        } else {
+                            font.family
+                                .as_deref()
+                                .is_some_and(|f| f.eq_ignore_ascii_case(family))
+                        };
                         let name = family.clone();
-                        let selector = format!("font-family-{family}");
+                        let selector = if east_asian {
+                            format!("font-east-asian-family-{family}")
+                        } else {
+                            format!("font-family-{family}")
+                        };
                         div()
-                            .id(format!("{section}-{family}"))
+                            .id(format!(
+                                "{}-{section}-{family}",
+                                if east_asian { "ea" } else { "latin" }
+                            ))
                             .debug_selector(move || selector.clone())
                             .px_2()
                             .py_1()
@@ -2644,23 +2688,40 @@ impl Render for Shell {
                                 family.clone()
                             })
                             .on_click(cx.listener(move |s, _, window, cx| {
-                                let result = s.doc.borrow_mut().set_font_family(&name);
+                                let result = if east_asian {
+                                    s.doc.borrow_mut().set_east_asian_font_family(&name)
+                                } else {
+                                    s.doc.borrow_mut().set_font_family(&name)
+                                };
                                 s.apply_font(result, true);
                                 window.focus(&s.focus, cx);
                                 cx.notify();
                             }))
                     };
+                    let (list_id, heading, document) = if east_asian {
+                        (
+                            "font-east-asian-family-list",
+                            "East Asian — in document",
+                            &self.font_families.document_east_asian,
+                        )
+                    } else {
+                        (
+                            "font-family-list",
+                            "Latin / complex script — in document",
+                            &self.font_families.document,
+                        )
+                    };
                     let mut list = div()
-                        .id("font-family-list")
-                        .debug_selector(|| "font-family-list".to_string())
+                        .id(list_id)
+                        .debug_selector(move || list_id.to_string())
                         .flex()
                         .flex_col()
                         .gap_1()
                         .w_72()
                         .max_h(px(260.0))
                         .overflow_y_scroll()
-                        .child(div().text_color(rgb(0x999999)).child("In document"));
-                    for family in &self.font_families.document {
+                        .child(div().text_color(rgb(0x999999)).child(heading));
+                    for family in document {
                         list = list.child(row(family, "doc"));
                     }
                     list = list.child(div().text_color(rgb(0x999999)).child("All fonts"));
@@ -2952,7 +3013,7 @@ impl Render for Shell {
                         div()
                             .id("FontFamily")
                             .debug_selector(|| "toolbar-FontFamily".to_string())
-                            .w_40()
+                            .w(px(176.0))
                             .px_3()
                             .py_1()
                             .rounded_md()
@@ -2964,6 +3025,24 @@ impl Render for Shell {
                             .child(format!("{} ▾", font_family_label(&font)))
                             .on_click(cx.listener(|s, _, window, cx| {
                                 s.toggle_font_menu(FontMenu::Family, window, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("EastAsianFontFamily")
+                            .debug_selector(|| "toolbar-EastAsianFontFamily".to_string())
+                            .w(px(176.0))
+                            .px_3()
+                            .py_1()
+                            .rounded_md()
+                            .overflow_hidden()
+                            .bg(if self.font_menu == Some(FontMenu::EastAsianFamily) { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                            .text_color(rgb(0xeeeeee))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgb(0x3d3d3d)))
+                            .child(format!("{} ▾", east_asian_family_label(&font)))
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.toggle_font_menu(FontMenu::EastAsianFamily, window, cx);
                             })),
                     )
                     .child(
@@ -4866,14 +4945,31 @@ mod tests {
         assert_eq!(font_size_label(10.5), "10.5");
         let uniform = FontState {
             family: Some("Georgia".into()),
+            east_asian_family: Some("SimSun".into()),
+            east_asian_named: true,
             size: Some(16.0),
             color: Some(FontColor::Rgb(0xC00000)),
         };
-        assert_eq!(font_family_label(&uniform), "Georgia");
+        assert_eq!(font_family_label(&uniform), "Latin: Georgia");
+        assert_eq!(east_asian_family_label(&uniform), "EA: SimSun");
         assert_eq!(font_size_button_label(&uniform), "16");
-        // Mixed (None) never borrows the first run's value.
-        assert_eq!(font_family_label(&FontState::default()), "Mixed");
+        // Mixed (None) never borrows the first run's value,
+        // and the East Asian null is mixed-or-unset, not
+        // plain "Mixed".
+        assert_eq!(font_family_label(&FontState::default()), "Latin: Mixed");
+        assert_eq!(
+            east_asian_family_label(&FontState::default()),
+            "EA: Mixed/unset"
+        );
         assert_eq!(font_size_button_label(&FontState::default()), "Mixed");
+        // An unresolved East Asian theme slot drawn in the
+        // Latin family is a fallback, not a named EA choice.
+        let fallback = FontState {
+            east_asian_family: Some("Georgia".into()),
+            east_asian_named: false,
+            ..uniform.clone()
+        };
+        assert_eq!(east_asian_family_label(&fallback), "EA: Georgia (fallback)");
     }
 
     #[test]
@@ -4894,13 +4990,24 @@ mod tests {
             doc.font_state(),
             FontState {
                 family: Some("Georgia".into()),
+                east_asian_family: Some("SimSun".into()),
+                east_asian_named: true,
                 size: Some(16.0),
                 color: Some(FontColor::Rgb(0xC00000)),
             }
         );
+        let families = doc.font_families();
         assert!(
-            doc.font_families().document.iter().any(|f| f == "Georgia"),
-            "Georgia is a document font after the fixture"
+            families.document.iter().any(|f| f == "Georgia"),
+            "Georgia is a Latin document font after the fixture"
+        );
+        assert!(
+            families.document_east_asian.iter().any(|f| f == "SimSun"),
+            "SimSun is an East Asian document font after the fixture"
+        );
+        assert!(
+            !families.document.iter().any(|f| f == "SimSun"),
+            "SimSun is not presented as a Latin document font"
         );
     }
 
@@ -4935,15 +5042,79 @@ mod tests {
         let menu =
             |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.font_menu);
 
-        // Family dropdown: the sample's own family is listed
-        // under "In document" and applying it closes the menu.
-        let family = font_state(cx).family.expect("uniform sample family");
+        // Latin family dropdown (Dot PR #29 P3): pick a
+        // *different* family than the sample's own, assert
+        // the change actually lands, then undo it — picking
+        // the already-active family would prove nothing.
+        let before = font_state(cx);
+        let family = before.family.clone().expect("uniform sample family");
         click(cx, "toolbar-FontFamily");
         assert_eq!(menu(cx), Some(FontMenu::Family));
-        let family_row: &'static str = Box::leak(format!("font-family-{family}").into_boxed_str());
-        click(cx, family_row);
+        let other = view.read_with(cx, |shell, _| {
+            shell
+                .font_families
+                .available
+                .first()
+                .expect("available families listed")
+                .clone()
+        });
+        assert_ne!(other, family, "available list excludes document fonts");
+        let other_row: &'static str = Box::leak(format!("font-family-{other}").into_boxed_str());
+        click(cx, other_row);
         assert_eq!(menu(cx), None, "applying a family closes the menu");
-        assert_eq!(font_state(cx).family.as_deref(), Some(family.as_str()));
+        assert_eq!(
+            font_state(cx).family.as_deref(),
+            Some(other.as_str()),
+            "Latin family changed to the picked family"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(
+            font_state(cx).family.as_deref(),
+            Some(family.as_str()),
+            "undo restores the sample family"
+        );
+        assert_eq!(
+            font_state(cx).east_asian_family,
+            before.east_asian_family,
+            "undo also restores the East Asian slot"
+        );
+
+        // East Asian dropdown: picking there sets only the
+        // East Asian slot; the Latin family is untouched,
+        // and undo restores the previous East Asian state.
+        click(cx, "toolbar-EastAsianFontFamily");
+        assert_eq!(menu(cx), Some(FontMenu::EastAsianFamily));
+        let ea_other = view.read_with(cx, |shell, _| {
+            shell
+                .font_families
+                .available
+                .first()
+                .expect("available families listed")
+                .clone()
+        });
+        let ea_row: &'static str =
+            Box::leak(format!("font-east-asian-family-{ea_other}").into_boxed_str());
+        click(cx, ea_row);
+        assert_eq!(menu(cx), None, "applying an EA family closes the menu");
+        let st = font_state(cx);
+        assert_eq!(
+            st.east_asian_family.as_deref(),
+            Some(ea_other.as_str()),
+            "East Asian family changed to the picked family"
+        );
+        assert!(st.east_asian_named);
+        assert_eq!(
+            st.family.as_deref(),
+            Some(family.as_str()),
+            "Latin family untouched by the EA pick"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        let st = font_state(cx);
+        assert_eq!(
+            st.east_asian_family, before.east_asian_family,
+            "undo restores the previous East Asian state"
+        );
+        assert_eq!(st.family.as_deref(), Some(family.as_str()));
 
         // Size dropdown: pick 18.
         click(cx, "toolbar-FontSize");
