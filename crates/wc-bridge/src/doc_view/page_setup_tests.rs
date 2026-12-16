@@ -626,3 +626,205 @@ fn columns_separator_rejects_inconsistent_stored_widths() {
         assert!(!columns_of(&v)[0].2, "separator untouched");
     }
 }
+
+/// (page_w, page_h, landscape, top, bottom, left,
+/// right) of every section, for no-mutation snapshots.
+fn page_of(v: &DocumentView) -> Vec<(f32, f32, bool, f32, f32, f32, f32)> {
+    v.session
+        .doc
+        .sections()
+        .iter()
+        .map(|(_, s)| {
+            (
+                s.page_w,
+                s.page_h,
+                s.landscape,
+                s.margin_top,
+                s.margin_bottom,
+                s.margin_left,
+                s.margin_right,
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn margins_and_orientation_refuse_to_strand_existing_columns() {
+    // Three equal columns at 180 pt space fit the
+    // 468 pt text width exactly at 36 pt each. Exact
+    // margins leaving 324 pt, and the Wide preset
+    // (also 324 pt), would strand them: both refuse
+    // and change nothing — no revision, dirty flag,
+    // undo step, margin, or column moves.
+    let mut doc = Document::from_text("Stranded columns.");
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 180.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_margins(72.0, 72.0, 144.0, 144.0).is_err(),
+        "exact margins stranding columns refuse"
+    );
+    assert!(
+        v.set_margin_preset(MarginPreset::Wide).is_err(),
+        "Wide preset stranding columns refuses"
+    );
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
+    assert_eq!(page_of(&v), page, "refusals move no margin");
+    assert_eq!(columns_of(&v), columns, "refusals move no column");
+
+    // Regression: valid columns and shrinking the
+    // margins (wider text, 540 pt) applies cleanly,
+    // columns untouched.
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert!(approx(v.page_setup_state().margin_left_pt, 36.0));
+    assert_eq!(columns_of(&v), columns, "columns kept");
+
+    // Stored Left widths (144 + 36 + 288 = 468 pt):
+    // shrinking the margins widens the text past the
+    // stored row and applies — the row need not fill
+    // the width — but margins leaving 396 pt refuse,
+    // widths and margins untouched.
+    let mut doc = Document::from_text("Stored widths.");
+    doc.last_section.columns.count = 2;
+    doc.last_section.columns.space = 36.0;
+    doc.last_section.columns.widths = vec![(144.0, 36.0), (288.0, 0.0)];
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert_eq!(
+        columns_of(&v)[0].3,
+        vec![(144.0, 36.0), (288.0, 0.0)],
+        "stored widths kept when margins shrink"
+    );
+    let content = v.content_revision();
+    let page = page_of(&v);
+    assert!(
+        v.set_margins(72.0, 72.0, 108.0, 108.0).is_err(),
+        "stored row wider than the new text refuses"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(page_of(&v), page, "refusal moves no margin");
+    assert_eq!(columns_of(&v)[0].3, vec![(144.0, 36.0), (288.0, 0.0)]);
+
+    // Orientation: landscape text is 648 pt, where
+    // three columns at 270 pt space are 36 pt each;
+    // turning portrait leaves 468 pt and strands
+    // them, so it refuses and the page stays
+    // landscape. Reducing the space first lets the
+    // same turn through.
+    let mut doc = Document::from_text("Turn the page.");
+    doc.last_section.landscape = true;
+    doc.last_section.page_w = 792.0;
+    doc.last_section.page_h = 612.0;
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 270.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_orientation(false).is_err(),
+        "portrait stranding columns refuses"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusal records nothing");
+    assert_eq!(page_of(&v), page, "still landscape, margins unrotated");
+    assert_eq!(columns_of(&v), columns, "refusal moves no column");
+    v.set_column_space(36.0).unwrap();
+    v.set_orientation(false).unwrap();
+    assert!(!v.page_setup_state().landscape, "portrait now fits");
+
+    // Stored widths turn the same way: a Left row
+    // filling the 648 pt landscape text cannot turn
+    // into the 468 pt portrait text.
+    let mut doc = Document::from_text("Stored turn.");
+    doc.last_section.landscape = true;
+    doc.last_section.page_w = 792.0;
+    doc.last_section.page_h = 612.0;
+    doc.last_section.columns.count = 2;
+    doc.last_section.columns.space = 36.0;
+    doc.last_section.columns.widths = vec![(204.0, 36.0), (408.0, 0.0)];
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    assert!(v.set_orientation(false).is_err(), "stored row refuses");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(v.page_setup_state().landscape, "still landscape");
+}
+
+#[test]
+fn margins_and_orientation_column_fit_covers_every_section() {
+    // Spanning selection: only the second section's
+    // columns would strand at the new margins, but
+    // the refusal protects both — neither section's
+    // margins or columns move. Shrinking the margins
+    // instead applies to both.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 1, 3, 180.0, false, vec![]);
+    select_both_sections(&mut v);
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_margins(72.0, 72.0, 144.0, 144.0).is_err(),
+        "second section's columns block the margins"
+    );
+    assert!(
+        v.set_margin_preset(MarginPreset::Wide).is_err(),
+        "second section's columns block the preset"
+    );
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(page_of(&v), page, "neither section's margins move");
+    assert_eq!(columns_of(&v), columns, "neither section's columns move");
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert!(
+        page_of(&v).iter().all(|p| approx(p.5, 36.0)),
+        "shrinking margins applies to both sections"
+    );
+
+    // Mixed orientations under one selection: the
+    // landscape section's columns strand in portrait,
+    // so turning both portrait refuses and the
+    // already-portrait section is not touched either.
+    let mut v = two_sections();
+    {
+        let end = v.session.doc.sections()[1].0;
+        let section = v.session.doc.section_mut(end);
+        section.landscape = true;
+        section.page_w = 792.0;
+        section.page_h = 612.0;
+    }
+    set_section_columns(&mut v, 1, 3, 270.0, false, vec![]);
+    select_both_sections(&mut v);
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_orientation(false).is_err(),
+        "landscape section's columns block the turn"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(page_of(&v), page, "neither section turns or rotates");
+    assert_eq!(columns_of(&v), columns, "neither section's columns move");
+
+    // From a header, the engine-resolved section's
+    // columns are judged the same way.
+    let mut v = two_sections();
+    set_section_columns(&mut v, 0, 3, 180.0, false, vec![]);
+    v.nav("caret.docStart", false).unwrap();
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    let content = v.content_revision();
+    let page = page_of(&v);
+    assert!(
+        v.set_margins(72.0, 72.0, 144.0, 144.0).is_err(),
+        "header caret: stranding margins refuse"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(page_of(&v), page, "refusal moves no margin");
+    v.set_margins(72.0, 72.0, 36.0, 36.0).unwrap();
+    assert!(approx(page_of(&v)[0].5, 36.0), "shrinking applies");
+    assert!(approx(page_of(&v)[1].5, 72.0), "second section untouched");
+    v.close_header_footer().unwrap();
+}

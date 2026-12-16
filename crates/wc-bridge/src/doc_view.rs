@@ -490,6 +490,52 @@ impl PageSetupState {
         self.page_w_pt - self.margin_left_pt - self.margin_right_pt - self.gutter_pt
     }
 
+    /// Whether this section's existing columns still
+    /// fit a new text width — the preflight a margin or
+    /// orientation change runs on every touched section
+    /// before any command, so narrowing the text can
+    /// never strand columns that no longer fit (the
+    /// engine checks neither). Equal columns are
+    /// derived from the text width, so each must keep
+    /// the 18 pt minimum at the new width, space
+    /// included. Stored widths are absolute geometry:
+    /// they fit while each column keeps 18 pt, no gap
+    /// is negative, and the whole row fits inside the
+    /// new width (the
+    /// engine's own 1 pt slack for stored widths) —
+    /// shrinking the margins so the text widens past
+    /// the stored row is fine, the row need not fill
+    /// the width. The last column's stored space
+    /// after is not geometry (the engine zeroes it),
+    /// so it is neither counted nor judged.
+    fn existing_columns_fit(&self, new_text_width_pt: f32) -> bool {
+        if !new_text_width_pt.is_finite() {
+            return false;
+        }
+        if !self.column_widths.is_empty() {
+            let last = self.column_widths.len() - 1;
+            let mut total = 0.0;
+            for (i, [width, space_after]) in self.column_widths.iter().enumerate() {
+                if !width.is_finite() || *width < 18.0 - 0.01 {
+                    return false;
+                }
+                total += width;
+                if i != last {
+                    if !space_after.is_finite() || *space_after < 0.0 {
+                        return false;
+                    }
+                    total += space_after;
+                }
+            }
+            return total <= new_text_width_pt + 1.0;
+        }
+        let count = self.columns.max(1);
+        if count > 1 && (!self.column_space_pt.is_finite() || self.column_space_pt < 0.0) {
+            return false;
+        }
+        new_text_width_pt - (count - 1) as f32 * self.column_space_pt >= 18.0 * count as f32 - 0.01
+    }
+
     /// Whether the stored widths are exactly the
     /// engine's Left/Right preset geometry for this
     /// section: narrow column `(text − space) / 3`,
@@ -2057,7 +2103,11 @@ impl DocumentView {
     /// turns mirror margins on, the others turn it off
     /// (engine behavior). Already being on the preset,
     /// mirror setting included, is a no-op with no
-    /// checkpoint. Undoable; protected guard applies.
+    /// checkpoint. Refused before any command runs
+    /// when the preset would leave under 36 pt of text
+    /// room, or strand the existing columns at the new
+    /// text width, on any touched section. Undoable;
+    /// protected guard applies.
     pub fn set_margin_preset(&mut self, preset: MarginPreset) -> Result<(), String> {
         if self.page_setup_all(|state| state.margin_preset() == Some(preset)) {
             return Ok(());
@@ -2072,6 +2122,16 @@ impl DocumentView {
                 && top + bottom <= state.page_h_pt - 36.0
         }) {
             return Err("margins leave no room for text".into());
+        }
+        if !self.page_setup_all(|state| {
+            state.existing_columns_fit(state.page_w_pt - left - right - state.gutter_pt)
+        }) {
+            return Err(
+                "those margins leave no room for the existing columns — each \
+                 column needs at least 18 pt in every selected section; reduce \
+                 the columns or space, or keep wider text"
+                    .into(),
+            );
         }
         self.run(
             "layout.margins",
@@ -2091,7 +2151,9 @@ impl DocumentView {
     /// no-op), or when the margins would leave under
     /// 36 pt of text room on any touched section (the
     /// engine checks only the caret section; a smaller
-    /// selected section must not end up with no room).
+    /// selected section must not end up with no room),
+    /// or when the existing columns would no longer
+    /// fit the new text width on any touched section.
     /// The gutter and mirror setting are preserved.
     /// Undoable; protected guard applies.
     pub fn set_margins(
@@ -2131,6 +2193,16 @@ impl DocumentView {
         }) {
             return Err("margins leave no room for text".into());
         }
+        if !self.page_setup_all(|state| {
+            state.existing_columns_fit(state.page_w_pt - left_pt - right_pt - state.gutter_pt)
+        }) {
+            return Err(
+                "those margins leave no room for the existing columns — each \
+                 column needs at least 18 pt in every selected section; reduce \
+                 the columns or space, or keep wider text"
+                    .into(),
+            );
+        }
         self.run(
             "layout.margins",
             serde_json::json!({
@@ -2148,11 +2220,37 @@ impl DocumentView {
     /// swaps the page sides and rotates the margins
     /// with the paper, as Word does. Already being in
     /// that orientation on every touched section is a
-    /// no-op with no checkpoint. Undoable; protected
-    /// guard applies.
+    /// no-op with no checkpoint. Refused before any
+    /// command runs when the existing columns would
+    /// no longer fit the turned page's text width on
+    /// any touched section: a section that actually
+    /// turns gets the other page side less the rotated
+    /// margins (the old top/bottom, exact margins at
+    /// their size, become the sides) and the gutter; a
+    /// section already in the target orientation keeps
+    /// its width and is judged at it. Undoable;
+    /// protected guard applies.
     pub fn set_orientation(&mut self, landscape: bool) -> Result<(), String> {
         if self.page_setup_all(|state| state.landscape == landscape) {
             return Ok(());
+        }
+        if !self.page_setup_all(|state| {
+            let new_text_width = if state.landscape == landscape {
+                state.text_width_pt()
+            } else {
+                state.page_h_pt
+                    - state.margin_top_pt.abs()
+                    - state.margin_bottom_pt.abs()
+                    - state.gutter_pt
+            };
+            state.existing_columns_fit(new_text_width)
+        }) {
+            return Err(
+                "that orientation leaves no room for the existing columns — \
+                 each column needs at least 18 pt in every selected section; \
+                 reduce the columns or space first"
+                    .into(),
+            );
         }
         self.run(
             "layout.orientation",

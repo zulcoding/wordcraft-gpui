@@ -27,13 +27,23 @@ change, and `.docx` round-trip are the engine's.
   in points, fractions kept. Negative or non-finite
   margins and margins leaving under 36 pt of text room
   on any touched section are refused before any command
-  runs, never clamped. Word's exact (negative) top/bottom
+  runs, never clamped — and so are margins (preset or
+  exact) that would strand the existing columns at the
+  new text width on any touched section: equal columns
+  must keep 18 pt each, space included, and a stored
+  unequal row must still fit inside the width (shrinking
+  the margins past a stored row is fine; it need not fill
+  the width). Word's exact (negative) top/bottom
   margin from a file is reported signed and kept by
   re-applying it unchanged; a new negative value refuses
   instead of silently counting as zero.
 - **Orientation**: Portrait / Landscape. The engine swaps
   the page sides and rotates the margins with the paper,
-  as Word does.
+  as Word does. The turn is refused before any command
+  runs when the existing columns would no longer fit the
+  turned page's text width (other side less the rotated
+  margins and gutter) on any touched section, so turning
+  landscape columns portrait can never strand them.
 - **Columns**: One / Two / Three equal, Left / Right
   unequal (narrow column one third of the text width
   after the space), separator line toggle (preserves
