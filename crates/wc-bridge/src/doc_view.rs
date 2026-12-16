@@ -824,6 +824,12 @@ pub fn atomic_write_docx(target: &Path, bytes: &[u8], backup: bool) -> Result<()
     Ok(())
 }
 
+/// Batch 8 selection/caret expansion (plan Batch 1): hit-test,
+/// drag, keyboard extension, word/line units, replace/delete,
+/// undo restore. Separate module so doc_view tests stay readable.
+#[cfg(test)]
+mod selection_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
