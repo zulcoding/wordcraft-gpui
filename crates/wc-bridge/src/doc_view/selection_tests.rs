@@ -581,3 +581,263 @@ fn select_all_copy_contains_every_paragraph() {
     }
     assert!(v.has_selection(), "copy keeps selection");
 }
+
+// --- Word / sentence / paragraph / line units ---
+
+#[test]
+fn select_word_at_caret_middle() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..8 {
+        nav(&mut v, "caret.right", false); // inside "beta"
+    }
+    v.select_word().unwrap();
+    assert_eq!(v.selected_text().trim(), "beta");
+    assert!(v.has_selection());
+    assert!(!v.selection_rects().is_empty());
+}
+
+#[test]
+fn select_word_first_and_last() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.right", false);
+    v.select_word().unwrap();
+    assert_eq!(v.selected_text().trim(), "alpha");
+    nav(&mut v, "caret.end", false);
+    nav(&mut v, "caret.left", false);
+    v.select_word().unwrap();
+    assert_eq!(v.selected_text().trim(), "gamma");
+}
+
+#[test]
+fn select_sentence() {
+    let mut v = view("First sentence here. Second one follows! Third?");
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..25 {
+        nav(&mut v, "caret.right", false); // inside second sentence
+    }
+    v.select_sentence().unwrap();
+    let sel = v.selected_text();
+    assert!(sel.contains("Second one follows"), "sel: {sel:?}");
+    assert!(!sel.contains("First"), "sel: {sel:?}");
+    assert!(!sel.contains("Third"), "sel: {sel:?}");
+}
+
+#[test]
+fn select_paragraph_only_caret_paragraph() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.paraDown", false);
+    v.select_paragraph().unwrap();
+    assert_eq!(v.selected_text().trim(), "delta epsilon zeta");
+}
+
+#[test]
+fn select_line_is_visual_line_not_paragraph() {
+    // Long paragraph wraps over several visual lines.
+    let text = "word ".repeat(60);
+    let mut v = view(text.trim_end());
+    nav(&mut v, "caret.docStart", false);
+    v.select_line().unwrap();
+    let sel = v.selected_text();
+    assert!(!sel.is_empty());
+    assert!(
+        sel.len() < text.trim_end().len(),
+        "one visual line, not whole paragraph: {} of {}",
+        sel.len(),
+        text.trim_end().len()
+    );
+    assert_eq!(v.selection_rects().len(), 1, "single line, single rect");
+}
+
+#[test]
+fn select_word_then_type_replaces_word() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..8 {
+        nav(&mut v, "caret.right", false);
+    }
+    v.select_word().unwrap();
+    v.insert_text("BETA").unwrap();
+    assert!(v.paragraph_text().contains("BETA"));
+    assert!(!v.paragraph_text().contains("beta"));
+    assert!(!v.has_selection(), "typing collapses selection");
+}
+
+// --- Typing / delete over selection ---
+
+#[test]
+fn typing_replaces_selection() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..6 {
+        nav(&mut v, "caret.right", false);
+    }
+    for _ in 0..4 {
+        nav(&mut v, "caret.right", true); // "beta"
+    }
+    assert_eq!(v.selected_text(), "beta");
+    v.insert_text("delta").unwrap();
+    assert_eq!(v.paragraph_text(), "alpha delta gamma");
+    assert!(!v.has_selection());
+    assert_eq!(bytes(&v).1, 6 + 5, "caret after inserted text");
+}
+
+#[test]
+fn typing_replaces_cross_paragraph_selection() {
+    let mut v = view(THREE);
+    v.select_all().unwrap();
+    v.insert_text("only this").unwrap();
+    assert_eq!(v.paragraph_text(), "only this");
+    assert_eq!(v.word_count(), 2);
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn backspace_deletes_selection_only() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..6 {
+        nav(&mut v, "caret.right", false);
+    }
+    for _ in 0..5 {
+        nav(&mut v, "caret.right", true); // "beta "
+    }
+    v.backspace().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha gamma");
+    assert!(!v.has_selection());
+    assert_eq!(bytes(&v), (6, 6), "caret at deletion point");
+}
+
+#[test]
+fn delete_forward_deletes_selection() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..6 {
+        nav(&mut v, "caret.right", true); // "alpha "
+    }
+    v.delete_forward().unwrap();
+    assert_eq!(v.paragraph_text(), "beta gamma");
+    assert_eq!(bytes(&v), (0, 0));
+}
+
+#[test]
+fn backspace_at_doc_start_is_noop() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    v.backspace().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    assert_eq!(bytes(&v), (0, 0));
+}
+
+#[test]
+fn delete_at_doc_end_is_noop() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docEnd", false);
+    v.delete_forward().unwrap();
+    assert_eq!(v.paragraph_text(), "eta theta iota");
+    assert_eq!(bytes(&v).1, "eta theta iota".len());
+}
+
+#[test]
+fn paste_replaces_selection() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", true);
+    v.paste_plain("pasted line").unwrap();
+    assert_eq!(v.paragraph_text(), "pasted line");
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn new_paragraph_replaces_selection() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..6 {
+        nav(&mut v, "caret.right", true); // "alpha "
+    }
+    v.new_paragraph().unwrap();
+    // Selection gone; caret in the new (second) paragraph,
+    // remainder of the line follows it.
+    assert!(!v.has_selection());
+    assert_eq!(v.paragraph_text(), "beta gamma");
+    nav(&mut v, "caret.paraUp", false);
+    assert_eq!(v.paragraph_text(), "");
+}
+
+#[test]
+fn cut_selection_then_paste_elsewhere() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..5 {
+        nav(&mut v, "caret.right", true); // "alpha"
+    }
+    let cut = v.cut_plain().unwrap();
+    assert_eq!(cut, "alpha");
+    assert_eq!(v.paragraph_text(), " beta gamma");
+    nav(&mut v, "caret.docEnd", false);
+    v.paste_plain(&cut).unwrap();
+    assert_eq!(v.paragraph_text(), "eta theta iotaalpha");
+}
+
+// --- Undo / redo restore selection ---
+
+#[test]
+fn undo_typing_replace_restores_text_and_selection() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    for _ in 0..6 {
+        nav(&mut v, "caret.right", false);
+    }
+    for _ in 0..4 {
+        nav(&mut v, "caret.right", true); // "beta"
+    }
+    v.insert_text("delta").unwrap();
+    assert_eq!(v.paragraph_text(), "alpha delta gamma");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    assert_eq!(
+        v.selected_text(),
+        "beta",
+        "undo restores the replaced selection"
+    );
+    v.redo().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha delta gamma");
+    assert!(!v.has_selection());
+}
+
+#[test]
+fn undo_delete_selection_restores_selection() {
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    nav(&mut v, "caret.end", true);
+    v.backspace().unwrap();
+    assert_eq!(v.paragraph_text(), "");
+    v.undo().unwrap();
+    assert_eq!(v.paragraph_text(), "alpha beta gamma");
+    assert_eq!(v.selected_text(), "alpha beta gamma");
+}
+
+#[test]
+fn undo_cut_restores_text_and_selection() {
+    let mut v = view(THREE);
+    v.select_all().unwrap();
+    let all = v.selected_text();
+    v.cut_plain().unwrap();
+    assert_eq!(v.paragraph_text(), "");
+    v.undo().unwrap();
+    assert_eq!(v.selected_text(), all);
+}
+
+#[test]
+fn selection_geometry_after_undo() {
+    let mut v = view(THREE);
+    v.select_all().unwrap();
+    let rects_before = v.selection_rects().len();
+    v.insert_text("x").unwrap();
+    assert!(v.selection_rects().is_empty());
+    v.undo().unwrap();
+    assert_eq!(v.selection_rects().len(), rects_before);
+    assert!(v.caret_rect().is_some());
+}
