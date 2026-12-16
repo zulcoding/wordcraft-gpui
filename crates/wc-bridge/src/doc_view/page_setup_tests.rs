@@ -828,3 +828,97 @@ fn margins_and_orientation_column_fit_covers_every_section() {
     assert!(approx(page_of(&v)[1].5, 72.0), "second section untouched");
     v.close_header_footer().unwrap();
 }
+
+#[test]
+fn orientation_asymmetric_margins_and_gutter() {
+    // Dot PR #37 P3: the orientation preflight judged
+    // symmetric, gutter-free pages only. Asymmetric
+    // margins rotate with the paper (top becomes right,
+    // right becomes bottom, bottom becomes left, left
+    // becomes top) and the gutter is preserved and
+    // counted in the turned text width.
+    let mut doc = Document::from_text("Asymmetric gutter.");
+    doc.last_section.margin_top = 36.0;
+    doc.last_section.margin_bottom = 108.0;
+    doc.last_section.margin_left = 54.0;
+    doc.last_section.margin_right = 90.0;
+    doc.last_section.gutter = 36.0;
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 36.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let state = v.page_setup_state();
+    assert!(approx(state.gutter_pt, 36.0), "{state:?}");
+
+    // Portrait text is 612 - 54 - 90 - 36 = 432 pt;
+    // landscape text is 792 - 108 - 36 - 36 = 612 pt,
+    // where three columns at 36 pt space fit easily.
+    v.set_orientation(true).unwrap();
+    let state = v.page_setup_state();
+    assert!(state.landscape, "{state:?}");
+    assert!(
+        approx(state.margin_top_pt, 54.0)
+            && approx(state.margin_bottom_pt, 90.0)
+            && approx(state.margin_left_pt, 108.0)
+            && approx(state.margin_right_pt, 36.0),
+        "asymmetric margins rotate with the paper: {state:?}"
+    );
+    assert!(approx(state.gutter_pt, 36.0), "gutter preserved: {state:?}");
+    assert_eq!(state.columns, 3, "columns kept");
+
+    // Turning back restores the exact asymmetric set.
+    v.set_orientation(false).unwrap();
+    let state = v.page_setup_state();
+    assert!(
+        !state.landscape
+            && approx(state.margin_top_pt, 36.0)
+            && approx(state.margin_bottom_pt, 108.0)
+            && approx(state.margin_left_pt, 54.0)
+            && approx(state.margin_right_pt, 90.0)
+            && approx(state.gutter_pt, 36.0),
+        "round trip restores margins and gutter: {state:?}"
+    );
+
+    // The gutter is decisive in the preflight: on the
+    // landscape page (text 612 pt) three columns at
+    // 200 pt space fit, and portrait text without the
+    // gutter would be 468 pt — enough for the 454 pt
+    // the columns need. With the 36 pt gutter counted
+    // it is 432 pt, so the turn refuses and changes
+    // nothing; reducing the space lets it through.
+    let mut doc = Document::from_text("Gutter decides.");
+    doc.last_section.landscape = true;
+    doc.last_section.page_w = 792.0;
+    doc.last_section.page_h = 612.0;
+    doc.last_section.margin_top = 54.0;
+    doc.last_section.margin_bottom = 90.0;
+    doc.last_section.margin_left = 108.0;
+    doc.last_section.margin_right = 36.0;
+    doc.last_section.gutter = 36.0;
+    doc.last_section.columns.count = 3;
+    doc.last_section.columns.space = 200.0;
+    let mut v = DocumentView::from_session(Session::new(doc), "b20".into());
+    v.nav("caret.docStart", false).unwrap();
+    let content = v.content_revision();
+    let (page, columns) = (page_of(&v), columns_of(&v));
+    assert!(
+        v.set_orientation(false).is_err(),
+        "gutter-counted portrait text strands the columns"
+    );
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusal records nothing");
+    assert_eq!(page_of(&v), page, "still landscape, margins unrotated");
+    assert_eq!(columns_of(&v), columns, "refusal moves no column");
+    v.set_column_space(36.0).unwrap();
+    v.set_orientation(false).unwrap();
+    let state = v.page_setup_state();
+    assert!(
+        !state.landscape
+            && approx(state.margin_top_pt, 36.0)
+            && approx(state.margin_bottom_pt, 108.0)
+            && approx(state.margin_left_pt, 54.0)
+            && approx(state.margin_right_pt, 90.0)
+            && approx(state.gutter_pt, 36.0),
+        "portrait now fits, margins rotated back: {state:?}"
+    );
+}

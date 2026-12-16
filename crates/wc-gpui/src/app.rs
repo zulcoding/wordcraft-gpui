@@ -20,10 +20,10 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    Alignment, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState,
-    HeaderFooterKind, ListKind, MarginPreset, PROOFING_LANGUAGES, PageSetupState, ParaStyle,
-    PictureState, ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, TableState,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    Alignment, CommentEntry, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor,
+    FontFamilies, FontState, HeaderFooterKind, ListKind, MarginPreset, NoteKind,
+    PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind,
+    ProofingState, SavedSelection, TableState, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -231,6 +231,26 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Page setup panel",
             "Margins, orientation, and columns for the caret section",
             None,
+        ),
+        "Footnote" => (
+            "Insert footnote",
+            "Insert footnote at the caret and type it at the page bottom",
+            Some("Ctrl+Alt+F"),
+        ),
+        "Endnote" => (
+            "Insert endnote",
+            "Insert endnote at the caret and type it at the document end",
+            Some("Ctrl+Alt+D"),
+        ),
+        "Back to body" => (
+            "Back to body",
+            "Back to the body text after this note's mark (Esc)",
+            Some("Esc"),
+        ),
+        "Comments" => (
+            "Comments panel",
+            "Comments on the selection: add, reply, resolve, delete",
+            Some("Ctrl+Alt+M"),
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -521,6 +541,66 @@ fn page_setup_heading(state: &PageSetupState, stale: bool) -> String {
     )
 }
 
+/// Comments panel heading (batch 21): thread and
+/// reply counts as snapshot at open / last apply, or
+/// honestly that there are none yet and the field adds
+/// the first. A stale panel says so instead of listing
+/// threads its buttons would refuse.
+fn comments_heading(entries: &[CommentEntry], stale: bool) -> String {
+    let threads = entries.iter().filter(|e| e.parent.is_none()).count();
+    let replies = entries.len() - threads;
+    let resolved = entries
+        .iter()
+        .filter(|e| e.parent.is_none() && e.resolved)
+        .count();
+    let stale_note = if stale {
+        " — changed since the panel opened; close and reopen"
+    } else {
+        ""
+    };
+    if entries.is_empty() {
+        format!("Comments — none yet; type below to comment on the selection{stale_note}")
+    } else {
+        format!(
+            "Comments — {threads} thread{}, {replies} repl{}, {resolved} resolved{stale_note}",
+            if threads == 1 { "" } else { "s" },
+            if replies == 1 { "y" } else { "ies" },
+        )
+    }
+}
+
+/// One comment row's label (batch 21): author, state,
+/// and text — a reply is marked as one, a resolved
+/// thread says so, and a comment whose anchor nothing
+/// shows says that instead of pretending Previous/Next
+/// can land on it. Long text is truncated for the row;
+/// the full text is what Edit loads into the field.
+fn comment_entry_label(entry: &CommentEntry) -> String {
+    let author = if entry.author.trim().is_empty() {
+        "Unknown author"
+    } else {
+        entry.author.trim()
+    };
+    let mut label = String::new();
+    if entry.parent.is_some() {
+        label.push_str("↳ Reply · ");
+    }
+    label.push_str(author);
+    if entry.resolved {
+        label.push_str(" · resolved");
+    }
+    if !entry.anchored && entry.parent.is_none() {
+        label.push_str(" · anchor not shown");
+    }
+    label.push_str(": ");
+    let text: String = entry.text.chars().take(120).collect();
+    label.push_str(&text.replace('\n', " "));
+    if entry.text.chars().count() > 120 {
+        label.push('…');
+    }
+    label
+}
+
 /// Where "Add to Dictionary" persists (batch 18):
 /// `WC_CUSTOM_DICTIONARY` when set (tests, screenshot
 /// isolation), else `$XDG_CONFIG_HOME/wordcraft-gpui/
@@ -762,6 +842,7 @@ struct DemoFixture {
     batch18: bool,
     batch19: bool,
     batch20: bool,
+    batch21: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -786,6 +867,7 @@ fn demo_fixture(
     demo_batch18: bool,
     demo_batch19: bool,
     demo_batch20: bool,
+    demo_batch21: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -800,7 +882,8 @@ fn demo_fixture(
             || demo_batch17
             || demo_batch18
             || demo_batch19
-            || demo_batch20)
+            || demo_batch20
+            || demo_batch21)
     {
         return None;
     }
@@ -817,6 +900,7 @@ fn demo_fixture(
         batch18: demo_batch18,
         batch19: demo_batch19,
         batch20: demo_batch20,
+        batch21: demo_batch21,
     })
 }
 
@@ -985,6 +1069,23 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.set_margin_preset(MarginPreset::Narrow);
         let _ = doc.set_orientation(true);
         let _ = doc.set_columns(2);
+    }
+    if fixture.batch21 {
+        // Scripted evidence (screenshot): a sentence with
+        // a footnote typed at the page bottom and a
+        // comment thread on it — the comments panel opens
+        // over it in `Shell::new`.
+        let _ = doc.nav("caret.docStart", false);
+        let sentence = "Footnotes and comments, engine-backed. ";
+        let _ = doc.insert_text(sentence);
+        doc.set_paragraph_selection_bytes(0, 9);
+        if let Ok(id) = doc.add_comment("Footnote sits at the page bottom.") {
+            let _ = doc.reply_comment(id, "And comments live in this panel.");
+        }
+        doc.set_paragraph_selection_bytes(sentence.len() - 1, sentence.len() - 1);
+        let _ = doc.insert_note(NoteKind::Footnote);
+        let _ = doc.insert_text("Batch 21 note, typed in the footnote.");
+        let _ = doc.return_to_body();
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -2150,6 +2251,83 @@ impl PageSetupPanel {
     }
 }
 
+/// What the comments-panel field will do on Enter /
+/// its apply button (batch 21): add a comment on the
+/// pinned selection, reply to a thread, or replace a
+/// comment's text. The target id is judged against the
+/// panel pin, so it can never act on a different
+/// comment that reused the id after an undo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommentFieldMode {
+    Add,
+    Reply(u32),
+    Edit(u32),
+}
+
+impl CommentFieldMode {
+    fn apply_label(self) -> &'static str {
+        match self {
+            CommentFieldMode::Add => "Add comment",
+            CommentFieldMode::Reply(_) => "Reply",
+            CommentFieldMode::Edit(_) => "Save edit",
+        }
+    }
+}
+
+/// Comments panel state (batch 21): the comment list
+/// as of open / last successful apply, pinned to the
+/// exact document, content revision, and selection like
+/// the picture panel — the selection is the anchor a
+/// new comment lands on, so a moved caret must refuse
+/// instead of commenting on whatever is selected then.
+/// The field text survives refreshes that do not apply
+/// it (resolve/delete/navigation), like the picture
+/// panel's unapplied alt text.
+struct CommentsPanel {
+    pin: ImagePickerPin,
+    entries: Vec<CommentEntry>,
+    field: TextField,
+    mode: CommentFieldMode,
+}
+
+impl CommentsPanel {
+    fn capture(doc: &mut DocumentView) -> Self {
+        Self {
+            pin: ImagePickerPin::capture(doc),
+            entries: doc.comments(),
+            field: TextField::new(String::new()),
+            mode: CommentFieldMode::Add,
+        }
+    }
+
+    /// Re-pin and re-list after a successful apply or an
+    /// anchor navigation, so the next click acts on the
+    /// comments as they now are. Unapplied field text
+    /// and its mode survive unless the mode's target is
+    /// gone (deleted thread), which resets to Add with
+    /// the text kept — never silently retargeted.
+    fn refresh(&mut self, doc: &mut DocumentView, preserve_field: bool) {
+        let field = preserve_field.then(|| self.field.clone());
+        let mode = self.mode;
+        *self = Self::capture(doc);
+        if let Some(field) = field {
+            self.field = field;
+            self.mode = match mode {
+                CommentFieldMode::Reply(id) | CommentFieldMode::Edit(id)
+                    if !self.entries.iter().any(|e| e.id == id) =>
+                {
+                    CommentFieldMode::Add
+                }
+                mode => mode,
+            };
+        }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.pin.is_current(doc)
+    }
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
@@ -2205,6 +2383,14 @@ struct Shell {
     /// leaks into the document.
     page_setup_panel: Option<PageSetupPanel>,
     page_setup_focus: FocusHandle,
+    /// Comments panel (batch 21): comment threads with
+    /// add / reply / edit / resolve / delete and
+    /// Previous/Next anchor navigation, open under the
+    /// toolbar like a font menu (one panel at a time).
+    /// `None` when closed; its field has its own focus
+    /// handle so typing never leaks into the document.
+    comments_panel: Option<CommentsPanel>,
+    comments_focus: FocusHandle,
     /// Custom dictionary file for Add to Dictionary
     /// (batch 18), wired into every document this shell
     /// shows. `None` in tests and when no config folder
@@ -2360,6 +2546,13 @@ impl Shell {
         } else {
             None
         };
+        // Batch 21 screenshot fixture: comments panel
+        // open over the scripted footnote + comment thread.
+        let comments_panel = if fixture.is_some_and(|f| f.batch21) {
+            Some(CommentsPanel::capture(&mut doc))
+        } else {
+            None
+        };
         // Batch 14 screenshot fixture: the lossy Markdown
         // confirmation row armed over the sample (nothing
         // written — the row is the evidence), Export PDF in
@@ -2401,6 +2594,8 @@ impl Shell {
             picture_focus: cx.focus_handle(),
             page_setup_panel,
             page_setup_focus: cx.focus_handle(),
+            comments_panel,
+            comments_focus: cx.focus_handle(),
             dictionary_path,
             pending_lossy,
             markdown_confirmed: None,
@@ -2409,6 +2604,11 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
+            } else if fixture.is_some_and(|f| f.batch21) {
+                // Batch 21 screenshot: 75% so the footnote
+                // text at the page bottom is in frame
+                // under the comments panel.
+                0.75
             } else {
                 1.0
             },
@@ -2482,6 +2682,7 @@ impl Shell {
         self.suggestions_menu = false;
         self.picture_panel = None;
         self.page_setup_panel = None;
+        self.comments_panel = None;
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
@@ -2522,6 +2723,7 @@ impl Shell {
             self.suggestions_menu = false;
             self.picture_panel = None;
             self.page_setup_panel = None;
+            self.comments_panel = None;
             self.table_hover = None;
         }
         window.focus(&self.focus, cx);
@@ -2567,6 +2769,7 @@ impl Shell {
             self.suggestions_menu = false;
             self.picture_panel = None;
             self.page_setup_panel = None;
+            self.comments_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2597,6 +2800,7 @@ impl Shell {
             self.suggestions_cache = None;
             self.picture_panel = None;
             self.page_setup_panel = None;
+            self.comments_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2643,6 +2847,7 @@ impl Shell {
                 self.suggestions_menu = false;
                 self.picture_panel = None;
                 self.page_setup_panel = None;
+                self.comments_panel = None;
                 self.suggestions_cache = None;
                 self.status = status;
             }
@@ -2709,6 +2914,7 @@ impl Shell {
                 self.suggestions_cache = None;
                 self.picture_panel = None;
                 self.page_setup_panel = None;
+                self.comments_panel = None;
                 self.scroll_to_caret();
                 self.status = suggestions_heading(Some(&issue));
             }
@@ -2716,6 +2922,7 @@ impl Shell {
                 self.suggestions_menu = false;
                 self.picture_panel = None;
                 self.page_setup_panel = None;
+                self.comments_panel = None;
                 self.status = "Spelling and grammar check complete".into();
             }
             Err(e) => self.status = e,
@@ -2791,6 +2998,7 @@ impl Shell {
         if self.picture_panel.is_some() {
             self.picture_panel = None;
             self.page_setup_panel = None;
+            self.comments_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.font_menu = None;
@@ -2799,6 +3007,7 @@ impl Shell {
             self.proofing_menu = false;
             self.suggestions_menu = false;
             self.page_setup_panel = None;
+            self.comments_panel = None;
             self.picture_panel = Some(PicturePanel::capture(&self.doc.borrow()));
             window.focus(&self.picture_focus, cx);
         }
@@ -2808,6 +3017,7 @@ impl Shell {
     fn close_picture_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picture_panel = None;
         self.page_setup_panel = None;
+        self.comments_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -2923,6 +3133,7 @@ impl Shell {
     fn toggle_page_setup_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.page_setup_panel.is_some() {
             self.page_setup_panel = None;
+            self.comments_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.font_menu = None;
@@ -2939,6 +3150,7 @@ impl Shell {
 
     fn close_page_setup_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page_setup_panel = None;
+        self.comments_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -3397,6 +3609,7 @@ impl Shell {
         self.suggestions_menu = false;
         self.picture_panel = None;
         self.page_setup_panel = None;
+        self.comments_panel = None;
         let result = self.doc.borrow_mut().edit_header_footer(kind);
         match result {
             Ok(()) => {
@@ -3430,6 +3643,367 @@ impl Shell {
         cx.notify();
     }
 
+    // --- Notes and comments (batch 21) ---
+
+    /// Toolbar Footnote/Endnote (Ctrl+Alt+F/D): insert
+    /// the mark at the caret and land in the note to
+    /// type it, like Word. A refusal (caret outside the
+    /// body, protected document) keeps the caret where
+    /// it is and says why.
+    fn insert_note_click(&mut self, kind: NoteKind, window: &mut Window, cx: &mut Context<Self>) {
+        self.font_menu = None;
+        self.table_menu = false;
+        self.table_hover = None;
+        self.proofing_menu = false;
+        self.suggestions_menu = false;
+        self.picture_panel = None;
+        self.page_setup_panel = None;
+        self.comments_panel = None;
+        let result = self.doc.borrow_mut().insert_note(kind);
+        match result {
+            Ok(()) => {
+                self.status = format!(
+                    "{} inserted — type the note, Back to body or Esc returns",
+                    match kind {
+                        NoteKind::Footnote => "Footnote",
+                        NoteKind::Endnote => "Endnote",
+                    }
+                );
+                self.scroll_to_caret();
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Toolbar Back to body / Esc in a note: caret back
+    /// just after the note's mark in the body.
+    fn return_to_body_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let returned = self.doc.borrow_mut().return_to_body();
+        if returned {
+            self.status = "Back in the body".into();
+            self.scroll_to_caret();
+        }
+        self.caret_on.set(true);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Open/close the comments panel from its toolbar
+    /// button (Ctrl+Alt+M opens it in Add mode).
+    /// Opening snapshots the comment list and pins the
+    /// selection a new comment would anchor on (see
+    /// `CommentsPanel`), closes every other panel, and
+    /// focuses the field so typing writes the comment,
+    /// never the document.
+    fn toggle_comments_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.comments_panel.is_some() {
+            self.comments_panel = None;
+            window.focus(&self.focus, cx);
+        } else {
+            self.open_comments_panel(window, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    fn open_comments_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.font_menu = None;
+        self.table_menu = false;
+        self.table_hover = None;
+        self.proofing_menu = false;
+        self.suggestions_menu = false;
+        self.picture_panel = None;
+        self.page_setup_panel = None;
+        if self.comments_panel.is_none() {
+            self.comments_panel = Some(CommentsPanel::capture(&mut self.doc.borrow_mut()));
+        }
+        window.focus(&self.comments_focus, cx);
+        cx.notify();
+    }
+
+    fn close_comments_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.comments_panel = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the open panel still describes the exact
+    /// document / revision / selection it snapshot. A
+    /// stale apply refuses with the reason in the
+    /// status bar and changes nothing.
+    fn comments_pin_current(&mut self) -> bool {
+        let current = self
+            .comments_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_current(&self.doc.borrow()));
+        if !current && self.comments_panel.is_some() {
+            self.status =
+                "Comments changed since the panel opened — close and reopen the Comments panel"
+                    .into();
+        }
+        current
+    }
+
+    /// Bookkeep one comments apply: success re-pins the
+    /// panel to the new revision/list and says what
+    /// happened; a refusal keeps the panel open with
+    /// the reason and the field text intact.
+    fn apply_comments(&mut self, result: Result<String, String>, preserve_field: bool) {
+        match result {
+            Ok(status) => {
+                self.status = status;
+                if let Some(panel) = &mut self.comments_panel {
+                    panel.refresh(&mut self.doc.borrow_mut(), preserve_field);
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
+    /// Enter / apply button: add, reply, or save the
+    /// edit, per the field mode. Success clears the
+    /// field back to Add; the list re-pins.
+    fn comment_field_apply(&mut self) {
+        if !self.comments_pin_current() {
+            return;
+        }
+        let Some((mode, text)) = self
+            .comments_panel
+            .as_ref()
+            .map(|panel| (panel.mode, panel.field.text.clone()))
+        else {
+            return;
+        };
+        let result = {
+            let mut doc = self.doc.borrow_mut();
+            match mode {
+                CommentFieldMode::Add => {
+                    doc.add_comment(&text).map(|_| "Comment added".to_string())
+                }
+                CommentFieldMode::Reply(id) => doc
+                    .reply_comment(id, &text)
+                    .map(|_| "Reply added".to_string()),
+                CommentFieldMode::Edit(id) => doc
+                    .edit_comment(id, &text)
+                    .map(|()| "Comment updated".to_string()),
+            }
+        };
+        self.apply_comments(result, false);
+    }
+
+    /// Reply/Edit row buttons: arm the field for that
+    /// comment — Edit loads its current text, selected,
+    /// so typing replaces it.
+    fn comment_mode_click(&mut self, mode: CommentFieldMode) {
+        if !self.comments_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.comments_panel {
+            panel.mode = mode;
+            panel.field = match mode {
+                CommentFieldMode::Edit(id) => {
+                    let text = panel
+                        .entries
+                        .iter()
+                        .find(|e| e.id == id)
+                        .map(|e| e.text.clone())
+                        .unwrap_or_default();
+                    let mut field = TextField::new(text);
+                    field.select_all();
+                    field
+                }
+                _ => TextField::new(String::new()),
+            };
+        }
+        self.status = match mode {
+            CommentFieldMode::Add => "Type the comment, Enter adds it".into(),
+            CommentFieldMode::Reply(_) => "Type the reply, Enter adds it".into(),
+            CommentFieldMode::Edit(_) => "Edit the comment, Enter saves it".into(),
+        };
+    }
+
+    fn comment_resolve_click(&mut self, id: u32) {
+        if !self.comments_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .toggle_comment_resolved(id)
+            .map(|resolved| {
+                if resolved {
+                    "Comment thread resolved".to_string()
+                } else {
+                    "Comment thread reopened".to_string()
+                }
+            });
+        self.apply_comments(result, true);
+    }
+
+    fn comment_delete_click(&mut self, id: u32) {
+        if !self.comments_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .delete_comment(id)
+            .map(|()| "Comment deleted (with its replies)".to_string());
+        self.apply_comments(result, true);
+    }
+
+    /// Previous/Next anchor navigation from the panel:
+    /// the caret move is the panel's own doing, so the
+    /// panel re-pins to the new selection (a following
+    /// Add anchors there) instead of going stale.
+    fn comment_navigate_click(&mut self, forward: bool) {
+        if !self.comments_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().navigate_comment(forward);
+        match result {
+            Ok(true) => {
+                self.status = if forward {
+                    "Next comment".into()
+                } else {
+                    "Previous comment".into()
+                };
+                if let Some(panel) = &mut self.comments_panel {
+                    panel.refresh(&mut self.doc.borrow_mut(), true);
+                }
+                self.scroll_to_caret();
+            }
+            Ok(false) => {
+                // No move is not always "none": with the
+                // caret already on the only anchor, Next
+                // wraps back to it and stays.
+                let anchored = self
+                    .comments_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.entries.iter().any(|e| e.anchored));
+                self.status = if anchored {
+                    "Already at the anchored comment".into()
+                } else {
+                    "No anchored comments to move to".into()
+                };
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Keys while the comments-panel field holds focus.
+    /// Everything is consumed here (the caller stops
+    /// propagation) so typing can never leak into the
+    /// document; Enter applies the field, Esc closes
+    /// back to the page.
+    fn comments_panel_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        if cmd_mod {
+            match ks.key.as_str() {
+                "s" if extend => self.save_as_dialog(cx),
+                "s" => self.save(cx),
+                "z" | "y" => {
+                    let redo = ks.key == "y" || extend;
+                    let _ = if redo {
+                        self.doc.borrow_mut().redo()
+                    } else {
+                        self.doc.borrow_mut().undo()
+                    };
+                    self.scroll_to_caret();
+                }
+                "a" => {
+                    if let Some(panel) = &mut self.comments_panel {
+                        panel.field.select_all();
+                    }
+                }
+                "c" | "x" => {
+                    let text = self
+                        .comments_panel
+                        .as_mut()
+                        .map(|panel| panel.field.selected_text())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    if ks.key == "x"
+                        && let Some(panel) = &mut self.comments_panel
+                    {
+                        panel.field.backspace();
+                    }
+                }
+                "v" => {
+                    if let Some(text) = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text().map(|t| t.to_string()))
+                        && let Some(panel) = &mut self.comments_panel
+                    {
+                        // The field is single-line; a pasted
+                        // newline becomes a space, never a
+                        // paragraph the comment did not ask for.
+                        panel.field.insert(&text.replace(['\n', '\r'], " "));
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.close_comments_panel(window, cx);
+                return;
+            }
+            "enter" => {
+                self.comment_field_apply();
+                cx.notify();
+                return;
+            }
+            "backspace" | "delete" | "left" | "right" | "home" | "end" => {
+                if let Some(panel) = &mut self.comments_panel {
+                    let field = &mut panel.field;
+                    match ks.key.as_str() {
+                        "backspace" => field.backspace(),
+                        "delete" => field.delete(),
+                        "left" => field.move_left(extend),
+                        "right" => field.move_right(extend),
+                        "home" => field.move_cursor(0, extend),
+                        "end" => {
+                            let len = field.text.len();
+                            field.move_cursor(len, extend);
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(text) = ordinary_key_text(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.platform,
+            ks.modifiers.alt,
+            ev.prefer_character_input,
+        ) && let Some(panel) = &mut self.comments_panel
+        {
+            panel.field.insert(&text);
+            cx.notify();
+        }
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
@@ -3440,6 +4014,7 @@ impl Shell {
         self.suggestions_menu = false;
         self.picture_panel = None;
         self.page_setup_panel = None;
+        self.comments_panel = None;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -3511,6 +4086,7 @@ impl Shell {
         self.suggestions_menu = false;
         self.picture_panel = None;
         self.page_setup_panel = None;
+        self.comments_panel = None;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -3877,6 +4453,7 @@ impl Shell {
         let find_focused = self.find_focus.is_focused(window);
         let picture_focused = self.picture_focus.is_focused(window);
         let page_setup_focused = self.page_setup_focus.is_focused(window);
+        let comments_focused = self.comments_focus.is_focused(window);
         if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
@@ -3886,7 +4463,12 @@ impl Shell {
             cx.notify();
             return;
         }
-        if !doc_focused && !find_focused && !picture_focused && !page_setup_focused {
+        if !doc_focused
+            && !find_focused
+            && !picture_focused
+            && !page_setup_focused
+            && !comments_focused
+        {
             match ks.key.as_str() {
                 "tab" if ks.modifiers.shift => {
                     window.focus_prev(cx);
@@ -3913,6 +4495,10 @@ impl Shell {
                         window.focus(&self.focus, cx);
                     } else if self.page_setup_panel.is_some() {
                         self.page_setup_panel = None;
+                        self.comments_panel = None;
+                        window.focus(&self.focus, cx);
+                    } else if self.comments_panel.is_some() {
+                        self.comments_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.picture_panel.is_some() {
                         self.picture_panel = None;
@@ -4143,6 +4729,22 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Notes and comments (Word: Ctrl+Alt+F
+                // footnote, Ctrl+Alt+D endnote, Ctrl+Alt+M
+                // new comment). The Alt guard keeps plain
+                // Ctrl+F/M with Find/indent above.
+                "f" if ks.modifiers.alt && !extend => {
+                    self.insert_note_click(NoteKind::Footnote, window, cx);
+                    return;
+                }
+                "d" if ks.modifiers.alt && !extend => {
+                    self.insert_note_click(NoteKind::Endnote, window, cx);
+                    return;
+                }
+                "m" if ks.modifiers.alt && !extend => {
+                    self.open_comments_panel(window, cx);
+                    return;
+                }
                 // Alignment (Word: Ctrl+L/E/R/J). Shifted
                 // variants are not alignment (Ctrl+Shift+L is
                 // Bullets above).
@@ -4260,6 +4862,10 @@ impl Shell {
                     cx.notify();
                 } else if self.page_setup_panel.is_some() {
                     self.page_setup_panel = None;
+                    self.comments_panel = None;
+                    cx.notify();
+                } else if self.comments_panel.is_some() {
+                    self.comments_panel = None;
                     cx.notify();
                 } else if self.picture_panel.is_some() {
                     self.picture_panel = None;
@@ -4271,6 +4877,8 @@ impl Shell {
                     self.close_find_bar(window, cx);
                 } else if self.doc.borrow().header_footer_kind().is_some() {
                     self.close_header_footer_click(window, cx);
+                } else if self.doc.borrow().note_kind_at_caret().is_some() {
+                    self.return_to_body_click(window, cx);
                 }
                 return;
             }
@@ -4355,6 +4963,7 @@ impl Shell {
         self.suggestions_menu = false;
         self.picture_panel = None;
         self.page_setup_panel = None;
+        self.comments_panel = None;
         // A pending lossy confirmation described the old
         // document; it never carries across a switch. Same
         // for recorded Markdown consent.
@@ -5106,9 +5715,8 @@ impl Render for Shell {
             // controls are toggles, Table/Find open a panel
             // (expanded), Undo/Redo are plain buttons.
             el = match label {
-                "Table" | "Find" | "Language" | "Suggestions" | "Picture" | "Page setup" => {
-                    el.aria_expanded(active)
-                }
+                "Table" | "Find" | "Language" | "Suggestions" | "Picture" | "Page setup"
+                | "Comments" => el.aria_expanded(active),
                 "Undo" | "Redo" => el,
                 _ => el.aria_toggled(if active {
                     Toggled::True
@@ -5120,6 +5728,7 @@ impl Render for Shell {
         };
 
         let hf_kind = self.doc.borrow().header_footer_kind();
+        let note_kind = self.doc.borrow().note_kind_at_caret();
 
         // Font menu row (batch 12), built only when a menu is
         // open: a family dropdown per script slot (that
@@ -6473,6 +7082,242 @@ impl Render for Shell {
                 .child(layout_row)
         });
 
+        // Comments panel row (batch 21), built only when
+        // open: heading, Previous/Next anchor navigation,
+        // one row per comment/reply (capped, with the
+        // remainder counted honestly) with Reply / Edit /
+        // Resolve / Delete, and the field whose mode the
+        // row buttons arm. A stale pin disables every
+        // control — the heading says why, clicks change
+        // nothing.
+        let comments_panel_row = self.comments_panel.as_ref().map(|panel| {
+            let stale = !panel.is_current(&self.doc.borrow());
+            let enabled = !stale;
+            let entry =
+                |selector: String, label: String, aria: String| -> gpui::Stateful<gpui::Div> {
+                    div()
+                        .id(selector.clone())
+                        .debug_selector(move || selector.clone())
+                        .role(Role::Button)
+                        .aria_label(if enabled {
+                            aria
+                        } else {
+                            format!("{aria} (unavailable)")
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .border_2()
+                        .border_color(gpui::transparent_black())
+                        .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                        .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                        .bg(rgb(palette::CONTROL_BG))
+                        .text_color(if enabled {
+                            rgb(palette::TEXT)
+                        } else {
+                            rgb(palette::TEXT_DISABLED)
+                        })
+                        .when(enabled, |s| {
+                            s.cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                        })
+                        .child(label)
+                };
+            let nav_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    entry(
+                        "comment-previous".to_string(),
+                        "Previous".to_string(),
+                        "Previous comment".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.comment_navigate_click(false);
+                        window.focus(&s.comments_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "comment-next".to_string(),
+                        "Next".to_string(),
+                        "Next comment".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.comment_navigate_click(true);
+                        window.focus(&s.comments_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            const MAX_COMMENT_ROWS: usize = 50;
+            let mut list = div().flex().flex_col().gap_1();
+            for comment in panel.entries.iter().take(MAX_COMMENT_ROWS) {
+                let id = comment.id;
+                let label = comment_entry_label(comment);
+                let row = div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .when(comment.parent.is_some(), |el| el.pl_6())
+                    .child(
+                        div()
+                            .debug_selector(move || format!("comment-entry-{id}"))
+                            .text_color(if comment.resolved {
+                                rgb(palette::TEXT_DIM)
+                            } else {
+                                rgb(palette::TEXT)
+                            })
+                            .child(label),
+                    )
+                    .child(
+                        entry(
+                            format!("comment-reply-{id}"),
+                            "Reply".to_string(),
+                            format!("Reply to comment {id}"),
+                        )
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            s.comment_mode_click(CommentFieldMode::Reply(id));
+                            window.focus(&s.comments_focus, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        entry(
+                            format!("comment-edit-{id}"),
+                            "Edit".to_string(),
+                            format!("Edit comment {id}"),
+                        )
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            s.comment_mode_click(CommentFieldMode::Edit(id));
+                            window.focus(&s.comments_focus, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        entry(
+                            format!("comment-resolve-{id}"),
+                            if comment.resolved {
+                                "Reopen".to_string()
+                            } else {
+                                "Resolve".to_string()
+                            },
+                            format!(
+                                "{} comment thread {id}",
+                                if comment.resolved {
+                                    "Reopen"
+                                } else {
+                                    "Resolve"
+                                }
+                            ),
+                        )
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            s.comment_resolve_click(id);
+                            window.focus(&s.comments_focus, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        entry(
+                            format!("comment-delete-{id}"),
+                            "Delete".to_string(),
+                            format!("Delete comment {id} with its replies"),
+                        )
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            s.comment_delete_click(id);
+                            window.focus(&s.comments_focus, cx);
+                            cx.notify();
+                        })),
+                    );
+                list = list.child(row);
+            }
+            if panel.entries.len() > MAX_COMMENT_ROWS {
+                list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                    "… and {} more comments (first {MAX_COMMENT_ROWS} shown)",
+                    panel.entries.len() - MAX_COMMENT_ROWS
+                )));
+            }
+            let field_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    field_el(
+                        &panel.field,
+                        match panel.mode {
+                            CommentFieldMode::Add => "New comment",
+                            CommentFieldMode::Reply(_) => "Reply",
+                            CommentFieldMode::Edit(_) => "Edit comment",
+                        },
+                        true,
+                        "comment-field",
+                        420.0,
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        window.focus(&s.comments_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "comment-apply".to_string(),
+                        panel.mode.apply_label().to_string(),
+                        format!("{} (Enter)", panel.mode.apply_label()),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.comment_field_apply();
+                        window.focus(&s.comments_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .when(panel.mode != CommentFieldMode::Add, |el| {
+                    el.child(
+                        entry(
+                            "comment-mode-cancel".to_string(),
+                            "Cancel".to_string(),
+                            "Cancel reply/edit, back to a new comment".to_string(),
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            s.comment_mode_click(CommentFieldMode::Add);
+                            window.focus(&s.comments_focus, cx);
+                            cx.notify();
+                        })),
+                    )
+                });
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(palette::PANEL_BG))
+                .text_color(rgb(palette::TEXT))
+                .track_focus(&self.comments_focus)
+                .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                    // Panel keys never reach the document handler.
+                    cx.stop_propagation();
+                    s.comments_panel_key(ev, window, cx);
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "comments-heading".to_string())
+                        .text_color(rgb(palette::TEXT_HEADING))
+                        .child(comments_heading(&panel.entries, stale)),
+                )
+                .child(nav_row)
+                .child(list)
+                .child(field_row)
+        });
+
         div()
             .id("wordcraft-root")
             .role(Role::Application)
@@ -6758,6 +7603,20 @@ impl Render for Shell {
                     .child(toggle("Page setup", self.page_setup_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_page_setup_panel(window, cx);
                     })))
+                    .child(button("Footnote").on_click(cx.listener(|s, _, window, cx| {
+                        s.insert_note_click(NoteKind::Footnote, window, cx);
+                    })))
+                    .child(button("Endnote").on_click(cx.listener(|s, _, window, cx| {
+                        s.insert_note_click(NoteKind::Endnote, window, cx);
+                    })))
+                    .child(toggle("Back to body", false, note_kind.is_some()).on_click(cx.listener(|s, _, window, cx| {
+                        if s.doc.borrow().note_kind_at_caret().is_some() {
+                            s.return_to_body_click(window, cx);
+                        }
+                    })))
+                    .child(toggle("Comments", self.comments_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_comments_panel(window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -6905,6 +7764,7 @@ impl Render for Shell {
             .children(suggestions_menu_row)
             .children(picture_panel_row)
             .children(page_setup_panel_row)
+            .children(comments_panel_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -7296,6 +8156,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH18"),
         env_flag_named("WC_DEMO_BATCH19"),
         env_flag_named("WC_DEMO_BATCH20"),
+        env_flag_named("WC_DEMO_BATCH21"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -7309,7 +8170,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH17")
             || env_flag_named("WC_DEMO_BATCH18")
             || env_flag_named("WC_DEMO_BATCH19")
-            || env_flag_named("WC_DEMO_BATCH20"))
+            || env_flag_named("WC_DEMO_BATCH20")
+            || env_flag_named("WC_DEMO_BATCH21"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -8551,7 +9413,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false
+                false, false
             ),
             None
         );
@@ -8559,7 +9421,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false
+                false, false
             ),
             None
         );
@@ -8567,7 +9429,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false
             ),
             None
         );
@@ -8575,7 +9437,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -8590,12 +9452,13 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -8610,12 +9473,13 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false
+                false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -8630,12 +9494,13 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false
+                false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -8650,12 +9515,13 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false
+                false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -8670,6 +9536,7 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             })
         );
     }
@@ -8753,6 +9620,7 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -8783,6 +9651,7 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -8851,6 +9720,7 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -9243,6 +10113,7 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             },
         );
         assert_eq!(
@@ -10176,7 +11047,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false
+                false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -10191,6 +11062,7 @@ mod tests {
                 batch18: false,
                 batch19: false,
                 batch20: false,
+                batch21: false,
             })
         );
     }
@@ -10641,7 +11513,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -10676,7 +11548,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -11053,7 +11925,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false,
+            false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -11485,7 +12357,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false,
+            true, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -11784,7 +12656,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true,
+            false, true, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -11929,6 +12801,145 @@ mod tests {
         click(cx, "toolbar-Page setup");
         assert!(
             view.read_with(cx, |shell, _| shell.page_setup_panel.is_none()),
+            "toolbar toggles the panel closed"
+        );
+    }
+
+    #[test]
+    fn batch21_fixture_arms_comments_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, true,
+        )
+        .expect("batch21 fixture");
+        assert!(fixture.batch21);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let notes = doc.notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0].kind, NoteKind::Footnote);
+        assert_eq!(notes[0].text, "Batch 21 note, typed in the footnote.");
+        assert_eq!(doc.note_kind_at_caret(), None, "fixture returns to body");
+        let comments = doc.comments();
+        assert_eq!(comments.len(), 2, "{comments:?}");
+        assert_eq!(comments[1].parent, Some(comments[0].id));
+        let heading = comments_heading(&comments, false);
+        assert!(
+            heading.contains("1 thread, 1 reply, 0 resolved"),
+            "{heading}"
+        );
+        assert!(comment_entry_label(&comments[1]).starts_with("↳ Reply"));
+        assert_eq!(control_spec("Footnote").0, "Insert footnote");
+        assert_eq!(control_spec("Comments").2, Some("Ctrl+Alt+M"));
+    }
+
+    /// Batch 21 notes/comments through real GPUI
+    /// dispatch: insert a footnote from the toolbar,
+    /// type it, Esc back to the body; then the comments
+    /// panel — add through the field (typing never
+    /// leaks), reply, resolve, navigate, delete, and a
+    /// stale pin refusing.
+    #[gpui::test]
+    fn gpui_dispatch_footnote_and_comments_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            // debug_bounds wants a &'static selector; the
+            // comment-row selectors carry the comment id.
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-Footnote");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().note_kind_at_caret()),
+            Some(NoteKind::Footnote),
+            "caret lands in the footnote"
+        );
+        cx.simulate_keystrokes("typed space note");
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().notes()[0]
+                .text
+                .clone()),
+            "typed note"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().note_kind_at_caret()),
+            None,
+            "Esc returns to the body"
+        );
+
+        click(cx, "toolbar-Comments");
+        assert!(cx.debug_bounds("comments-heading").is_some(), "panel open");
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        click(cx, "comment-field");
+        cx.simulate_keystrokes("first space comment");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        assert_eq!(comments[0].text, "first comment");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "field typing stayed in the field"
+        );
+        let id = comments[0].id;
+
+        click(cx, &format!("comment-reply-{id}"));
+        cx.simulate_keystrokes("a space reply");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        assert_eq!(comments.len(), 2, "{comments:?}");
+        assert_eq!(comments[1].parent, Some(id));
+
+        click(cx, &format!("comment-resolve-{id}"));
+        assert!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .comments()
+                .iter()
+                .all(|c| c.resolved)),
+            "thread resolved from the panel"
+        );
+        click(cx, "comment-next");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("anchored comment"),
+            "navigation reports honestly"
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, delete refuses and changes nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, &format!("comment-delete-{id}"));
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel delete changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Comments");
+        assert!(
+            view.read_with(cx, |shell, _| shell.comments_panel.is_none()),
             "toolbar toggles the panel closed"
         );
     }
