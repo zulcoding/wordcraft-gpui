@@ -4,7 +4,8 @@ Native GPUI thin frontend for wordcraft-engine. Alpha: honest
 limits, no daily-driver claim.
 
 ## Works
-- Open .docx, native-glyph rendering + hybrid raster slots
+- Open .docx (primary) or Markdown (.md/.markdown),
+  native-glyph rendering + hybrid raster slots
 - Click/drag selection (double-click word, triple-click
   paragraph, unit-wise drag), keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
@@ -70,8 +71,21 @@ limits, no daily-driver claim.
   exceeds the body count. No
   whole-word/regex/wildcard options in the bar yet, and
   `^p`-style codes are literal text
-- Atomic .docx save (tmp + fsync + ZIP check + rename),
-  first-save `.bak`, Save As, unsaved guard on Open/close
+- Atomic save (tmp + fsync + format-magic check + rename),
+  first-overwrite `.bak`, Save As, unsaved guard on
+  Open/close. `.docx` is the primary, lossless format and
+  the Save As default; Markdown opens and saves as a
+  working format but is lossy (fonts, colors, underline,
+  page setup, headers/footers, protection do not survive)
+  — the first Markdown save and every PDF export show a
+  lossy warning row that must be confirmed explicitly,
+  bound to the exact document state warned about. Export
+  PDF (toolbar) writes a fixed-layout copy through the
+  engine's PDF writer; it never becomes the document's
+  path, never clears dirty, and PDFs cannot be opened
+  back. Other formats are refused honestly; GPUI's path
+  prompt has no extension filter, so the dialog filter is
+  the suggested name + label + post-pick validation
 - Autosave recovery copy (30s / 50 edits, 2s idle) beside the
   document; recovery is offered on open, never silently applied
   or written over the original
@@ -83,4 +97,6 @@ limits, no daily-driver claim.
 - Real-display GPU/VRAM + typing latency unverified (#6/#11)
 - Unsupported elements render as hybrid raster and are reported
   in the alpha banner; editing them is not supported
-- Save format is .docx only
+- Interop is .docx (primary) + Markdown + PDF export only;
+  no .txt/.html/.rtf/.odt open or save in this frontend,
+  and no PDF import

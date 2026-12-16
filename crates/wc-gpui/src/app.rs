@@ -20,8 +20,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    Alignment, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState, ListKind,
-    ParaStyle, SavedSelection, TableState, autosave_due,
+    Alignment, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor, FontFamilies, FontState,
+    ListKind, ParaStyle, SavedSelection, TableState, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -364,6 +364,7 @@ struct DemoFixture {
     batch11: bool,
     batch12: bool,
     batch13: bool,
+    batch14: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -382,6 +383,7 @@ fn demo_fixture(
     demo_batch11: bool,
     demo_batch12: bool,
     demo_batch13: bool,
+    demo_batch14: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -390,7 +392,8 @@ fn demo_fixture(
             || demo_batch10
             || demo_batch11
             || demo_batch12
-            || demo_batch13)
+            || demo_batch13
+            || demo_batch14)
     {
         return None;
     }
@@ -401,6 +404,7 @@ fn demo_fixture(
         batch11: demo_batch11,
         batch12: demo_batch12,
         batch13: demo_batch13,
+        batch14: demo_batch14,
     })
 }
 
@@ -751,6 +755,57 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
         doc.borrow_mut().clear_recovery();
     }
     result
+}
+
+/// A lossy write waiting for explicit confirmation (batch
+/// 14): Save As to Markdown or an Export PDF target picked
+/// in a dialog. Nothing is written until the user clicks
+/// the confirmation row's button. Bound to the exact
+/// document and revision the warning was shown for — an
+/// edit (or a different document) after arming makes the
+/// confirmation stale, so the warning is re-shown for the
+/// new state instead of silently covering it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PendingLossy {
+    path: PathBuf,
+    format: DocFormat,
+    doc_id: u64,
+    revision: u64,
+}
+
+impl PendingLossy {
+    fn arm(doc: &DocumentView, path: PathBuf, format: DocFormat) -> Self {
+        Self {
+            path,
+            format,
+            doc_id: doc.id(),
+            revision: doc.revision(),
+        }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.doc_id == doc.id() && self.revision == doc.revision()
+    }
+
+    fn confirm_label(&self) -> &'static str {
+        match self.format {
+            DocFormat::Markdown => "Save Markdown anyway",
+            DocFormat::Pdf => "Export PDF anyway",
+            DocFormat::Docx => "Save anyway",
+        }
+    }
+
+    fn warning(&self) -> String {
+        format!(
+            "{} {}",
+            self.format.lossy_warning().unwrap_or_default(),
+            match self.format {
+                DocFormat::Markdown => format!("Save as {}?", self.path.display()),
+                DocFormat::Pdf => format!("Export {}?", self.path.display()),
+                DocFormat::Docx => String::new(),
+            }
+        )
+    }
 }
 
 /// Session recovery path beside the main recovery copy:
@@ -1368,6 +1423,9 @@ struct Shell {
     /// size under the pointer, (rows, columns).
     table_menu: bool,
     table_hover: Option<(usize, usize)>,
+    /// Lossy Markdown save / PDF export awaiting the
+    /// confirmation row's explicit click (batch 14).
+    pending_lossy: Option<PendingLossy>,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
@@ -1442,6 +1500,19 @@ impl Shell {
         } else {
             (false, None)
         };
+        // Batch 14 screenshot fixture: the lossy Markdown
+        // confirmation row armed over the sample (nothing
+        // written — the row is the evidence), Export PDF in
+        // the toolbar beside Save As.
+        let pending_lossy = if fixture.is_some_and(|f| f.batch14) {
+            Some(PendingLossy::arm(
+                &doc,
+                PathBuf::from("sample.md"),
+                DocFormat::Markdown,
+            ))
+        } else {
+            None
+        };
         let last_revision = doc.revision();
         let doc = Rc::new(RefCell::new(doc));
         Self {
@@ -1460,6 +1531,7 @@ impl Shell {
             font_families,
             table_menu,
             table_hover,
+            pending_lossy,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
@@ -2341,6 +2413,9 @@ impl Shell {
         self.font_families = FontFamilies::default();
         self.table_menu = false;
         self.table_hover = None;
+        // A pending lossy confirmation described the old
+        // document; it never carries across a switch.
+        self.pending_lossy = None;
     }
 
     fn after_save(&mut self, path: &Path) {
@@ -2480,13 +2555,113 @@ impl Shell {
         cx.notify();
     }
 
+    /// Route a Save As target by format (batch 14). GPUI's
+    /// path prompt has no extension filter, so the dialog
+    /// filter is the suggested `.docx` name plus this
+    /// routing: `.docx` (primary, lossless) saves at once;
+    /// `.md` and `.pdf` write nothing yet — they arm the
+    /// lossy confirmation row; anything else is refused
+    /// with the supported formats named. A `.pdf` picked in
+    /// Save As is an export, never a working-format switch.
+    fn request_save_as(&mut self, path: PathBuf) {
+        match DocFormat::from_path(&path) {
+            Some(DocFormat::Docx) => {
+                self.pending_lossy = None;
+                match save_active(&self.doc, Some(&path)) {
+                    Ok(saved) => self.after_save(&saved),
+                    Err(e) => self.status = format!("Save failed: {e}"),
+                }
+            }
+            Some(format @ (DocFormat::Markdown | DocFormat::Pdf)) => {
+                self.pending_lossy = Some(PendingLossy::arm(&self.doc.borrow(), path, format));
+                self.status = format!(
+                    "{} is lossy — confirm in the warning row, or cancel to keep .docx",
+                    format.label()
+                );
+            }
+            None => {
+                self.status = "Save As supports .docx (primary), .md, or .pdf export only".into();
+            }
+        }
+    }
+
+    /// Route an Export PDF target: always the lossy
+    /// confirmation row first, even for a `.pdf` name the
+    /// user typed — export never saves the document.
+    fn request_export_pdf(&mut self, path: PathBuf) {
+        if DocFormat::from_path(&path) != Some(DocFormat::Pdf) {
+            self.status = "PDF export target must end in .pdf".into();
+            return;
+        }
+        self.pending_lossy = Some(PendingLossy::arm(&self.doc.borrow(), path, DocFormat::Pdf));
+        self.status = "PDF export is lossy and does not save — confirm in the warning row".into();
+    }
+
+    /// The confirmation row's explicit click. A stale
+    /// confirmation (document edited or replaced since the
+    /// warning was shown) writes nothing and re-arms for
+    /// the current state, so the warning always describes
+    /// exactly what would be written.
+    fn confirm_pending_lossy(&mut self) {
+        let Some(pending) = self.pending_lossy.take() else {
+            return;
+        };
+        if !pending.is_current(&self.doc.borrow()) {
+            self.status =
+                "Document changed since the warning — review it again before writing".into();
+            self.pending_lossy = Some(PendingLossy::arm(
+                &self.doc.borrow(),
+                pending.path,
+                pending.format,
+            ));
+            return;
+        }
+        match pending.format {
+            DocFormat::Markdown => match save_active(&self.doc, Some(&pending.path)) {
+                Ok(saved) => {
+                    self.after_save(&saved);
+                    self.status = format!(
+                        "Saved {} (Markdown, lossy — .docx stays primary)",
+                        saved.display()
+                    );
+                }
+                Err(e) => self.status = format!("Save failed: {e}"),
+            },
+            DocFormat::Pdf => {
+                let result = self.doc.borrow_mut().export_pdf(&pending.path);
+                match result {
+                    Ok(()) => {
+                        self.status = if self.doc.borrow().dirty() {
+                            format!(
+                                "Exported {} — document itself is still unsaved (Ctrl+S)",
+                                pending.path.display()
+                            )
+                        } else {
+                            format!("Exported {}", pending.path.display())
+                        };
+                    }
+                    Err(e) => self.status = format!("PDF export failed: {e}"),
+                }
+            }
+            DocFormat::Docx => {}
+        }
+    }
+
+    fn cancel_pending_lossy(&mut self) {
+        if self.pending_lossy.take().is_some() {
+            self.status = "Cancelled — nothing written; .docx stays primary".into();
+        }
+    }
+
     fn save_as_dialog(&mut self, cx: &mut Context<Self>) {
+        // Suggested name is the dialog filter GPUI allows:
+        // the current working name for .docx/.md documents,
+        // `.docx` (primary) for anything else.
         let suggested = {
             let d = self.doc.borrow();
-            if d.name.to_lowercase().ends_with(".docx") {
-                d.name.clone()
-            } else {
-                "untitled.docx".into()
+            match d.format() {
+                Some(DocFormat::Docx | DocFormat::Markdown) => d.name.clone(),
+                _ => "untitled.docx".into(),
             }
         };
         let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
@@ -2494,10 +2669,31 @@ impl Shell {
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = this.update(cx, |shell, cx| {
-                    match save_active(&shell.doc, Some(&path)) {
-                        Ok(saved) => shell.after_save(&saved),
-                        Err(e) => shell.status = format!("Save failed: {e}"),
-                    }
+                    shell.request_save_as(path);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn export_pdf_dialog(&mut self, cx: &mut Context<Self>) {
+        let suggested = {
+            let d = self.doc.borrow();
+            let stem = d
+                .name
+                .rsplit_once('.')
+                .map(|(stem, _)| stem)
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("untitled");
+            format!("{stem}.pdf")
+        };
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.request_export_pdf(path);
                     cx.notify();
                 });
             }
@@ -2522,7 +2718,10 @@ impl Shell {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Open document".into()),
+            // GPUI's prompt has no extension filter; the
+            // label states the filter and the bridge refuses
+            // anything else (PDF is export-only).
+            prompt: Some("Open document (.docx, .md)".into()),
         });
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await
@@ -2531,7 +2730,14 @@ impl Shell {
                 let _ = this.update(cx, |shell, cx| {
                     match DocumentView::open_path(&path) {
                         Ok(mut doc) => {
-                            shell.status = format!("Opened {}", doc.name);
+                            shell.status = if doc.format() == Some(DocFormat::Markdown) {
+                                format!(
+                                    "Opened {} (Markdown, lossy — Save As .docx for the primary format)",
+                                    doc.name
+                                )
+                            } else {
+                                format!("Opened {}", doc.name)
+                            };
                             // No composition state exists to carry
                             // into the new document (#11 deferred).
                             // All undecided candidates for the new
@@ -2769,15 +2975,25 @@ impl Render for Shell {
         };
 
         let unsupported = self.doc.borrow_mut().unsupported_elements();
+        // A Markdown working document keeps its lossy
+        // nature in the banner, not only in the one-time
+        // Save As warning: Ctrl+S writes .md again.
+        let format_note = if self.doc.borrow().format() == Some(DocFormat::Markdown) {
+            "Markdown document (lossy) · "
+        } else {
+            ""
+        };
         let banner = if unsupported.is_empty() {
-            "ALPHA v0.1.0-alpha — IME composition deferred (#11) · Save available (atomic .docx) · all elements native".to_string()
+            format!(
+                "ALPHA v0.1.0-alpha — IME composition deferred (#11) · {format_note}Save atomic .docx (primary) / .md · Export PDF · all elements native"
+            )
         } else {
             let parts: Vec<String> = unsupported
                 .iter()
                 .map(|(l, n)| format!("{l} ×{n}"))
                 .collect();
             format!(
-                "ALPHA v0.1.0-alpha — IME composition deferred (#11) · Save available (atomic .docx) · hybrid raster: {}",
+                "ALPHA v0.1.0-alpha — IME composition deferred (#11) · {format_note}Save atomic .docx (primary) / .md · Export PDF · hybrid raster: {}",
                 parts.join(", ")
             )
         };
@@ -3393,6 +3609,7 @@ impl Render for Shell {
                     .child(button("Open").on_click(cx.listener(|s, _, _, cx| s.open_dialog(cx))))
                     .child(button("Save").on_click(cx.listener(|s, _, _, cx| s.save(cx))))
                     .child(button("Save As").on_click(cx.listener(|s, _, _, cx| s.save_as_dialog(cx))))
+                    .child(button("Export PDF").on_click(cx.listener(|s, _, _, cx| s.export_pdf_dialog(cx))))
                     .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
                     .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
                     .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
@@ -3592,6 +3809,31 @@ impl Render for Shell {
             .child(
                 div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
+            .children(self.pending_lossy.as_ref().map(|pending| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .bg(rgb(0x402020))
+                    .text_color(rgb(0xffbbbb))
+                    .child(div().w_full().child(pending.warning()))
+                    .child(button(pending.confirm_label()).on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.confirm_pending_lossy();
+                            cx.notify();
+                        },
+                    )))
+                    .child(button("Cancel lossy write").on_click(cx.listener(
+                        |s, _, _, cx| {
+                            s.cancel_pending_lossy();
+                            cx.notify();
+                        },
+                    )))
+            }))
             .children(font_menu_row)
             .children(table_menu_row)
             .children(find_bar_row)
@@ -3963,6 +4205,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH11"),
         env_flag_named("WC_DEMO_BATCH12"),
         env_flag_named("WC_DEMO_BATCH13"),
+        env_flag_named("WC_DEMO_BATCH14"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -3970,7 +4213,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH10")
             || env_flag_named("WC_DEMO_BATCH11")
             || env_flag_named("WC_DEMO_BATCH12")
-            || env_flag_named("WC_DEMO_BATCH13"))
+            || env_flag_named("WC_DEMO_BATCH13")
+            || env_flag_named("WC_DEMO_BATCH14"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -5167,73 +5411,78 @@ mod tests {
     fn demo_fixture_requires_shot_and_no_supplied_document() {
         // Supplied document: never, whatever the flags say.
         assert_eq!(
-            demo_fixture(true, true, true, true, true, true, true, true),
+            demo_fixture(true, true, true, true, true, true, true, true, true),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
         assert_eq!(
-            demo_fixture(false, false, true, true, true, true, true, true),
+            demo_fixture(false, false, true, true, true, true, true, true, true),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
         assert_eq!(
-            demo_fixture(false, true, false, false, false, false, false, false),
+            demo_fixture(false, true, false, false, false, false, false, false, false),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
-            demo_fixture(false, true, false, true, false, false, false, false),
+            demo_fixture(false, true, false, true, false, false, false, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
                 batch10: false,
                 batch11: false,
                 batch12: false,
-                batch13: false
+                batch13: false,
+                batch14: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, true, false, false, false, false, false),
+            demo_fixture(false, true, true, false, false, false, false, false, false),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
                 batch10: false,
                 batch11: false,
                 batch12: false,
-                batch13: false
+                batch13: false,
+                batch14: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, true, false, false, false),
+            demo_fixture(false, true, false, false, true, false, false, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
                 batch10: true,
                 batch11: false,
                 batch12: false,
-                batch13: false
+                batch13: false,
+                batch14: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, false, true, false, false),
+            demo_fixture(false, true, false, false, false, true, false, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
                 batch10: false,
                 batch11: true,
                 batch12: false,
-                batch13: false
+                batch13: false,
+                batch14: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, false, false, false, true),
+            demo_fixture(false, true, false, false, false, false, false, true, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
                 batch10: false,
                 batch11: false,
                 batch12: false,
-                batch13: true
+                batch13: true,
+                batch14: false
             })
         );
     }
@@ -5311,6 +5560,7 @@ mod tests {
                 batch11: false,
                 batch12: false,
                 batch13: false,
+                batch14: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -5335,6 +5585,7 @@ mod tests {
                 batch11: false,
                 batch12: false,
                 batch13: false,
+                batch14: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -5397,6 +5648,7 @@ mod tests {
                 batch11: false,
                 batch12: true,
                 batch13: false,
+                batch14: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -5783,6 +6035,7 @@ mod tests {
                 batch11: false,
                 batch12: false,
                 batch13: true,
+                batch14: false,
             },
         );
         assert_eq!(
@@ -6707,5 +6960,123 @@ mod tests {
             para.contains("Studio Handbook"),
             "selection back at document start: {para:?}"
         );
+    }
+
+    /// Batch 14 fixture: lossy Markdown confirmation armed
+    /// over the sample, nothing written.
+    #[test]
+    fn batch14_fixture_arms_lossy_confirmation() {
+        assert_eq!(
+            demo_fixture(false, true, false, false, false, false, false, false, true),
+            Some(DemoFixture {
+                edit: false,
+                batch9: false,
+                batch10: false,
+                batch11: false,
+                batch12: false,
+                batch13: false,
+                batch14: true,
+            })
+        );
+    }
+
+    /// Batch 14 through real GPUI dispatch: Save As routing
+    /// arms the lossy row for .md (nothing written), Cancel
+    /// writes nothing, re-arm + the painted confirm button
+    /// writes the Markdown and switches the working format;
+    /// a stale confirmation (edit after arming) writes
+    /// nothing and re-arms; PDF export confirms through the
+    /// same row and leaves the document dirty on its .md
+    /// path; unsupported Save As targets are refused.
+    #[gpui::test]
+    fn gpui_dispatch_interop_lossy_confirmation(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-shell-interop-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("notes.md");
+        let pdf = dir.join("notes.pdf");
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("toolbar-Export PDF").is_some(),
+            "Export PDF button painted"
+        );
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        // Save As .md arms the warning; nothing is written.
+        view.update(cx, |shell, cx| {
+            shell.request_save_as(md.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!md.exists(), "armed markdown not written yet");
+        assert!(
+            view.read_with(cx, |shell, _| shell.pending_lossy.is_some()),
+            "warning row armed"
+        );
+        // Cancel writes nothing and disarms.
+        click(cx, "toolbar-Cancel lossy write");
+        assert!(!md.exists(), "cancelled markdown not written");
+        assert!(view.read_with(cx, |shell, _| shell.pending_lossy.is_none()));
+
+        // Re-arm, then edit: the confirmation is stale, so
+        // clicking confirm writes nothing and re-arms.
+        view.update(cx, |shell, cx| {
+            shell.request_save_as(md.clone());
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Edited. ").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Save Markdown anyway");
+        assert!(!md.exists(), "stale confirmation writes nothing");
+        assert!(
+            view.read_with(cx, |shell, _| shell.pending_lossy.is_some()),
+            "stale confirmation re-armed for the new state"
+        );
+
+        // Confirming the fresh warning writes and switches.
+        click(cx, "toolbar-Save Markdown anyway");
+        assert!(md.exists(), "confirmed markdown written");
+        let (format, dirty, pending) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (doc.format(), doc.dirty(), shell.pending_lossy.is_some())
+        });
+        assert_eq!(format, Some(DocFormat::Markdown));
+        assert!(!dirty && !pending, "saved clean, row closed");
+
+        // Edit again, export PDF through the same row: the
+        // document stays dirty on its Markdown path.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().insert_text("More. ").unwrap();
+            shell.request_export_pdf(pdf.clone());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(!pdf.exists(), "armed PDF not written yet");
+        click(cx, "toolbar-Export PDF anyway");
+        assert!(
+            std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"),
+            "confirmed PDF written"
+        );
+        let (format, dirty) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (doc.format(), doc.dirty())
+        });
+        assert_eq!(format, Some(DocFormat::Markdown), "export keeps .md path");
+        assert!(dirty, "export does not save the document");
+
+        // Unsupported Save As target: refused, no row, no file.
+        let txt = dir.join("notes.txt");
+        view.update(cx, |shell, _| shell.request_save_as(txt.clone()));
+        assert!(!txt.exists());
+        assert!(view.read_with(cx, |shell, _| shell.pending_lossy.is_none()));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
