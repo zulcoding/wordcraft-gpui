@@ -1617,6 +1617,7 @@ impl Render for Shell {
                 div()
                     .flex()
                     .flex_row()
+                    .flex_wrap()
                     .items_center()
                     .gap_2()
                     .px_3()
