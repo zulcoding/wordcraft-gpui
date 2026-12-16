@@ -4058,36 +4058,39 @@ impl Render for Shell {
         // dictionary this frontend does not install yet,
         // so they are not offered as if they would proof.
         let proofing_menu_row = if self.proofing_menu {
-            let entry =
-                |selector: String, label: String, aria: String, active: bool| -> gpui::Div {
-                    div()
-                        .id(selector.clone())
-                        .debug_selector(move || selector.clone())
-                        .role(Role::MenuItem)
-                        .aria_label(aria)
-                        .aria_selected(active)
-                        .focusable()
-                        .tab_stop(true)
-                        .px_3()
-                        .py_1()
-                        .rounded_md()
-                        .border_2()
-                        .border_color(gpui::transparent_black())
-                        .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                        .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
-                        .bg(if active {
-                            rgb(palette::CONTROL_ACTIVE_BG)
-                        } else {
-                            rgb(palette::CONTROL_BG)
-                        })
-                        .cursor_pointer()
-                        .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
-                        .child(if active {
-                            format!("✓ {label}")
-                        } else {
-                            label
-                        })
-                };
+            let entry = |selector: String,
+                         label: String,
+                         aria: String,
+                         active: bool|
+             -> gpui::Stateful<gpui::Div> {
+                div()
+                    .id(selector.clone())
+                    .debug_selector(move || selector.clone())
+                    .role(Role::MenuItem)
+                    .aria_label(aria)
+                    .aria_selected(active)
+                    .focusable()
+                    .tab_stop(true)
+                    .px_3()
+                    .py_1()
+                    .rounded_md()
+                    .border_2()
+                    .border_color(gpui::transparent_black())
+                    .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                    .bg(if active {
+                        rgb(palette::CONTROL_ACTIVE_BG)
+                    } else {
+                        rgb(palette::CONTROL_BG)
+                    })
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                    .child(if active {
+                        format!("✓ {label}")
+                    } else {
+                        label
+                    })
+            };
             let mut row = div()
                 .flex()
                 .flex_row()
