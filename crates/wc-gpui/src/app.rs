@@ -2450,6 +2450,14 @@ struct ChangesPanel {
     pin: ImagePickerPin,
     entries: Vec<TrackedChange>,
     tracking: bool,
+    /// Which entry Next/Previous or a move-only
+    /// Accept/Reject targeted, when its collapsed anchor
+    /// (a style revision at the document start) cannot
+    /// be told from another revision by the selection
+    /// alone (Dot PR #39 P2). Part of the pin: the same
+    /// selection targeting a different revision is a
+    /// different panel state, and the row is marked.
+    target: Option<usize>,
 }
 
 impl ChangesPanel {
@@ -2458,6 +2466,7 @@ impl ChangesPanel {
             pin: ImagePickerPin::capture(doc),
             entries: doc.tracked_changes(),
             tracking: doc.track_changes_enabled(),
+            target: doc.tracked_change_target(),
         }
     }
 
@@ -2469,7 +2478,7 @@ impl ChangesPanel {
     }
 
     fn is_current(&self, doc: &DocumentView) -> bool {
-        self.pin.is_current(doc)
+        self.pin.is_current(doc) && self.target == doc.tracked_change_target()
     }
 }
 
@@ -4222,7 +4231,15 @@ impl Shell {
     /// heading never claims the old tracking state.
     fn toggle_track_changes_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let enabled = !self.doc.borrow().track_changes_enabled();
-        match self.doc.borrow_mut().set_track_changes(enabled) {
+        // Bind the result before matching (Dot PR #39
+        // P2): matching on `self.doc.borrow_mut()…`
+        // directly keeps that RefMut alive for the whole
+        // match, and refreshing an open changes panel in
+        // the Ok arm borrows again — a RefCell panic
+        // whenever Track Changes is toggled with the
+        // panel open.
+        let result = self.doc.borrow_mut().set_track_changes(enabled);
+        match result {
             Ok(on) => {
                 self.status = if on {
                     "Track Changes on — edits are recorded as changes".into()
@@ -4236,7 +4253,13 @@ impl Shell {
             Err(e) => self.status = e,
         }
         self.caret_on.set(true);
-        window.focus(&self.focus, cx);
+        // An open panel keeps focus, so typing still
+        // cannot leak into the document behind it.
+        if self.changes_panel.is_some() {
+            window.focus(&self.changes_focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
         cx.notify();
     }
 
@@ -4299,6 +4322,20 @@ impl Shell {
     /// the selection move is the panel's own doing, so
     /// the panel re-pins to it (a following Accept
     /// resolves that change) instead of going stale.
+    /// Label of the panel row the navigated target
+    /// names, when one is armed (Dot PR #39 P2): two
+    /// style revisions at the document start share an
+    /// anchor, so the status bar names the revision
+    /// Accept would resolve instead of only saying it
+    /// moved.
+    fn changes_target_label(&self) -> Option<String> {
+        let panel = self.changes_panel.as_ref()?;
+        panel
+            .target
+            .and_then(|index| panel.entries.get(index))
+            .map(change_entry_label)
+    }
+
     fn change_navigate_click(&mut self, forward: bool) {
         if !self.changes_pin_current() {
             return;
@@ -4306,14 +4343,14 @@ impl Shell {
         let result = self.doc.borrow_mut().navigate_change(forward);
         match result {
             Ok(true) => {
-                self.status = if forward {
-                    "Next tracked change".into()
-                } else {
-                    "Previous tracked change".into()
-                };
                 if let Some(panel) = &mut self.changes_panel {
                     panel.refresh(&mut self.doc.borrow_mut());
                 }
+                let direction = if forward { "Next" } else { "Previous" };
+                self.status = match self.changes_target_label() {
+                    Some(label) => format!("{direction} tracked change — {label}"),
+                    None => format!("{direction} tracked change"),
+                };
                 self.scroll_to_caret();
             }
             Ok(false) => {
@@ -4364,6 +4401,10 @@ impl Shell {
                     format!("All tracked changes {verb}")
                 } else if remaining == 0 {
                     format!("Change {verb} — none left in the body")
+                } else if let Some(label) = self.changes_target_label() {
+                    format!(
+                        "Change {verb} — next change selected: {label} ({remaining} left in the body)"
+                    )
                 } else {
                     format!("Change {verb} — next change selected ({remaining} left in the body)")
                 };
@@ -4373,8 +4414,12 @@ impl Shell {
                 if let Some(panel) = &mut self.changes_panel {
                     panel.refresh(&mut self.doc.borrow_mut());
                 }
+                let target = self
+                    .changes_target_label()
+                    .map(|label| format!(" ({label})"))
+                    .unwrap_or_default();
                 self.status = format!(
-                    "Moved to the next tracked change — {} again to {} it",
+                    "Moved to the next tracked change{target} — {} again to {} it",
                     if accept { "Accept" } else { "Reject" },
                     if accept { "accept" } else { "reject" }
                 );
@@ -4412,6 +4457,11 @@ impl Shell {
             match ks.key.as_str() {
                 "s" if extend => self.save_as_dialog(cx),
                 "s" => self.save(cx),
+                // Track Changes itself acts with the panel
+                // open (re-pinned), as the document handler
+                // already allows; the panel holding focus
+                // must not swallow its chord (Dot PR #39).
+                "e" if extend && !ks.modifiers.alt => self.toggle_track_changes_click(window, cx),
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -7692,7 +7742,17 @@ impl Render for Shell {
                     )
                     .child(
                         entry(
-                            format!("comment-resolve-{id}"),
+                            // The selector carries the
+                            // rendered label (Dot PR #39
+                            // P3), like `toolbar-{label}`:
+                            // a test can then assert the
+                            // button a user sees says
+                            // Reopen, not only that the
+                            // label function would.
+                            format!(
+                                "comment-resolve-{id}-{}",
+                                comment_toggle_label(comment).to_lowercase()
+                            ),
                             comment_toggle_label(comment).to_string(),
                             format!("{} comment thread {id}", comment_toggle_label(comment)),
                         )
@@ -7924,11 +7984,32 @@ impl Render for Shell {
             const MAX_CHANGE_ROWS: usize = 50;
             let mut list = div().flex().flex_col().gap_1();
             for (index, change) in panel.entries.iter().take(MAX_CHANGE_ROWS).enumerate() {
+                // The targeted row is marked (Dot PR #39
+                // P2): collapsed-anchor revisions share
+                // their anchor, so the panel itself must
+                // say which one Accept would resolve. The
+                // selector carries the mark, like the
+                // toolbar selectors carry their label.
+                let targeted = panel.target == Some(index);
                 list = list.child(
                     div()
-                        .debug_selector(move || format!("change-entry-{index}"))
-                        .text_color(rgb(palette::TEXT))
-                        .child(change_entry_label(change)),
+                        .debug_selector(move || {
+                            if targeted {
+                                format!("change-entry-{index}-target")
+                            } else {
+                                format!("change-entry-{index}")
+                            }
+                        })
+                        .text_color(rgb(if targeted {
+                            palette::TEXT_HEADING
+                        } else {
+                            palette::TEXT
+                        }))
+                        .child(if targeted {
+                            format!("▸ {}", change_entry_label(change))
+                        } else {
+                            change_entry_label(change)
+                        }),
                 );
             }
             if panel.entries.len() > MAX_CHANGE_ROWS {
@@ -13604,7 +13685,7 @@ mod tests {
         assert_eq!(comments.len(), 2, "{comments:?}");
         assert_eq!(comments[1].parent, Some(id));
 
-        click(cx, &format!("comment-resolve-{id}"));
+        click(cx, &format!("comment-resolve-{id}-resolve"));
         assert!(
             view.update(cx, |shell, _| shell
                 .doc
@@ -13639,7 +13720,7 @@ mod tests {
 
         // Reopen, then reply works again and the whole
         // thread is unresolved together.
-        click(cx, &format!("comment-resolve-{id}"));
+        click(cx, &format!("comment-resolve-{id}-reopen"));
         click(cx, &format!("comment-reply-{id}"));
         cx.simulate_keystrokes("after space reopen");
         cx.simulate_keystrokes("enter");
@@ -13781,6 +13862,53 @@ mod tests {
             view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
             para_before,
             "panel typing never leaks into the document"
+        );
+
+        // Dot PR #39 P2: toggling Track Changes with
+        // the panel open refreshes (re-pins) the panel
+        // instead of panicking on a RefMut held across
+        // the match — toolbar and Ctrl+Shift+E alike,
+        // and the panel stays open with the new state.
+        click(cx, "toolbar-Track changes");
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "toolbar toggles tracking off with the panel open"
+        );
+        assert!(
+            cx.debug_bounds("changes-heading").is_some(),
+            "panel stays open"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .changes_panel
+                .as_ref()
+                .is_some_and(|panel| !panel.tracking)),
+            "panel re-pinned with tracking off"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Track Changes off"),
+            "toggle-off status"
+        );
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "ctrl-shift-e toggles tracking back on with the panel open"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .changes_panel
+                .as_ref()
+                .is_some_and(|panel| panel.tracking)),
+            "panel re-pinned with tracking on"
+        );
+        cx.simulate_keystrokes("xyz");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing still never leaks after the toggle"
         );
 
         click(cx, "change-next");
@@ -14024,11 +14152,28 @@ mod tests {
             cx.debug_bounds(nested_selector).is_some(),
             "nested row rendered"
         );
+        // Dot PR #39 P3: the rendered button itself
+        // says Reopen — its selector carries the label
+        // it paints, so this asserts the row a user
+        // sees, not only the label function. No Resolve
+        // button stands on that row.
+        let reopen_selector: &'static str =
+            Box::leak(format!("comment-resolve-{}-reopen", nested.id).into_boxed_str());
+        assert!(
+            cx.debug_bounds(reopen_selector).is_some(),
+            "nested row's rendered button says Reopen"
+        );
+        let resolve_selector: &'static str =
+            Box::leak(format!("comment-resolve-{}-resolve", nested.id).into_boxed_str());
+        assert!(
+            cx.debug_bounds(resolve_selector).is_none(),
+            "nested row renders no Resolve button"
+        );
 
         // One click on that same row's Reopen button
         // reopens the whole thread — not a first click
         // that re-resolves it.
-        click(cx, &format!("comment-resolve-{}", nested.id));
+        click(cx, &format!("comment-resolve-{}-reopen", nested.id));
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
                 .contains("reopened"),

@@ -46,11 +46,32 @@ round-trip are the engine's.
   like Word — and the move is pure navigation: no
   dirty flag, no content-revision bump, no undo step,
   redo kept (the bridge rolls the mutating engine run
-  back when it left the document content identical
-  and redoes the move as the pure navigation command,
-  which also re-arms the engine's navigated
-  style/table target for the Accept that follows).
-  The status bar says it moved and to Accept again.
+  back when it left the document content identical,
+  keeping only the selection move and the navigated
+  style/table target it armed). The status bar says
+  it moved, names the targeted change, and says to
+  Accept again.
+- **Style revisions at the document start** (Dot
+  PR #39 P2): every style-definition change anchors
+  collapsed at the document start, so two revisions
+  share the exact selection and selection equality
+  cannot tell them apart. The bridge mirrors the
+  engine's navigated-target identity (which list entry
+  Next/Previous or a move-only Accept landed on,
+  fenced to content revision + selection + entry; any
+  other selection move or edit forgets it). Next
+  advances revision to revision and wraps, the panel
+  marks the targeted row (`▸`) and pins the identity,
+  the status bar names it, and Accept from a plain
+  caret at the document start reports a move onto the
+  first revision — never a no-change that silently
+  arms it. Accept then resolves that revision alone
+  and targets the next.
+- **Toggling with the panel open** (Dot PR #39 P2):
+  the toolbar toggle and Ctrl+Shift+E both act while
+  the changes panel is open, re-pinning it with the
+  new tracking state and keeping panel focus so
+  typing still cannot leak behind it.
   Resolving nothing at all — Accept/Reject/All with
   no changes — changes nothing, redo included.
   Accept all keeps tracking on; stopping tracking is
@@ -62,11 +83,15 @@ round-trip are the engine's.
   insertions. A read-only document refuses the toggle
   and Accept all. Refusals change nothing and surface
   in the status bar.
-- **P3 (Dot PR #38)**: the legacy mixed comment
-  thread (resolved root, unresolved nested reply)
-  rendered in the real comments panel — the nested
-  row offers Reopen and clicking that same row's
-  button reopens the whole thread in one click
+- **P3 (Dot PR #38, rendered label Dot PR #39)**:
+  the legacy mixed comment thread (resolved root,
+  unresolved nested reply) rendered in the real
+  comments panel — the nested row's rendered button
+  says Reopen (its debug selector carries the painted
+  label, `comment-resolve-{id}-reopen`, and the test
+  asserts that selector paints and no `-resolve`
+  button stands on the row) and clicking that same
+  row's button reopens the whole thread in one click
   (`gpui_dispatch_mixed_thread_reopen_same_row`, a
   hand-written legacy `.docx` fixture like the bridge
   test, driven through GPUI dispatch).

@@ -336,3 +336,187 @@ fn track_round_trip_and_protected_honesty() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Two style revisions by two authors, both collapsed
+/// at the document start (Dot PR #39 P2).
+fn two_style_revisions() -> DocumentView {
+    let mut v = view("Alpha beta gamma.");
+    v.set_track_changes(true).unwrap();
+    v.session.author = "Ana".into();
+    v.run(
+        "styles.modify",
+        serde_json::json!({ "style": "Heading1", "chr": { "bold": true } }),
+    )
+    .unwrap();
+    v.session.author = "Bo".into();
+    v.run(
+        "styles.modify",
+        serde_json::json!({ "style": "Heading2", "chr": { "italic": true } }),
+    )
+    .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+fn authors(v: &mut DocumentView) -> Vec<String> {
+    v.tracked_changes().into_iter().map(|c| c.author).collect()
+}
+
+#[test]
+fn style_revisions_at_doc_start_target_identity_and_accept_sequence() {
+    // Both revisions anchor collapsed at the document
+    // start: the selection cannot tell them apart, so
+    // navigation must advance the targeted identity —
+    // and say so — instead of reporting no move.
+    let mut v = two_style_revisions();
+    assert_eq!(authors(&mut v), ["Ana", "Bo"]);
+    let changes = v.tracked_changes();
+    assert!(
+        changes.iter().all(|c| c.start == c.end),
+        "style revisions are collapsed-anchor: {changes:?}"
+    );
+    assert_eq!(changes[0].start, changes[1].start, "same anchor");
+    assert_eq!(v.paragraph_selection_bytes(), (0, 0), "caret at doc start");
+    assert_eq!(v.tracked_change_target(), None, "plain caret targets none");
+
+    let content = v.content_revision();
+    assert!(v.navigate_change(true).unwrap(), "next targets Ana");
+    assert_eq!(v.tracked_change_target(), Some(0));
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (0, 0),
+        "selection cannot move"
+    );
+    assert!(v.navigate_change(true).unwrap(), "next advances to Bo");
+    assert_eq!(v.tracked_change_target(), Some(1));
+    assert!(v.navigate_change(true).unwrap(), "next wraps to Ana");
+    assert_eq!(v.tracked_change_target(), Some(0));
+    assert!(v.navigate_change(false).unwrap(), "previous wraps to Bo");
+    assert_eq!(v.tracked_change_target(), Some(1));
+    assert!(v.navigate_change(false).unwrap(), "previous back to Ana");
+    assert_eq!(v.tracked_change_target(), Some(0));
+    assert_eq!(v.content_revision(), content, "navigation bumps nothing");
+    assert_eq!(
+        authors(&mut v),
+        ["Ana", "Bo"],
+        "navigation resolves nothing"
+    );
+
+    // Accept resolves the targeted revision alone and
+    // moves the target to the one left.
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::Resolved
+    );
+    assert_eq!(authors(&mut v), ["Bo"], "only Ana accepted");
+    assert_eq!(
+        v.session.doc.styles.get("Heading1").unwrap().chr.bold,
+        Some(true),
+        "Ana's style kept"
+    );
+    assert_eq!(v.tracked_change_target(), Some(0), "Bo is now targeted");
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::Resolved
+    );
+    assert!(v.tracked_changes().is_empty(), "Bo accepted");
+    assert_eq!(
+        v.session.doc.styles.get("Heading2").unwrap().chr.italic,
+        Some(true),
+        "Bo's style kept"
+    );
+    assert_eq!(v.tracked_change_target(), None);
+
+    // Accept from a plain caret at the document start
+    // is a move onto the first revision — reported as
+    // a move, pure, and targeting Ana — not a
+    // no-change that silently arms her revision for
+    // the next click. The sequence is then move, Ana,
+    // Bo: three clicks, each doing what it says.
+    let dir = std::env::temp_dir().join(format!("wc-track22-style-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut v = two_style_revisions();
+    v.save_to(&dir.join("styles.docx")).unwrap();
+    assert!(!v.dirty(), "saved clean");
+    let content = v.content_revision();
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::MovedToChange,
+        "accept at doc start moves onto Ana"
+    );
+    assert_eq!(v.tracked_change_target(), Some(0), "Ana targeted");
+    assert_eq!(authors(&mut v), ["Ana", "Bo"], "move resolved nothing");
+    assert_eq!(v.content_revision(), content, "move bumps nothing");
+    assert!(!v.dirty(), "move does not dirty");
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::Resolved,
+        "second accept resolves Ana, not Bo"
+    );
+    assert_eq!(authors(&mut v), ["Bo"]);
+    assert_eq!(v.tracked_change_target(), Some(0), "Bo targeted next");
+    assert_eq!(
+        v.resolve_change(false, true).unwrap(),
+        TrackedResolve::Resolved,
+        "reject resolves Bo alone"
+    );
+    assert!(v.tracked_changes().is_empty());
+    assert_eq!(
+        v.session.doc.styles.get("Heading2").unwrap().chr.italic,
+        None,
+        "Bo's style rejected away"
+    );
+    assert_eq!(
+        v.session.doc.styles.get("Heading1").unwrap().chr.bold,
+        Some(true),
+        "Ana's accepted style stands"
+    );
+
+    // Moving away and back to the document start ends
+    // the target: Accept there moves onto Ana again
+    // instead of resolving whichever revision was
+    // targeted before the move.
+    let mut v = two_style_revisions();
+    assert!(v.navigate_change(true).unwrap());
+    assert!(v.navigate_change(true).unwrap());
+    assert_eq!(v.tracked_change_target(), Some(1), "Bo targeted");
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(v.tracked_change_target(), None, "moving away forgets");
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.tracked_change_target(), None, "plain caret again");
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::MovedToChange
+    );
+    assert_eq!(v.tracked_change_target(), Some(0), "move lands on Ana");
+    assert_eq!(authors(&mut v), ["Ana", "Bo"]);
+
+    // One style revision: Next targets it, Next again
+    // honestly reports already there.
+    let mut v = view("Alpha beta.");
+    v.set_track_changes(true).unwrap();
+    v.session.author = "Ana".into();
+    v.run(
+        "styles.modify",
+        serde_json::json!({ "style": "Heading1", "chr": { "bold": true } }),
+    )
+    .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    assert!(
+        v.navigate_change(true).unwrap(),
+        "next targets the revision"
+    );
+    assert_eq!(v.tracked_change_target(), Some(0));
+    assert!(
+        !v.navigate_change(true).unwrap(),
+        "already at the only change"
+    );
+    assert_eq!(v.tracked_change_target(), Some(0), "still targeted");
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::Resolved
+    );
+    assert!(v.tracked_changes().is_empty());
+
+    std::fs::remove_dir_all(&dir).ok();
+}
