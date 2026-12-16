@@ -3496,6 +3496,89 @@ impl DocumentView {
         })
     }
 
+    /// The cached results of the TOC fields after the
+    /// first in the target table's carrier paragraph
+    /// (Dot PR #40 round 5 P2). Two inline tables can
+    /// share that paragraph, and the engine's
+    /// regenerate clears the result of *every* TOC
+    /// field standing in it, not just the target's —
+    /// an update in place would silently destroy the
+    /// other tables' caches while claiming to update
+    /// the first. `update_toc` snapshots them here
+    /// and puts them back before layout, so the other
+    /// tables, the shared text around them, and a
+    /// section break the carrier ends all stay
+    /// exactly where they stand; a refused update
+    /// restores the whole snapshot instead and
+    /// mutates nothing. Read-only.
+    fn toc_carrier_caches(&self) -> Vec<String> {
+        use wordcraft_engine::doc::InlineObject;
+        let Some(para) = self.session.doc.body.iter().find_map(|block| {
+            block.as_para().filter(|para| {
+                para.objects.iter().any(|object| {
+                    matches!(object, InlineObject::Field { instr, .. } if Self::is_toc_instr(instr))
+                })
+            })
+        }) else {
+            return Vec::new();
+        };
+        para.objects
+            .iter()
+            .filter_map(|object| match object {
+                InlineObject::Field { instr, result, .. } if Self::is_toc_instr(instr) => {
+                    Some(result.clone())
+                }
+                _ => None,
+            })
+            .skip(1)
+            .collect()
+    }
+
+    /// Put back the caches [`Self::toc_carrier_caches`]
+    /// snapshot, in field order, after the engine
+    /// update cleared them. The carrier paragraph
+    /// itself never moves during a regenerate (the
+    /// rebuilt entries land after it), so the first
+    /// TOC paragraph is still the same one. Called
+    /// before `finish_mutation`, so no layout is ever
+    /// made from the cleared intermediate state.
+    fn restore_toc_carrier_caches(&mut self, caches: &[String]) {
+        use wordcraft_engine::doc::InlineObject;
+        let Some(block) = self.session.doc.body.iter().position(|block| {
+            block.as_para().is_some_and(|para| {
+                para.objects.iter().any(|object| {
+                    matches!(object, InlineObject::Field { instr, .. } if Self::is_toc_instr(instr))
+                })
+            })
+        }) else {
+            return;
+        };
+        let path = wordcraft_engine::doc::Path::top(block);
+        if let Ok(para) = self.session.doc.para_mut(StoryRef::Body, &path) {
+            let mut caches = caches.iter();
+            let mut target_seen = false;
+            for object in &mut para.objects {
+                if let InlineObject::Field { instr, result, .. } = object
+                    && Self::is_toc_instr(instr)
+                {
+                    if target_seen {
+                        if let Some(cache) = caches.next() {
+                            result.clone_from(cache);
+                        }
+                    } else {
+                        target_seen = true;
+                    }
+                }
+            }
+            para.touch();
+        }
+        // The restore wrote outside an engine command,
+        // so invalidate the engine's revision-keyed
+        // layout cache explicitly: anything the update
+        // itself laid out describes the cleared caches.
+        self.session.touch();
+    }
+
     /// How many imported top-level TOC range fields the
     /// body holds: an unlocked `FieldStart`…`FieldEnd`
     /// TOC an update would convert to the engine's
@@ -3685,7 +3768,10 @@ impl DocumentView {
     ///   later action reaches it. A second field
     ///   sharing the target's own paragraph, or a range
     ///   wholly in its shared prefix/suffix, is split
-    ///   off and preserved like the text around it.
+    ///   off and preserved like the text around it on
+    ///   remove/replace; on update it stays in place
+    ///   and its cached result is preserved instead
+    ///   (see [`Self::toc_carrier_caches`]).
     ///
     /// Returns whether anything was split. The caller
     /// snapshots first and restores on any refusal, so
@@ -4067,13 +4153,22 @@ impl DocumentView {
     /// then restores everything, so the split never
     /// stands without the update it served. Updating
     /// the inline field's table deletes no paragraph,
-    /// so shared text there is left where it stands.
+    /// so shared text there is left where it stands —
+    /// but a second inline table sharing that carrier
+    /// paragraph keeps its cached result exactly: the
+    /// engine's regenerate clears every TOC cache in
+    /// the paragraph, so the others are snapshot
+    /// before and restored after, before layout (see
+    /// [`Self::toc_carrier_caches`]), inside the same
+    /// undo step. A refusal restores everything and
+    /// mutates nothing.
     pub fn update_toc(&mut self) -> Result<bool, String> {
         if !self.has_toc() {
             return Ok(false);
         }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let caches = self.toc_carrier_caches();
         let preserved = match self.preserve_shared_toc_text(Some("Update Table"), TocAction::Update)
         {
             Ok(preserved) => preserved,
@@ -4086,10 +4181,29 @@ impl DocumentView {
         if preserved {
             self.session.join_next_undo();
         }
-        if let Err(e) = self.run("references.updateToc", serde_json::json!({})) {
-            self.session.restore(snapshot);
-            self.change_target = change_target;
-            return Err(e);
+        if caches.is_empty() {
+            if let Err(e) = self.run("references.updateToc", serde_json::json!({})) {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                return Err(e);
+            }
+        } else {
+            // Run on the session directly, not through
+            // `run`, so the other tables' caches are
+            // back before `finish_mutation` lays the
+            // document out — the cleared intermediate
+            // state is never laid out or claimed.
+            if let Err(e) = self
+                .session
+                .run("references.updateToc", &serde_json::json!({}))
+            {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                return Err(e.to_string());
+            }
+            self.restore_toc_carrier_caches(&caches);
+            self.change_target = None;
+            self.finish_mutation();
         }
         Ok(true)
     }

@@ -129,10 +129,18 @@ are the engine's.
   field before any imported range), each action
   preserving that table's shared text in its undo
   step and leaving the other standing; a second
-  table inside the first one's entry run, or nested
-  in an imported range's result, would be deleted
-  whole with that span, so update, replace, and
-  remove refuse there and mutate nothing.
+  inline table sharing the first one's carrier
+  paragraph is split off with the shared text on
+  remove/replace, and on update stays in place with
+  its cached result preserved exactly (the engine's
+  regenerate clears every TOC cache in that
+  paragraph, not just the target's — the others are
+  snapshot and restored before layout, section
+  carrier included); a second table inside the
+  first one's entry run, or nested in an imported
+  range's result, would be deleted whole with that
+  span, so update, replace, and remove refuse there
+  and mutate nothing.
 - **Panel honesty** (all three modes, one panel): the
   snapshot is pinned to document + content revision +
   selection at open and re-pinned after each apply; a
