@@ -19,7 +19,9 @@ use gpui::{
     fill, point, prelude::*, px, rgb, rgba, size,
 };
 use gpui_platform::application;
-use wc_bridge::doc_view::{Alignment, DocumentView, ListKind, ParaStyle, autosave_due};
+use wc_bridge::doc_view::{
+    Alignment, DocumentView, FindStatus, ListKind, ParaStyle, SavedSelection, autosave_due,
+};
 
 use crate::painter::{PaintTarget, Painter, SlotRaster};
 
@@ -235,6 +237,7 @@ struct DemoFixture {
     edit: bool,
     batch9: bool,
     batch10: bool,
+    batch11: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -249,14 +252,16 @@ fn demo_fixture(
     demo_edit: bool,
     demo_batch9: bool,
     demo_batch10: bool,
+    demo_batch11: bool,
 ) -> Option<DemoFixture> {
-    if supplied_document || !shot || !(demo_edit || demo_batch9 || demo_batch10) {
+    if supplied_document || !shot || !(demo_edit || demo_batch9 || demo_batch10 || demo_batch11) {
         return None;
     }
     Some(DemoFixture {
         edit: demo_edit,
         batch9: demo_batch9,
         batch10: demo_batch10,
+        batch11: demo_batch11,
     })
 }
 
@@ -302,6 +307,180 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.paraDown", false);
         let _ = doc.toggle_list(ListKind::Numbered);
         let _ = doc.indent();
+    }
+}
+
+/// One single-line text field in the find bar (batch 11):
+/// text, byte cursor, and an optional selection anchor.
+/// Deliberately minimal — no IME (deferred, #11), no field
+/// undo; ordinary key_char typing only, like the document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TextField {
+    text: String,
+    cursor: usize,
+    anchor: Option<usize>,
+}
+
+impl TextField {
+    fn new(text: String) -> Self {
+        let cursor = text.len();
+        Self {
+            text,
+            cursor,
+            anchor: None,
+        }
+    }
+
+    fn selected_range(&self) -> Option<std::ops::Range<usize>> {
+        let anchor = self.anchor?;
+        if anchor == self.cursor {
+            None
+        } else {
+            Some(anchor.min(self.cursor)..anchor.max(self.cursor))
+        }
+    }
+
+    fn selected_text(&self) -> String {
+        self.selected_range()
+            .map(|r| self.text[r].to_string())
+            .unwrap_or_default()
+    }
+
+    fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cursor = self.text.len();
+    }
+
+    /// Insert text, replacing any selection. Newlines are
+    /// stripped: the bar is single-line, so a pasted
+    /// paragraph cannot smuggle a multi-line query in.
+    fn insert(&mut self, text: &str) {
+        let clean: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        if let Some(range) = self.selected_range() {
+            self.text.replace_range(range.clone(), &clean);
+            self.cursor = range.start + clean.len();
+        } else {
+            self.text.insert_str(self.cursor, &clean);
+            self.cursor += clean.len();
+        }
+        self.anchor = None;
+    }
+
+    fn backspace(&mut self) {
+        if let Some(range) = self.selected_range() {
+            self.cursor = range.start;
+            self.text.replace_range(range, "");
+        } else if self.cursor > 0 {
+            let prev = self.text[..self.cursor]
+                .char_indices()
+                .next_back()
+                .map(|(i, _)| i)
+                .unwrap_or(0);
+            self.text.replace_range(prev..self.cursor, "");
+            self.cursor = prev;
+        }
+        self.anchor = None;
+    }
+
+    fn delete(&mut self) {
+        if let Some(range) = self.selected_range() {
+            self.cursor = range.start;
+            self.text.replace_range(range, "");
+        } else if self.cursor < self.text.len() {
+            let next = self.text[self.cursor..]
+                .char_indices()
+                .nth(1)
+                .map(|(i, _)| self.cursor + i)
+                .unwrap_or(self.text.len());
+            self.text.replace_range(self.cursor..next, "");
+        }
+        self.anchor = None;
+    }
+
+    fn move_cursor(&mut self, to: usize, extend: bool) {
+        if extend {
+            if self.anchor.is_none() {
+                self.anchor = Some(self.cursor);
+            }
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = to.min(self.text.len());
+        while !self.text.is_char_boundary(self.cursor) {
+            self.cursor -= 1;
+        }
+    }
+
+    fn move_left(&mut self, extend: bool) {
+        if !extend && let Some(range) = self.selected_range() {
+            self.move_cursor(range.start, false);
+            return;
+        }
+        let prev = self.text[..self.cursor]
+            .char_indices()
+            .next_back()
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        self.move_cursor(prev, extend);
+    }
+
+    fn move_right(&mut self, extend: bool) {
+        if !extend && let Some(range) = self.selected_range() {
+            self.move_cursor(range.end, false);
+            return;
+        }
+        let next = self.text[self.cursor..]
+            .char_indices()
+            .nth(1)
+            .map(|(i, _)| self.cursor + i)
+            .unwrap_or(self.text.len());
+        self.move_cursor(next, extend);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FindField {
+    Query,
+    Replace,
+}
+
+/// Find bar state (batch 11). `saved` is the selection from
+/// before the bar opened, restored on Esc when the document
+/// has not been edited since (bridge enforces the revision).
+struct FindBar {
+    replace_mode: bool,
+    query: TextField,
+    replacement: TextField,
+    field: FindField,
+    match_case: bool,
+    status: FindStatus,
+    saved: SavedSelection,
+    message: Option<String>,
+}
+
+impl FindBar {
+    fn active_field(&mut self) -> &mut TextField {
+        match self.field {
+            FindField::Query => &mut self.query,
+            FindField::Replace => &mut self.replacement,
+        }
+    }
+}
+
+/// Match-count label: empty query shows nothing, no matches
+/// says so, a current match reads "n of m", and matches
+/// with the selection elsewhere read as a plain count.
+fn find_count_label(query: &str, status: FindStatus) -> String {
+    if query.is_empty() {
+        String::new()
+    } else if status.count == 0 {
+        "No results".into()
+    } else if let Some(current) = status.current {
+        format!("{} of {}", current + 1, status.count)
+    } else if status.count == 1 {
+        "1 result".into()
+    } else {
+        format!("{} results", status.count)
     }
 }
 
@@ -969,6 +1148,15 @@ fn character_index_at(doc: &DocumentView, page: usize, x: f32, y: f32) -> Option
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
+    /// Find bar (batch 11): `None` when closed. The bar has
+    /// its own focus handle so typing goes to the query /
+    /// replacement fields, never into the document; Esc
+    /// returns focus to `focus`.
+    find_bar: Option<FindBar>,
+    find_focus: FocusHandle,
+    /// Last query / replacement / match-case, kept across
+    /// opens like Word's dialog.
+    last_find: (String, String, bool),
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
@@ -1008,6 +1196,26 @@ impl Shell {
         if let Some(fixture) = fixture {
             apply_demo_fixture(&mut doc, fixture);
         }
+        // Batch 11 screenshot fixture: find bar open in
+        // replace mode over the sample, query "studio"
+        // highlighted with the current match selected. The
+        // document itself is not edited.
+        let find_bar = if fixture.is_some_and(|f| f.batch11) {
+            let saved = doc.save_selection();
+            let status = doc.find("studio", false).unwrap_or_default();
+            Some(FindBar {
+                replace_mode: true,
+                query: TextField::new("studio".into()),
+                replacement: TextField::new("atelier".into()),
+                field: FindField::Query,
+                match_case: false,
+                status,
+                saved,
+                message: None,
+            })
+        } else {
+            None
+        };
         let last_revision = doc.revision();
         let doc = Rc::new(RefCell::new(doc));
         Self {
@@ -1019,6 +1227,9 @@ impl Shell {
             last_autosave_at: std::time::Instant::now(),
             doc,
             focus: cx.focus_handle(),
+            find_bar,
+            find_focus: cx.focus_handle(),
+            last_find: (String::new(), String::new(), false),
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
@@ -1084,6 +1295,13 @@ impl Shell {
                 self.doc
                     .borrow_mut()
                     .click(page, x, y, ev.click_count, ev.modifiers.shift);
+            // Clicking into the page while the bar is open
+            // makes this the selection Esc returns to — the
+            // pre-open snapshot no longer describes where
+            // the user is working.
+            if let Some(bar) = &mut self.find_bar {
+                bar.saved = self.doc.borrow().save_selection();
+            }
             cx.notify();
         }
     }
@@ -1125,7 +1343,350 @@ impl Shell {
         }
     }
 
-    fn on_key_down(&mut self, ev: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    // --- Find bar (batch 11) ---
+
+    /// Open the find bar (Ctrl+F) or replace bar (Ctrl+H),
+    /// or switch mode when already open. A single-line
+    /// selection prefills the query (Word behavior);
+    /// otherwise the last query returns, selected so typing
+    /// replaces it. The pre-open selection is saved for Esc.
+    fn open_find_bar(&mut self, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_gesture();
+        if let Some(bar) = &mut self.find_bar {
+            bar.replace_mode = replace_mode;
+            bar.field = FindField::Query;
+            bar.query.select_all();
+            window.focus(&self.find_focus, cx);
+            cx.notify();
+            return;
+        }
+        let (saved, selected) = {
+            let doc = self.doc.borrow();
+            (doc.save_selection(), doc.selected_text())
+        };
+        let (last_query, last_replacement, match_case) = self.last_find.clone();
+        let query = if !selected.is_empty()
+            && !selected.contains('\n')
+            && !selected.contains('\r')
+            && selected.len() <= 200
+        {
+            selected
+        } else {
+            last_query
+        };
+        let mut bar = FindBar {
+            replace_mode,
+            query: TextField::new(query),
+            replacement: TextField::new(last_replacement),
+            field: FindField::Query,
+            match_case,
+            status: FindStatus::default(),
+            saved,
+            message: None,
+        };
+        bar.query.select_all();
+        if !bar.query.text.is_empty() {
+            match self.doc.borrow_mut().find(&bar.query.text, match_case) {
+                Ok(status) => bar.status = status,
+                Err(e) => bar.message = Some(e),
+            }
+        }
+        self.find_bar = Some(bar);
+        self.scroll_to_caret();
+        window.focus(&self.find_focus, cx);
+        cx.notify();
+    }
+
+    /// Close the bar: clear highlights, remember the fields,
+    /// restore the pre-open selection (bridge refuses after
+    /// an edit, so a replace keeps its current match), and
+    /// return keyboard focus to the document.
+    fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(bar) = self.find_bar.take() {
+            self.last_find = (bar.query.text, bar.replacement.text, bar.match_case);
+            let mut doc = self.doc.borrow_mut();
+            doc.find_clear();
+            doc.restore_selection(&bar.saved);
+        }
+        self.caret_on.set(true);
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Scroll so the caret/current match is inside the
+    /// viewport (find next across pages must be visible).
+    fn scroll_to_caret(&mut self) {
+        let Some((page, r)) = self.doc.borrow().caret_rect() else {
+            return;
+        };
+        let zoom = self.effective_zoom();
+        let (offsets, _, _) = self.page_offsets(zoom);
+        let Some(off) = offsets.get(page) else {
+            return;
+        };
+        let y = off + r.y * zoom;
+        let viewport_h = self.viewport.get().1;
+        if y < self.scroll_y + 40.0 || y > self.scroll_y + viewport_h - 80.0 {
+            self.scroll_y = (y - 120.0).max(0.0);
+        }
+    }
+
+    /// Re-run the query after typing / match-case toggle.
+    fn find_query_changed(&mut self) {
+        let Some(bar) = &mut self.find_bar else {
+            return;
+        };
+        bar.message = None;
+        let query = bar.query.text.clone();
+        let match_case = bar.match_case;
+        match self.doc.borrow_mut().find(&query, match_case) {
+            Ok(status) => {
+                if let Some(bar) = &mut self.find_bar {
+                    bar.status = status;
+                }
+            }
+            Err(e) => {
+                if let Some(bar) = &mut self.find_bar {
+                    bar.message = Some(e);
+                }
+            }
+        }
+        self.scroll_to_caret();
+    }
+
+    fn find_step(&mut self, next: bool) {
+        let result = if next {
+            self.doc.borrow_mut().find_next()
+        } else {
+            self.doc.borrow_mut().find_previous()
+        };
+        if let Some(bar) = &mut self.find_bar {
+            match result {
+                Ok(status) => {
+                    bar.status = status;
+                    bar.message = None;
+                }
+                Err(e) => bar.message = Some(e),
+            }
+        }
+        self.scroll_to_caret();
+    }
+
+    fn find_replace_one(&mut self) {
+        let Some(bar) = &self.find_bar else {
+            return;
+        };
+        let with = bar.replacement.text.clone();
+        let result = self.doc.borrow_mut().replace_one(&with);
+        if let Some(bar) = &mut self.find_bar {
+            match result {
+                Ok(st) => {
+                    bar.status = self.doc.borrow().find_status();
+                    bar.message = Some(if st.replaced > 0 {
+                        "Replaced 1".into()
+                    } else {
+                        "Selected next match — Replace again to replace it".into()
+                    });
+                }
+                Err(e) => bar.message = Some(e),
+            }
+        }
+        self.scroll_to_caret();
+    }
+
+    fn find_replace_all(&mut self) {
+        let Some(bar) = &self.find_bar else {
+            return;
+        };
+        let with = bar.replacement.text.clone();
+        let before = bar.status.count;
+        let result = self.doc.borrow_mut().replace_all(&with);
+        if let Some(bar) = &mut self.find_bar {
+            match result {
+                Ok(replaced) => {
+                    bar.status = self.doc.borrow().find_status();
+                    bar.message = Some(if replaced < before {
+                        format!("Replaced {replaced} of {before} — protected regions unchanged")
+                    } else {
+                        format!("Replaced {replaced}")
+                    });
+                }
+                Err(e) => bar.message = Some(e),
+            }
+        }
+        self.scroll_to_caret();
+    }
+
+    /// Keys while the find bar holds focus. Everything is
+    /// consumed here (the caller stops propagation) so
+    /// typing can never leak into the document; Ctrl+S still
+    /// saves, Ctrl+Z/Y undo/redo the document (e.g. a
+    /// replace) with the bar staying open.
+    fn find_bar_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        if cmd_mod {
+            match ks.key.as_str() {
+                "f" => {
+                    self.open_find_bar(false, window, cx);
+                    return;
+                }
+                "h" => {
+                    self.open_find_bar(true, window, cx);
+                    return;
+                }
+                "s" if extend => {
+                    self.save_as_dialog(cx);
+                    return;
+                }
+                "s" => {
+                    self.save(cx);
+                    return;
+                }
+                "z" | "y" => {
+                    let redo = ks.key == "y" || extend;
+                    let _ = if redo {
+                        self.doc.borrow_mut().redo()
+                    } else {
+                        self.doc.borrow_mut().undo()
+                    };
+                    if let Ok(status) = self.doc.borrow_mut().find_refresh()
+                        && let Some(bar) = &mut self.find_bar
+                    {
+                        bar.status = status;
+                        bar.message = None;
+                    }
+                    self.scroll_to_caret();
+                    cx.notify();
+                    return;
+                }
+                "a" => {
+                    if let Some(bar) = &mut self.find_bar {
+                        bar.active_field().select_all();
+                    }
+                    cx.notify();
+                    return;
+                }
+                "c" | "x" => {
+                    let text = self
+                        .find_bar
+                        .as_mut()
+                        .map(|bar| bar.active_field().selected_text())
+                        .unwrap_or_default();
+                    if !text.is_empty() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                    if ks.key == "x"
+                        && let Some(bar) = &mut self.find_bar
+                    {
+                        let was_query = bar.field == FindField::Query;
+                        bar.active_field().backspace();
+                        if was_query {
+                            self.find_query_changed();
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                "v" => {
+                    if let Some(text) = cx
+                        .read_from_clipboard()
+                        .and_then(|item| item.text().map(|t| t.to_string()))
+                        && let Some(bar) = &mut self.find_bar
+                    {
+                        let was_query = bar.field == FindField::Query;
+                        bar.active_field().insert(&text);
+                        if was_query {
+                            self.find_query_changed();
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+                _ => return,
+            }
+        }
+        match ks.key.as_str() {
+            "escape" => {
+                self.close_find_bar(window, cx);
+                return;
+            }
+            "enter" => {
+                let in_replace = self
+                    .find_bar
+                    .as_ref()
+                    .is_some_and(|bar| bar.replace_mode && bar.field == FindField::Replace);
+                if in_replace {
+                    self.find_replace_one();
+                } else {
+                    self.find_step(!extend);
+                }
+                cx.notify();
+                return;
+            }
+            "f3" => {
+                self.find_step(!extend);
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                if let Some(bar) = &mut self.find_bar
+                    && bar.replace_mode
+                {
+                    bar.field = match bar.field {
+                        FindField::Query => FindField::Replace,
+                        FindField::Replace => FindField::Query,
+                    };
+                    bar.active_field().select_all();
+                }
+                cx.notify();
+                return;
+            }
+            "backspace" | "delete" | "left" | "right" | "home" | "end" => {
+                if let Some(bar) = &mut self.find_bar {
+                    let was_query = bar.field == FindField::Query;
+                    let field = bar.active_field();
+                    match ks.key.as_str() {
+                        "backspace" => field.backspace(),
+                        "delete" => field.delete(),
+                        "left" => field.move_left(extend),
+                        "right" => field.move_right(extend),
+                        "home" => field.move_cursor(0, extend),
+                        "end" => {
+                            let len = field.text.len();
+                            field.move_cursor(len, extend);
+                        }
+                        _ => unreachable!(),
+                    }
+                    if was_query && matches!(ks.key.as_str(), "backspace" | "delete") {
+                        self.find_query_changed();
+                    }
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
+        if let Some(text) = ordinary_key_text(
+            &ks.key,
+            ks.key_char.as_deref(),
+            ks.modifiers.control,
+            ks.modifiers.platform,
+            ks.modifiers.alt,
+            ev.prefer_character_input,
+        ) && let Some(bar) = &mut self.find_bar
+        {
+            let was_query = bar.field == FindField::Query;
+            bar.active_field().insert(&text);
+            if was_query {
+                self.find_query_changed();
+            }
+            cx.notify();
+        }
+    }
+
+    fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
         // Editing/navigation key while the mouse button is
         // held cancels the drag gesture first (Dot PR #26
@@ -1146,6 +1707,14 @@ impl Shell {
         // below; composition is disabled at the boundary (#11).
         if cmd_mod {
             match ks.key.as_str() {
+                "f" if !extend && !ks.modifiers.alt => {
+                    self.open_find_bar(false, window, cx);
+                    return;
+                }
+                "h" if !extend && !ks.modifiers.alt => {
+                    self.open_find_bar(true, window, cx);
+                    return;
+                }
                 "s" if extend => {
                     self.save_as_dialog(cx);
                     return;
@@ -1325,6 +1894,11 @@ impl Shell {
                 return;
             }
             "escape" => {
+                // Bar open but document focused (clicked into
+                // the page): Esc still closes it.
+                if self.find_bar.is_some() {
+                    self.close_find_bar(window, cx);
+                }
                 return;
             }
             _ => {}
@@ -1382,6 +1956,11 @@ impl Shell {
         *self.active_doc.borrow_mut() = self.doc.clone();
         self.selecting = false;
         self.scroll_y = 0.0;
+        // The find bar's saved selection belongs to the old
+        // document; the bar never carries across a switch.
+        if let Some(bar) = self.find_bar.take() {
+            self.last_find = (bar.query.text, bar.replacement.text, bar.match_case);
+        }
     }
 
     fn after_save(&mut self, path: &Path) {
@@ -1761,7 +2340,26 @@ impl Render for Shell {
             let d = self.doc.borrow();
             (0..d.page_count()).map(|p| d.page_size(p)).collect()
         };
+        // Find bar truthfulness on every repaint: an edit
+        // outside the bar (typing in the page, undo) fences
+        // the matches stale — refresh them; the count label
+        // always reflects where the selection actually is.
+        if self.find_bar.is_some() {
+            if self.doc.borrow().find_stale() {
+                let _ = self.doc.borrow_mut().find_refresh();
+            }
+            let status = self.doc.borrow().find_status();
+            if let Some(bar) = &mut self.find_bar {
+                bar.status = status;
+            }
+        }
         let selection_rects = self.doc.borrow().selection_rects();
+        let find_rects = if self.find_bar.is_some() {
+            self.doc.borrow().find_match_rects()
+        } else {
+            Vec::new()
+        };
+        let find_current_active = find_rects.iter().any(|(_, _, current)| *current);
         let caret_rect = self.doc.borrow().caret_rect();
         let caret_visible = self.caret_on.get();
         let canvas_bounds = self.canvas_bounds.clone();
@@ -1820,6 +2418,182 @@ impl Render for Shell {
                 .child(label)
         };
 
+        // Find bar row (batch 11), built only when open.
+        let find_button = |label: &'static str, active: bool| {
+            div()
+                .id(label)
+                .debug_selector(move || format!("find-{label}"))
+                .px_2()
+                .py_1()
+                .rounded_md()
+                .bg(if active { rgb(0x0e639c) } else { rgb(0x2d2d2d) })
+                .text_color(rgb(0xeeeeee))
+                .cursor_pointer()
+                .hover(|s| s.bg(rgb(0x3d3d3d)))
+                .child(label)
+        };
+        let field_el =
+            |field: &TextField, placeholder: &'static str, active: bool, selector: &'static str| {
+                // Non-breaking spaces so leading/trailing spaces
+                // in the query stay visible.
+                let show = |s: &str| s.replace(' ', "\u{00a0}");
+                let mut el = div()
+                    .id(selector)
+                    .debug_selector(move || selector.to_string())
+                    .w_56()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .bg(rgb(0x3c3c3c))
+                    .border_1()
+                    .border_color(if active { rgb(0x0e639c) } else { rgb(0x555555) })
+                    .text_color(rgb(0xffffff))
+                    .cursor_text()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .overflow_hidden();
+                if field.text.is_empty() {
+                    el = el.child(div().text_color(rgb(0x999999)).child(if active {
+                        format!("│{placeholder}")
+                    } else {
+                        placeholder.to_string()
+                    }));
+                } else if let Some(range) = field.selected_range() {
+                    el = el
+                        .child(show(&field.text[..range.start]))
+                        .child(
+                            div()
+                                .bg(rgb(0x0e639c))
+                                .child(show(&field.text[range.clone()])),
+                        )
+                        .child(show(&field.text[range.end..]));
+                } else if active {
+                    el = el.child(format!(
+                        "{}│{}",
+                        show(&field.text[..field.cursor]),
+                        show(&field.text[field.cursor..])
+                    ));
+                } else {
+                    el = el.child(show(&field.text));
+                }
+                el
+            };
+        let find_bar_row = self.find_bar.as_ref().map(|bar| {
+            let count_label = find_count_label(&bar.query.text, bar.status);
+            let mut row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(0x2a2d2e))
+                .track_focus(&self.find_focus)
+                .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                    // Bar keys never reach the document handler.
+                    cx.stop_propagation();
+                    s.find_bar_key(ev, window, cx);
+                }))
+                .child(
+                    field_el(
+                        &bar.query,
+                        "Find",
+                        bar.field == FindField::Query,
+                        "find-query",
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        if let Some(bar) = &mut s.find_bar {
+                            bar.field = FindField::Query;
+                        }
+                        window.focus(&s.find_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    div()
+                        .debug_selector(|| "find-count".to_string())
+                        .text_color(rgb(0xcccccc))
+                        .child(count_label),
+                )
+                .child(
+                    find_button("Prev", false).on_click(cx.listener(|s, _, window, cx| {
+                        s.find_step(false);
+                        window.focus(&s.find_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    find_button("Next", false).on_click(cx.listener(|s, _, window, cx| {
+                        s.find_step(true);
+                        window.focus(&s.find_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(find_button("Aa", bar.match_case).on_click(cx.listener(
+                    |s, _, window, cx| {
+                        if let Some(bar) = &mut s.find_bar {
+                            bar.match_case = !bar.match_case;
+                        }
+                        s.find_query_changed();
+                        window.focus(&s.find_focus, cx);
+                        cx.notify();
+                    },
+                )));
+            if bar.replace_mode {
+                row = row
+                    .child(
+                        field_el(
+                            &bar.replacement,
+                            "Replace with",
+                            bar.field == FindField::Replace,
+                            "find-replacement",
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(bar) = &mut s.find_bar {
+                                bar.field = FindField::Replace;
+                            }
+                            window.focus(&s.find_focus, cx);
+                            cx.notify();
+                        })),
+                    )
+                    .child(find_button("Replace", false).on_click(cx.listener(
+                        |s, _, window, cx| {
+                            s.find_replace_one();
+                            window.focus(&s.find_focus, cx);
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        find_button("All", false).on_click(cx.listener(|s, _, window, cx| {
+                            s.find_replace_all();
+                            window.focus(&s.find_focus, cx);
+                            cx.notify();
+                        })),
+                    );
+            } else {
+                row = row.child(find_button("Replace…", false).on_click(cx.listener(
+                    |s, _, window, cx| {
+                        s.open_find_bar(true, window, cx);
+                    },
+                )));
+            }
+            if let Some(message) = &bar.message {
+                row = row.child(
+                    div()
+                        .debug_selector(|| "find-message".to_string())
+                        .text_color(rgb(0xffcc66))
+                        .child(message.clone()),
+                );
+            }
+            row.child(
+                find_button("Close", false).on_click(cx.listener(|s, _, window, cx| {
+                    s.close_find_bar(window, cx);
+                })),
+            )
+        });
+
         div()
             .size_full()
             .flex()
@@ -1874,6 +2648,13 @@ impl Render for Shell {
                             cx.notify();
                         }
                     })))
+                    .child(toggle("Find", self.find_bar.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                        if s.find_bar.is_some() {
+                            s.close_find_bar(window, cx);
+                        } else {
+                            s.open_find_bar(false, window, cx);
+                        }
+                    })))
                     .child(button("−").on_click(cx.listener(|s, _, _, cx| {
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
@@ -1911,6 +2692,7 @@ impl Render for Shell {
             .child(
                 div().px_3().py_1().bg(rgb(0x3a2d00)).text_color(rgb(0xffcc66)).child(banner),
             )
+            .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
                 let discard_path = recovery.clone();
@@ -2018,8 +2800,15 @@ impl Render for Shell {
                                         },
                                         rgb(0xffffff),
                                     ));
-                                    for (sel_page, r) in &selection_rects {
-                                        if sel_page == page {
+                                    // Find highlights under the
+                                    // glyphs: every match yellow,
+                                    // the current match orange.
+                                    // When the selection IS the
+                                    // current match, the orange
+                                    // replaces the blue selection
+                                    // overlay for that range.
+                                    for (find_page, r, current) in &find_rects {
+                                        if find_page == page {
                                             window.paint_quad(fill(
                                                 Bounds {
                                                     origin: point(
@@ -2031,8 +2820,31 @@ impl Render for Shell {
                                                         px(r.h * zoom),
                                                     ),
                                                 },
-                                                rgba(0x2f6fed55),
+                                                if *current {
+                                                    rgba(0xff9100aa)
+                                                } else {
+                                                    rgba(0xffd54f66)
+                                                },
                                             ));
+                                        }
+                                    }
+                                    if !find_current_active {
+                                        for (sel_page, r) in &selection_rects {
+                                            if sel_page == page {
+                                                window.paint_quad(fill(
+                                                    Bounds {
+                                                        origin: point(
+                                                            x + px(r.x * zoom),
+                                                            y + px(r.y * zoom),
+                                                        ),
+                                                        size: size(
+                                                            px(r.w * zoom),
+                                                            px(r.h * zoom),
+                                                        ),
+                                                    },
+                                                    rgba(0x2f6fed55),
+                                                ));
+                                            }
                                         }
                                     }
                                     let page_no = *page;
@@ -2246,11 +3058,13 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_EDIT"),
         env_flag_named("WC_DEMO_BATCH9"),
         env_flag_named("WC_DEMO_BATCH10"),
+        env_flag_named("WC_DEMO_BATCH11"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
             || env_flag_named("WC_DEMO_BATCH9")
-            || env_flag_named("WC_DEMO_BATCH10"))
+            || env_flag_named("WC_DEMO_BATCH10")
+            || env_flag_named("WC_DEMO_BATCH11"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -3446,36 +4260,85 @@ mod tests {
     #[test]
     fn demo_fixture_requires_shot_and_no_supplied_document() {
         // Supplied document: never, whatever the flags say.
-        assert_eq!(demo_fixture(true, true, true, true, true), None);
+        assert_eq!(demo_fixture(true, true, true, true, true, true), None);
         // No screenshot mode: demo flags alone do nothing.
-        assert_eq!(demo_fixture(false, false, true, true, true), None);
+        assert_eq!(demo_fixture(false, false, true, true, true, true), None);
         // Screenshot mode without a demo flag: no scripted edit.
-        assert_eq!(demo_fixture(false, true, false, false, false), None);
+        assert_eq!(demo_fixture(false, true, false, false, false, false), None);
         // Fixture + WC_SHOT + demo flag: harness armed.
         assert_eq!(
-            demo_fixture(false, true, false, true, false),
+            demo_fixture(false, true, false, true, false, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
-                batch10: false
+                batch10: false,
+                batch11: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, true, false, false),
+            demo_fixture(false, true, true, false, false, false),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
-                batch10: false
+                batch10: false,
+                batch11: false
             })
         );
         assert_eq!(
-            demo_fixture(false, true, false, false, true),
+            demo_fixture(false, true, false, false, true, false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
-                batch10: true
+                batch10: true,
+                batch11: false
             })
         );
+        assert_eq!(
+            demo_fixture(false, true, false, false, false, true),
+            Some(DemoFixture {
+                edit: false,
+                batch9: false,
+                batch10: false,
+                batch11: true
+            })
+        );
+    }
+
+    #[test]
+    fn find_text_field_editing() {
+        let mut f = TextField::new("studio".into());
+        f.select_all();
+        f.insert("cat");
+        assert_eq!(f.text, "cat", "typing replaces the selection");
+        assert_eq!(f.cursor, 3);
+        f.insert("s");
+        assert_eq!(f.text, "cats");
+        f.backspace();
+        assert_eq!(f.text, "cat");
+        f.move_left(false);
+        f.delete();
+        assert_eq!(f.text, "ca", "delete removes at cursor");
+        f.move_cursor(0, true);
+        assert_eq!(f.selected_text(), "ca", "shift-home selects");
+        f.insert("do\ng");
+        assert_eq!(f.text, "dog", "newlines stripped, selection replaced");
+        // Unicode cursor movement is char-boundary safe.
+        let mut u = TextField::new("café".into());
+        u.backspace();
+        assert_eq!(u.text, "caf");
+        u.move_left(false);
+        u.insert("é");
+        assert_eq!(u.text, "caéf");
+    }
+
+    #[test]
+    fn find_count_label_states() {
+        let st = |count, current| FindStatus { count, current };
+        assert_eq!(find_count_label("", st(0, None)), "");
+        assert_eq!(find_count_label("x", st(0, None)), "No results");
+        assert_eq!(find_count_label("x", st(5, Some(2))), "3 of 5");
+        assert_eq!(find_count_label("x", st(1, None)), "1 result");
+        assert_eq!(find_count_label("x", st(4, None)), "4 results");
     }
 
     #[test]
@@ -3487,6 +4350,7 @@ mod tests {
                 edit: false,
                 batch9: true,
                 batch10: false,
+                batch11: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -3508,6 +4372,7 @@ mod tests {
                 edit: false,
                 batch9: false,
                 batch10: true,
+                batch11: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -3874,5 +4739,185 @@ mod tests {
         let (kind, level, after, _) = state(cx);
         assert_eq!((kind, level), (None, None), "shift-tab outside list");
         assert_eq!(after, "", "shift-tab outside list types nothing");
+    }
+
+    /// Batch 11: find bar through real GPUI dispatch —
+    /// Ctrl+F opens, typing goes to the query field (never
+    /// the document), Enter/Shift+Enter and Prev/Next step,
+    /// Aa toggles match case, Ctrl+H + Tab + Replace/All
+    /// edit through the engine, Ctrl+Z in the bar undoes
+    /// Replace All, Esc closes and restores focus/selection.
+    #[gpui::test]
+    fn gpui_dispatch_find_replace_bar(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+
+        // Click into the page so the document holds focus.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+
+        let bar_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell.find_bar.as_ref().map(|bar| {
+                    (
+                        bar.query.text.clone(),
+                        bar.replacement.text.clone(),
+                        bar.replace_mode,
+                        bar.match_case,
+                        bar.status,
+                        bar.message.clone(),
+                    )
+                })
+            })
+        };
+
+        // Ctrl+F opens the bar; typing fills the query and
+        // highlights/selects matches without editing the doc.
+        cx.simulate_keystrokes("ctrl-f");
+        assert!(bar_state(cx).is_some(), "ctrl-f opens find bar");
+        assert!(
+            cx.debug_bounds("find-query").is_some(),
+            "query field painted"
+        );
+        cx.simulate_keystrokes("s t u d i o");
+        let (query, _, replace_mode, match_case, status, _) = bar_state(cx).expect("bar open");
+        assert_eq!(query, "studio");
+        assert!(!replace_mode && !match_case);
+        assert!(status.count > 1, "studio matches: {status:?}");
+        let current = status.current.expect("a current match");
+        let (selected, dirty) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (doc.selected_text(), doc.dirty())
+        });
+        assert!(
+            selected.eq_ignore_ascii_case("studio"),
+            "match selected: {selected:?}"
+        );
+        assert!(!dirty, "typing in the bar never edits the document");
+
+        // Enter steps forward, Shift+Enter back.
+        cx.simulate_keystrokes("enter");
+        assert_eq!(
+            bar_state(cx).unwrap().4.current,
+            Some((current + 1) % status.count),
+            "enter = next"
+        );
+        cx.simulate_keystrokes("shift-enter");
+        assert_eq!(
+            bar_state(cx).unwrap().4.current,
+            Some(current),
+            "shift-enter = prev"
+        );
+
+        // Prev/Next buttons dispatch too.
+        let next = cx.debug_bounds("find-Next").expect("Next painted");
+        cx.simulate_click(next.center(), gpui::Modifiers::default());
+        assert_eq!(
+            bar_state(cx).unwrap().4.current,
+            Some((current + 1) % status.count),
+            "Next button"
+        );
+        let prev = cx.debug_bounds("find-Prev").expect("Prev painted");
+        cx.simulate_click(prev.center(), gpui::Modifiers::default());
+        assert_eq!(
+            bar_state(cx).unwrap().4.current,
+            Some(current),
+            "Prev button"
+        );
+
+        // Aa toggles match case: only exact "studio" matches.
+        let aa = cx.debug_bounds("find-Aa").expect("Aa painted");
+        cx.simulate_click(aa.center(), gpui::Modifiers::default());
+        let (_, _, _, match_case, status, _) = bar_state(cx).unwrap();
+        assert!(match_case, "Aa on");
+        assert!(status.count >= 1, "lowercase studio exists: {status:?}");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "studio",
+            "match-case selects exact case only"
+        );
+        let aa = cx.debug_bounds("find-Aa").expect("Aa painted");
+        cx.simulate_click(aa.center(), gpui::Modifiers::default());
+        assert!(!bar_state(cx).unwrap().3, "Aa off again");
+
+        // Ctrl+H switches to replace mode; Tab moves to the
+        // replacement field; typing fills it, not the doc.
+        cx.simulate_keystrokes("ctrl-h");
+        assert!(bar_state(cx).unwrap().2, "ctrl-h replace mode");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("a t e l i e r");
+        assert_eq!(bar_state(cx).unwrap().1, "atelier");
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().dirty()),
+            "replacement typing does not edit"
+        );
+
+        // Replace button replaces the current match.
+        let replace = cx.debug_bounds("find-Replace").expect("Replace painted");
+        cx.simulate_click(replace.center(), gpui::Modifiers::default());
+        let (_, _, _, _, _, message) = bar_state(cx).unwrap();
+        assert_eq!(message.as_deref(), Some("Replaced 1"));
+        assert!(view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
+
+        // Replace All clears every remaining match.
+        let all = cx.debug_bounds("find-All").expect("All painted");
+        cx.simulate_click(all.center(), gpui::Modifiers::default());
+        let (_, _, _, _, status, message) = bar_state(cx).unwrap();
+        assert_eq!(status.count, 0, "no studio left: {status:?}");
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Replaced ")),
+            "replace-all message: {message:?}"
+        );
+
+        // Ctrl+Z with the bar open undoes Replace All as one
+        // step; the count refreshes.
+        cx.simulate_keystrokes("ctrl-z");
+        assert!(
+            bar_state(cx).unwrap().4.count > 1,
+            "undo replace-all restores matches"
+        );
+        cx.simulate_keystrokes("ctrl-shift-z");
+        assert_eq!(bar_state(cx).unwrap().4.count, 0, "redo replace-all");
+        cx.simulate_keystrokes("ctrl-z");
+        assert!(bar_state(cx).unwrap().4.count > 1, "undo again");
+
+        // Esc closes the bar, clears highlights, and typing
+        // goes back to the document.
+        cx.simulate_keystrokes("escape");
+        assert!(bar_state(cx).is_none(), "esc closes bar");
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .find_match_rects()
+                .is_empty()),
+            "highlights cleared on close"
+        );
+
+        // Selection prefill + Esc restore: select the title
+        // line, Ctrl+F prefills it as the query, Esc returns
+        // the exact selection.
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.nav("caret.end", true).unwrap();
+        });
+        let title = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        assert!(!title.is_empty());
+        cx.simulate_keystrokes("ctrl-f");
+        assert_eq!(bar_state(cx).unwrap().0, title, "selection prefills query");
+        cx.simulate_keystrokes("escape");
+        assert!(bar_state(cx).is_none());
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            title,
+            "esc restores the pre-open selection"
+        );
     }
 }
