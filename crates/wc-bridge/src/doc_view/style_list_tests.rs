@@ -456,3 +456,415 @@ fn lists_survive_save_reopen_and_undo() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+// --- Style-only lists (Dot PR #27 P2) ---
+//
+// A Word "List Number 2"-style paragraph carries no direct
+// `w:numPr`: the numbering lives on its paragraph style.
+// Toolbar/Tab identify it from style-resolved numbering, so
+// indent/outdent/convert must act on that nested level, not
+// paragraph-indent it or reset it to level 0. The fixture is
+// a hand-written DOCX package (stored-zip entries) whose
+// paragraphs name only the style.
+
+/// Minimal stored (uncompressed) ZIP writer for the fixture
+/// package: local headers + central directory, CRC-32.
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn crc32(bytes: &[u8]) -> u32 {
+        let mut crc = 0xFFFF_FFFFu32;
+        for &b in bytes {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if crc & 1 != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (name, bytes) in entries {
+        let offset = out.len() as u32;
+        let crc = crc32(bytes);
+        let len = bytes.len() as u32;
+        let name_len = name.len() as u16;
+        // Local file header.
+        out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        out.extend_from_slice(&0x21u16.to_le_bytes()); // mod date 1980-01-01
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(bytes);
+        // Central directory entry.
+        central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+        central.extend_from_slice(&20u16.to_le_bytes()); // version made by
+        central.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        central.extend_from_slice(&0u16.to_le_bytes()); // flags
+        central.extend_from_slice(&0u16.to_le_bytes()); // stored
+        central.extend_from_slice(&0u16.to_le_bytes()); // mod time
+        central.extend_from_slice(&0x21u16.to_le_bytes()); // mod date
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&len.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        central.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        central.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        central.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        central.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let central_offset = out.len() as u32;
+    let central_len = central.len() as u32;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk
+    out.extend_from_slice(&0u16.to_le_bytes()); // central disk
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    out.extend_from_slice(&central_len.to_le_bytes());
+    out.extend_from_slice(&central_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out
+}
+
+/// DOCX whose first two paragraphs are a style-only nested
+/// list at `level` (numbered or bullet by `format`), followed
+/// by one plain paragraph. The style carries the only
+/// `w:numPr`; the paragraphs carry only `w:pStyle`.
+fn style_only_docx(level: u8, format: &str) -> Vec<u8> {
+    const W: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+    let marker = if format == "bullet" {
+        "•".to_string()
+    } else {
+        "%1.".to_string()
+    };
+    let levels: String = (0..9)
+        .map(|i| {
+            let text = if format == "bullet" {
+                marker.clone()
+            } else {
+                format!("%{}.", i + 1)
+            };
+            format!(
+                r#"<w:lvl w:ilvl="{i}"><w:start w:val="1"/><w:numFmt w:val="{format}"/><w:lvlText w:val="{text}"/><w:pPr><w:ind w:left="{}" w:hanging="360"/></w:pPr></w:lvl>"#,
+                720 * (i + 1)
+            )
+        })
+        .collect();
+    let numbering = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering {W}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="multilevel"/>{levels}</w:abstractNum><w:num w:numId="7"><w:abstractNumId w:val="0"/></w:num></w:numbering>"#
+    );
+    let styles = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="NestedList"><w:name w:val="Nested List"/><w:basedOn w:val="Normal"/><w:next w:val="NestedList"/><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="7"/></w:numPr></w:pPr></w:style></w:styles>"#
+    );
+    let document = format!(
+        r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {W}><w:body><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested two</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p></w:body></w:document>"#
+    );
+    let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+    let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/></Relationships>"#;
+    let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>"#;
+    stored_zip(&[
+        ("[Content_Types].xml", content_types.as_bytes()),
+        ("_rels/.rels", root_rels.as_bytes()),
+        ("word/document.xml", document.as_bytes()),
+        ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+        ("word/styles.xml", styles.as_bytes()),
+        ("word/numbering.xml", numbering.as_bytes()),
+    ])
+}
+
+fn style_only_view(level: u8, format: &str) -> DocumentView {
+    let doc = io::open_bytes("nested.docx", &style_only_docx(level, format))
+        .expect("style-only fixture opens");
+    let mut v = DocumentView::from_session(Session::new(doc), "nested".into());
+    nav(&mut v, "caret.docStart", false);
+    v
+}
+
+/// Direct numbering of the caret paragraph, as `(num, level)`.
+/// `None` is the fixture's whole point: the list is the
+/// style's, not the paragraph's.
+fn direct_numbering(v: &DocumentView) -> Option<(u32, u8)> {
+    v.session
+        .doc
+        .para_at(&v.session.sel.focus)
+        .and_then(|p| p.props.numbering)
+        .map(|n| (n.num, n.level))
+}
+
+#[test]
+fn style_only_nested_list_indent_outdent_one_undo() {
+    let mut v = style_only_view(2, "decimal");
+    // Toolbar state identifies the nested list from the
+    // style alone; the paragraph itself has no numbering.
+    assert_eq!(v.paragraph_text(), "nested one");
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+    assert_eq!(v.list_level(), Some(2));
+    assert_eq!(v.para_style(), ParaStyle::Other);
+    assert_eq!(direct_numbering(&v), None, "fixture is style-only");
+    assert!(!v.dirty() && !v.can_undo());
+    nav(&mut v, "caret.home", false);
+    let level2_x = v.caret_rect().unwrap().1.x;
+
+    // Tab/Indent demotes the level — it must not
+    // paragraph-indent the item at level 2.
+    v.indent().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+    assert_eq!(v.list_level(), Some(3), "indent demotes style-only item");
+    assert_eq!(v.paragraph_text(), "nested one", "text untouched");
+    nav(&mut v, "caret.home", false);
+    assert!(
+        v.caret_rect().unwrap().1.x > level2_x + 10.0,
+        "level 3 indents further than level 2"
+    );
+    // The second item is untouched, still style-only.
+    nav(&mut v, "caret.paraDown", false);
+    assert_eq!(v.list_level(), Some(2), "second item untouched");
+    assert_eq!(direct_numbering(&v), None);
+    nav(&mut v, "caret.paraUp", false);
+
+    // One undo restores the exact pre-indent document:
+    // level 2 from the style, no direct numbering left
+    // behind by normalization, and no second step.
+    v.undo().unwrap();
+    assert_eq!(v.list_level(), Some(2), "undo indent");
+    assert_eq!(direct_numbering(&v), None, "undo removes normalization");
+    assert!(!v.can_undo(), "indent was a single undo step");
+    v.redo().unwrap();
+    assert_eq!(v.list_level(), Some(3), "redo indent");
+
+    // Shift+Tab/Outdent promotes back through the levels.
+    v.outdent().unwrap();
+    assert_eq!(v.list_level(), Some(2));
+    v.outdent().unwrap();
+    assert_eq!(v.list_level(), Some(1), "outdent promotes style-only item");
+    v.undo().unwrap();
+    assert_eq!(v.list_level(), Some(2), "undo outdent");
+    v.redo().unwrap();
+    assert_eq!(v.list_level(), Some(1), "redo outdent");
+}
+
+#[test]
+fn style_only_nested_list_convert_and_toggle_off_one_undo() {
+    let mut v = style_only_view(2, "decimal");
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered));
+    assert_eq!(direct_numbering(&v), None);
+
+    // Converting to bullets keeps the nested level; it must
+    // not reset to level 0.
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet));
+    assert_eq!(v.list_level(), Some(2), "conversion keeps the level");
+    assert_eq!(v.paragraph_text(), "nested one");
+    // One undo: back to the style-only numbered item, with
+    // no normalization residue and no second step.
+    v.undo().unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Numbered), "undo convert");
+    assert_eq!(v.list_level(), Some(2));
+    assert_eq!(direct_numbering(&v), None, "undo removes normalization");
+    assert!(!v.can_undo(), "conversion was a single undo step");
+    v.redo().unwrap();
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Bullet), Some(2)),
+        "redo convert"
+    );
+
+    // Toggling the active kind removes the list even though
+    // it came from the style; undo brings it back.
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.list_kind(), None, "toggle off style-derived list");
+    assert_eq!(v.list_level(), None);
+    v.undo().unwrap();
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Bullet), Some(2)),
+        "undo toggle-off"
+    );
+
+    // Bullet style-only list converts the other way too.
+    let mut b = style_only_view(2, "bullet");
+    assert_eq!(
+        (b.list_kind(), b.list_level()),
+        (Some(ListKind::Bullet), Some(2))
+    );
+    assert_eq!(direct_numbering(&b), None);
+    b.toggle_list(ListKind::Numbered).unwrap();
+    assert_eq!(
+        (b.list_kind(), b.list_level()),
+        (Some(ListKind::Numbered), Some(2)),
+        "bullet-to-numbered keeps the level"
+    );
+    b.undo().unwrap();
+    assert_eq!(
+        (b.list_kind(), b.list_level()),
+        (Some(ListKind::Bullet), Some(2))
+    );
+    assert_eq!(direct_numbering(&b), None);
+    assert!(!b.can_undo(), "conversion was a single undo step");
+}
+
+#[test]
+fn style_only_mixed_selection_indent_one_undo() {
+    let mut v = style_only_view(2, "decimal");
+    // Plain paragraph's starting position, for the
+    // paragraph-indent half of a mixed selection.
+    nav(&mut v, "caret.docEnd", false);
+    nav(&mut v, "caret.home", false);
+    let plain_x = v.caret_rect().unwrap().1.x;
+    assert_eq!(v.list_kind(), None, "third paragraph is plain");
+
+    // Indent everything: nested items demote, the plain
+    // paragraph paragraph-indents — one edit, one undo.
+    v.select_all().unwrap();
+    let selected = v.selected_text();
+    v.indent().unwrap();
+    assert_eq!(v.selected_text(), selected, "selection survives");
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..2 {
+        assert_eq!(v.list_level(), Some(3), "nested paragraph {para} demoted");
+        nav(&mut v, "caret.paraDown", false);
+    }
+    assert_eq!(v.list_kind(), None, "plain paragraph stays unlisted");
+    nav(&mut v, "caret.home", false);
+    assert!(
+        v.caret_rect().unwrap().1.x > plain_x + 10.0,
+        "plain paragraph indented"
+    );
+
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "mixed indent was a single undo step");
+    nav(&mut v, "caret.docStart", false);
+    for para in 0..2 {
+        assert_eq!(v.list_level(), Some(2), "paragraph {para} restored");
+        assert_eq!(
+            direct_numbering(&v),
+            None,
+            "paragraph {para} style-only again"
+        );
+        nav(&mut v, "caret.paraDown", false);
+    }
+    nav(&mut v, "caret.home", false);
+    assert!(
+        (v.caret_rect().unwrap().1.x - plain_x).abs() < 1.0,
+        "plain paragraph indent restored"
+    );
+    v.redo().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.list_level(), Some(3), "redo mixed indent");
+}
+
+#[test]
+fn style_only_list_cap_and_floor_are_noops() {
+    // Indent at the level-8 cap: nothing may change — in
+    // particular normalization alone must not dirty the
+    // document or record an undo step for a dead Tab.
+    let mut v = style_only_view(8, "decimal");
+    assert_eq!(v.list_level(), Some(8));
+    let rev = v.revision();
+    v.indent().unwrap();
+    assert_eq!(v.list_level(), Some(8), "cap holds");
+    assert_eq!(direct_numbering(&v), None, "no normalization residue");
+    assert_eq!(v.revision(), rev, "capped indent bumps no revision");
+    assert!(!v.dirty() && !v.can_undo(), "capped indent is not an edit");
+    // Outdent from the cap still works.
+    v.outdent().unwrap();
+    assert_eq!(v.list_level(), Some(7));
+
+    // Outdent at the level-0 floor: same total no-op.
+    let mut v = style_only_view(0, "decimal");
+    assert_eq!(v.list_level(), Some(0));
+    let rev = v.revision();
+    v.outdent().unwrap();
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(0)),
+        "floor keeps the item in its list"
+    );
+    assert_eq!(direct_numbering(&v), None, "no normalization residue");
+    assert_eq!(v.revision(), rev, "floored outdent bumps no revision");
+    assert!(
+        !v.dirty() && !v.can_undo(),
+        "floored outdent is not an edit"
+    );
+    // Indent from the floor still works.
+    v.indent().unwrap();
+    assert_eq!(v.list_level(), Some(1));
+}
+
+#[test]
+fn style_only_list_enter_continues_and_empty_promotes_then_exits() {
+    let mut v = style_only_view(2, "decimal");
+    // Enter at the end of a style-only item continues the
+    // list at the same nested level.
+    nav(&mut v, "caret.end", false);
+    v.new_paragraph().unwrap();
+    assert_eq!(v.paragraph_text(), "");
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(2)),
+        "Enter continues style-only list at level 2"
+    );
+    v.insert_text("nested three").unwrap();
+    assert_eq!(v.list_level(), Some(2));
+
+    // Enter on the empty item promotes it a level at a
+    // time, then exits the list at the top (Word behavior).
+    nav(&mut v, "caret.end", false);
+    v.new_paragraph().unwrap();
+    assert_eq!(v.paragraph_text(), "");
+    assert_eq!(v.list_level(), Some(2), "empty nested item");
+    v.new_paragraph().unwrap();
+    assert_eq!(v.list_level(), Some(1), "empty item promotes");
+    v.new_paragraph().unwrap();
+    assert_eq!(v.list_level(), Some(0), "empty item promotes to top");
+    v.new_paragraph().unwrap();
+    assert_eq!(v.list_kind(), None, "empty top item exits the list");
+    assert_eq!(v.list_level(), None);
+    v.insert_text("after list").unwrap();
+    assert_eq!(v.list_kind(), None);
+}
+
+#[test]
+fn style_only_list_edit_survives_save_reopen() {
+    let dir = std::env::temp_dir().join(format!("wc-style-list-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("nested.docx");
+    let mut v = style_only_view(2, "decimal");
+    v.indent().unwrap();
+    assert_eq!(v.list_level(), Some(3));
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Bullet), Some(3))
+    );
+    v.save_to(&target).unwrap();
+
+    let mut reopened = DocumentView::open_path(&target).unwrap();
+    nav(&mut reopened, "caret.docStart", false);
+    assert_eq!(reopened.paragraph_text(), "nested one");
+    assert_eq!(
+        (reopened.list_kind(), reopened.list_level()),
+        (Some(ListKind::Bullet), Some(3)),
+        "converted nested item after reopen"
+    );
+    nav(&mut reopened, "caret.paraDown", false);
+    assert_eq!(
+        (reopened.list_kind(), reopened.list_level()),
+        (Some(ListKind::Numbered), Some(2)),
+        "untouched style-only item after reopen"
+    );
+    std::fs::remove_dir_all(&dir).ok();
+}

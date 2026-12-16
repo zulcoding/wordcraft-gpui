@@ -3748,4 +3748,117 @@ mod tests {
             "ctrl-shift-n dispatch"
         );
     }
+
+    /// Dot PR #27 P3: Tab / Shift+Tab / Enter list dispatch
+    /// through real GPUI key events — Tab at the item start
+    /// demotes, Tab inside the item types a tab character,
+    /// Shift+Tab promotes, and Enter on an empty item walks
+    /// it out of the list. Setup (the plain intro paragraph
+    /// into a bullet list, caret home — not the Title, whose
+    /// next style is Normal and would end the list on Enter)
+    /// is direct bridge state; every key under test is
+    /// dispatched.
+    #[gpui::test]
+    fn gpui_dispatch_tab_shift_tab_enter_list(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.toggle_list(ListKind::Bullet).unwrap();
+            doc.nav("caret.home", false).unwrap();
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.list_kind(),
+                    doc.list_level(),
+                    doc.paragraph_text(),
+                    doc.paragraph_selection_bytes(),
+                )
+            })
+        };
+        let (kind, level, text, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(0), (0, 0)),
+            "setup: bullet item, caret at start"
+        );
+        assert!(
+            !text.is_empty() && !text.contains('\t'),
+            "setup text: {text:?}"
+        );
+
+        // Tab at the item start demotes; no tab character.
+        cx.simulate_keystrokes("tab");
+        let (kind, level, after, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(1), (0, 0)),
+            "tab at item start demotes"
+        );
+        assert_eq!(after, text, "tab at start types nothing");
+
+        // Tab inside the item types a tab character at the
+        // caret; the level does not move.
+        cx.simulate_keystrokes("right");
+        cx.simulate_keystrokes("right");
+        assert_eq!(state(cx).3, (2, 2), "caret inside the item");
+        cx.simulate_keystrokes("tab");
+        let (kind, level, after, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(1), (3, 3)),
+            "tab inside item keeps the level"
+        );
+        assert_eq!(
+            after,
+            format!("{}\t{}", &text[..2], &text[2..]),
+            "tab inside item inserts exactly one tab character"
+        );
+        let text = after;
+
+        // Shift+Tab promotes from inside the item; the text
+        // (tab character included) is untouched.
+        cx.simulate_keystrokes("shift-tab");
+        let (kind, level, after, _) = state(cx);
+        assert_eq!(
+            (kind, level),
+            (Some(ListKind::Bullet), Some(0)),
+            "shift-tab promotes"
+        );
+        assert_eq!(after, text, "shift-tab types nothing");
+
+        // Enter at the item end continues the list with an
+        // empty item; Enter on that empty item exits it.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.end", false).unwrap();
+        });
+        cx.simulate_keystrokes("enter");
+        let (kind, level, after, caret) = state(cx);
+        assert_eq!(
+            (kind, level, caret),
+            (Some(ListKind::Bullet), Some(0), (0, 0)),
+            "enter continues the list"
+        );
+        assert_eq!(after, "", "continued item is empty");
+        cx.simulate_keystrokes("enter");
+        let (kind, level, after, _) = state(cx);
+        assert_eq!((kind, level), (None, None), "enter on empty item exits");
+        assert_eq!(after, "", "exited paragraph is empty");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().para_style()),
+            ParaStyle::Normal,
+            "exited paragraph is Normal"
+        );
+
+        // Shift+Tab outside a list does nothing at all.
+        cx.simulate_keystrokes("shift-tab");
+        let (kind, level, after, _) = state(cx);
+        assert_eq!((kind, level), (None, None), "shift-tab outside list");
+        assert_eq!(after, "", "shift-tab outside list types nothing");
+    }
 }

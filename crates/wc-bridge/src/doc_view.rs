@@ -755,8 +755,11 @@ impl DocumentView {
     /// already has removes the list, applying the other kind
     /// converts it in place at the same level. Undoable.
     pub fn toggle_list(&mut self, kind: ListKind) -> Result<(), String> {
-        self.run(kind.command(), serde_json::json!({}))?;
-        Ok(())
+        let label = match kind {
+            ListKind::Bullet => "Bullets",
+            ListKind::Numbered => "Numbering",
+        };
+        self.run_list_command(kind.command(), label, None)
     }
 
     /// Increase indent (engine `para.indent`): in a list this
@@ -764,8 +767,7 @@ impl DocumentView {
     /// list it moves the paragraph indent one tab stop.
     /// Undoable.
     pub fn indent(&mut self) -> Result<(), String> {
-        self.run("para.indent", serde_json::json!({}))?;
-        Ok(())
+        self.run_list_command("para.indent", "Increase Indent", Some(8))
     }
 
     /// Decrease indent (engine `para.outdent`): in a list this
@@ -773,8 +775,132 @@ impl DocumentView {
     /// the list); outside a list it moves the paragraph
     /// indent back one tab stop. Undoable.
     pub fn outdent(&mut self) -> Result<(), String> {
-        self.run("para.outdent", serde_json::json!({}))?;
-        Ok(())
+        self.run_list_command("para.outdent", "Decrease Indent", Some(0))
+    }
+
+    /// Run a list command (`para.bullets` / `para.numbering` /
+    /// `para.indent` / `para.outdent`) so it acts on the list
+    /// the toolbar and Tab key identify: the style-resolved
+    /// numbering. The engine commands edit only a paragraph's
+    /// *direct* numbering, so a style-only list item (a Word
+    /// "List Number 2" paragraph, whose `w:numPr` lives on the
+    /// style) was indented as a plain paragraph and converted
+    /// at level 0 instead of its nested level (Dot PR #27 P2).
+    ///
+    /// Before the command, every selected paragraph whose
+    /// visible list comes from its style gets that effective
+    /// numbering written as direct numbering — the same list
+    /// at the same level, so nothing on the page changes —
+    /// and the engine command then joins the normalization's
+    /// undo checkpoint: one undo step restores the exact
+    /// pre-command document, style-only numbering included.
+    /// A refused command restores the pre-command snapshot,
+    /// so normalization never leaks out of a failed edit.
+    ///
+    /// `noop_level` is the indent cap (8) / outdent floor (0):
+    /// when every selected paragraph is already a visible
+    /// list item at that level the command can change
+    /// nothing, so it returns without mutating (normalizing
+    /// alone would dirty the document for a Tab that did
+    /// nothing). Mixed selections still normalize the capped
+    /// items, or the engine would paragraph-indent them.
+    fn run_list_command(
+        &mut self,
+        command: &str,
+        label: &str,
+        noop_level: Option<u8>,
+    ) -> Result<(), String> {
+        use wordcraft_engine::doc::props::NumRef;
+        use wordcraft_engine::doc::section::NumFormat;
+
+        // The paragraphs the engine command will touch,
+        // mirroring its `selected_paths` (column selections
+        // included).
+        let (a, b) = self.session.sel.ordered();
+        let story = a.story;
+        let paths: Vec<wordcraft_engine::doc::Path> = if self.session.cell_range().is_some()
+            && let Some(segs) = self.session.column_segments()
+        {
+            segs.iter().map(|(a, _)| a.path.clone()).collect()
+        } else {
+            self.session.doc.para_paths_in(&a, &b)
+        };
+
+        // Visible effective numbering per selected paragraph:
+        // resolved numbering naming a defined level with a
+        // marker — exactly what `list_kind` reports, so the
+        // mutation can never disagree with the toolbar about
+        // being in a list. Numbering with no defined level
+        // shows no marker and stays a plain paragraph here,
+        // as it does for Tab.
+        let effective: Vec<Option<NumRef>> = paths
+            .iter()
+            .map(|path| {
+                let para = self.session.doc.para(story, path)?;
+                let numbering = self
+                    .session
+                    .doc
+                    .styles
+                    .resolve_para(&para.props)
+                    .numbering?;
+                let level = self
+                    .session
+                    .doc
+                    .numbering
+                    .level(numbering.num, numbering.level)?;
+                (level.format != NumFormat::None).then_some(numbering)
+            })
+            .collect();
+
+        if let Some(level) = noop_level
+            && !effective.is_empty()
+            && effective
+                .iter()
+                .all(|n| n.is_some_and(|n| n.level == level))
+        {
+            return Ok(());
+        }
+
+        let normalize: Vec<(wordcraft_engine::doc::Path, NumRef)> = paths
+            .iter()
+            .zip(&effective)
+            .filter_map(|(path, numbering)| {
+                let numbering = (*numbering)?;
+                let direct = self
+                    .session
+                    .doc
+                    .para(story, path)
+                    .and_then(|p| p.props.numbering);
+                (direct != Some(numbering)).then(|| (path.clone(), numbering))
+            })
+            .collect();
+        if normalize.is_empty() {
+            self.run(command, serde_json::json!({}))?;
+            return Ok(());
+        }
+
+        let snapshot = self.session.edit_snapshot();
+        self.session.checkpoint(label);
+        for (path, numbering) in &normalize {
+            if let Ok(para) = self.session.doc.para_mut(story, path) {
+                para.props.numbering = Some(*numbering);
+                para.touch();
+            }
+        }
+        self.session.dirty = true;
+        // The engine command merges into the checkpoint above
+        // instead of taking its own: normalization + edit are
+        // a single undo step.
+        self.session.join_next_undo();
+        match self.run(command, serde_json::json!({})) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                // Refused (protected document, …): the
+                // normalization must not survive the failure.
+                self.session.restore(snapshot);
+                Err(e)
+            }
+        }
     }
     pub fn can_undo(&self) -> bool {
         self.session.can_undo()
