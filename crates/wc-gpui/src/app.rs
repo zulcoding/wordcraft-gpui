@@ -7987,6 +7987,126 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Dot PR #32 P3 through real GPUI dispatch: the
+    /// Markdown lossy warning must arm from every Save
+    /// entry point, not only Ctrl+S with the document
+    /// focused. The toolbar Save button click and Ctrl+S
+    /// while a toolbar control holds focus (batch 15
+    /// allowlist) both arm the confirmation row and write
+    /// nothing — file byte-identical, document dirty,
+    /// recovery intact — until the explicit confirm click.
+    #[gpui::test]
+    fn gpui_dispatch_markdown_toolbar_save_lossy_warning(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-shell-md-toolbar-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let md = dir.join("notes.md");
+        std::fs::write(&md, "Hello plain.\n").unwrap();
+        let doc = DocumentView::open_path(&md).unwrap();
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        // Focus the document canvas, as a user would.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        // Lossy edit (underline, which .md cannot hold) plus
+        // a timer-style autosave of the recovery copy.
+        let recovery = view.update(cx, |shell, cx| {
+            {
+                let mut doc = shell.doc.borrow_mut();
+                doc.nav("caret.docStart", false).unwrap();
+                doc.select_paragraph().unwrap();
+                doc.toggle_underline().unwrap();
+                assert!(doc.dirty(), "lossy edit dirties the .md document");
+            }
+            let target = shell
+                .recovery
+                .autosave_target(&mut shell.doc.borrow_mut())
+                .expect("session recovery slot");
+            shell
+                .doc
+                .borrow_mut()
+                .autosave_recovery_to(&target)
+                .unwrap();
+            shell.recovery.note_autosave_written(&target);
+            cx.notify();
+            target
+        });
+        cx.run_until_parked();
+        let md_before = std::fs::read(&md).unwrap();
+        let recovery_before = std::fs::read(&recovery).unwrap();
+        let assert_unwritten = |cx: &mut gpui::VisualTestContext, what: &str| {
+            assert!(
+                view.read_with(cx, |shell, _| shell.pending_lossy.is_some()),
+                "{what}: lossy warning armed"
+            );
+            assert_eq!(
+                std::fs::read(&md).unwrap(),
+                md_before,
+                "{what}: md untouched"
+            );
+            assert!(
+                view.read_with(cx, |shell, _| shell.doc.borrow().dirty()),
+                "{what}: still dirty before consent"
+            );
+            assert_eq!(
+                std::fs::read(&recovery).unwrap(),
+                recovery_before,
+                "{what}: recovery not cleared before consent"
+            );
+        };
+
+        // Entry point 1: the toolbar Save button itself.
+        click(cx, "toolbar-Save");
+        assert_unwritten(cx, "toolbar Save click");
+        click(cx, "toolbar-Cancel lossy write");
+        assert!(view.read_with(cx, |shell, _| shell.pending_lossy.is_none()));
+        assert_eq!(
+            std::fs::read(&md).unwrap(),
+            md_before,
+            "cancel writes nothing"
+        );
+
+        // Entry point 2: Ctrl+S while a toolbar control
+        // holds keyboard focus (F6). The batch 15 allowlist
+        // lets Save fall through; it must land in the same
+        // lossy confirmation, never a silent write and
+        // never swallowed.
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_unwritten(cx, "toolbar-focused Ctrl+S");
+
+        // Explicit confirm writes lossily and only then
+        // clears the recovery copy.
+        click(cx, "toolbar-Save Markdown anyway");
+        let saved = std::fs::read_to_string(&md).unwrap();
+        assert!(saved.contains("Hello plain."), "text saved: {saved}");
+        assert!(
+            !saved.contains("<u>"),
+            "underline dropped after consent: {saved}"
+        );
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().dirty()),
+            "clean after confirmed save"
+        );
+        assert!(!recovery.exists(), "recovery cleared after consent + write");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// Batch 15: every chrome text/background pair meets
     /// WCAG AA (>= 4.5:1). The two pairs the audit found
     /// failing (disabled, placeholder) are pinned at their

@@ -2900,6 +2900,13 @@ mod interop_tests;
 #[cfg(test)]
 mod perf_tests;
 
+/// Batch 16 hardening tests: deterministic malformed-input
+/// fuzzing (docx/markdown open never panics), property-style
+/// random edit sequences (undo-all/redo-all invariant), and
+/// autosave/recovery + large-document soaks.
+#[cfg(test)]
+mod hardening_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
