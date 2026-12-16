@@ -884,7 +884,27 @@ impl Gate6Ledger {
     /// Arm a frame's paint deadline at submission. Ids must be
     /// unique and within `1..=target`; a frame with zero glyph
     /// items can never prove glyph paint and is a defect at once.
+    ///
+    /// A submission landing after the armed progress deadline
+    /// latches that expiry as a defect *before* the deadline is
+    /// cleared below: late work must not erase an already-expired
+    /// progress bound and grant itself a fresh paint deadline
+    /// (the watchdog may not have won the mutex yet). Exactly at
+    /// the deadline is on time, mirroring paint completion.
     fn submit(&mut self, frame_id: u64, expected_glyphs: usize, now: Instant) {
+        if let Some(deadline) = self.progress_deadline
+            && now > deadline
+        {
+            self.set_defect(format!(
+                "progress timeout: no {} within {:?} (submission {:?} late), painted={} submitted={} target={}; run INVALID",
+                self.progress_what,
+                self.timeout,
+                now.duration_since(deadline),
+                self.painted.len(),
+                self.submitted.len(),
+                self.target
+            ));
+        }
         if frame_id == 0 || frame_id > self.target as u64 {
             self.set_defect(format!(
                 "submitted frame id {frame_id} outside 1..={}; run INVALID",
@@ -1113,6 +1133,35 @@ fn gate6_spawn_watchdog(shared: Arc<Mutex<Gate6Ledger>>) {
             gate6_try_finalize(&shared);
         }
     });
+}
+
+/// The one entry point that arms a gate6 run: ledger with its
+/// first-submission deadline already running, plus the watchdog
+/// thread that enforces it. `real_display` and the headless
+/// watchdog selftest both go through here, so dropping the
+/// watchdog spawn breaks the child-process test, not just a
+/// ledger unit test that calls `claim` directly.
+fn gate6_start(target: usize, timeout: std::time::Duration) -> Arc<Mutex<Gate6Ledger>> {
+    let shared = Arc::new(Mutex::new(Gate6Ledger::new(
+        target,
+        timeout,
+        Instant::now(),
+    )));
+    gate6_spawn_watchdog(shared.clone());
+    shared
+}
+
+/// Headless watchdog proof (`gate6-watchdog-selftest`): arm a run
+/// through the same `gate6_start` path as `real_display`, then
+/// stall progress forever — no submission, no render, no GPUI.
+/// Only the real watchdog thread can finalize this process
+/// (INVALID progress timeout, nonzero exit); without it the
+/// process hangs and the parent test's timeout kills it.
+fn gate6_watchdog_selftest() {
+    let _shared = gate6_start(1, std::time::Duration::from_millis(100));
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
 }
 
 fn gate6_exit_code(final_state: &Gate6Final) -> i32 {
@@ -1403,12 +1452,7 @@ fn real_display() {
     // Ledger + independent watchdog before GPUI starts: the first
     // submission deadline is already armed, and expiry/finalize
     // never depend on GPUI rendering or its executor again.
-    let shared = Arc::new(Mutex::new(Gate6Ledger::new(
-        target,
-        std::time::Duration::from_millis(paint_timeout_ms),
-        Instant::now(),
-    )));
-    gate6_spawn_watchdog(shared.clone());
+    let shared = gate6_start(target, std::time::Duration::from_millis(paint_timeout_ms));
     application().run(move |cx: &mut App| {
         let fonts: Vec<Cow<'static, [u8]>> = face_bytes
             .iter()
@@ -1496,6 +1540,10 @@ fn main() {
         }
         Some("real-display") => {
             real_display();
+            return;
+        }
+        Some("gate6-watchdog-selftest") => {
+            gate6_watchdog_selftest();
             return;
         }
         _ => {}
@@ -1884,6 +1932,69 @@ mod tests {
         let (state, reason) = l.verdict(t0 + Duration::from_millis(101));
         assert_eq!(state, Gate6Final::Invalid);
         assert!(reason.unwrap().contains("paint callback timeout"));
+    }
+
+    #[test]
+    fn gate6_late_submission_cannot_erase_progress_deadline() {
+        let t0 = Instant::now();
+        // First submission 1ms past the 100ms progress budget,
+        // before the watchdog claims: submit must latch the
+        // expiry, so the following valid paint (well inside the
+        // fresh deadline the late submission would have granted
+        // itself) still finalizes INVALID, never DONE.
+        let mut l = ledger(1, t0);
+        l.submit(1, 10, t0 + Duration::from_millis(101));
+        l.record_paint(1, 10, 0, 1.0, t0 + Duration::from_millis(102));
+        let (state, reason) = l.verdict(t0 + Duration::from_millis(102));
+        assert_eq!(state, Gate6Final::Invalid);
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains("progress timeout") && reason.contains("first frame submission"),
+            "{reason}"
+        );
+        let fin = l.claim(t0 + Duration::from_millis(102), 1).unwrap();
+        assert_eq!(fin.final_state, Gate6Final::Invalid);
+        assert_ne!(gate6_exit_code(&fin.final_state), 0);
+
+        // Control: submission exactly at the deadline is on time.
+        let mut l = ledger(1, t0);
+        l.submit(1, 10, t0 + Duration::from_millis(100));
+        l.record_paint(1, 10, 0, 1.0, t0 + Duration::from_millis(101));
+        assert_eq!(
+            l.verdict(t0 + Duration::from_millis(101)).0,
+            Gate6Final::Done
+        );
+
+        // Same erasure after a painted frame: frame 1 paints at
+        // +10ms (next-submission deadline +110ms), frame 2 is
+        // submitted at +111ms and paints validly — still INVALID.
+        let mut l = ledger(2, t0);
+        l.submit(1, 10, t0);
+        l.record_paint(1, 10, 0, 1.0, t0 + Duration::from_millis(10));
+        l.submit(2, 10, t0 + Duration::from_millis(111));
+        l.record_paint(2, 10, 0, 1.0, t0 + Duration::from_millis(112));
+        let (state, reason) = l.verdict(t0 + Duration::from_millis(112));
+        assert_eq!(state, Gate6Final::Invalid);
+        let reason = reason.unwrap();
+        assert!(
+            reason.contains("progress timeout") && reason.contains("next frame submission"),
+            "{reason}"
+        );
+        let fin = l.claim(t0 + Duration::from_millis(112), 1).unwrap();
+        assert_eq!(fin.final_state, Gate6Final::Invalid);
+        assert_ne!(gate6_exit_code(&fin.final_state), 0);
+
+        // Control: next submission exactly at its deadline, then
+        // a valid paint, is DONE.
+        let mut l = ledger(2, t0);
+        l.submit(1, 10, t0);
+        l.record_paint(1, 10, 0, 1.0, t0 + Duration::from_millis(10));
+        l.submit(2, 10, t0 + Duration::from_millis(110));
+        l.record_paint(2, 10, 0, 1.0, t0 + Duration::from_millis(111));
+        assert_eq!(
+            l.verdict(t0 + Duration::from_millis(111)).0,
+            Gate6Final::Done
+        );
     }
 
     #[test]
