@@ -68,14 +68,41 @@ and `.docx` round-trip are the engine's.
   caret/selection inside the target itself refuses:
   the field would stand inside the bookmark it
   points at, and replacing a selection there would
-  rewrite the target the result was read from.
+  rewrite the target the result was read from. A
+  selection whose deletion would change which entry
+  the engine's second target lookup finds — deleting
+  "Extra" from an earlier "ExtraAlpha beta" heading
+  would leave it prefix-matching a picked "Alpha" —
+  likewise refuses, mutating nothing: the bridge
+  simulates the deletion on a clone with the picked
+  paragraph probe-marked, so the bookmark can never
+  land on a different target than the row picked.
+  Only label and number refuses where the engine's
+  first-colon cut would truncate or overrun the
+  caption's label and number — a chapter separator
+  of `:` ("Figure 2:3: Overview" would show
+  "Figure 2"), a colon in the label, or no colon
+  after the number — judged against the caption's
+  `SEQ` field boundary; the entire caption and its
+  page number still insert, and other separators
+  keep label-and-number whole through renumbering
+  and field update.
 - **Update fields** (both new modes): every field in
   the document — caption `SEQ` numbers,
   cross-reference `REF`/`PAGEREF` results, TOC
   entries — wherever the caret is, as Word's Ctrl+A,
-  F9. A protected document refuses caption,
-  cross-reference, and field update alike, mutating
-  nothing.
+  F9. Because the engine's field update regenerates
+  the table of contents exactly as Update Table
+  does, it runs the same TOC preflight first: text
+  sharing an imported TOC range's paragraph is
+  split off and preserved, and a second inline
+  table sharing the carrier paragraph (whose cache
+  the regenerate would clear before computing page
+  numbers) or a table inside the first one's
+  entries refuses and mutates nothing, on this path
+  exactly as on Update Table. A protected document
+  refuses caption, cross-reference, and field
+  update alike, mutating nothing.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH24=1` scripts two Figure captions in
   the sample and a label-and-number cross-reference

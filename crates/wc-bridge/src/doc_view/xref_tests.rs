@@ -274,6 +274,74 @@ fn cross_reference_insert_targets_and_honesty() {
         "Alpha beta",
         "the longer exact target still resolves"
     );
+
+    // The selection the field replaces is deleted
+    // before the engine looks the target up again, so
+    // a deletion that changes which entry that second
+    // lookup finds refuses instead of bookmarking a
+    // different heading than the one picked (Dot PR
+    // #41 P2): deleting "Extra" would leave "Alpha
+    // beta" standing before "Alpha", and the engine's
+    // prefix match would take it. Nothing mutates,
+    // selection included.
+    for first in ["ExtraAlpha beta", "ExtraAlpha"] {
+        let mut v = view(&format!("{first}\nAlpha\nBody."));
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+        v.nav("caret.paraDown", false).unwrap();
+        v.set_para_style(ParaStyle::Heading1).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.set_paragraph_selection_bytes(0, 5);
+        assert_eq!(v.selected_text(), "Extra");
+        let before = body_text(&v);
+        let content = v.content_revision();
+        let err = v
+            .insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Text)
+            .unwrap_err();
+        assert!(
+            err.contains("replacing the selection"),
+            "refusal says why: {err}"
+        );
+        assert_eq!(body_text(&v), before, "refusal mutates nothing");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert_eq!(v.selected_text(), "Extra", "selection kept exactly");
+        // The same target from a plain caret still
+        // inserts, and Update Fields keeps it on
+        // "Alpha", never the earlier heading.
+        v.nav("caret.docEnd", false).unwrap();
+        assert_eq!(
+            v.insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Text)
+                .unwrap(),
+            "Alpha"
+        );
+        v.update_fields().unwrap();
+        let text = body_text(&v);
+        assert!(
+            text.contains("Body.Alpha") && !text.contains("Body.Alpha beta"),
+            "updated field still points at Alpha: {text:?}"
+        );
+    }
+
+    // A selection whose deletion leaves the target's
+    // resolution standing is still replaced, and the
+    // field still points at the picked heading after
+    // Update Fields.
+    let mut v = view("Extra stuff\nAlpha\nBody.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    assert_eq!(
+        v.insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Text)
+            .unwrap(),
+        "Alpha",
+        "safe selection replacement still inserts"
+    );
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.starts_with("Alpha stuff\nAlpha\nBody."),
+        "selection replaced, field on Alpha after update: {text:?}"
+    );
 }
 
 #[test]
@@ -319,6 +387,188 @@ fn caption_xref_update_fields_protected_and_roundtrip() {
     reopened.update_fields().unwrap();
     assert!(body_text(&reopened).contains("Figure 1: The kiln"));
     std::fs::remove_dir_all(&dir).ok();
+
+    // A chapter separator of ":" puts a colon inside
+    // the label and number itself ("Figure 2:3:
+    // Overview"), where the engine's label-and-number
+    // cut at the first colon would show "Figure 2"
+    // and bookmark only that much (Dot PR #41 P2).
+    // That combination refuses and mutates nothing;
+    // the caption itself, its renumbering, an
+    // entire-caption reference, and Update Fields all
+    // keep the full number.
+    let mut v = view("One\nIntro.\nTwo\nBody.\nTail.");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    let colon_chapter = |text: &str| CaptionOptions {
+        chapter: Some(1),
+        separator: ":".to_string(),
+        ..caption("Figure", text)
+    };
+    assert_eq!(
+        v.insert_caption(&colon_chapter("First")).unwrap(),
+        "Figure 2:1: First"
+    );
+    assert_eq!(
+        v.insert_caption(&colon_chapter("Second")).unwrap(),
+        "Figure 2:2: Second"
+    );
+    assert_eq!(
+        v.insert_caption(&colon_chapter("Overview")).unwrap(),
+        "Figure 2:3: Overview"
+    );
+    // One inserted above renumbers the chapter's
+    // following captions, Overview included.
+    v.nav("caret.docStart", false).unwrap();
+    for _ in 0..3 {
+        v.nav("caret.paraDown", false).unwrap();
+    }
+    assert_eq!(v.paragraph_text(), "Body.");
+    let above = CaptionOptions {
+        above: true,
+        ..colon_chapter("Inserted")
+    };
+    assert_eq!(v.insert_caption(&above).unwrap(), "Figure 2:1: Inserted");
+    let text = body_text(&v);
+    assert!(
+        text.contains("Figure 2:4: Overview"),
+        "following captions renumber: {text:?}"
+    );
+    v.nav("caret.docEnd", false).unwrap();
+    let figure = CrossRefKind::Caption("Figure".into());
+    let before = body_text(&v);
+    let content = v.content_revision();
+    let err = v
+        .insert_cross_reference(&figure, "Figure 2:4: Overview", CrossRefShow::Number)
+        .unwrap_err();
+    assert!(err.contains("label and number"), "refusal says why: {err}");
+    assert_eq!(body_text(&v), before, "refusal mutates nothing");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    // Entire caption still inserts and survives an
+    // update untruncated.
+    assert_eq!(
+        v.insert_cross_reference(&figure, "Figure 2:4: Overview", CrossRefShow::Text)
+            .unwrap(),
+        "Figure 2:4: Overview"
+    );
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.contains("Figure 2:4: Overview\nFigure 2:4: Overview")
+            || text.ends_with("Figure 2:4: Overview"),
+        "updated reference keeps the full caption: {text:?}"
+    );
+    assert!(
+        !text.contains("Figure 2\n"),
+        "no truncated label-and-number result: {text:?}"
+    );
+
+    // The same chapter numbering with a "-" separator
+    // has no colon inside the label and number, so
+    // label-and-number inserts and updates whole.
+    let mut v = view("Kilns\nBody.\nTail.");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    let dashed = CaptionOptions {
+        chapter: Some(1),
+        separator: "-".to_string(),
+        ..caption("Figure", "The kiln")
+    };
+    assert_eq!(v.insert_caption(&dashed).unwrap(), "Figure 1-1: The kiln");
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(
+        v.insert_cross_reference(&figure, "Figure 1-1: The kiln", CrossRefShow::Number)
+            .unwrap(),
+        "Figure 1-1"
+    );
+    v.update_fields().unwrap();
+    assert!(
+        body_text(&v).ends_with("Figure 1-1"),
+        "label-and-number survives update: {:?}",
+        body_text(&v)
+    );
+
+    // Update Fields runs the same TOC preflight as
+    // Update Table (Dot PR #41 P2): two inline tables
+    // of contents sharing one paragraph refuse,
+    // because the engine's regenerate clears every
+    // TOC cache in that paragraph before computing
+    // page numbers — the non-target cache would be
+    // lost and the numbers could be wrong. The
+    // refusal mutates nothing, caches included.
+    {
+        use wordcraft_engine::doc::props::CharProps;
+        use wordcraft_engine::doc::{InlineObject, Path};
+        let cached = |result: &str| InlineObject::Field {
+            instr: "TOC \\o \"1-3\" \\h \\z \\u".into(),
+            result: result.into(),
+            locked: false,
+            dirty: false,
+            code: false,
+            form: String::new(),
+        };
+        let mut doc = Document::from_text("KeepBefore KeepAfter\nOld entry\t9\nAlpha\nBody text.");
+        for (block, style) in [(0, "Normal"), (1, "TOC1"), (2, "Heading1")] {
+            doc.para_mut(StoryRef::Body, &Path::top(block))
+                .unwrap()
+                .props
+                .style = Some(style.into());
+        }
+        {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            let n = para.len();
+            para.insert_object(n, cached("SecondCache"), &CharProps::default())
+                .unwrap();
+            para.insert_object(11, cached("FirstCache"), &CharProps::default())
+                .unwrap();
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b24".into());
+        v.nav("caret.docEnd", false).unwrap();
+        v.insert_text(" Tail.").unwrap();
+        v.undo().unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.set_paragraph_selection_bytes(0, 4);
+        let before = body_text(&v);
+        let content = v.content_revision();
+        let dirty = v.dirty();
+        let err = v.update_fields().unwrap_err();
+        assert!(
+            err.contains("shares this one's paragraph"),
+            "refusal says why: {err}"
+        );
+        assert_eq!(body_text(&v), before, "refusal mutates nothing");
+        let caches: Vec<String> = v.session.doc.body[0]
+            .as_para()
+            .unwrap()
+            .objects
+            .iter()
+            .filter_map(|object| match object {
+                InlineObject::Field { result, .. } => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            caches,
+            ["FirstCache", "SecondCache"],
+            "refusal keeps every cache"
+        );
+        assert_eq!(
+            v.paragraph_selection_bytes(),
+            (0, 4),
+            "selection kept exactly"
+        );
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert_eq!(v.dirty(), dirty, "refusal records nothing");
+        v.redo().unwrap();
+        assert!(
+            body_text(&v).contains("Tail."),
+            "redo kept through the refusal: {:?}",
+            body_text(&v)
+        );
+    }
 
     // A protected document refuses caption,
     // cross-reference, and field update, mutating

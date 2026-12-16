@@ -16516,7 +16516,9 @@ mod tests {
     /// GPUI dispatch: toolbar Caption (typing stays in
     /// the field, Enter inserts numbered), toolbar
     /// Cross-ref (kind + label-and-number + target row
-    /// inserts), stale-pin refusal, Update fields.
+    /// inserts), stale-pin refusal, Update fields, and
+    /// the Update fields refusal on two inline tables
+    /// of contents sharing one paragraph.
     #[gpui::test]
     fn gpui_dispatch_caption_xref_panel(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -16636,5 +16638,78 @@ mod tests {
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the xref panel closed"
         );
+
+        // Update fields on a document whose two inline
+        // tables of contents share one paragraph
+        // refuses through the same button and mutates
+        // nothing (Dot PR #41 P2): the field update
+        // runs the TOC preflight, so the non-target
+        // table's cache is never cleared for page
+        // numbers computed without it.
+        {
+            use wordcraft_engine::doc::props::CharProps;
+            use wordcraft_engine::doc::{Document, InlineObject, Path, StoryRef};
+            let cached = |result: &str| InlineObject::Field {
+                instr: "TOC \\o \"1-3\" \\h \\z \\u".into(),
+                result: result.into(),
+                locked: false,
+                dirty: false,
+                code: false,
+                form: String::new(),
+            };
+            let mut doc =
+                Document::from_text("KeepBefore KeepAfter\nOld entry\t9\nAlpha\nBody text.");
+            for (block, style) in [(0, "Normal"), (1, "TOC1"), (2, "Heading1")] {
+                doc.para_mut(StoryRef::Body, &Path::top(block))
+                    .unwrap()
+                    .props
+                    .style = Some(style.into());
+            }
+            {
+                let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                let n = para.len();
+                para.insert_object(n, cached("SecondCache"), &CharProps::default())
+                    .unwrap();
+                para.insert_object(11, cached("FirstCache"), &CharProps::default())
+                    .unwrap();
+            }
+            view.update(cx, |shell, cx| {
+                shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                    doc,
+                    "batch24-toc".into(),
+                )));
+                shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+            assert!(
+                para_before.contains("FirstCache") && para_before.contains("SecondCache"),
+                "fixture caches stand: {para_before:?}"
+            );
+            let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+            click(cx, "toolbar-Cross-ref");
+            click(cx, "update-fields");
+            assert!(
+                view.read_with(cx, |shell, _| shell.status.clone())
+                    .contains("shares this one's paragraph"),
+                "update fields refusal is the status: {}",
+                view.read_with(cx, |shell, _| shell.status.clone())
+            );
+            assert_eq!(
+                view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+                para_before,
+                "refusal keeps both caches and the shared text"
+            );
+            assert_eq!(
+                view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+                content,
+                "refusal bumps nothing"
+            );
+            assert!(
+                view.read_with(cx, |shell, _| shell.doc.borrow().has_toc()),
+                "both tables still stand"
+            );
+        }
     }
 }

@@ -3738,10 +3738,18 @@ impl DocumentView {
     /// nothing (see `cross_ref_target_unambiguous`),
     /// as does a caret/selection inside the target
     /// itself (the field would stand inside the
-    /// bookmark it points at) and label-and-number for
+    /// bookmark it points at), label-and-number for
     /// a heading/bookmark (the engine would show the
     /// text before its first colon, which is not a
-    /// number there).
+    /// number there), label-and-number for a caption
+    /// whose label and number the engine's first-colon
+    /// cut would truncate or overrun (a chapter
+    /// separator of `:`, say — see
+    /// `label_number_mismatch`), and a selection whose
+    /// deletion would change which entry the engine's
+    /// second target lookup finds (see
+    /// `selection_deletion_shifts_target`). Every
+    /// refusal mutates nothing.
     pub fn insert_cross_reference(
         &mut self,
         kind: &CrossRefKind,
@@ -3808,6 +3816,33 @@ impl DocumentView {
                  before inserting a cross-reference to it"
             ));
         }
+        let target_pos = entries
+            .iter()
+            .find(|(text, _)| text == target)
+            .map(|(_, pos)| pos.clone());
+        if show == CrossRefShow::Number
+            && let Some(pos) = &target_pos
+            && self.label_number_mismatch(pos, target)
+        {
+            return Err(format!(
+                "only label and number would not show `{target}` whole — its \
+                 label and number contain a colon or no colon follows them; \
+                 show the entire caption or its page number instead"
+            ));
+        }
+        if kind != &CrossRefKind::Bookmark
+            && from != to
+            && !self.track_changes_enabled()
+            && let Some(pos) = &target_pos
+            && self.selection_deletion_shifts_target(kind, target, pos, &from, &to)
+        {
+            return Err(format!(
+                "replacing the selection would change which {} `{target}` \
+                 points at — collapse the selection or delete it first, then \
+                 insert the cross-reference",
+                kind.label().to_lowercase()
+            ));
+        }
         let out = self.run(
             "insert.crossReference",
             serde_json::json!({
@@ -3823,16 +3858,181 @@ impl DocumentView {
             .to_string())
     }
 
+    /// Whether the engine's label-and-number for the
+    /// caption at `pos` would differ from the label
+    /// and number the caption actually carries (Dot
+    /// PR #41 P2). The engine cuts at the caption's
+    /// first colon, for both the field result and the
+    /// `_Ref` bookmark's end, so a chapter separator
+    /// of `:` ("Figure 2:3: Overview") truncates to
+    /// "Figure 2", a colon in the label truncates
+    /// likewise, and a caption with no colon after
+    /// its number overruns into the caption text. The
+    /// true boundary is the end of the caption's
+    /// `SEQ` field (inline, or an imported range
+    /// field's end): where the first-colon cut and
+    /// that boundary disagree, label-and-number
+    /// refuses instead of showing a truncated number
+    /// that an update would keep. A caption with no
+    /// `SEQ` field has no boundary to disagree with —
+    /// its first colon is its separator, as typed.
+    fn label_number_mismatch(&self, pos: &Pos, target: &str) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        let Some(para) = self.session.doc.para(StoryRef::Body, &pos.path) else {
+            return true;
+        };
+        let is_seq = |instr: &str| {
+            instr
+                .split_whitespace()
+                .next()
+                .is_some_and(|word| word.eq_ignore_ascii_case("SEQ"))
+        };
+        let engine_cut = target.split(':').next().unwrap_or(target).trim();
+        let mut plain = String::new();
+        let mut objects = para.objects.iter();
+        // Depth inside an imported `SEQ` range field,
+        // so a field nested in its result cannot end
+        // the boundary early.
+        let mut seq_range_depth = 0usize;
+        for c in para.text.chars() {
+            if c != wordcraft_engine::doc::para::OBJ {
+                plain.push(c);
+                continue;
+            }
+            let Some(object) = objects.next() else {
+                break;
+            };
+            plain.push_str(object.plain_text());
+            match object {
+                InlineObject::Field { instr, .. } if seq_range_depth == 0 && is_seq(instr) => {
+                    return plain.trim() != engine_cut;
+                }
+                InlineObject::FieldStart { instr, .. } if seq_range_depth > 0 || is_seq(instr) => {
+                    seq_range_depth += 1;
+                }
+                InlineObject::FieldEnd if seq_range_depth > 0 => {
+                    seq_range_depth -= 1;
+                    if seq_range_depth == 0 {
+                        return plain.trim() != engine_cut;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    /// Whether deleting the selection `from..to` —
+    /// which the engine does before it looks a
+    /// heading/caption target up a second time, by
+    /// exact text or prefix, first match wins — would
+    /// make that second lookup land on a different
+    /// paragraph than the `target` picked (Dot PR
+    /// #41 P2). Deleting "Extra" from an earlier
+    /// "ExtraAlpha beta" heading, say, leaves "Alpha
+    /// beta" prefix-matching a picked "Alpha", and
+    /// the `_Ref` bookmark would go on the earlier
+    /// heading while the field showed "Alpha" until
+    /// the next update exposed it. The deletion is
+    /// simulated on a clone of the document with a
+    /// probe bookmark marking the picked paragraph,
+    /// so identity is bound through the deletion
+    /// itself, duplicates created by it included; a
+    /// simulation that cannot prove the same
+    /// paragraph is found refuses. Bookmarks need no
+    /// simulation (the engine points at the name,
+    /// never re-looks it up), and neither does a
+    /// tracked deletion (the text stands, so the
+    /// lookup cannot shift) — the caller skips both.
+    /// The real document is never touched here.
+    fn selection_deletion_shifts_target(
+        &self,
+        kind: &CrossRefKind,
+        target: &str,
+        target_pos: &Pos,
+        from: &Pos,
+        to: &Pos,
+    ) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        let mut doc = self.session.doc.clone();
+        let taken: HashSet<String> = doc.bookmarks().into_iter().map(|(name, _)| name).collect();
+        let mut probe = "_BridgeXrefProbe".to_string();
+        let mut n = 0;
+        while taken.contains(&probe) {
+            n += 1;
+            probe = format!("_BridgeXrefProbe{n}");
+        }
+        // The probe stands at the target paragraph's
+        // start, which the inside-target refusal has
+        // already kept the selection out of, so
+        // inserting it cannot move the selection's
+        // offsets in the clone.
+        if doc
+            .insert_object(
+                target_pos,
+                InlineObject::BookmarkStart {
+                    name: probe.clone(),
+                },
+                &wordcraft_engine::doc::props::CharProps::default(),
+            )
+            .is_err()
+            || doc.delete_range(from, to).is_err()
+        {
+            return true;
+        }
+        let Some((_, probe_pos)) = doc.bookmarks().into_iter().find(|(name, _)| name == &probe)
+        else {
+            return true;
+        };
+        let scratch = Session::new(doc);
+        let found = wordcraft_engine::cmd::citations::ref_targets(&scratch, &kind.value())
+            .into_iter()
+            .find(|(text, _)| text == target || text.starts_with(target));
+        found.is_none_or(|(_, pos)| pos.path != probe_pos.path)
+    }
+
     /// Update every field in the document — caption
     /// `SEQ` numbers, cross-reference `REF`/`PAGEREF`
     /// results, table-of-contents entries — wherever
     /// the caret is (engine `references.updateFields`
     /// with `all`, batch 24), as Word's Ctrl+A, F9.
+    /// The engine's field update regenerates the
+    /// table of contents exactly as Update Table
+    /// does, so it runs the same TOC preflight
+    /// first (Dot PR #41 P2): text sharing an
+    /// imported TOC range's paragraph is split off
+    /// and preserved, and a shape no update can keep
+    /// honest — a second inline table sharing the
+    /// carrier paragraph, whose cache the regenerate
+    /// would clear before computing page numbers, or
+    /// a table inside the first one's entries —
+    /// refuses and mutates nothing, on this path
+    /// exactly as on [`Self::update_toc`]. Any
+    /// refusal restores everything exactly, the
+    /// split included.
     pub fn update_fields(&mut self) -> Result<(), String> {
-        self.run(
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let preserved =
+            match self.preserve_shared_toc_text(Some("Update Fields"), TocAction::Update) {
+                Ok(preserved) => preserved,
+                Err(e) => {
+                    self.session.restore(snapshot);
+                    self.change_target = change_target;
+                    return Err(e);
+                }
+            };
+        if preserved {
+            self.session.join_next_undo();
+        }
+        if let Err(e) = self.run(
             "references.updateFields",
             serde_json::json!({ "all": true }),
-        )?;
+        ) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
         Ok(())
     }
 
