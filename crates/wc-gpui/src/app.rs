@@ -1769,6 +1769,38 @@ type SuggestionsCache = (
     Option<ProofingIssue>,
 );
 
+/// Where a picture picked in the file dialog may land
+/// (Dot PR #35 P3): the exact document, content
+/// revision, and selection captured when the picker
+/// opened. The dialog callback is asynchronous — the
+/// user may edit, move the caret, or open another
+/// document while it is up (the native picker is not
+/// modal on every platform) — so a callback whose pin
+/// no longer matches refuses instead of inserting into
+/// whatever document/selection happens to be current.
+/// `SavedSelection` carries the content revision, so
+/// pinning it pins revision and selection together; a
+/// paint-only change (spellcheck toggle) moves neither
+/// and does not stale the pin.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ImagePickerPin {
+    doc_id: u64,
+    selection: SavedSelection,
+}
+
+impl ImagePickerPin {
+    fn capture(doc: &DocumentView) -> Self {
+        Self {
+            doc_id: doc.id(),
+            selection: doc.save_selection(),
+        }
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.doc_id == doc.id() && self.selection == doc.save_selection()
+    }
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
@@ -2299,7 +2331,17 @@ impl Shell {
     /// the dialog callback's landing spot: success
     /// scrolls it into view and names it; a refusal
     /// (not an image, protected document) is the status.
-    fn insert_image_path(&mut self, path: &Path) {
+    /// A stale pin — document, content revision, or
+    /// selection moved while the picker was open —
+    /// refuses before anything runs, changing nothing
+    /// (Dot PR #35 P3).
+    fn insert_image_path(&mut self, path: &Path, pin: &ImagePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Picture not inserted: the document or selection changed \
+                           while the picker was open — try again"
+                .into();
+            return;
+        }
         let result = self.doc.borrow_mut().insert_image(path);
         match result {
             Ok(()) => {
@@ -2316,6 +2358,9 @@ impl Shell {
     }
 
     fn insert_image_dialog(&mut self, cx: &mut Context<Self>) {
+        // Pin the landing spot before the picker opens;
+        // the callback inserts only if it is still exact.
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -2330,7 +2375,7 @@ impl Shell {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |shell, cx| {
-                    shell.insert_image_path(&path);
+                    shell.insert_image_path(&path, &pin);
                     cx.notify();
                 });
             }
@@ -9579,7 +9624,8 @@ mod tests {
         let image = fixture_image_path().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
-            shell.insert_image_path(&image);
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
             cx.notify();
         });
         cx.run_until_parked();
@@ -9607,7 +9653,8 @@ mod tests {
         std::fs::write(&fake, b"not a picture").unwrap();
         let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
         view.update(cx, |shell, cx| {
-            shell.insert_image_path(&fake);
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&fake, &pin);
             cx.notify();
         });
         cx.run_until_parked();
@@ -9623,6 +9670,112 @@ mod tests {
             "refusal is the status"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Dot PR #35 P3: the picker callback is pinned to
+    /// the document / content revision / selection at
+    /// open time. Moving the caret, editing, or opening
+    /// another document while the picker is up makes
+    /// the callback refuse with nothing inserted; a
+    /// fresh pin at the current state inserts.
+    #[gpui::test]
+    fn gpui_dispatch_image_picker_stale_pin_refuses(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let image = fixture_image_path().expect("fixture bmp");
+        let images = |cx: &mut gpui::TestAppContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .unsupported_elements()
+                    .counts
+                    .iter()
+                    .find(|(label, _)| label == "images")
+                    .map(|(_, n)| *n)
+                    .unwrap_or(0)
+            })
+        };
+
+        // Another document opened after the pin — same
+        // sample content, revision, and caret, different
+        // document identity: refuse.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.replace_doc(DocumentView::sample());
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (status, dirty) = view.read_with(cx, |shell, _| {
+            (shell.status.clone(), shell.doc.borrow().dirty())
+        });
+        assert!(
+            status.starts_with("Picture not inserted"),
+            "stale document refused: {status}"
+        );
+        assert!(!dirty, "new document untouched by stale callback");
+        assert_eq!(images(cx), 0, "nothing inserted into the new document");
+
+        // Selection moved after the pin: refuse, no edit.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (status, dirty) = view.read_with(cx, |shell, _| {
+            (shell.status.clone(), shell.doc.borrow().dirty())
+        });
+        assert!(
+            status.starts_with("Picture not inserted"),
+            "stale selection refused: {status}"
+        );
+        assert!(!dirty, "stale callback dirties nothing");
+        assert_eq!(images(cx), 0, "stale callback inserts nothing");
+
+        // Content edited after the pin (revision moved,
+        // even with the caret back where it was): refuse.
+        let content = view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.doc.borrow_mut().insert_text("Edited ").unwrap();
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let content = shell.doc.borrow().content_revision();
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+            content
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale revision callback changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .starts_with("Picture not inserted"),
+            "stale revision refused"
+        );
+        assert_eq!(images(cx), 0, "still nothing inserted");
+
+        // Positive control: a fresh pin inserts.
+        view.update(cx, |shell, cx| {
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .starts_with("Inserted picture"),
+            "fresh pin inserts"
+        );
+        assert!(images(cx) >= 1, "detector sees the picture");
     }
 
     /// Dot PR #34 P3, recorded-consent half, through real

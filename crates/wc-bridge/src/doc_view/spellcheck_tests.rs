@@ -253,7 +253,18 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
 // the engine, so these tests use unique nonsense words no
 // other fixture contains: ignoring/adding one can never
 // un-flag another test's squiggle, whatever order the
-// parallel test threads run in.
+// parallel test threads run in. Wiring a dictionary file
+// goes further — it clears and reloads the whole global
+// dictionary — so tests that wire one serialize on this
+// lock (Dot PR #35 P2 follow-up: two wiring tests racing
+// cleared each other's reload).
+static DICTIONARY_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn dictionary_wire_guard() -> std::sync::MutexGuard<'static, ()> {
+    DICTIONARY_WIRE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 #[test]
 fn suggestions_at_caret_and_apply() {
@@ -333,6 +344,7 @@ fn ignore_all_is_paint_only_and_session_wide() {
 
 #[test]
 fn add_to_dictionary_persists_only_when_wired() {
+    let _guard = dictionary_wire_guard();
     // Unwired: kept in memory, honestly reported as not
     // persisted.
     let session_word = "zxqsessionbatchzz";
@@ -382,6 +394,149 @@ fn add_to_dictionary_persists_only_when_wired() {
     reopened
         .run("file.options", serde_json::json!({ "removeWords": [word] }))
         .unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Dot PR #35 P2: persistence is an exact dictionary
+/// entry under the engine loader's rules, never a
+/// substring. The file holds only a longer overlapping
+/// entry containing the word, and the save is forced
+/// to fail (the file is corrupted after wiring, so the
+/// engine's save cannot decode it and is swallowed) —
+/// the add must report not-persisted, the file must be
+/// untouched, and a reload must flag the word again
+/// while still accepting the overlapping entry.
+#[test]
+fn add_to_dictionary_forced_save_failure_overlapping_entry_not_persisted() {
+    let _guard = dictionary_wire_guard();
+    let word = "zxqoverlapbatchzz";
+    let overlapping = format!("{word}extra");
+    let dir = std::env::temp_dir().join(format!("wc-dict-overlap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{overlapping}\n")).unwrap();
+
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    assert!(
+        squiggles(&mut v) >= 1,
+        "overlapping entry does not cover the word"
+    );
+
+    // Force the engine save to fail after wiring: the
+    // file still contains the word as a substring (of
+    // the overlapping entry) but no longer decodes, so
+    // the save is swallowed with the file unchanged.
+    let mut corrupt = format!("{overlapping}\n").into_bytes();
+    corrupt.push(0xff);
+    std::fs::write(&dict, &corrupt).unwrap();
+
+    let content = v.content_revision();
+    let (added, persisted) = v.add_to_dictionary(word).unwrap();
+    assert_eq!(added, word);
+    assert!(
+        !persisted,
+        "forced save failure + overlapping entry is not persistence"
+    );
+    assert_eq!(squiggles(&mut v), 0, "word still accepted in memory");
+    assert_eq!(v.content_revision(), content, "content unmoved");
+    assert!(!v.dirty() && !v.can_undo(), "adding is not an edit");
+    assert_eq!(
+        std::fs::read(&dict).unwrap(),
+        corrupt,
+        "failed save left the file byte-identical"
+    );
+
+    // Reload: restore the overlapping-only file, drop
+    // the in-memory word, and wire a fresh view — the
+    // word squiggles again (it never persisted), the
+    // overlapping entry is accepted.
+    std::fs::write(&dict, format!("{overlapping}\n")).unwrap();
+    v.remove_from_dictionary(word).unwrap();
+    let mut reopened = view(&format!("A {word} and {overlapping} here."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        squiggles(&mut reopened) >= 1,
+        "word flags again after reload"
+    );
+    let overlapping_at = 2 + word.len() + " and ".len();
+    reopened.set_paragraph_selection_bytes(overlapping_at + 2, overlapping_at + 2);
+    assert_eq!(
+        reopened.proofing_issue().unwrap(),
+        None,
+        "overlapping entry itself reloads and is accepted"
+    );
+
+    // Clean the process-global dictionary back up.
+    reopened.remove_from_dictionary(&overlapping).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Dot PR #35 P2, loader rules directly: exact entries
+/// count in every encoding the engine loader reads,
+/// with its trim/case normalization; overlapping,
+/// multi-word, malformed, and missing files do not.
+#[test]
+fn dictionary_file_contains_exact_loader_entries_only() {
+    let word = "zxqexactbatchzz";
+    let dir = std::env::temp_dir().join(format!("wc-dict-exact-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    let contains = |bytes: &[u8]| {
+        std::fs::write(&dict, bytes).unwrap();
+        DocumentView::dictionary_file_contains(&dict, word)
+    };
+
+    // Exact entry, with the loader's trim + lowercase.
+    assert!(contains(
+        format!("  {}  \n", word.to_uppercase()).as_bytes()
+    ));
+    assert!(contains(format!("other\n{word}\n").as_bytes()));
+    // Overlapping entries and multi-word lines are not
+    // the word, however much they contain it.
+    assert!(!contains(format!("{word}extra\n").as_bytes()));
+    assert!(!contains(format!("extra{word}\n").as_bytes()));
+    assert!(!contains(format!("{word} extra\n").as_bytes()));
+    // Encodings the loader reads: UTF-16LE/BE with BOM
+    // and BOM-less UTF-16LE.
+    let utf16 = |big_endian: bool, bom: &[u8]| {
+        let mut bytes = bom.to_vec();
+        for u in format!("{word}\r\n").encode_utf16() {
+            bytes.extend_from_slice(&if big_endian {
+                u.to_be_bytes()
+            } else {
+                u.to_le_bytes()
+            });
+        }
+        bytes
+    };
+    assert!(contains(&utf16(false, &[0xFF, 0xFE])), "UTF-16LE BOM");
+    assert!(contains(&utf16(true, &[0xFE, 0xFF])), "UTF-16BE BOM");
+    assert!(contains(&utf16(false, &[])), "BOM-less UTF-16LE");
+    // Malformed and missing files reload as nothing.
+    let mut malformed = format!("{word}\n").into_bytes();
+    malformed.push(0xff);
+    assert!(!contains(&malformed), "undecodable file");
+    assert!(
+        !DocumentView::dictionary_file_contains(&dir.join("missing.txt"), word),
+        "missing file"
+    );
+
+    // A non-UTF-8 dictionary path is refused before
+    // anything is created or wired (lossy wiring could
+    // name a different file).
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let bad = dir.join(std::ffi::OsStr::from_bytes(b"dict-\xff.txt"));
+        let mut v = view("Plain text here.");
+        let err = v.wire_custom_dictionary(&bad).unwrap_err();
+        assert!(err.contains("non-UTF-8"), "honest refusal: {err}");
+        assert!(!bad.exists(), "refusal creates nothing");
+        assert_eq!(v.custom_dictionary_path(), None, "nothing claimed wired");
+    }
+
     std::fs::remove_dir_all(&dir).ok();
 }
 

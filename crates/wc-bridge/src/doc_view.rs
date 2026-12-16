@@ -381,7 +381,7 @@ impl DocFormat {
 /// text, so restore only applies at the same content
 /// revision. A paint-only change (spellcheck toggle) does
 /// not invalidate it (Dot PR #34 P3).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SavedSelection {
     selection: Selection,
     content_revision: u64,
@@ -1272,10 +1272,22 @@ impl DocumentView {
     /// extension is never trusted. A missing/non-file
     /// path and a file over the engine's 200 MB cap are
     /// refused here before any command runs, so no
-    /// dirty flag, revision bump, or undo step. The file
-    /// name becomes the alt text. Undoable; a protected
-    /// document refuses through the engine guard.
+    /// dirty flag, revision bump, or undo step. A
+    /// non-UTF-8 path is refused too: the engine command
+    /// takes a JSON string, and a lossy conversion would
+    /// collapse distinct paths (differing only in invalid
+    /// bytes) onto one replacement-character path, which
+    /// could insert a different file than the one picked
+    /// (Dot PR #35 P2). The file name becomes the alt
+    /// text. Undoable; a protected document refuses
+    /// through the engine guard.
     pub fn insert_image(&mut self, path: &Path) -> Result<(), String> {
+        let Some(path_str) = path.to_str() else {
+            return Err(format!(
+                "picture {} has a non-UTF-8 path and cannot be inserted — rename it and try again",
+                path.display()
+            ));
+        };
         let meta = std::fs::metadata(path)
             .map_err(|e| format!("picture {} cannot be read: {e}", path.display()))?;
         if !meta.is_file() {
@@ -1284,13 +1296,15 @@ impl DocumentView {
         if meta.len() > 200 << 20 {
             return Err(format!("picture {} is larger than 200 MB", path.display()));
         }
+        // The whole path is UTF-8 (checked above), so the
+        // file name is too — no lossy alt text either.
         let alt = path
             .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
+            .and_then(|n| n.to_str())
             .unwrap_or_default();
         self.run(
             "insert.picture",
-            serde_json::json!({ "path": path.to_string_lossy(), "alt": alt }),
+            serde_json::json!({ "path": path_str, "alt": alt }),
         )?;
         Ok(())
     }
@@ -1598,12 +1612,22 @@ impl DocumentView {
     /// undecodable file) is returned and nothing is
     /// claimed wired — the host keeps the path and
     /// retries before an add, refusing rather than
-    /// silently keeping the word in memory only.
-    /// Paint-only: no dirty/undo.
+    /// silently keeping the word in memory only. A
+    /// non-UTF-8 path is refused before anything is
+    /// created: the engine option is a JSON string, and
+    /// a lossy conversion could wire a different file
+    /// than the host named (same rule as image insert,
+    /// Dot PR #35 P2). Paint-only: no dirty/undo.
     pub fn wire_custom_dictionary(&mut self, path: &Path) -> Result<(), String> {
         if self.custom_dictionary.as_deref() == Some(path) {
             return Ok(());
         }
+        let Some(path_str) = path.to_str() else {
+            return Err(format!(
+                "custom dictionary {} has a non-UTF-8 path and cannot be wired",
+                path.display()
+            ));
+        };
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| {
                 format!(
@@ -1632,7 +1656,7 @@ impl DocumentView {
         }
         self.run(
             "file.options",
-            serde_json::json!({ "customDictionary": path.to_string_lossy() }),
+            serde_json::json!({ "customDictionary": path_str }),
         )?;
         self.custom_dictionary = Some(path.to_path_buf());
         self.refresh_proofing_paint();
@@ -1786,23 +1810,37 @@ impl DocumentView {
         self.refresh_proofing_paint();
         // The engine swallows dictionary save failures
         // (word kept in memory, command still Ok), so
-        // persistence is verified against the file
-        // itself — UTF-8 or UTF-16LE, the encodings the
-        // engine writes — never assumed from wiring.
-        let persisted = self.custom_dictionary.as_ref().is_some_and(|path| {
-            std::fs::read(path).is_ok_and(|bytes| {
-                let utf16: Vec<u8> = issue
-                    .text
-                    .encode_utf16()
-                    .flat_map(|u| u.to_le_bytes())
-                    .collect();
-                bytes
-                    .windows(issue.text.len())
-                    .any(|w| w == issue.text.as_bytes())
-                    || bytes.windows(utf16.len()).any(|w| w == utf16)
-            })
-        });
+        // persistence is verified against the file itself
+        // under the engine loader's exact rules — never
+        // assumed from wiring, and never a substring
+        // match: a longer overlapping entry containing
+        // the word is not the word (Dot PR #35 P2).
+        let persisted = self
+            .custom_dictionary
+            .as_ref()
+            .is_some_and(|path| Self::dictionary_file_contains(path, &issue.text));
         Ok((issue.text, persisted))
+    }
+
+    /// Whether the dictionary file at `path` holds
+    /// `word` as an exact entry the engine loader would
+    /// read back: the file is decoded and parsed by the
+    /// engine's own checked reader (UTF-8 / UTF-8 BOM /
+    /// UTF-16LE / UTF-16BE / BOM-less UTF-16LE, one
+    /// entry per line, size and word caps) and each
+    /// entry is normalized by the loader's word rule
+    /// (trimmed, lower-cased, composed, single word of
+    /// at most 64 chars). A missing, undecodable, or
+    /// over-limit file — exactly the states where a
+    /// reload would not bring the word back — is `false`,
+    /// as is a file whose only match is a longer
+    /// overlapping entry or a multi-word line.
+    fn dictionary_file_contains(path: &Path, word: &str) -> bool {
+        let Some(key) = wordcraft_engine::proof::custom_word(word) else {
+            return false;
+        };
+        wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+            .is_ok_and(|words| words.iter().any(|w| w == &key))
     }
 
     /// Remove a word from the custom dictionary (engine

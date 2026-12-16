@@ -91,3 +91,49 @@ fn insert_image_refusals_change_nothing() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Dot PR #35 P2: two distinct picture paths differing
+/// only in a non-UTF-8 byte collapse onto the same
+/// lossy string — inserting through that string could
+/// open the wrong file (or a third file literally named
+/// with the replacement character). Both are refused
+/// before any command runs, with no mutation; the same
+/// bytes under a UTF-8 name insert fine.
+#[cfg(unix)]
+#[test]
+fn insert_image_non_utf8_distinct_paths_refused_without_mutation() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = std::env::temp_dir().join(format!("wc-image-nonutf8-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let a = dir.join(std::ffi::OsStr::from_bytes(b"pic-\xff.png"));
+    let b = dir.join(std::ffi::OsStr::from_bytes(b"pic-\xfe.png"));
+    assert_ne!(a, b, "distinct paths on disk");
+    assert_eq!(
+        a.to_string_lossy(),
+        b.to_string_lossy(),
+        "…that a lossy conversion would collapse into one"
+    );
+    std::fs::write(&a, PNG_1X1).unwrap();
+    std::fs::write(&b, PNG_1X1).unwrap();
+
+    let mut v = view("Plain text here.");
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    for bad in [&a, &b] {
+        let err = v.insert_image(bad).unwrap_err();
+        assert!(err.contains("non-UTF-8"), "honest refusal: {err}");
+    }
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(v.paint_generation(), paint, "refusal repaints nothing");
+    assert!(!v.dirty() && !v.can_undo(), "refusal dirties nothing");
+    assert_eq!(image_slots(&mut v), 0, "nothing was inserted");
+
+    // Positive control: identical bytes, UTF-8 name.
+    let good = dir.join("pic.png");
+    std::fs::write(&good, PNG_1X1).unwrap();
+    v.insert_image(&good).unwrap();
+    assert_eq!(image_slots(&mut v), 1, "UTF-8 path inserts");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

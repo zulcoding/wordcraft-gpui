@@ -71,9 +71,12 @@ proofing logic is reimplemented in the bridge or shell.
   first add, never by merely launching) and wired
   into every document the shell shows, so added words
   survive restarts and Open/Recover. Persistence is
-  verified against the file after each add — the
-  engine swallows save failures, so wiring alone is
-  never claimed as saved. With
+  verified against the file after each add as an
+  exact entry under the engine loader's rules
+  (encodings, trim/case/composition, caps) — the
+  engine swallows save failures, so wiring alone, or
+  a longer overlapping entry containing the word, is
+  never claimed as saved (Dot PR #35 P2). With
   no config folder known, the status bar honestly says
   the word was added for this session only. Both are
   paint-only: squiggles refresh, document/dirty/undo/
@@ -85,7 +88,15 @@ proofing logic is reimplemented in the bridge or shell.
   inserts inline at natural size fitted to the text
   column, file name as alt text. Missing/non-file/
   over-200 MB paths are refused in the bridge before
-  any command runs. Undoable, .docx round-trips, and
+  any command runs, as are non-UTF-8 paths — a lossy
+  conversion could collapse distinct paths onto one
+  replacement-character path and insert a different
+  file than picked (Dot PR #35 P2). The picker
+  callback is pinned to the document, content
+  revision, and selection at open time; if any moved
+  while the picker was up it refuses instead of
+  inserting into the current document/selection
+  (Dot PR #35 P3). Undoable, .docx round-trips, and
   the hybrid-raster banner counts it as an image.
 - **Screenshot fixture** (batch 18):
   `WC_SHOT=1 WC_DEMO_BATCH18=1` scripts the misspelled
