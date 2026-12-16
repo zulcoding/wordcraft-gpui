@@ -122,7 +122,7 @@ fn no_proof_suppresses_and_language_pick_clears_it() {
     // Picking a language again clears do-not-check, so
     // the toolbar never claims a language is checked
     // while its flag suppresses proofing.
-    v.set_proofing_language("en-GB").unwrap();
+    v.set_proofing_language("en-US").unwrap();
     assert!(
         !v.proofing_state().no_proof,
         "language pick clears no-proof"
