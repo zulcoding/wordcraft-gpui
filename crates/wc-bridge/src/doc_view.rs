@@ -338,6 +338,70 @@ impl HeaderFooterKind {
     }
 }
 
+/// Which note story a note is (batch 21): a footnote at
+/// the page bottom or an endnote at the section /
+/// document end, as the engine lays them out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoteKind {
+    Footnote,
+    Endnote,
+}
+
+impl NoteKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            NoteKind::Footnote => "footnote",
+            NoteKind::Endnote => "endnote",
+        }
+    }
+}
+
+/// One footnote/endnote in the document (batch 21), from
+/// the engine's pure `references.notes`: the part id,
+/// its kind, and its plain text (the note-reference mark
+/// itself is not text and does not appear). The order is
+/// the engine's part order — creation order, which for
+/// notes inserted in reading order is reading order; a
+/// file's notes keep the order its parts carry, so the
+/// shell must not claim these are numbered positions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NoteEntry {
+    pub id: u32,
+    pub kind: NoteKind,
+    pub text: String,
+}
+
+/// One comment or reply (batch 21), from the engine's
+/// pure `review.comments` in reading order: a reply
+/// carries its parent comment's id, `resolved` is the
+/// row's own flag as the engine/file reports it, and
+/// `thread_resolved` is the effective thread status —
+/// this row or any ancestor resolved — which every
+/// label, guard, and toggle judges. The two differ
+/// only in a legacy mixed-state file (a resolved root
+/// over unresolved replies, Dot PR #38 r2): the row
+/// still reads resolved and one toggle reopens the
+/// whole thread. `anchored` is
+/// false for a comment whose anchor range sits in a
+/// story nothing shows (a removed header) — it still
+/// exists and can be replied to, resolved, or deleted,
+/// but Previous/Next cannot land on it. The text is the
+/// comment's plain text; formatting inside a comment is
+/// the engine's and survives edits it makes, while an
+/// edit through this bridge replaces the text plainly,
+/// as the engine's `review.editComment` does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommentEntry {
+    pub id: u32,
+    pub author: String,
+    pub date: String,
+    pub resolved: bool,
+    pub thread_resolved: bool,
+    pub parent: Option<u32>,
+    pub text: String,
+    pub anchored: bool,
+}
+
 /// Word's margin presets (batch 20), exactly the engine's
 /// `layout.margins` presets: id and top / bottom / left /
 /// right in points. `Mirrored` also turns the document's
@@ -1920,6 +1984,465 @@ impl DocumentView {
             self.session.page_hint = page;
         }
         Ok(())
+    }
+
+    // --- Notes and comments (batch 21): footnotes,
+    // endnotes, and comments are engine commands
+    // (`references.footnote` / `references.endnote` /
+    // `references.notes` / `references.nextFootnote`,
+    // `review.newComment` / `review.reply` /
+    // `review.editComment` / `review.deleteComment` /
+    // `review.resolveComment` / `review.comments` /
+    // `review.nextComment` / `review.previousComment`),
+    // so numbering, note placement, comment threading,
+    // the protected guard, undo grouping, and .docx
+    // round-trip are the engine's own. The editor layout
+    // carries no comment balloons (the engine shows
+    // comments in a pane), so the shell lists comments
+    // in a panel; footnotes/endnotes lay out on the
+    // page itself.
+
+    /// Which note story the caret is in (batch 21), if
+    /// any. Read-only.
+    pub fn note_kind_at_caret(&self) -> Option<NoteKind> {
+        use wordcraft_engine::doc::PartKind;
+        let StoryRef::Part(id) = self.session.sel.focus.story else {
+            return None;
+        };
+        match self.session.doc.parts.get(&id).map(|part| part.kind) {
+            Some(PartKind::Footnote) => Some(NoteKind::Footnote),
+            Some(PartKind::Endnote) => Some(NoteKind::Endnote),
+            _ => None,
+        }
+    }
+
+    /// Insert a footnote/endnote at the caret (engine
+    /// `references.footnote` / `references.endnote`,
+    /// batch 21): the reference mark lands in the body
+    /// and, like Word, the caret moves into the new
+    /// note so typing writes it; return with
+    /// [`Self::return_to_body`]. A selection is never
+    /// deleted by the insert: the engine command
+    /// replaces the selection with the mark, so the
+    /// bridge first collapses a selection to its end —
+    /// the mark lands after the selected text, which
+    /// stays. Only from the body: a note reference
+    /// inside a header, footer, note, comment, or text
+    /// box is refused before any command runs (the
+    /// engine's note navigation and numbering are
+    /// body-anchored), and the refusal changes nothing.
+    /// A refusal by the protected guard also changes
+    /// nothing — in particular the selection the bridge
+    /// collapsed for the insert is restored exactly,
+    /// backward selections included (Dot PR #38 P2:
+    /// collapsing first and then refusing silently ate
+    /// the user's selection). Undoable; the protected
+    /// guard applies.
+    pub fn insert_note(&mut self, kind: NoteKind) -> Result<(), String> {
+        if self.session.sel.focus.story != StoryRef::Body {
+            return Err(format!(
+                "insert a {} from the body text — the caret is not in the body",
+                kind.label()
+            ));
+        }
+        // Snapshot before collapsing: a refused insert
+        // restores document, history, dirty flag, and
+        // the exact selection (anchor and focus, so a
+        // backward selection stays backward).
+        let snapshot = self.session.edit_snapshot();
+        let (_, end) = self.session.sel.ordered();
+        self.session.sel = Selection::caret(end);
+        let command = match kind {
+            NoteKind::Footnote => "references.footnote",
+            NoteKind::Endnote => "references.endnote",
+        };
+        if let Err(e) = self.run(command, serde_json::json!({})) {
+            self.session.restore(snapshot);
+            return Err(e);
+        }
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(())
+    }
+
+    /// Return from a note to the body (batch 21): the
+    /// caret lands just after this note's reference
+    /// mark in the body — found by scanning for the
+    /// mark itself, so it is right for a note the user
+    /// clicked into as well as one just inserted, and
+    /// stays right however the note text was edited.
+    /// A note whose mark is gone (an orphaned part from
+    /// a file) returns to the document start instead of
+    /// stranding the caret. Outside a note this is a
+    /// total no-op. Pure navigation: no dirty flag, no
+    /// content-revision bump, no undo step.
+    pub fn return_to_body(&mut self) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        let StoryRef::Part(id) = self.session.sel.focus.story else {
+            return false;
+        };
+        if self.note_kind_at_caret().is_none() {
+            return false;
+        }
+        let mut target = None;
+        for path in self.session.doc.para_paths(StoryRef::Body) {
+            let Some(para) = self.session.doc.para(StoryRef::Body, &path) else {
+                continue;
+            };
+            for off in para.object_offsets() {
+                if let Some(InlineObject::NoteRef { id: mark, .. }) = para.object_at(off)
+                    && *mark == id
+                {
+                    target = Some(Pos {
+                        story: StoryRef::Body,
+                        path: path.clone(),
+                        off: off + wordcraft_engine::doc::para::OBJ.len_utf8(),
+                    });
+                    break;
+                }
+            }
+            if target.is_some() {
+                break;
+            }
+        }
+        self.drag = None;
+        let target = target.unwrap_or_else(|| Pos {
+            story: StoryRef::Body,
+            path: self
+                .session
+                .doc
+                .para_paths(StoryRef::Body)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+            off: 0,
+        });
+        self.session.sel = Selection::caret(target);
+        self.session.close_typing();
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        true
+    }
+
+    /// Every footnote/endnote (see [`NoteEntry`]), from
+    /// the engine's pure `references.notes`. Read-only:
+    /// no dirty flag, no revision bump.
+    pub fn notes(&mut self) -> Vec<NoteEntry> {
+        let value = self
+            .run("references.notes", serde_json::json!({}))
+            .unwrap_or_default();
+        let Some(list) = value.as_array() else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|entry| {
+                let kind = match entry.get("kind")?.as_str()? {
+                    "footnote" => NoteKind::Footnote,
+                    "endnote" => NoteKind::Endnote,
+                    _ => return None,
+                };
+                Some(NoteEntry {
+                    id: u32::try_from(entry.get("id")?.as_u64()?).ok()?,
+                    kind,
+                    text: entry
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                })
+            })
+            .collect()
+    }
+
+    /// Move the caret to the next footnote reference in
+    /// the body, wrapping to the first (engine
+    /// `references.nextFootnote`, batch 21). Returns
+    /// whether the caret actually moved — with no
+    /// footnotes it stays and this is false, so the
+    /// shell never claims a jump that did not happen.
+    /// Endnotes have no engine next command; that gap
+    /// is stated, not papered over. Pure navigation.
+    pub fn next_footnote(&mut self) -> Result<bool, String> {
+        let before = self.session.sel.clone();
+        self.run("references.nextFootnote", serde_json::json!({}))?;
+        let moved = self.session.sel != before;
+        if moved {
+            self.drag = None;
+            self.session.close_typing();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Every comment and reply in reading order (see
+    /// [`CommentEntry`]), from the engine's pure
+    /// `review.comments`. Read-only.
+    pub fn comments(&mut self) -> Vec<CommentEntry> {
+        let value = self
+            .run("review.comments", serde_json::json!({}))
+            .unwrap_or_default();
+        let Some(list) = value.as_array() else {
+            return Vec::new();
+        };
+        let mut entries: Vec<CommentEntry> = list
+            .iter()
+            .filter_map(|entry| {
+                Some(CommentEntry {
+                    id: u32::try_from(entry.get("id")?.as_u64()?).ok()?,
+                    author: entry
+                        .get("author")
+                        .and_then(|a| a.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    date: entry
+                        .get("date")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    resolved: entry
+                        .get("resolved")
+                        .and_then(|r| r.as_bool())
+                        .unwrap_or(false),
+                    parent: entry
+                        .get("parent")
+                        .and_then(|p| p.as_u64())
+                        .and_then(|p| u32::try_from(p).ok()),
+                    text: entry
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    thread_resolved: false,
+                    anchored: entry.get("anchor").is_some_and(|a| !a.is_null()),
+                })
+            })
+            .collect();
+        // Effective status per row (see CommentEntry):
+        // a legacy mixed thread's unresolved nested
+        // reply under a resolved root is resolved for
+        // every label, guard, and toggle.
+        let by_id: HashMap<u32, &CommentEntry> =
+            entries.iter().map(|entry| (entry.id, entry)).collect();
+        let effective: Vec<bool> = entries
+            .iter()
+            .map(|entry| Self::comment_branch_resolved(&by_id, entry.id))
+            .collect();
+        for (entry, thread_resolved) in entries.iter_mut().zip(effective) {
+            entry.thread_resolved = thread_resolved;
+        }
+        entries
+    }
+
+    /// The comment text this bridge will hand the
+    /// engine: trimmed, non-empty, at most 10,000
+    /// characters (the alt-text cap). An empty comment
+    /// is refused before any command runs — the panel
+    /// field is the comment, and an accidental Enter on
+    /// an empty field must not anchor a blank thread
+    /// the user then has to hunt down and delete.
+    fn comment_text(text: &str) -> Result<String, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("comment text is empty — type the comment first".into());
+        }
+        if text.chars().count() > 10_000 {
+            return Err("comment text is longer than 10,000 characters".into());
+        }
+        Ok(text.to_string())
+    }
+
+    /// Add a comment on the selection (engine
+    /// `review.newComment`, batch 21), returning its
+    /// id. At a collapsed caret the engine anchors the
+    /// word at the caret, as Word does. The selection
+    /// itself does not move. Refused inside a comment
+    /// story (there is no caret path there in this
+    /// frontend, and anchoring a comment inside a
+    /// comment is not a thing Word offers); the
+    /// protected guard is the engine's — a document
+    /// protected for comments still accepts them, a
+    /// read-only one refuses.
+    pub fn add_comment(&mut self, text: &str) -> Result<u32, String> {
+        use wordcraft_engine::doc::PartKind;
+        if let StoryRef::Part(id) = self.session.sel.focus.story
+            && self
+                .session
+                .doc
+                .parts
+                .get(&id)
+                .is_some_and(|part| part.kind == PartKind::Comment)
+        {
+            return Err("the caret is inside a comment — reply to it instead".into());
+        }
+        let text = Self::comment_text(text)?;
+        let value = self.run("review.newComment", serde_json::json!({ "text": text }))?;
+        value
+            .get("id")
+            .and_then(|id| id.as_u64())
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or_else(|| "the engine added the comment without an id".to_string())
+    }
+
+    /// Whether comment `id` or any ancestor above it
+    /// is resolved, walking the parent chain (a cycle
+    /// or a missing parent in a hostile file ends the
+    /// walk). This is the effective thread status
+    /// `comments()` stamps on every row: policy judges
+    /// the branch, not just the target row — in a
+    /// mixed-state file whose root is resolved,
+    /// replying to its one unresolved reply would still
+    /// add to a resolved thread.
+    fn comment_branch_resolved(by_id: &HashMap<u32, &CommentEntry>, id: u32) -> bool {
+        let mut seen = HashSet::new();
+        let mut at = Some(id);
+        while let Some(current) = at {
+            if !seen.insert(current) {
+                break;
+            }
+            let Some(entry) = by_id.get(&current) else {
+                break;
+            };
+            if entry.resolved {
+                return true;
+            }
+            at = entry.parent;
+        }
+        false
+    }
+
+    /// Reply to a comment (engine `review.reply`,
+    /// batch 21), returning the reply's id. The reply
+    /// joins the target's thread; replying to a reply
+    /// nests under it, as the engine records it. A
+    /// resolved thread refuses replies until it is
+    /// reopened (Dot PR #38 P2): the engine would add
+    /// the reply unresolved under a resolved root —
+    /// a mixed thread whose heading counts it
+    /// resolved, whose rows disagree, and which
+    /// save/reopen preserves exactly — so the bridge
+    /// refuses before any command runs and changes
+    /// nothing, the same policy as editing a resolved
+    /// comment. Reopen first, then reply; the panel
+    /// keeps the typed field across the reopen.
+    pub fn reply_comment(&mut self, id: u32, text: &str) -> Result<u32, String> {
+        let text = Self::comment_text(text)?;
+        let entries = self.comments();
+        let Some(target) = entries.iter().find(|entry| entry.id == id) else {
+            return Err(format!("no comment {id} — it may have been deleted"));
+        };
+        if target.thread_resolved {
+            return Err("comment thread is resolved — reopen it before replying".into());
+        }
+        let value = self.run(
+            "review.reply",
+            serde_json::json!({ "id": id, "text": text }),
+        )?;
+        value
+            .get("id")
+            .and_then(|id| id.as_u64())
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or_else(|| "the engine added the reply without an id".to_string())
+    }
+
+    /// Replace a comment's or reply's text (engine
+    /// `review.editComment`, batch 21). Re-applying the
+    /// text it already holds is a no-op with no
+    /// checkpoint, judged on the entry the engine
+    /// reports — the same honesty as the picture alt
+    /// text. An unknown id refuses before any command,
+    /// and a resolved thread refuses edits until it is
+    /// reopened, the same policy as replies (see
+    /// [`Self::reply_comment`]).
+    pub fn edit_comment(&mut self, id: u32, text: &str) -> Result<(), String> {
+        let text = Self::comment_text(text)?;
+        let entries = self.comments();
+        let current = entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| format!("no comment {id} — it may have been deleted"))?;
+        if current.text.trim() == text {
+            return Ok(());
+        }
+        if current.thread_resolved {
+            return Err("comment thread is resolved — reopen it before editing".into());
+        }
+        self.run(
+            "review.editComment",
+            serde_json::json!({ "id": id, "text": text }),
+        )?;
+        Ok(())
+    }
+
+    /// Delete a comment and every reply below it
+    /// (engine `review.deleteComment`, batch 21): the
+    /// anchor marks go with it, the anchored text
+    /// stays. Deleting a reply deletes only its own
+    /// sub-thread. An unknown id refuses before any
+    /// command — the engine would delete nothing and
+    /// still checkpoint, so the bridge checks first.
+    pub fn delete_comment(&mut self, id: u32) -> Result<(), String> {
+        if !self.comments().iter().any(|entry| entry.id == id) {
+            return Err(format!("no comment {id} — it may have been deleted"));
+        }
+        self.run("review.deleteComment", serde_json::json!({ "id": id }))?;
+        Ok(())
+    }
+
+    /// Resolve or reopen a comment's whole thread
+    /// (engine `review.resolveComment`, batch 21),
+    /// returning the thread's new resolved state. The
+    /// toggle is judged on the effective thread status
+    /// (Dot PR #38 r2), not the target row's own flag:
+    /// a legacy mixed thread's unresolved nested reply
+    /// under a resolved root reads resolved, its button
+    /// says Reopen, and one click reopens the whole
+    /// thread so reply/edit work again — judging the
+    /// row alone would first re-resolve the thread and
+    /// need a second click. An unknown id refuses
+    /// before any command.
+    pub fn toggle_comment_resolved(&mut self, id: u32) -> Result<bool, String> {
+        let current = self
+            .comments()
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| format!("no comment {id} — it may have been deleted"))?;
+        let resolved = !current.thread_resolved;
+        self.run(
+            "review.resolveComment",
+            serde_json::json!({ "id": id, "value": resolved }),
+        )?;
+        Ok(resolved)
+    }
+
+    /// Move the caret to the next/previous comment
+    /// anchor in reading order, wrapping (engine
+    /// `review.nextComment` / `review.previousComment`,
+    /// batch 21). Returns whether the caret actually
+    /// moved — with no anchored comments it stays and
+    /// this is false. Pure navigation: no dirty flag,
+    /// no content-revision bump, no undo step.
+    pub fn navigate_comment(&mut self, forward: bool) -> Result<bool, String> {
+        let before = self.session.sel.clone();
+        let command = if forward {
+            "review.nextComment"
+        } else {
+            "review.previousComment"
+        };
+        self.run(command, serde_json::json!({}))?;
+        let moved = self.session.sel != before;
+        if moved {
+            self.drag = None;
+            self.session.close_typing();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+        }
+        Ok(moved)
     }
 
     // --- Page setup (batch 20): margins, orientation,
@@ -4680,6 +5203,12 @@ mod picture_header_tests;
 /// columns, multi-section and protected honesty.
 #[cfg(test)]
 mod page_setup_tests;
+
+/// Batch 21 notes/comments tests: footnote/endnote
+/// insert/type/return, comment threads, navigation,
+/// refusal and protected honesty, .docx round-trips.
+#[cfg(test)]
+mod notes_tests;
 
 #[cfg(test)]
 mod tests {
