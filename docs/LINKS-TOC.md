@@ -91,16 +91,33 @@ are the engine's.
   converts then removes it in one undo step (the
   engine's remove alone would leave the range
   standing) — one undo brings the imported range back
-  exactly. Text sharing the range's first or last
+  exactly. Text sharing the table's paragraph is not
+  part of the table: a range's first or last
   paragraph (a prefix before the field, a suffix
-  after it) is not part of the table: update, replace,
-  and remove split it into its own paragraph first —
-  restyling it Normal when its TOC style would still
-  claim it as title or entry — so the conversion
-  cannot take it with the table, all inside the same
-  undo step; a refusal (protected document) restores
-  text, selection, history, and redo exactly, so the
-  split never stands without the action it served.
+  after it), or the inline field's own paragraph (a
+  prefix in a non-`TOCHeading` style — a
+  `TOCHeading` prefix is the title — and any suffix
+  after the field). Update, replace, and remove split
+  it into its own paragraph first — restyling it
+  Normal when its TOC style would still claim it as
+  title or entry, and moving an inline suffix past
+  the entry run so it cannot orphan the old entries —
+  so neither the conversion nor the paragraph
+  deletion can take it with the table, all inside the
+  same undo step; an inline update deletes no
+  paragraph, so it leaves shared text where it
+  stands. Where a split would orphan the title above
+  a shared prefix, or move a section break relative
+  to the rebuilt entries (a suffix on the inline
+  field's section-carrier paragraph on replace, a
+  prefix on a range's carrier first paragraph on
+  update/replace), the action refuses and the status
+  says to move the text out of the paragraph first;
+  a remove still preserves those carrier shapes, the
+  break staying after the kept text. A refusal
+  (protected document included) restores text,
+  selection, history, and redo exactly, so the split
+  never stands without the action it served.
   A locked range field is not claimed.
 - **Panel honesty** (all three modes, one panel): the
   snapshot is pinned to document + content revision +

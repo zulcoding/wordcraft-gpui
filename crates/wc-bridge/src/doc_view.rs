@@ -1001,6 +1001,18 @@ struct UnsupportedScanState {
     counts: Vec<(String, usize)>,
 }
 
+/// Which table-of-contents action shared-paragraph
+/// preservation serves (batch 23): the shapes that are
+/// safe to split differ per action, and the unsafe
+/// ones refuse instead of losing text or a section
+/// break. See `preserve_shared_toc_text`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TocAction {
+    Update,
+    Replace,
+    Remove,
+}
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -3534,81 +3546,241 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Preserve text sharing a paragraph with the
-    /// imported TOC range field the engine is about to
-    /// convert (Dot PR #40 round 2 P2): content before
-    /// the `FieldStart` in its paragraph, or after the
-    /// `FieldEnd` in its paragraph, is not part of the
-    /// table, but the engine's conversion folds the
-    /// prefix into the table's title paragraph and
-    /// leaves the suffix styled as an entry — a later
-    /// Remove (or the convert-then-remove Remove does
-    /// itself) would delete both with the table. So the
-    /// shared text is split into its own paragraph
-    /// first, and a split-off paragraph whose TOC style
-    /// would still claim it for the table (a
-    /// `TOCHeading` prefix the remove would take as the
-    /// title, a `TOC…` entry-style suffix the next
-    /// update would rebuild away) is restyled Normal;
-    /// its text, runs, and objects are untouched.
-    /// Marker-only sharing (a content control's or
-    /// bookmark's marks around the field, as Word
-    /// writes) is the engine's own shape and is left
-    /// alone, as is a range the engine would not
-    /// convert because its own table already stands.
+    /// Real content in a slice of a paragraph: text, or
+    /// an object that is not a zero-width marker
+    /// (bookmark/content-control marks around a TOC
+    /// field, as Word writes, are the table's own shape
+    /// and never count as shared text).
+    fn toc_para_shares(
+        para: Option<&wordcraft_engine::doc::Paragraph>,
+        slice: std::ops::Range<usize>,
+    ) -> bool {
+        let obj = wordcraft_engine::doc::para::OBJ;
+        para.is_some_and(|para| {
+            para.text
+                .get(slice.clone())
+                .is_some_and(|text| text.chars().any(|c| c != obj))
+                || para
+                    .objects_with_offsets()
+                    .any(|(off, object)| slice.contains(&off) && !object.is_marker())
+        })
+    }
+
+    /// Whether body block `block` has the table's own
+    /// title directly above it: a `TOCHeading`
+    /// paragraph of its own (no section break, no TOC
+    /// field), which the engine's remove/replace takes
+    /// with the table only while it stays adjacent.
+    fn toc_title_above(&self, block: usize) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        block.checked_sub(1).is_some_and(|above| {
+            self.session
+                .doc
+                .body
+                .get(above)
+                .and_then(|b| b.as_para())
+                .is_some_and(|para| {
+                    para.props.style.as_deref() == Some("TOCHeading")
+                        && para.section.is_none()
+                        && !para.objects.iter().any(|object| {
+                            matches!(object, InlineObject::Field { instr, .. } if Self::is_toc_instr(instr))
+                        })
+                })
+        })
+    }
+
+    /// Restyle a split-off shared paragraph Normal when
+    /// its TOC style would still claim it for the
+    /// table: an entry style the next update would
+    /// rebuild away, or (for a prefix) the title style
+    /// a remove would take as the title. A suffix
+    /// keeping `TOCHeading` is claimed by neither, so
+    /// its style is left as imported.
+    fn restyle_shared_toc_text(&mut self, block: usize, prefix: bool) {
+        let path = wordcraft_engine::doc::Path::top(block);
+        if let Ok(para) = self.session.doc.para_mut(StoryRef::Body, &path)
+            && para
+                .props
+                .style
+                .as_deref()
+                .is_some_and(|style| style.starts_with("TOC") && (prefix || style != "TOCHeading"))
+        {
+            para.props.style = Some("Normal".into());
+            para.touch();
+        }
+    }
+
+    /// Preserve text sharing a paragraph with the table
+    /// of contents the engine is about to act on (Dot
+    /// PR #40 rounds 2–3 P2). Two shapes share:
+    ///
+    /// - An imported TOC range field: content before
+    ///   the `FieldStart` in its paragraph, or after
+    ///   the `FieldEnd` in its paragraph, is not part
+    ///   of the table, but the engine's conversion
+    ///   folds the prefix into the title paragraph and
+    ///   leaves the suffix styled as an entry — a later
+    ///   Remove (or the convert-then-remove Remove
+    ///   does itself) would delete both with the
+    ///   table. Update, replace, and remove all
+    ///   convert, so all three preserve first.
+    /// - The engine's own inline `Field` TOC: its
+    ///   paragraph is the title paragraph, so text
+    ///   before the field in a `TOCHeading` paragraph
+    ///   is the title and goes with the table, but a
+    ///   prefix in any other style, and any suffix
+    ///   after the field, is shared text the engine's
+    ///   remove/replace would delete with the whole
+    ///   paragraph. An update deletes no paragraph, so
+    ///   it needs no split and leaves the text where
+    ///   it stands.
+    ///
+    /// Shared text is split into its own paragraph
+    /// first (see [`Self::restyle_shared_toc_text`]);
+    /// its text, runs, and objects are untouched. An
+    /// inline suffix's paragraph moves to just after
+    /// the entry run, so it cannot break the run the
+    /// engine removes or replaces and orphan the old
+    /// entries below it.
+    /// Where a split cannot keep the document's shape,
+    /// the action refuses before anything mutates and
+    /// the status says to move the text out first:
+    ///
+    /// - A shared prefix under the table's own title
+    ///   paragraph: splitting it between title and
+    ///   table would orphan the title on remove (or
+    ///   duplicate it on replace), which only takes
+    ///   the title while it stays adjacent — and a
+    ///   range update's split would strand it the
+    ///   same way for the next remove. (An inline
+    ///   update splits nothing, so it still runs.)
+    /// - A section-break carrier: a suffix sharing the
+    ///   inline field's carrier paragraph would take
+    ///   the break with it, moving the rebuilt entries
+    ///   into the section before it on replace (a
+    ///   remove deletes the entries, so it preserves
+    ///   exactly, break after the suffix). A prefix
+    ///   sharing a range's carrier first paragraph
+    ///   would move the break onto the converted
+    ///   table on update/replace, unless a suffix in
+    ///   the same paragraph takes the break instead;
+    ///   a remove preserves, handing the break back
+    ///   to the prefix paragraph when the range spans
+    ///   paragraphs (the conversion would otherwise
+    ///   absorb it), and leaving the engine's emptied
+    ///   carrier when it does not.
+    ///
     /// Returns whether anything was split. The caller
-    /// snapshots first and restores on any later
-    /// refusal, so a refused update/replace/remove
-    /// mutates nothing; `checkpoint` is the undo label
-    /// to open before splitting (`None` when the caller
+    /// snapshots first and restores on any refusal, so
+    /// a refused update/replace/remove mutates
+    /// nothing; `checkpoint` is the undo label to open
+    /// before splitting (`None` when the caller
     /// already checkpointed), and the caller joins the
     /// engine command into that step, so one undo
     /// brings the shared paragraph back exactly.
-    fn preserve_shared_imported_toc_text(
+    fn preserve_shared_toc_text(
         &mut self,
         checkpoint: Option<&str>,
+        action: TocAction,
     ) -> Result<bool, String> {
-        if self.has_engine_toc() {
-            return Ok(false);
-        }
-        let Some(range) = self
-            .session
-            .doc
-            .field_ranges(StoryRef::Body)
-            .into_iter()
-            .find(|range| {
-                range.depth == 0
-                    && !range.locked
-                    && range.start.path.depth() == 0
-                    && range.end.path.depth() == 0
-                    && Self::is_toc_instr(&range.instr)
-            })
-        else {
-            return Ok(false);
-        };
+        use wordcraft_engine::doc::InlineObject;
         let obj = wordcraft_engine::doc::para::OBJ;
-        // Real content in a slice of a paragraph: text,
-        // or an object that is not a zero-width marker.
-        let shares = |para: Option<&wordcraft_engine::doc::Paragraph>,
-                      slice: std::ops::Range<usize>| {
-            para.is_some_and(|para| {
-                para.text
-                    .get(slice.clone())
-                    .is_some_and(|text| text.chars().any(|c| c != obj))
-                    || para
-                        .objects_with_offsets()
-                        .any(|(off, object)| slice.contains(&off) && !object.is_marker())
-            })
-        };
-        let doc = &self.session.doc;
-        let prefix = shares(doc.para_at(&range.start), 0..range.start.off);
-        let suffix_at = range.end.off + obj.len_utf8();
-        let suffix = shares(
-            doc.para_at(&range.end),
-            suffix_at..doc.para_at(&range.end).map_or(suffix_at, |p| p.len()),
-        );
+        // The table the engine acts on: its own inline
+        // field first (a range beside it is not
+        // converted), else the first convertible range.
+        // Each shape resolves to the split points and
+        // the refusal checks below; `start`/`end` are
+        // the field's own positions (the inline field
+        // is both), `carrier` whether the paragraph a
+        // split would move a section break off ends a
+        // section, `same_para` whether prefix and
+        // suffix share one paragraph.
+        let (start, end, prefix, suffix, carrier, same_para, inline) =
+            if let Some((block, off, style, carrier)) =
+                self.session.doc.body.iter().enumerate().find_map(|(block, b)| {
+                    let para = b.as_para()?;
+                    let (off, _) = para.objects_with_offsets().find(|(_, object)| {
+                        matches!(object, InlineObject::Field { instr, .. } if Self::is_toc_instr(instr))
+                    })?;
+                    Some((
+                        block,
+                        off,
+                        para.props.style.clone(),
+                        para.section.is_some(),
+                    ))
+                })
+            {
+                if action == TocAction::Update {
+                    return Ok(false);
+                }
+                let para = self.session.doc.body[block].as_para();
+                let prefix = style.as_deref() != Some("TOCHeading")
+                    && Self::toc_para_shares(para, 0..off);
+                let suffix_at = off + obj.len_utf8();
+                let suffix = Self::toc_para_shares(
+                    para,
+                    suffix_at..para.map_or(suffix_at, |p| p.len()),
+                );
+                let pos = Pos {
+                    story: StoryRef::Body,
+                    path: wordcraft_engine::doc::Path::top(block),
+                    off,
+                };
+                (pos.clone(), pos, prefix, suffix, carrier, true, true)
+            } else if let Some(range) = self
+                .session
+                .doc
+                .field_ranges(StoryRef::Body)
+                .into_iter()
+                .find(|range| {
+                    range.depth == 0
+                        && !range.locked
+                        && range.start.path.depth() == 0
+                        && range.end.path.depth() == 0
+                        && Self::is_toc_instr(&range.instr)
+                })
+            {
+                let doc = &self.session.doc;
+                let prefix =
+                    Self::toc_para_shares(doc.para_at(&range.start), 0..range.start.off);
+                let suffix_at = range.end.off + obj.len_utf8();
+                let suffix = Self::toc_para_shares(
+                    doc.para_at(&range.end),
+                    suffix_at..doc.para_at(&range.end).map_or(suffix_at, |p| p.len()),
+                );
+                let carrier = doc
+                    .para_at(&range.start)
+                    .is_some_and(|para| para.section.is_some());
+                let same_para = range.start.path == range.end.path;
+                (range.start, range.end, prefix, suffix, carrier, same_para, false)
+            } else {
+                return Ok(false);
+            };
         if !prefix && !suffix {
             return Ok(false);
+        }
+        if prefix && self.toc_title_above(start.path.last()) {
+            return Err(
+                "text shares the table of contents paragraph below its title — \
+                 move that text out of the paragraph first"
+                    .into(),
+            );
+        }
+        // Section-break carrier checks (see above): a
+        // split that would move the break relative to
+        // the rebuilt entries refuses; a remove, which
+        // deletes the entries, preserves instead.
+        let carrier_refuses = if inline {
+            suffix && carrier && action == TocAction::Replace
+        } else {
+            prefix && carrier && action != TocAction::Remove && !(same_para && suffix)
+        };
+        if carrier_refuses {
+            return Err(
+                "text shares the table of contents paragraph that ends a section — \
+                 move that text out of the paragraph first"
+                    .into(),
+            );
         }
         if let Some(label) = checkpoint {
             self.session.checkpoint(label);
@@ -3617,29 +3789,85 @@ impl DocumentView {
         // the suffix's paragraph under it.
         if suffix {
             let at = Pos {
-                off: suffix_at,
-                ..range.end.clone()
+                off: end.off + obj.len_utf8(),
+                ..end.clone()
             };
             self.split_toc_paragraph(&at, true)?;
-            let path = at.path.with_last(at.path.last() + 1);
-            if let Ok(para) = self.session.doc.para_mut(StoryRef::Body, &path)
-                && para
-                    .props
-                    .style
-                    .as_deref()
-                    .is_some_and(|style| style.starts_with("TOC") && style != "TOCHeading")
-            {
-                para.props.style = Some("Normal".into());
-                para.touch();
+            self.restyle_shared_toc_text(at.path.last() + 1, false);
+            if inline {
+                // The split suffix would stand between the
+                // field and its entries, breaking the
+                // contiguous entry run the engine removes
+                // or replaces — the old entries would be
+                // orphaned below it. Move the suffix
+                // paragraph to just after that run, where
+                // the rebuilt table also leaves it.
+                let suffix_block = at.path.last() + 1;
+                let mut entry_end = suffix_block;
+                while self
+                    .session
+                    .doc
+                    .body
+                    .get(entry_end + 1)
+                    .and_then(|b| b.as_para())
+                    .is_some_and(|para| {
+                        para.props
+                            .style
+                            .as_deref()
+                            .is_some_and(|style| style.starts_with("TOC") && style != "TOCHeading")
+                    })
+                {
+                    entry_end += 1;
+                }
+                if entry_end > suffix_block {
+                    let path = wordcraft_engine::doc::Path::top;
+                    let block = self
+                        .session
+                        .doc
+                        .remove_block(StoryRef::Body, &path(suffix_block))
+                        .map_err(|e| e.to_string())?;
+                    self.session
+                        .doc
+                        .insert_block(StoryRef::Body, &path(entry_end), block)
+                        .map_err(|e| e.to_string())?;
+                    for pos in [&mut self.session.sel.anchor, &mut self.session.sel.focus] {
+                        if pos.story != StoryRef::Body || pos.path.depth() != 0 {
+                            continue;
+                        }
+                        let block = pos.path.last();
+                        if block == suffix_block {
+                            pos.path = path(entry_end);
+                        } else if block > suffix_block && block <= entry_end {
+                            pos.path = path(block - 1);
+                        }
+                    }
+                }
             }
         }
         if prefix {
-            self.split_toc_paragraph(&range.start, false)?;
-            if let Ok(para) = self.session.doc.para_mut(StoryRef::Body, &range.start.path)
-                && para.props.style.as_deref() == Some("TOCHeading")
-            {
-                para.props.style = Some("Normal".into());
-                para.touch();
+            self.split_toc_paragraph(&start, false)?;
+            self.restyle_shared_toc_text(start.path.last(), true);
+            // A multi-paragraph range whose first
+            // paragraph ended a section: the split moved
+            // the break onto the range's tail, where the
+            // conversion would absorb it. Hand it back
+            // to the prefix paragraph, so the break
+            // stays after the preserved text (remove
+            // only; update/replace refused above).
+            if !inline && carrier && !same_para && action == TocAction::Remove {
+                let tail = start.path.with_last(start.path.last() + 1);
+                let section = self
+                    .session
+                    .doc
+                    .para_mut(StoryRef::Body, &tail)
+                    .ok()
+                    .and_then(|para| para.section.take());
+                if let Some(section) = section
+                    && let Ok(para) = self.session.doc.para_mut(StoryRef::Body, &start.path)
+                {
+                    para.section = Some(section);
+                    para.touch();
+                }
             }
         }
         Ok(true)
@@ -3671,10 +3899,12 @@ impl DocumentView {
     /// inserting, so the bridge first collapses it to
     /// its end — the table lands after the selected
     /// text, which stays, forward or backward
-    /// selection alike. Replacing an imported TOC range
-    /// field preserves text sharing its first or last
-    /// paragraph (see
-    /// [`Self::preserve_shared_imported_toc_text`]).
+    /// selection alike. Replacing a table preserves
+    /// text sharing its paragraph — an imported
+    /// range's first or last, or the inline field's
+    /// own — or refuses where a split would orphan
+    /// its title or move a section break (see
+    /// [`Self::preserve_shared_toc_text`]).
     /// A refusal (a caret outside the main text, a
     /// protected document) restores the exact selection
     /// collapsed for the insert, backward selections
@@ -3688,14 +3918,15 @@ impl DocumentView {
         let replaced = self.has_toc();
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
-        let preserved = match self.preserve_shared_imported_toc_text(Some("Table of Contents")) {
-            Ok(preserved) => preserved,
-            Err(e) => {
-                self.session.restore(snapshot);
-                self.change_target = change_target;
-                return Err(e);
-            }
-        };
+        let preserved =
+            match self.preserve_shared_toc_text(Some("Table of Contents"), TocAction::Replace) {
+                Ok(preserved) => preserved,
+                Err(e) => {
+                    self.session.restore(snapshot);
+                    self.change_target = change_target;
+                    return Err(e);
+                }
+            };
         let (_, end) = self.session.sel.ordered();
         self.session.sel = Selection::caret(end);
         if preserved {
@@ -3721,16 +3952,19 @@ impl DocumentView {
     /// otherwise count as a mutation for a no-op.
     /// Updating an imported TOC range field preserves
     /// text sharing its first or last paragraph (see
-    /// [`Self::preserve_shared_imported_toc_text`]); a
-    /// refusal then restores everything, so the split
-    /// never stands without the update it served.
+    /// [`Self::preserve_shared_toc_text`]); a refusal
+    /// then restores everything, so the split never
+    /// stands without the update it served. Updating
+    /// the inline field's table deletes no paragraph,
+    /// so shared text there is left where it stands.
     pub fn update_toc(&mut self) -> Result<bool, String> {
         if !self.has_toc() {
             return Ok(false);
         }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
-        let preserved = match self.preserve_shared_imported_toc_text(Some("Update Table")) {
+        let preserved = match self.preserve_shared_toc_text(Some("Update Table"), TocAction::Update)
+        {
             Ok(preserved) => preserved,
             Err(e) => {
                 self.session.restore(snapshot);
@@ -3742,10 +3976,8 @@ impl DocumentView {
             self.session.join_next_undo();
         }
         if let Err(e) = self.run("references.updateToc", serde_json::json!({})) {
-            if preserved {
-                self.session.restore(snapshot);
-                self.change_target = change_target;
-            }
+            self.session.restore(snapshot);
+            self.change_target = change_target;
             return Err(e);
         }
         Ok(true)
@@ -3765,23 +3997,46 @@ impl DocumentView {
     /// single Remove click is, and verified: if the
     /// range did not actually go, the whole attempt is
     /// restored and refused instead of claimed. Text
-    /// sharing the range's first or last paragraph is
-    /// split off first so the conversion cannot take
-    /// it with the table (Dot PR #40 round 2 P2, see
-    /// [`Self::preserve_shared_imported_toc_text`]). A
-    /// refusal (protected document) likewise restores
-    /// document, history, and selection exactly.
+    /// sharing the table's paragraph — the range's
+    /// first or last, or the inline field's own (Dot
+    /// PR #40 rounds 2–3 P2) — is split off first so
+    /// neither the conversion nor the paragraph
+    /// deletion can take it with the table, or the
+    /// remove refuses where a split would orphan the
+    /// title (see [`Self::preserve_shared_toc_text`]).
+    /// A refusal (protected document) likewise
+    /// restores document, history, and selection
+    /// exactly.
     pub fn remove_toc(&mut self) -> Result<bool, String> {
         if !self.has_toc() {
             return Ok(false);
         }
         if self.has_engine_toc() {
-            self.run("references.removeToc", serde_json::json!({}))?;
+            let snapshot = self.session.edit_snapshot();
+            let change_target = self.change_target.clone();
+            let preserved = match self
+                .preserve_shared_toc_text(Some("Remove Table of Contents"), TocAction::Remove)
+            {
+                Ok(preserved) => preserved,
+                Err(e) => {
+                    self.session.restore(snapshot);
+                    self.change_target = change_target;
+                    return Err(e);
+                }
+            };
+            if preserved {
+                self.session.join_next_undo();
+            }
+            if let Err(e) = self.run("references.removeToc", serde_json::json!({})) {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                return Err(e);
+            }
         } else {
             let ranges_before = self.imported_toc_ranges();
             let snapshot = self.session.edit_snapshot();
             self.session.checkpoint("Remove Table of Contents");
-            if let Err(e) = self.preserve_shared_imported_toc_text(None) {
+            if let Err(e) = self.preserve_shared_toc_text(None, TocAction::Remove) {
                 self.session.restore(snapshot);
                 return Err(e);
             }

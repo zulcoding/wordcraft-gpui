@@ -873,6 +873,529 @@ fn toc_insert_update_remove_and_honesty() {
         );
     }
 
+    // Text sharing the inline Field TOC's own
+    // paragraph is not part of the table either (Dot
+    // PR #40 round 3 P2): the engine's remove/replace
+    // deletes that whole paragraph, so a prefix in a
+    // non-title style and any suffix after the field
+    // are split off first, in the same undo step. A
+    // `TOCHeading` prefix is the title and goes with
+    // the table. An update deletes no paragraph, so
+    // it leaves shared text where it stands. Where a
+    // split would orphan the title or move a section
+    // break, the action refuses and mutates nothing.
+    {
+        use wordcraft_engine::doc::props::CharProps;
+        use wordcraft_engine::doc::{InlineObject, Path, SectionProps};
+        let field = || InlineObject::Field {
+            instr: "TOC \\o \"1-3\" \\h".into(),
+            result: String::new(),
+            locked: false,
+            dirty: false,
+            code: false,
+            form: String::new(),
+        };
+        // Prefix, field, and suffix in one paragraph,
+        // an entry and a heading after it.
+        let inline_doc = |style: &str, carrier: bool| {
+            let mut doc =
+                Document::from_text("KeepBefore KeepAfter\nOld entry\t9\nAlpha\nBody text.");
+            {
+                let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                para.props.style = Some(style.into());
+                if carrier {
+                    para.section = Some(Box::new(SectionProps::default()));
+                }
+                para.insert_object(11, field(), &CharProps::default())
+                    .unwrap();
+                let entry = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+                entry.props.style = Some("TOC1".into());
+                let heading = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+                heading.props.style = Some("Heading1".into());
+            }
+            doc
+        };
+        let kept = |v: &DocumentView| {
+            let text = body_text(v);
+            assert!(text.contains("KeepBefore"), "prefix kept: {text:?}");
+            assert!(text.contains("KeepAfter"), "suffix kept: {text:?}");
+            assert!(
+                text.find("KeepBefore") < text.find("KeepAfter"),
+                "order kept: {text:?}"
+            );
+            assert!(text.contains("Alpha"), "heading kept: {text:?}");
+            assert!(text.contains("Body text."), "body kept: {text:?}");
+            text
+        };
+        let sections = |v: &DocumentView| v.session.doc.sections().len();
+
+        // Remove: the table goes, the shared text stays;
+        // one undo brings the shared paragraph back
+        // exactly, redo removes the table again.
+        let mut v =
+            DocumentView::from_session(Session::new(inline_doc("TOC1", false)), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.has_toc());
+        assert!(v.remove_toc().unwrap(), "shared inline table removed");
+        assert!(!v.has_toc(), "no table left: {:?}", body_text(&v));
+        assert!(!kept(&v).contains("Old entry"), "entry removed");
+        v.undo().unwrap();
+        assert!(v.has_toc(), "one undo restores the table");
+        assert!(
+            body_text(&v).contains("KeepBefore KeepAfter"),
+            "undo restores the shared paragraph: {:?}",
+            body_text(&v)
+        );
+        v.redo().unwrap();
+        assert!(!v.has_toc());
+        assert!(!kept(&v).contains("Old entry"), "redo removes it again");
+
+        // Replace: the new table stands where the field
+        // was, shared text around it; one undo restores
+        // the shared paragraph.
+        let mut v =
+            DocumentView::from_session(Session::new(inline_doc("Normal", false)), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.insert_toc(1).unwrap(), "existing table replaced");
+        assert!(v.has_toc());
+        let text = kept(&v);
+        assert!(text.contains("Contents"), "new title: {text:?}");
+        assert!(!text.contains("Old entry"), "old entry replaced");
+        v.undo().unwrap();
+        assert!(
+            body_text(&v).contains("KeepBefore KeepAfter"),
+            "one undo restores the shared paragraph: {:?}",
+            body_text(&v)
+        );
+
+        // Update deletes no paragraph: the shared text
+        // stays in the field's paragraph, entries
+        // rebuild, and a remove afterwards still keeps
+        // both sides.
+        let mut v =
+            DocumentView::from_session(Session::new(inline_doc("TOC1", false)), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.update_toc().unwrap(), "shared inline table updates");
+        let text = kept(&v);
+        assert!(
+            text.contains("KeepBefore KeepAfter"),
+            "update leaves shared text in place: {text:?}"
+        );
+        assert!(!text.contains("Old entry"), "entry rebuilt");
+        assert!(v.remove_toc().unwrap(), "remove after update");
+        assert!(!v.has_toc());
+        kept(&v);
+
+        // A `TOCHeading` prefix is the title: it goes
+        // with the table, the suffix after the field
+        // stays — on remove and on replace alike.
+        let titled_doc = || {
+            let mut doc =
+                Document::from_text("Contents KeepAfter\nOld entry\t9\nAlpha\nBody text.");
+            {
+                let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                para.props.style = Some("TOCHeading".into());
+                para.insert_object(8, field(), &CharProps::default())
+                    .unwrap();
+                let entry = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+                entry.props.style = Some("TOC1".into());
+                let heading = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+                heading.props.style = Some("Heading1".into());
+            }
+            doc
+        };
+        let mut v = DocumentView::from_session(Session::new(titled_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap());
+        let text = body_text(&v);
+        assert!(!text.contains("Contents"), "title removed: {text:?}");
+        assert!(text.contains("KeepAfter"), "suffix kept: {text:?}");
+        assert!(!text.contains("Old entry"), "entry removed: {text:?}");
+        let mut v = DocumentView::from_session(Session::new(titled_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.insert_toc(1).unwrap(), "titled table replaced");
+        let text = body_text(&v);
+        assert_eq!(text.matches("Contents").count(), 1, "one title: {text:?}");
+        assert!(text.contains("KeepAfter"), "suffix kept: {text:?}");
+
+        // The table's own title above a shared prefix:
+        // remove and replace refuse exactly (a split
+        // would orphan or duplicate the title), an
+        // update still runs in place.
+        let title_above_doc = || {
+            let mut doc = Document::from_text(
+                "Contents\nKeepBefore KeepAfter\nOld entry\t9\nAlpha\nBody text.",
+            );
+            {
+                let title = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                title.props.style = Some("TOCHeading".into());
+                let para = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+                para.props.style = Some("Normal".into());
+                para.insert_object(11, field(), &CharProps::default())
+                    .unwrap();
+                let entry = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+                entry.props.style = Some("TOC1".into());
+                let heading = doc.para_mut(StoryRef::Body, &Path::top(3)).unwrap();
+                heading.props.style = Some("Heading1".into());
+            }
+            doc
+        };
+        let mut v = DocumentView::from_session(Session::new(title_above_doc()), "b23".into());
+        v.nav("caret.docEnd", false).unwrap();
+        v.insert_text(" Tail.").unwrap();
+        v.undo().unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        let before = body_text(&v);
+        let content = v.content_revision();
+        assert!(v.remove_toc().is_err(), "title-above remove refused");
+        assert!(v.insert_toc(1).is_err(), "title-above replace refused");
+        assert_eq!(body_text(&v), before, "refusals mutate nothing");
+        assert_eq!(v.content_revision(), content, "refusals bump nothing");
+        assert!(v.has_toc(), "table still stands");
+        v.redo().unwrap();
+        assert!(
+            body_text(&v).contains("Tail."),
+            "redo kept through refusals: {:?}",
+            body_text(&v)
+        );
+        v.undo().unwrap();
+        assert!(v.update_toc().unwrap(), "update runs in place");
+        let text = kept(&v);
+        assert!(text.contains("Contents"), "title kept: {text:?}");
+        assert!(!text.contains("Old entry"), "entry rebuilt: {text:?}");
+
+        // A suffix alone under the title splits without
+        // breaking adjacency: remove takes title and
+        // table, keeps the suffix.
+        let mut doc = Document::from_text("Contents\nKeepAfter\nOld entry\t9\nAlpha\nBody text.");
+        {
+            let title = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            title.props.style = Some("TOCHeading".into());
+            let para = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+            para.insert_object(0, field(), &CharProps::default())
+                .unwrap();
+            let entry = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+            entry.props.style = Some("TOC1".into());
+            let heading = doc.para_mut(StoryRef::Body, &Path::top(3)).unwrap();
+            heading.props.style = Some("Heading1".into());
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap());
+        let text = body_text(&v);
+        assert!(!text.contains("Contents"), "title removed: {text:?}");
+        assert!(text.contains("KeepAfter"), "suffix kept: {text:?}");
+        assert!(!v.has_toc());
+
+        // Section-break carrier, suffix sharing it:
+        // replace refuses exactly (the split would move
+        // the rebuilt entries into the section before
+        // the break), update runs in place, and remove
+        // preserves the suffix as the carrier — the
+        // break stays, after the kept text.
+        let mut doc = titled_doc();
+        doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap().section =
+            Some(Box::new(SectionProps::default()));
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert_eq!(sections(&v), 2, "carrier ends the first section");
+        let before = body_text(&v);
+        let content = v.content_revision();
+        assert!(v.insert_toc(1).is_err(), "carrier replace refused");
+        assert_eq!(body_text(&v), before, "refusal mutates nothing");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert!(v.update_toc().unwrap(), "carrier update in place");
+        assert_eq!(sections(&v), 2, "update keeps the break");
+        assert!(
+            body_text(&v).contains("Contents KeepAfter"),
+            "suffix stays in the carrier: {:?}",
+            body_text(&v)
+        );
+        assert!(v.remove_toc().unwrap(), "carrier remove preserves");
+        assert!(!v.has_toc());
+        let text = body_text(&v);
+        assert!(!text.contains("Contents"), "title removed: {text:?}");
+        assert!(text.contains("KeepAfter"), "suffix kept: {text:?}");
+        assert_eq!(sections(&v), 2, "remove keeps the section break");
+        let carrier = v.session.doc.sections()[0].0;
+        assert!(
+            v.session.doc.body[carrier]
+                .as_para()
+                .is_some_and(|para| para.plain_text().contains("KeepAfter")),
+            "the kept suffix carries the break"
+        );
+        v.undo().unwrap();
+        assert!(v.has_toc(), "one undo restores the carrier table");
+        assert_eq!(sections(&v), 2);
+
+        // Section-break carrier, prefix alone: the
+        // break stays on the field's paragraph, so
+        // remove and replace both preserve exactly.
+        let prefix_carrier_doc = || {
+            let mut doc = Document::from_text("KeepBefore \nOld entry\t9\nAlpha\nBody text.");
+            {
+                let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                para.props.style = Some("Normal".into());
+                para.section = Some(Box::new(SectionProps::default()));
+                let n = para.len();
+                para.insert_object(n, field(), &CharProps::default())
+                    .unwrap();
+                let entry = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+                entry.props.style = Some("TOC1".into());
+                let heading = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+                heading.props.style = Some("Heading1".into());
+            }
+            doc
+        };
+        let mut v = DocumentView::from_session(Session::new(prefix_carrier_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap(), "prefix carrier removed");
+        assert!(body_text(&v).contains("KeepBefore"), "prefix kept");
+        assert_eq!(sections(&v), 2, "break kept on the emptied carrier");
+        let mut v = DocumentView::from_session(Session::new(prefix_carrier_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.insert_toc(1).unwrap(), "prefix carrier replaced");
+        let text = body_text(&v);
+        assert!(text.contains("KeepBefore"), "prefix kept: {text:?}");
+        assert!(text.contains("Contents"), "new title: {text:?}");
+        assert_eq!(sections(&v), 2, "break kept through replace");
+
+        // Both sides sharing the carrier paragraph:
+        // replace refuses, remove keeps both sides and
+        // the break (the suffix carries it, after the
+        // entries it moved past).
+        let mut v =
+            DocumentView::from_session(Session::new(inline_doc("Normal", true)), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert_eq!(sections(&v), 2);
+        assert!(
+            v.insert_toc(1).is_err(),
+            "both-shared carrier replace refused"
+        );
+        assert!(v.remove_toc().unwrap(), "both-shared carrier removed");
+        assert!(!kept(&v).contains("Old entry"), "entry removed");
+        assert_eq!(sections(&v), 2, "break kept through remove");
+        v.undo().unwrap();
+        assert!(
+            body_text(&v).contains("KeepBefore KeepAfter"),
+            "one undo restores the shared carrier: {:?}",
+            body_text(&v)
+        );
+        assert_eq!(sections(&v), 2);
+
+        // A protected document refuses all three, and
+        // the preservation split never stands without
+        // the action it served: text, selection,
+        // revision, and dirty flag are exactly as
+        // before, and redo survives the refusals.
+        let mut v =
+            DocumentView::from_session(Session::new(inline_doc("TOC1", false)), "b23".into());
+        v.nav("caret.docEnd", false).unwrap();
+        v.insert_text(" Tail.").unwrap();
+        v.undo().unwrap();
+        v.session.doc.settings.protection = Some("readOnly".into());
+        v.nav("caret.docStart", false).unwrap();
+        v.set_paragraph_selection_bytes(0, 4);
+        let before = body_text(&v);
+        let content = v.content_revision();
+        let dirty = v.dirty();
+        assert!(v.remove_toc().is_err(), "protected remove refused");
+        assert!(v.update_toc().is_err(), "protected update refused");
+        assert!(v.insert_toc(1).is_err(), "protected replace refused");
+        assert_eq!(body_text(&v), before, "refusals mutate nothing");
+        assert_eq!(
+            v.paragraph_selection_bytes(),
+            (0, 4),
+            "selection restored exactly"
+        );
+        assert_eq!(v.content_revision(), content, "refusals bump nothing");
+        assert_eq!(v.dirty(), dirty, "refusals record nothing");
+        assert!(v.has_toc(), "table still stands");
+        v.session.doc.settings.protection = None;
+        v.redo().unwrap();
+        assert!(
+            body_text(&v).contains("Tail."),
+            "redo kept through refusals: {:?}",
+            body_text(&v)
+        );
+
+        // The range shape's carrier check: a prefix in
+        // the carrier first paragraph of a
+        // multi-paragraph range — update and replace
+        // refuse exactly (the conversion would move or
+        // absorb the break), remove preserves with the
+        // break handed back to the prefix paragraph.
+        let range_carrier_doc = || {
+            let mut doc = Document::from_text(
+                "KeepBefore First entry\t9\nSecond entry\t9\nAlpha\nBody text.",
+            );
+            {
+                let first = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+                first.props.style = Some("TOC1".into());
+                first.section = Some(Box::new(SectionProps::default()));
+                first
+                    .insert_object(
+                        11,
+                        InlineObject::FieldStart {
+                            instr: "TOC \\o \"1-3\" \\h".into(),
+                            locked: false,
+                            dirty: false,
+                        },
+                        &CharProps::default(),
+                    )
+                    .unwrap();
+                let last = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+                last.props.style = Some("TOC1".into());
+                let n = last.len();
+                last.insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                    .unwrap();
+                let heading = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+                heading.props.style = Some("Heading1".into());
+            }
+            doc
+        };
+        let mut v = DocumentView::from_session(Session::new(range_carrier_doc()), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert_eq!(sections(&v), 2);
+        let before = body_text(&v);
+        let content = v.content_revision();
+        assert!(v.update_toc().is_err(), "range carrier update refused");
+        assert!(v.insert_toc(1).is_err(), "range carrier replace refused");
+        assert_eq!(body_text(&v), before, "refusals mutate nothing");
+        assert_eq!(v.content_revision(), content, "refusals bump nothing");
+        assert!(v.remove_toc().unwrap(), "range carrier remove preserves");
+        assert!(!v.has_toc());
+        let text = body_text(&v);
+        assert!(text.contains("KeepBefore"), "prefix kept: {text:?}");
+        assert!(!text.contains("First entry"), "entries removed: {text:?}");
+        assert!(!text.contains("Second entry"), "entries removed: {text:?}");
+        assert_eq!(sections(&v), 2, "break kept through remove");
+        let carrier = v.session.doc.sections()[0].0;
+        assert!(
+            v.session.doc.body[carrier]
+                .as_para()
+                .is_some_and(|para| para.plain_text().contains("KeepBefore")),
+            "the kept prefix carries the break"
+        );
+        v.undo().unwrap();
+        assert!(v.has_toc(), "one undo restores the range");
+        assert_eq!(sections(&v), 2);
+
+        // One paragraph holding prefix, range, suffix,
+        // and the break: the suffix takes the break, so
+        // an update preserves all of it in place.
+        let mut doc = Document::from_text("KeepBefore Old entry\t9 KeepAfter\nAlpha\nBody text.");
+        {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            para.props.style = Some("TOC1".into());
+            para.section = Some(Box::new(SectionProps::default()));
+            para.insert_object(22, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            para.insert_object(
+                11,
+                InlineObject::FieldStart {
+                    instr: "TOC \\o \"1-3\" \\h".into(),
+                    locked: false,
+                    dirty: false,
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+            let heading = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+            heading.props.style = Some("Heading1".into());
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.update_toc().unwrap(), "single-paragraph carrier updates");
+        assert!(!kept(&v).contains("Old entry"), "entry rebuilt");
+        assert_eq!(sections(&v), 2, "break kept through update");
+        assert!(v.remove_toc().unwrap(), "remove after carrier update");
+        kept(&v);
+        assert_eq!(sections(&v), 2, "break kept through remove");
+
+        // A prefix alone in a single-paragraph range
+        // carrier: update and replace refuse (the
+        // converted table would take the break and the
+        // rebuilt entries would land after it), remove
+        // preserves with the break on the emptied
+        // carrier.
+        let mut doc = Document::from_text("KeepBefore Old entry\t9\nAlpha\nBody text.");
+        {
+            let para = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            para.props.style = Some("TOC1".into());
+            para.section = Some(Box::new(SectionProps::default()));
+            let n = para.len();
+            para.insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            para.insert_object(
+                11,
+                InlineObject::FieldStart {
+                    instr: "TOC \\o \"1-3\" \\h".into(),
+                    locked: false,
+                    dirty: false,
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+            let heading = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+            heading.props.style = Some("Heading1".into());
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert_eq!(sections(&v), 2);
+        assert!(
+            v.update_toc().is_err(),
+            "prefix-only carrier update refused"
+        );
+        assert!(
+            v.insert_toc(1).is_err(),
+            "prefix-only carrier replace refused"
+        );
+        assert!(v.remove_toc().unwrap(), "prefix-only carrier removed");
+        let text = body_text(&v);
+        assert!(text.contains("KeepBefore"), "prefix kept: {text:?}");
+        assert!(!text.contains("Old entry"), "entry removed: {text:?}");
+        assert_eq!(sections(&v), 2, "break kept through remove");
+
+        // A range prefix under the title refuses every
+        // action: even an update's split would strand
+        // the title for the next remove.
+        let mut doc = Document::from_text("Contents\nKeepBefore Old entry\t9\nAlpha\nBody text.");
+        {
+            let title = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            title.props.style = Some("TOCHeading".into());
+            let entry = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+            entry.props.style = Some("TOC1".into());
+            let n = entry.len();
+            entry
+                .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            entry
+                .insert_object(
+                    11,
+                    InlineObject::FieldStart {
+                        instr: "TOC \\o \"1-3\" \\h".into(),
+                        locked: false,
+                        dirty: false,
+                    },
+                    &CharProps::default(),
+                )
+                .unwrap();
+            let heading = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+            heading.props.style = Some("Heading1".into());
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        let before = body_text(&v);
+        let content = v.content_revision();
+        assert!(v.update_toc().is_err(), "range title update refused");
+        assert!(v.insert_toc(1).is_err(), "range title replace refused");
+        assert!(v.remove_toc().is_err(), "range title remove refused");
+        assert_eq!(body_text(&v), before, "refusals mutate nothing");
+        assert_eq!(v.content_revision(), content, "refusals bump nothing");
+        assert!(v.has_toc(), "range still stands");
+    }
+
     // Read-only refuses the insert and creates nothing.
     let mut doc = Document::from_text("Alpha\nBody.");
     doc.settings.protection = Some("readOnly".into());
