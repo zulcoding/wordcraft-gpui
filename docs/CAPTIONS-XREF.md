@@ -94,11 +94,13 @@ and `.docx` round-trip are the engine's.
   page number still insert, and other separators
   keep label-and-number whole through renumbering
   and field update.
-- **Update fields** (both new modes): every field in
-  the document — caption `SEQ` numbers,
+- **Update fields** (both new modes): the document's
+  fields — caption `SEQ` numbers,
   cross-reference `REF`/`PAGEREF` results, TOC
   entries — wherever the caret is, as Word's Ctrl+A,
-  F9. Because the engine's field update regenerates
+  F9. Generated lists (table of figures, index,
+  batch 25) are not rebuilt by it; their panels have
+  their own Update buttons. Because the engine's field update regenerates
   the table of contents exactly as Update Table
   does, it runs the same TOC preflight first: text
   sharing an imported TOC range's paragraph is
@@ -135,8 +137,10 @@ and `.docx` round-trip are the engine's.
   the engine writes it as a plain `REF` result with
   no `\p` switch, so the next field update would
   replace "above" with the target's whole text.
-- No table of figures (`TOC \c`) insert/update yet,
-  no AutoCaption, no caption numbering restart
+- Table of figures (`TOC \c`) insert/update and the
+  index shipped in batch 25 (`docs/FIGURES-INDEX.md`);
+  Update Fields does not rebuild them. No AutoCaption,
+  no caption numbering restart
   options beyond chapter level, and chapter levels
   above 3 are bridge-only. Cross-reference targets
   list in the body only (the engine's lists);
