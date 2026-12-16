@@ -71,21 +71,21 @@ fn correct_text_has_no_squiggle() {
 
 #[test]
 fn proofing_language_changes_what_is_flagged() {
-    // "organize" is US spelling; the en-GB (-ise)
-    // dictionary does not carry it.
-    let mut v = view("Organize the files today.");
+    // "judgement" is British spelling; the en-US
+    // dictionary does not carry it (it has "judgment").
+    let mut v = view("Use good judgement today.");
     v.select_all().unwrap();
-    v.set_proofing_language("en-US").unwrap();
+    v.set_proofing_language("en-GB").unwrap();
     assert_eq!(
         v.proofing_state().language.as_deref(),
-        Some("en-US"),
+        Some("en-GB"),
         "selection language reported"
     );
-    assert_eq!(squiggles(&mut v), 0, "organize is fine in en-US");
+    assert_eq!(squiggles(&mut v), 0, "judgement is fine in en-GB");
 
-    v.set_proofing_language("en-GB").unwrap();
-    assert_eq!(v.proofing_state().language.as_deref(), Some("en-GB"));
-    assert!(squiggles(&mut v) >= 1, "organize is flagged in en-GB");
+    v.set_proofing_language("en-US").unwrap();
+    assert_eq!(v.proofing_state().language.as_deref(), Some("en-US"));
+    assert!(squiggles(&mut v) >= 1, "judgement is flagged in en-US");
 
     // Language is a selection format: undoable, one step
     // per pick, dirty while applied.
@@ -93,20 +93,20 @@ fn proofing_language_changes_what_is_flagged() {
     v.undo().unwrap();
     assert_eq!(
         v.proofing_state().language.as_deref(),
-        Some("en-US"),
-        "undo restores en-US"
+        Some("en-GB"),
+        "undo restores en-GB"
     );
     assert_eq!(squiggles(&mut v), 0);
     v.redo().unwrap();
-    assert_eq!(v.proofing_state().language.as_deref(), Some("en-GB"));
+    assert_eq!(v.proofing_state().language.as_deref(), Some("en-US"));
     assert!(squiggles(&mut v) >= 1);
 }
 
 #[test]
 fn no_proof_suppresses_and_language_pick_clears_it() {
-    let mut v = view("Organize the files today.");
+    let mut v = view("Use good judgement today.");
     v.select_all().unwrap();
-    v.set_proofing_language("en-GB").unwrap();
+    v.set_proofing_language("en-US").unwrap();
     assert!(squiggles(&mut v) >= 1, "flagged before no-proof");
     assert!(!v.proofing_state().no_proof);
 
@@ -114,7 +114,7 @@ fn no_proof_suppresses_and_language_pick_clears_it() {
     assert!(v.proofing_state().no_proof, "do-not-check reported");
     assert_eq!(
         v.proofing_state().language.as_deref(),
-        Some("en-GB"),
+        Some("en-US"),
         "language untouched by no-proof"
     );
     assert_eq!(squiggles(&mut v), 0, "no-proof suppresses squiggles");
