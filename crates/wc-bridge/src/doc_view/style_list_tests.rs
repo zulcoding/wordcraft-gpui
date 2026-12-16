@@ -934,6 +934,17 @@ fn style_only_list_edit_survives_save_reopen() {
 // anything — the engine alone increments toward 8 and the
 // marker is lost.
 
+/// Keep only the first `levels` level definitions of the
+/// fixture list. The DOCX reader pads missing levels with
+/// defaults, but an imported definition can carry exactly
+/// the levels it defines — deeper levels then do not exist
+/// at all, which is the state the cap must respect.
+fn truncate_numbering_levels(v: &mut DocumentView, levels: usize) {
+    std::sync::Arc::make_mut(&mut v.session.doc.numbering).abstracts[0]
+        .levels
+        .truncate(levels);
+}
+
 /// Resolved left indent of the caret paragraph.
 fn indent_left(v: &DocumentView) -> f32 {
     let para = v.session.doc.para_at(&v.session.sel.focus).unwrap();
@@ -950,6 +961,7 @@ fn single_level_imported_list_indent_caps_without_change() {
         &numbering_xml(&["decimal"]),
         None,
     );
+    truncate_numbering_levels(&mut v, 1);
     assert_eq!(
         (v.list_kind(), v.list_level()),
         (Some(ListKind::Numbered), Some(0))
@@ -1035,6 +1047,7 @@ fn marker_less_adjacent_level_blocks_indent_and_outdent() {
             &numbering_xml(&["decimal", "none", "decimal"]),
             None,
         );
+        truncate_numbering_levels(&mut v, 3);
         assert_eq!(
             (v.list_kind(), v.list_level()),
             (Some(ListKind::Numbered), Some(level))
@@ -1067,6 +1080,7 @@ fn marker_less_adjacent_level_blocks_indent_and_outdent() {
         &numbering_xml(&["decimal", "none", "decimal"]),
         None,
     );
+    truncate_numbering_levels(&mut v, 3);
     assert_eq!(v.list_kind(), None, "marker-less level shows no list");
     assert_eq!(direct_numbering(&v), Some((7, 1)));
     let rev = v.revision();
@@ -1219,6 +1233,7 @@ fn protected_mixed_selection_refuses_without_leaking_normalization() {
     nav(&mut v, "caret.paraDown", false);
     assert_eq!(direct_numbering(&v), None, "redo leaks no normalization");
     v.undo().unwrap();
+    nav(&mut v, "caret.docStart", false);
     nav(&mut v, "caret.paraDown", false);
     assert_eq!(v.paragraph_text(), "protected nested");
     assert_eq!(direct_numbering(&v), None, "undo leaks no normalization");
