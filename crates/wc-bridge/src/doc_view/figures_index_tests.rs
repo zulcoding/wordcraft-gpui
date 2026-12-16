@@ -1038,4 +1038,74 @@ fn generated_list_blockers_and_wrapped_ranges() {
             assert_eq!(v.figures_state().labels, ["Figure"]);
         }
     }
+
+    // Span identity includes the story (Dot PR #42
+    // round 3 P2): a locked header index whose
+    // (path, offset) overlaps a valid body range's
+    // coordinates is not inside that range — update
+    // succeeds and the header cache/lock stand exact.
+    let mut v = view("Alpha\nOld entry\nBeta\nGamma");
+    v.insert_caption(&caption("Figure", "The kiln")).unwrap();
+    // Wrap blocks 2..3 (old entry) in a TOC \c range
+    // spanning body paragraphs 2 to 3.
+    {
+        let para = v
+            .session
+            .doc
+            .para_mut(StoryRef::Body, &Path::top(3))
+            .unwrap();
+        let end = para.len();
+        para.insert_object(end, InlineObject::FieldEnd, &CharProps::default())
+            .unwrap();
+    }
+    {
+        let para = v
+            .session
+            .doc
+            .para_mut(StoryRef::Body, &Path::top(2))
+            .unwrap();
+        para.insert_object(
+            0,
+            InlineObject::FieldStart {
+                instr: "TOC \\c \"Figure\"".to_string(),
+                locked: false,
+                dirty: false,
+            },
+            &CharProps::default(),
+        )
+        .unwrap();
+    }
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    let header_story = v.session.sel.focus.story;
+    {
+        let path = v.session.sel.focus.path.clone();
+        let para = v.session.doc.para_mut(header_story, &path).unwrap();
+        // After text in header paragraph 0: coordinates
+        // inside the body span's (path, offset) interval
+        // if story is ignored.
+        let at = para.len();
+        para.insert_object(
+            at,
+            InlineObject::Field {
+                instr: "INDEX".to_string(),
+                result: "Frozen".to_string(),
+                locked: true,
+                dirty: false,
+                code: false,
+                form: String::new(),
+            },
+            &CharProps::default(),
+        )
+        .unwrap();
+    }
+    v.close_header_footer().unwrap();
+    assert!(
+        !v.figures_state().locked && !v.figures_state().unreachable,
+        "locked header beside body range blocks nothing: {:?}",
+        v.figures_state()
+    );
+    assert!(v.update_figures().unwrap(), "body range updates");
+    assert!(body_text(&v).contains("Figure 1: The kiln\t1"));
+    let header = v.session.doc.plain_text(header_story);
+    assert!(header.contains("Frozen"), "header cache exact: {header:?}");
 }

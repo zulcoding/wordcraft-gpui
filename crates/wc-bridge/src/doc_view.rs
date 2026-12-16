@@ -4495,7 +4495,16 @@ impl DocumentView {
                     // — header, footer, note, independent
                     // table cell — is frozen as its lock
                     // asks and blocks nothing.
-                    if *field_locked && (main || in_generated_span(&path, *off)) {
+                    // Span identity includes the story:
+                    // the spans are body ranges, so a
+                    // header/footer/note field whose
+                    // (path, offset) merely overlaps a
+                    // body span's coordinates is not in
+                    // it — the rebuild never touches that
+                    // story (Dot PR #42 round 3 P2).
+                    if *field_locked
+                        && (main || (story == StoryRef::Body && in_generated_span(&path, *off)))
+                    {
                         locked = true;
                     }
                     if reachable {
