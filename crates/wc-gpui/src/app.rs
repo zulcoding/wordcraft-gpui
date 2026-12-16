@@ -222,8 +222,8 @@ fn env_flag_named(name: &str) -> bool {
     env_flag(std::env::var_os(name).as_deref())
 }
 
-/// Scripted screenshot state (typed text / centered paragraph
-/// + word selection). Fixture-only harness (Dot PR #26 P2):
+/// Scripted screenshot state (typed text, centered
+/// paragraph, word selection). Fixture-only harness (P2):
 /// it can only ever operate on the built-in sample fixture,
 /// never on a document the user supplied — see
 /// `demo_fixture`.
