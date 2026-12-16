@@ -12,13 +12,13 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gpui::application;
 use gpui::{
     App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathPromptOptions,
     Pixels, Point, Render, ScrollEvent, UTF16Selection, Window, WindowBounds, WindowOptions, div,
     fill, point, prelude::*, px, rgb, rgba, size,
 };
-use gpui_platform::application;
 use wc_bridge::doc_view::{DocumentView, autosave_due};
 
 use crate::painter::{PaintTarget, Painter, SlotRaster};

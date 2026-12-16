@@ -8,8 +8,11 @@ description = "Native-glyph gate harness: benchmark and visual parity checks"
 
 [dependencies]
 gpui.workspace = true
-gpui_platform.workspace = true
 wordcraft-engine.workspace = true
 serde_json.workspace = true
 
 wc-bridge = { path = "../wc-bridge" }
+
+[features]
+default = ["x11"]
+x11 = ["gpui/x11"]

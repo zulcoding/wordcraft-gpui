@@ -5,11 +5,11 @@
 //! positions, faces loaded into GPUI TextSystem from engine face bytes.
 //! Modes: (default) audit + window screenshot target; `bench` typing-loop CPU
 //! comparison native extraction vs raster render_page on the Gate B fixture.
+use gpui::application;
 use gpui::{
     App, Bounds, Corners, Font, FontStyle, FontWeight, GlyphId, Hsla, Render, Rgba, Window,
     WindowBounds, WindowOptions, div, fill, point, prelude::*, px, quad, rgb, rgba, size,
 };
-use gpui_platform::application;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
