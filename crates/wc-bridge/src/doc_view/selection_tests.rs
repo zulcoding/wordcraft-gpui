@@ -885,7 +885,7 @@ fn click_single_double_triple_exact_endpoints() {
     assert!(v.click(page, x + 0.1, y, 3, false));
     // Paragraph including its mark: focus lands at the next
     // paragraph's start, selection is exactly paragraph one.
-    assert_eq!(v.selected_text().trim_end(), "alpha beta gamma");
+    assert_eq!(v.selected_text(), "alpha beta gamma\n");
     assert_eq!(v.paragraph_text(), "delta epsilon zeta");
     assert_eq!(bytes(&v), (0, 0), "focus at next paragraph start");
 
@@ -943,25 +943,19 @@ fn triple_click_drag_extends_by_whole_paragraphs() {
     let (_, x_eta, y_eta) = point_at(&mut v, 2, 2);
     let (_, x_alpha, y_alpha) = point_at(&mut v, 0, 2);
     assert!(v.click(page, x_delta + 0.1, y_delta, 3, false));
-    assert_eq!(v.selected_text().trim_end(), "delta epsilon zeta");
+    assert_eq!(v.selected_text(), "delta epsilon zeta\n");
 
     // Down into paragraph three: both paragraphs whole.
     assert!(v.drag_to(page, x_eta + 0.1, y_eta));
-    let sel = v.selected_text();
-    assert!(sel.starts_with("delta epsilon zeta"), "sel: {sel:?}");
-    assert!(sel.trim_end().ends_with("eta theta iota"), "sel: {sel:?}");
-    assert!(!sel.contains("alpha"), "sel: {sel:?}");
+    assert_eq!(v.selected_text(), "delta epsilon zeta\neta theta iota");
 
     // Up into paragraph one: paragraphs one+two, not three.
     assert!(v.drag_to(page, x_alpha + 0.1, y_alpha));
-    let sel = v.selected_text();
-    assert!(sel.starts_with("alpha beta gamma"), "sel: {sel:?}");
-    assert!(sel.contains("delta epsilon zeta"), "sel: {sel:?}");
-    assert!(!sel.contains("eta"), "sel: {sel:?}");
+    assert_eq!(v.selected_text(), "alpha beta gamma\ndelta epsilon zeta\n");
 
     // Back inside the clicked paragraph: exactly that one.
     assert!(v.drag_to(page, x_delta + 0.1, y_delta));
-    assert_eq!(v.selected_text().trim_end(), "delta epsilon zeta");
+    assert_eq!(v.selected_text(), "delta epsilon zeta\n");
 }
 
 #[test]
