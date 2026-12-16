@@ -23,7 +23,8 @@ use wc_bridge::doc_view::{
     Alignment, CommentEntry, DocFormat, DocumentView, FONT_SIZES, FindStatus, FontColor,
     FontFamilies, FontState, HeaderFooterKind, ListKind, MarginPreset, NoteKind,
     PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind,
-    ProofingState, SavedSelection, TableState, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    ProofingState, SavedSelection, TableState, TrackedChange, TrackedResolve,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -251,6 +252,16 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Comments panel",
             "Comments on the selection: add, reply, resolve, delete",
             Some("Ctrl+Alt+M"),
+        ),
+        "Track changes" => (
+            "Track Changes",
+            "Record insertions, deletions, and formatting as tracked changes",
+            Some("Ctrl+Shift+E"),
+        ),
+        "Changes" => (
+            "Tracked changes panel",
+            "Tracked changes in the body: previous/next, accept, reject",
+            None,
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -620,6 +631,65 @@ fn comment_toggle_label(entry: &CommentEntry) -> &'static str {
     }
 }
 
+/// Changes panel heading (batch 22): how many tracked
+/// changes the body list holds and whether tracking is
+/// on, or honestly that there are none in the body —
+/// Accept All can still resolve changes in headers or
+/// notes the list does not show, so the heading never
+/// claims the document has none. A stale panel says so
+/// instead of listing changes its buttons would refuse.
+fn changes_heading(entries: &[TrackedChange], tracking: bool, stale: bool) -> String {
+    let stale_note = if stale {
+        " — changed since the panel opened; close and reopen"
+    } else {
+        ""
+    };
+    let tracking_note = if tracking {
+        "tracking on"
+    } else {
+        "tracking off"
+    };
+    if entries.is_empty() {
+        format!("Tracked changes — none in the body · {tracking_note}{stale_note}")
+    } else {
+        format!(
+            "Tracked changes — {} in the body · {tracking_note}{stale_note}",
+            entries.len()
+        )
+    }
+}
+
+/// One tracked-change row's label (batch 22): kind,
+/// author, and the changed text — or the engine's
+/// description for a formatting/move change, whose
+/// text alone would not say what changed. Long text is
+/// truncated for the row.
+fn change_entry_label(entry: &TrackedChange) -> String {
+    let author = if entry.author.trim().is_empty() {
+        "Unknown author"
+    } else {
+        entry.author.trim()
+    };
+    let mut label = format!("{} · {author}", entry.kind.label());
+    if let Some(description) = &entry.description
+        && !description.is_empty()
+        && description != entry.kind.label()
+    {
+        label.push_str(": ");
+        label.push_str(description);
+    }
+    let text: String = entry.text.chars().take(80).collect();
+    let text = text.replace('\n', " ");
+    if !text.trim().is_empty() {
+        label.push_str(": ");
+        label.push_str(&text);
+        if entry.text.chars().count() > 80 {
+            label.push('…');
+        }
+    }
+    label
+}
+
 /// Where "Add to Dictionary" persists (batch 18):
 /// `WC_CUSTOM_DICTIONARY` when set (tests, screenshot
 /// isolation), else `$XDG_CONFIG_HOME/wordcraft-gpui/
@@ -862,6 +932,7 @@ struct DemoFixture {
     batch19: bool,
     batch20: bool,
     batch21: bool,
+    batch22: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -887,6 +958,7 @@ fn demo_fixture(
     demo_batch19: bool,
     demo_batch20: bool,
     demo_batch21: bool,
+    demo_batch22: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -902,7 +974,8 @@ fn demo_fixture(
             || demo_batch18
             || demo_batch19
             || demo_batch20
-            || demo_batch21)
+            || demo_batch21
+            || demo_batch22)
     {
         return None;
     }
@@ -920,6 +993,7 @@ fn demo_fixture(
         batch19: demo_batch19,
         batch20: demo_batch20,
         batch21: demo_batch21,
+        batch22: demo_batch22,
     })
 }
 
@@ -1105,6 +1179,25 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.insert_note(NoteKind::Footnote);
         let _ = doc.insert_text("Batch 21 note, typed in the footnote.");
         let _ = doc.return_to_body();
+    }
+    if fixture.batch22 {
+        // Scripted evidence (screenshot): a sentence,
+        // then tracking on — an inserted phrase, a
+        // deleted word, and tracked bold — with the
+        // changes panel open over it in `Shell::new`.
+        let _ = doc.nav("caret.docStart", false);
+        let sentence = "Track changes, engine-backed and honest. ";
+        let _ = doc.insert_text(sentence);
+        let _ = doc.set_track_changes(true);
+        doc.set_paragraph_selection_bytes(15, 15);
+        let _ = doc.insert_text("reviewed ");
+        // "engine-backed" now sits after the insertion.
+        let start = sentence.find("engine-backed").unwrap_or(0) + "reviewed ".len();
+        doc.set_paragraph_selection_bytes(start, start + "engine-backed".len());
+        let _ = doc.delete_forward();
+        doc.set_paragraph_selection_bytes(0, 5);
+        let _ = doc.toggle_bold();
+        let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -2347,6 +2440,48 @@ impl CommentsPanel {
     }
 }
 
+/// Changes panel state (batch 22): the tracked-change
+/// list as of open / last successful apply, pinned to
+/// the exact document, content revision, and selection
+/// like the comments panel — Accept acts on the
+/// selection, so a moved caret must refuse instead of
+/// resolving whatever change is under it then.
+struct ChangesPanel {
+    pin: ImagePickerPin,
+    entries: Vec<TrackedChange>,
+    tracking: bool,
+    /// Which entry Next/Previous or a move-only
+    /// Accept/Reject targeted, when its collapsed anchor
+    /// (a style revision at the document start) cannot
+    /// be told from another revision by the selection
+    /// alone (Dot PR #39 P2). Part of the pin: the same
+    /// selection targeting a different revision is a
+    /// different panel state, and the row is marked.
+    target: Option<usize>,
+}
+
+impl ChangesPanel {
+    fn capture(doc: &mut DocumentView) -> Self {
+        Self {
+            pin: ImagePickerPin::capture(doc),
+            entries: doc.tracked_changes(),
+            tracking: doc.track_changes_enabled(),
+            target: doc.tracked_change_target(),
+        }
+    }
+
+    /// Re-pin and re-list after a successful apply or a
+    /// change navigation, so the next click acts on the
+    /// changes as they now are.
+    fn refresh(&mut self, doc: &mut DocumentView) {
+        *self = Self::capture(doc);
+    }
+
+    fn is_current(&self, doc: &DocumentView) -> bool {
+        self.pin.is_current(doc) && self.target == doc.tracked_change_target()
+    }
+}
+
 struct Shell {
     doc: Rc<RefCell<DocumentView>>,
     focus: FocusHandle,
@@ -2410,6 +2545,14 @@ struct Shell {
     /// handle so typing never leaks into the document.
     comments_panel: Option<CommentsPanel>,
     comments_focus: FocusHandle,
+    /// Changes panel (batch 22): tracked changes in the
+    /// body with Previous/Next navigation and
+    /// Accept/Reject (this one / all), open under the
+    /// toolbar like a font menu (one panel at a time).
+    /// `None` when closed; its focus handle keeps typing
+    /// out of the document while it is open.
+    changes_panel: Option<ChangesPanel>,
+    changes_focus: FocusHandle,
     /// Custom dictionary file for Add to Dictionary
     /// (batch 18), wired into every document this shell
     /// shows. `None` in tests and when no config folder
@@ -2572,6 +2715,13 @@ impl Shell {
         } else {
             None
         };
+        // Batch 22 screenshot fixture: changes panel
+        // open over the scripted tracked sentence.
+        let changes_panel = if fixture.is_some_and(|f| f.batch22) {
+            Some(ChangesPanel::capture(&mut doc))
+        } else {
+            None
+        };
         // Batch 14 screenshot fixture: the lossy Markdown
         // confirmation row armed over the sample (nothing
         // written — the row is the evidence), Export PDF in
@@ -2615,6 +2765,8 @@ impl Shell {
             page_setup_focus: cx.focus_handle(),
             comments_panel,
             comments_focus: cx.focus_handle(),
+            changes_panel,
+            changes_focus: cx.focus_handle(),
             dictionary_path,
             pending_lossy,
             markdown_confirmed: None,
@@ -2623,7 +2775,7 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
-            } else if fixture.is_some_and(|f| f.batch21) {
+            } else if fixture.is_some_and(|f| f.batch21 || f.batch22) {
                 // Batch 21 screenshot: 75% so the footnote
                 // text at the page bottom is in frame
                 // under the comments panel.
@@ -2702,6 +2854,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         if self.font_menu == Some(menu) {
             self.font_menu = None;
         } else {
@@ -2743,6 +2896,7 @@ impl Shell {
             self.picture_panel = None;
             self.page_setup_panel = None;
             self.comments_panel = None;
+            self.changes_panel = None;
             self.table_hover = None;
         }
         window.focus(&self.focus, cx);
@@ -2789,6 +2943,7 @@ impl Shell {
             self.picture_panel = None;
             self.page_setup_panel = None;
             self.comments_panel = None;
+            self.changes_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2820,6 +2975,7 @@ impl Shell {
             self.picture_panel = None;
             self.page_setup_panel = None;
             self.comments_panel = None;
+            self.changes_panel = None;
         }
         window.focus(&self.focus, cx);
         cx.notify();
@@ -2867,6 +3023,7 @@ impl Shell {
                 self.picture_panel = None;
                 self.page_setup_panel = None;
                 self.comments_panel = None;
+                self.changes_panel = None;
                 self.suggestions_cache = None;
                 self.status = status;
             }
@@ -2934,6 +3091,7 @@ impl Shell {
                 self.picture_panel = None;
                 self.page_setup_panel = None;
                 self.comments_panel = None;
+                self.changes_panel = None;
                 self.scroll_to_caret();
                 self.status = suggestions_heading(Some(&issue));
             }
@@ -2942,6 +3100,7 @@ impl Shell {
                 self.picture_panel = None;
                 self.page_setup_panel = None;
                 self.comments_panel = None;
+                self.changes_panel = None;
                 self.status = "Spelling and grammar check complete".into();
             }
             Err(e) => self.status = e,
@@ -3018,6 +3177,7 @@ impl Shell {
             self.picture_panel = None;
             self.page_setup_panel = None;
             self.comments_panel = None;
+            self.changes_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.font_menu = None;
@@ -3027,6 +3187,7 @@ impl Shell {
             self.suggestions_menu = false;
             self.page_setup_panel = None;
             self.comments_panel = None;
+            self.changes_panel = None;
             self.picture_panel = Some(PicturePanel::capture(&self.doc.borrow()));
             window.focus(&self.picture_focus, cx);
         }
@@ -3037,6 +3198,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -3153,6 +3315,7 @@ impl Shell {
         if self.page_setup_panel.is_some() {
             self.page_setup_panel = None;
             self.comments_panel = None;
+            self.changes_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.font_menu = None;
@@ -3170,6 +3333,7 @@ impl Shell {
     fn close_page_setup_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -3629,6 +3793,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         let result = self.doc.borrow_mut().edit_header_footer(kind);
         match result {
             Ok(()) => {
@@ -3678,6 +3843,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         let result = self.doc.borrow_mut().insert_note(kind);
         match result {
             Ok(()) => {
@@ -3720,6 +3886,7 @@ impl Shell {
     fn toggle_comments_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.comments_panel.is_some() {
             self.comments_panel = None;
+            self.changes_panel = None;
             window.focus(&self.focus, cx);
         } else {
             self.open_comments_panel(window, cx);
@@ -3736,6 +3903,7 @@ impl Shell {
         self.suggestions_menu = false;
         self.picture_panel = None;
         self.page_setup_panel = None;
+        self.changes_panel = None;
         if self.comments_panel.is_none() {
             self.comments_panel = Some(CommentsPanel::capture(&mut self.doc.borrow_mut()));
         }
@@ -3745,6 +3913,7 @@ impl Shell {
 
     fn close_comments_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.comments_panel = None;
+        self.changes_panel = None;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -4053,6 +4222,267 @@ impl Shell {
         }
     }
 
+    // --- Track changes (batch 22) --
+
+    /// Toolbar Track changes (Ctrl+Shift+E): record
+    /// edits as tracked changes, or stop recording. A
+    /// protected refusal keeps the current state and
+    /// says why; an open changes panel re-pins so its
+    /// heading never claims the old tracking state.
+    fn toggle_track_changes_click(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let enabled = !self.doc.borrow().track_changes_enabled();
+        // Bind the result before matching (Dot PR #39
+        // P2): matching on `self.doc.borrow_mut()…`
+        // directly keeps that RefMut alive for the whole
+        // match, and refreshing an open changes panel in
+        // the Ok arm borrows again — a RefCell panic
+        // whenever Track Changes is toggled with the
+        // panel open.
+        let result = self.doc.borrow_mut().set_track_changes(enabled);
+        match result {
+            Ok(on) => {
+                self.status = if on {
+                    "Track Changes on — edits are recorded as changes".into()
+                } else {
+                    "Track Changes off — edits apply directly".into()
+                };
+                if let Some(panel) = &mut self.changes_panel {
+                    panel.refresh(&mut self.doc.borrow_mut());
+                }
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+        // An open panel keeps focus, so typing still
+        // cannot leak into the document behind it.
+        if self.changes_panel.is_some() {
+            window.focus(&self.changes_focus, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Open/close the changes panel from its toolbar
+    /// button. Opening snapshots the change list and
+    /// pins the selection Accept would act on (see
+    /// `ChangesPanel`), closes every other panel, and
+    /// focuses the panel so typing never leaks into the
+    /// document behind it.
+    fn toggle_changes_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.changes_panel.is_some() {
+            self.changes_panel = None;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        } else {
+            self.open_changes_panel(window, cx);
+        }
+    }
+
+    fn open_changes_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.font_menu = None;
+        self.table_menu = false;
+        self.table_hover = None;
+        self.proofing_menu = false;
+        self.suggestions_menu = false;
+        self.picture_panel = None;
+        self.page_setup_panel = None;
+        self.comments_panel = None;
+        if self.changes_panel.is_none() {
+            self.changes_panel = Some(ChangesPanel::capture(&mut self.doc.borrow_mut()));
+        }
+        window.focus(&self.changes_focus, cx);
+        cx.notify();
+    }
+
+    fn close_changes_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.changes_panel = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Whether the open panel still describes the exact
+    /// document / revision / selection it snapshot. A
+    /// stale apply refuses with the reason in the
+    /// status bar and changes nothing.
+    fn changes_pin_current(&mut self) -> bool {
+        let current = self
+            .changes_panel
+            .as_ref()
+            .is_some_and(|panel| panel.is_current(&self.doc.borrow()));
+        if !current && self.changes_panel.is_some() {
+            self.status =
+                "Changes changed since the panel opened — close and reopen the Changes panel"
+                    .into();
+        }
+        current
+    }
+
+    /// Previous/Next change navigation from the panel:
+    /// the selection move is the panel's own doing, so
+    /// the panel re-pins to it (a following Accept
+    /// resolves that change) instead of going stale.
+    /// Label of the panel row the navigated target
+    /// names, when one is armed (Dot PR #39 P2): two
+    /// style revisions at the document start share an
+    /// anchor, so the status bar names the revision
+    /// Accept would resolve instead of only saying it
+    /// moved.
+    fn changes_target_label(&self) -> Option<String> {
+        let panel = self.changes_panel.as_ref()?;
+        panel
+            .target
+            .and_then(|index| panel.entries.get(index))
+            .map(change_entry_label)
+    }
+
+    fn change_navigate_click(&mut self, forward: bool) {
+        if !self.changes_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().navigate_change(forward);
+        match result {
+            Ok(true) => {
+                if let Some(panel) = &mut self.changes_panel {
+                    panel.refresh(&mut self.doc.borrow_mut());
+                }
+                let direction = if forward { "Next" } else { "Previous" };
+                self.status = match self.changes_target_label() {
+                    Some(label) => format!("{direction} tracked change — {label}"),
+                    None => format!("{direction} tracked change"),
+                };
+                self.scroll_to_caret();
+            }
+            Ok(false) => {
+                let any = self
+                    .changes_panel
+                    .as_ref()
+                    .is_some_and(|panel| !panel.entries.is_empty());
+                self.status = if any {
+                    "Already at the only tracked change in the body".into()
+                } else {
+                    "No tracked changes in the body to move to".into()
+                };
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Accept/Reject from the panel: this change (and
+    /// move to the next, like Word) or all of them. A
+    /// move-only outcome says so — nothing was resolved
+    /// yet — and re-pins either way, because the
+    /// selection the panel pinned has moved.
+    fn change_resolve_click(&mut self, accept: bool, all: bool) {
+        if !self.changes_pin_current() {
+            return;
+        }
+        let verb = if accept { "accepted" } else { "rejected" };
+        let result = {
+            let mut doc = self.doc.borrow_mut();
+            if all {
+                doc.resolve_all_changes(accept)
+            } else {
+                doc.resolve_change(accept, true)
+            }
+        };
+        match result {
+            Ok(TrackedResolve::Resolved) => {
+                if let Some(panel) = &mut self.changes_panel {
+                    panel.refresh(&mut self.doc.borrow_mut());
+                }
+                let remaining = self
+                    .changes_panel
+                    .as_ref()
+                    .map(|panel| panel.entries.len())
+                    .unwrap_or(0);
+                self.status = if all {
+                    format!("All tracked changes {verb}")
+                } else if remaining == 0 {
+                    format!("Change {verb} — none left in the body")
+                } else if let Some(label) = self.changes_target_label() {
+                    format!(
+                        "Change {verb} — next change selected: {label} ({remaining} left in the body)"
+                    )
+                } else {
+                    format!("Change {verb} — next change selected ({remaining} left in the body)")
+                };
+                self.scroll_to_caret();
+            }
+            Ok(TrackedResolve::MovedToChange) => {
+                if let Some(panel) = &mut self.changes_panel {
+                    panel.refresh(&mut self.doc.borrow_mut());
+                }
+                let target = self
+                    .changes_target_label()
+                    .map(|label| format!(" ({label})"))
+                    .unwrap_or_default();
+                self.status = format!(
+                    "Moved to the next tracked change{target} — {} again to {} it",
+                    if accept { "Accept" } else { "Reject" },
+                    if accept { "accept" } else { "reject" }
+                );
+                self.scroll_to_caret();
+            }
+            Ok(TrackedResolve::NoChange) => {
+                self.status = if all {
+                    "No tracked changes to resolve".into()
+                } else {
+                    "No tracked change at the selection".into()
+                };
+            }
+            Err(e) => self.status = e,
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Keys while the changes panel holds focus.
+    /// Everything is consumed here (the caller stops
+    /// propagation) so typing can never leak into the
+    /// document; Esc closes back to the page, and the
+    /// global Save/undo chords behave as in the
+    /// comments panel (an undo makes the pin stale,
+    /// which the heading then says).
+    fn changes_panel_key(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ks = &ev.keystroke;
+        let extend = ks.modifiers.shift;
+        let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        if cmd_mod {
+            match ks.key.as_str() {
+                "s" if extend => self.save_as_dialog(cx),
+                "s" => self.save(cx),
+                // Track Changes itself acts with the panel
+                // open (re-pinned), as the document handler
+                // already allows; the panel holding focus
+                // must not swallow its chord (Dot PR #39).
+                "e" if extend && !ks.modifiers.alt => self.toggle_track_changes_click(window, cx),
+                "z" | "y" => {
+                    let redo = ks.key == "y" || extend;
+                    let _ = if redo {
+                        self.doc.borrow_mut().redo()
+                    } else {
+                        self.doc.borrow_mut().undo()
+                    };
+                    self.scroll_to_caret();
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
+        }
+        if ks.key == "escape" {
+            self.close_changes_panel(window, cx);
+            return;
+        }
+        cx.notify();
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
@@ -4064,6 +4494,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         if let Some((page, x, y)) = self.page_point(ev.position) {
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
@@ -4136,6 +4567,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         if let Some(bar) = &mut self.find_bar {
             bar.replace_mode = replace_mode;
             bar.field = FindField::Query;
@@ -4503,6 +4935,7 @@ impl Shell {
         let picture_focused = self.picture_focus.is_focused(window);
         let page_setup_focused = self.page_setup_focus.is_focused(window);
         let comments_focused = self.comments_focus.is_focused(window);
+        let changes_focused = self.changes_focus.is_focused(window);
         if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
@@ -4517,6 +4950,7 @@ impl Shell {
             && !picture_focused
             && !page_setup_focused
             && !comments_focused
+            && !changes_focused
         {
             match ks.key.as_str() {
                 "tab" if ks.modifiers.shift => {
@@ -4545,9 +4979,13 @@ impl Shell {
                     } else if self.page_setup_panel.is_some() {
                         self.page_setup_panel = None;
                         self.comments_panel = None;
+                        self.changes_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.comments_panel.is_some() {
                         self.comments_panel = None;
+                        window.focus(&self.focus, cx);
+                    } else if self.changes_panel.is_some() {
+                        self.changes_panel = None;
                         window.focus(&self.focus, cx);
                     } else if self.picture_panel.is_some() {
                         self.picture_panel = None;
@@ -4623,6 +5061,25 @@ impl Shell {
         // Ordinary typing inserts from the physical key_char
         // below; composition is disabled at the boundary (#11).
         if cmd_mod {
+            // While the changes panel is open, only the
+            // chords that do not edit behind it act
+            // (batch 22): Save, undo/redo (the pin then
+            // reads stale, honestly), Track Changes
+            // itself (re-pinned), Find (closes the
+            // panel), copy, and zoom. Formatting, cut,
+            // paste, alignment, and the rest wait for
+            // Esc — the same rule as plain typing below.
+            if self.changes_panel.is_some()
+                && !matches!(
+                    ks.key.as_str(),
+                    "s" | "z" | "y" | "f" | "c" | "=" | "+" | "-" | "0"
+                )
+                && !(ks.key == "e" && extend && !ks.modifiers.alt)
+            {
+                self.status = "Changes panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
             match ks.key.as_str() {
                 // Zoom text (batch 15): Ctrl+= / Ctrl+- step
                 // the discrete zoom, Ctrl+0 fits page width —
@@ -4794,6 +5251,12 @@ impl Shell {
                     self.open_comments_panel(window, cx);
                     return;
                 }
+                // Track Changes (Word: Ctrl+Shift+E); plain
+                // Ctrl+E below stays Align Center.
+                "e" if extend && !ks.modifiers.alt => {
+                    self.toggle_track_changes_click(window, cx);
+                    return;
+                }
                 // Alignment (Word: Ctrl+L/E/R/J). Shifted
                 // variants are not alignment (Ctrl+Shift+L is
                 // Bullets above).
@@ -4834,6 +5297,22 @@ impl Shell {
                 }
                 _ => {}
             }
+        }
+        // While the changes panel is open, document
+        // editing keys never edit behind it (batch 22):
+        // the panel has no field to type into, and an
+        // edit would stale its pin mid-review. Focus
+        // normally sits in the panel, whose handler
+        // consumes keys; this covers the page still
+        // holding focus right after the panel opens.
+        // Esc, navigation, and Ctrl chords above still
+        // act; clicking the page closes the panel first.
+        if self.changes_panel.is_some()
+            && matches!(ks.key.as_str(), "backspace" | "delete" | "enter" | "tab")
+        {
+            self.status = "Changes panel open — Esc closes it, then edit".into();
+            cx.notify();
+            return;
         }
         match ks.key.as_str() {
             "backspace" => {
@@ -4912,9 +5391,13 @@ impl Shell {
                 } else if self.page_setup_panel.is_some() {
                     self.page_setup_panel = None;
                     self.comments_panel = None;
+                    self.changes_panel = None;
                     cx.notify();
                 } else if self.comments_panel.is_some() {
                     self.comments_panel = None;
+                    cx.notify();
+                } else if self.changes_panel.is_some() {
+                    self.changes_panel = None;
                     cx.notify();
                 } else if self.picture_panel.is_some() {
                     self.picture_panel = None;
@@ -4941,6 +5424,11 @@ impl Shell {
             ks.modifiers.alt,
             ev.prefer_character_input,
         ) {
+            if self.changes_panel.is_some() {
+                self.status = "Changes panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
             if let Err(e) = insert_plain_text(&mut self.doc.borrow_mut(), None, &text) {
                 self.status = e;
             }
@@ -5013,6 +5501,7 @@ impl Shell {
         self.picture_panel = None;
         self.page_setup_panel = None;
         self.comments_panel = None;
+        self.changes_panel = None;
         // A pending lossy confirmation described the old
         // document; it never carries across a switch. Same
         // for recorded Markdown consent.
@@ -5765,7 +6254,7 @@ impl Render for Shell {
             // (expanded), Undo/Redo are plain buttons.
             el = match label {
                 "Table" | "Find" | "Language" | "Suggestions" | "Picture" | "Page setup"
-                | "Comments" => el.aria_expanded(active),
+                | "Comments" | "Changes" => el.aria_expanded(active),
                 "Undo" | "Redo" => el,
                 _ => el.aria_toggled(if active {
                     Toggled::True
@@ -5778,6 +6267,7 @@ impl Render for Shell {
 
         let hf_kind = self.doc.borrow().header_footer_kind();
         let note_kind = self.doc.borrow().note_kind_at_caret();
+        let track_enabled = self.doc.borrow().track_changes_enabled();
 
         // Font menu row (batch 12), built only when a menu is
         // open: a family dropdown per script slot (that
@@ -7252,7 +7742,17 @@ impl Render for Shell {
                     )
                     .child(
                         entry(
-                            format!("comment-resolve-{id}"),
+                            // The selector carries the
+                            // rendered label (Dot PR #39
+                            // P3), like `toolbar-{label}`:
+                            // a test can then assert the
+                            // button a user sees says
+                            // Reopen, not only that the
+                            // label function would.
+                            format!(
+                                "comment-resolve-{id}-{}",
+                                comment_toggle_label(comment).to_lowercase()
+                            ),
                             comment_toggle_label(comment).to_string(),
                             format!("{} comment thread {id}", comment_toggle_label(comment)),
                         )
@@ -7354,6 +7854,192 @@ impl Render for Shell {
                 .child(nav_row)
                 .child(list)
                 .child(field_row)
+        });
+
+        // Changes panel row (batch 22), built only when
+        // open: heading, Previous/Next change navigation,
+        // Accept/Reject this change (and move to the
+        // next) or all of them, and one row per tracked
+        // change in the body (capped, with the remainder
+        // counted honestly). Rows carry no per-row
+        // Accept: changes have no id, and a style or
+        // table change can only be resolved as the
+        // navigated target — Previous/Next plus Accept is
+        // the honest path. A stale pin disables every
+        // control — the heading says why, clicks change
+        // nothing.
+        let changes_panel_row = self.changes_panel.as_ref().map(|panel| {
+            let stale = !panel.is_current(&self.doc.borrow());
+            let enabled = !stale;
+            let entry =
+                |selector: String, label: String, aria: String| -> gpui::Stateful<gpui::Div> {
+                    div()
+                        .id(selector.clone())
+                        .debug_selector(move || selector.clone())
+                        .role(Role::Button)
+                        .aria_label(if enabled {
+                            aria
+                        } else {
+                            format!("{aria} (unavailable)")
+                        })
+                        .focusable()
+                        .tab_stop(true)
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .border_2()
+                        .border_color(gpui::transparent_black())
+                        .focus(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                        .focus_visible(|s| s.border_color(rgb(palette::FOCUS_RING)))
+                        .bg(rgb(palette::CONTROL_BG))
+                        .text_color(if enabled {
+                            rgb(palette::TEXT)
+                        } else {
+                            rgb(palette::TEXT_DISABLED)
+                        })
+                        .when(enabled, |s| {
+                            s.cursor_pointer()
+                                .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
+                        })
+                        .child(label)
+                };
+            let actions_row = div()
+                .flex()
+                .flex_row()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    entry(
+                        "change-previous".to_string(),
+                        "Previous".to_string(),
+                        "Previous tracked change".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.change_navigate_click(false);
+                        window.focus(&s.changes_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "change-next".to_string(),
+                        "Next".to_string(),
+                        "Next tracked change".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.change_navigate_click(true);
+                        window.focus(&s.changes_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "change-accept".to_string(),
+                        "Accept".to_string(),
+                        "Accept this change and move to the next".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.change_resolve_click(true, false);
+                        window.focus(&s.changes_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "change-reject".to_string(),
+                        "Reject".to_string(),
+                        "Reject this change and move to the next".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.change_resolve_click(false, false);
+                        window.focus(&s.changes_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "change-accept-all".to_string(),
+                        "Accept all".to_string(),
+                        "Accept all tracked changes in the document".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.change_resolve_click(true, true);
+                        window.focus(&s.changes_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .child(
+                    entry(
+                        "change-reject-all".to_string(),
+                        "Reject all".to_string(),
+                        "Reject all tracked changes in the document".to_string(),
+                    )
+                    .on_click(cx.listener(|s, _, window, cx| {
+                        s.change_resolve_click(false, true);
+                        window.focus(&s.changes_focus, cx);
+                        cx.notify();
+                    })),
+                );
+            const MAX_CHANGE_ROWS: usize = 50;
+            let mut list = div().flex().flex_col().gap_1();
+            for (index, change) in panel.entries.iter().take(MAX_CHANGE_ROWS).enumerate() {
+                // The targeted row is marked (Dot PR #39
+                // P2): collapsed-anchor revisions share
+                // their anchor, so the panel itself must
+                // say which one Accept would resolve. The
+                // selector carries the mark, like the
+                // toolbar selectors carry their label.
+                let targeted = panel.target == Some(index);
+                list = list.child(
+                    div()
+                        .debug_selector(move || {
+                            if targeted {
+                                format!("change-entry-{index}-target")
+                            } else {
+                                format!("change-entry-{index}")
+                            }
+                        })
+                        .text_color(rgb(if targeted {
+                            palette::TEXT_HEADING
+                        } else {
+                            palette::TEXT
+                        }))
+                        .child(if targeted {
+                            format!("▸ {}", change_entry_label(change))
+                        } else {
+                            change_entry_label(change)
+                        }),
+                );
+            }
+            if panel.entries.len() > MAX_CHANGE_ROWS {
+                list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(format!(
+                    "… and {} more changes (first {MAX_CHANGE_ROWS} shown)",
+                    panel.entries.len() - MAX_CHANGE_ROWS
+                )));
+            }
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .bg(rgb(palette::PANEL_BG))
+                .text_color(rgb(palette::TEXT))
+                .track_focus(&self.changes_focus)
+                .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
+                    // Panel keys never reach the document handler.
+                    cx.stop_propagation();
+                    s.changes_panel_key(ev, window, cx);
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "changes-heading".to_string())
+                        .text_color(rgb(palette::TEXT_HEADING))
+                        .child(changes_heading(&panel.entries, panel.tracking, stale)),
+                )
+                .child(actions_row)
+                .child(list)
         });
 
         div()
@@ -7655,6 +8341,12 @@ impl Render for Shell {
                     .child(toggle("Comments", self.comments_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_comments_panel(window, cx);
                     })))
+                    .child(toggle("Track changes", track_enabled, true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_track_changes_click(window, cx);
+                    })))
+                    .child(toggle("Changes", self.changes_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_changes_panel(window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -7803,6 +8495,7 @@ impl Render for Shell {
             .children(picture_panel_row)
             .children(page_setup_panel_row)
             .children(comments_panel_row)
+            .children(changes_panel_row)
             .children(find_bar_row)
             .children(self.recovery.offer_paths().into_iter().map(|recovery| {
                 let recover_path = recovery.clone();
@@ -8195,6 +8888,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH19"),
         env_flag_named("WC_DEMO_BATCH20"),
         env_flag_named("WC_DEMO_BATCH21"),
+        env_flag_named("WC_DEMO_BATCH22"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -8209,7 +8903,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH18")
             || env_flag_named("WC_DEMO_BATCH19")
             || env_flag_named("WC_DEMO_BATCH20")
-            || env_flag_named("WC_DEMO_BATCH21"))
+            || env_flag_named("WC_DEMO_BATCH21")
+            || env_flag_named("WC_DEMO_BATCH22"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -9451,7 +10146,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false
+                false, false, false
             ),
             None
         );
@@ -9459,7 +10154,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false
+                false, false, false
             ),
             None
         );
@@ -9467,7 +10162,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             None
         );
@@ -9475,7 +10170,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -9491,12 +10186,13 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -9512,12 +10208,13 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -9533,12 +10230,13 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -9554,12 +10252,13 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -9575,6 +10274,7 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             })
         );
     }
@@ -9659,6 +10359,7 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -9690,6 +10391,7 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -9759,6 +10461,7 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -10152,6 +10855,7 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             },
         );
         assert_eq!(
@@ -11085,7 +11789,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false
+                false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -11101,6 +11805,7 @@ mod tests {
                 batch19: false,
                 batch20: false,
                 batch21: false,
+                batch22: false,
             })
         );
     }
@@ -11551,7 +12256,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -11586,7 +12291,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -11963,7 +12668,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -12395,7 +13100,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false,
+            true, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -12694,7 +13399,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false,
+            false, true, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -12847,7 +13552,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true,
+            false, false, true, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -12980,7 +13685,7 @@ mod tests {
         assert_eq!(comments.len(), 2, "{comments:?}");
         assert_eq!(comments[1].parent, Some(id));
 
-        click(cx, &format!("comment-resolve-{id}"));
+        click(cx, &format!("comment-resolve-{id}-resolve"));
         assert!(
             view.update(cx, |shell, _| shell
                 .doc
@@ -13015,7 +13720,7 @@ mod tests {
 
         // Reopen, then reply works again and the whole
         // thread is unresolved together.
-        click(cx, &format!("comment-resolve-{id}"));
+        click(cx, &format!("comment-resolve-{id}-reopen"));
         click(cx, &format!("comment-reply-{id}"));
         cx.simulate_keystrokes("after space reopen");
         cx.simulate_keystrokes("enter");
@@ -13059,5 +13764,486 @@ mod tests {
             view.read_with(cx, |shell, _| shell.comments_panel.is_none()),
             "toolbar toggles the panel closed"
         );
+    }
+    #[test]
+    fn batch22_fixture_arms_changes_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, true,
+        )
+        .expect("batch22 fixture");
+        assert!(fixture.batch22);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        assert!(doc.track_changes_enabled(), "fixture leaves tracking on");
+        let changes = doc.tracked_changes();
+        assert_eq!(changes.len(), 3, "{changes:?}");
+        let labels: Vec<String> = changes.iter().map(change_entry_label).collect();
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with("Formatted") && l.contains("Bold")),
+            "{labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with("Inserted") && l.contains("reviewed")),
+            "{labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|l| l.starts_with("Deleted") && l.contains("engine-backed")),
+            "{labels:?}"
+        );
+        let heading = changes_heading(&changes, true, false);
+        assert!(heading.contains("3 in the body · tracking on"), "{heading}");
+        assert!(
+            changes_heading(&[], false, false).contains("none in the body · tracking off"),
+            "empty heading never claims the document has none"
+        );
+        assert_eq!(control_spec("Track changes").0, "Track Changes");
+        assert_eq!(control_spec("Track changes").2, Some("Ctrl+Shift+E"));
+        assert_eq!(control_spec("Changes").0, "Tracked changes panel");
+    }
+
+    /// Batch 22 track changes through real GPUI
+    /// dispatch: toolbar toggle, typing recorded,
+    /// changes panel (typing never leaks), Next /
+    /// Accept / Reject, no-change honesty, stale pin,
+    /// and Ctrl+Shift+E.
+    #[gpui::test]
+    fn gpui_dispatch_track_changes_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-Track changes");
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "toolbar turns tracking on"
+        );
+        cx.simulate_keystrokes("tracked space");
+        cx.run_until_parked();
+        // A tracked deletion beside the insertion.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.set_paragraph_selection_bytes(8, 12);
+            doc.delete_forward().unwrap();
+            doc.nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .tracked_changes()
+                .len()),
+            2,
+            "insertion and deletion recorded"
+        );
+
+        click(cx, "toolbar-Changes");
+        assert!(cx.debug_bounds("changes-heading").is_some(), "panel open");
+        assert!(cx.debug_bounds("change-entry-0").is_some(), "rows rendered");
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("xyz");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+
+        // Dot PR #39 P2: toggling Track Changes with
+        // the panel open refreshes (re-pins) the panel
+        // instead of panicking on a RefMut held across
+        // the match — toolbar and Ctrl+Shift+E alike,
+        // and the panel stays open with the new state.
+        click(cx, "toolbar-Track changes");
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "toolbar toggles tracking off with the panel open"
+        );
+        assert!(
+            cx.debug_bounds("changes-heading").is_some(),
+            "panel stays open"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .changes_panel
+                .as_ref()
+                .is_some_and(|panel| !panel.tracking)),
+            "panel re-pinned with tracking off"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Track Changes off"),
+            "toggle-off status"
+        );
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "ctrl-shift-e toggles tracking back on with the panel open"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .changes_panel
+                .as_ref()
+                .is_some_and(|panel| panel.tracking)),
+            "panel re-pinned with tracking on"
+        );
+        cx.simulate_keystrokes("xyz");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing still never leaks after the toggle"
+        );
+
+        click(cx, "change-next");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .paragraph_selection_bytes()),
+            (0, 8),
+            "next selects the insertion"
+        );
+        click(cx, "change-accept");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .tracked_changes()
+                .len()),
+            1,
+            "accept resolves the insertion"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("next change selected"),
+            "accept-and-next status"
+        );
+        click(cx, "change-reject");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .tracked_changes()
+                .len()),
+            0,
+            "reject resolves the deletion"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("none left in the body"),
+            "last-change status"
+        );
+
+        // Accept with nothing left: honest no-change.
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "change-accept");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "no-change accept bumps nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("No tracked change at the selection"),
+            "no-change status"
+        );
+
+        // Dot PR #39 r2 P2: a no-change Accept must not
+        // collapse the backward selection the panel
+        // pinned — the pin stays current, so the next
+        // click acts instead of refusing as stale.
+        click(cx, "toolbar-Changes");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(8, 0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Changes");
+        assert!(
+            cx.debug_bounds("changes-heading").is_some(),
+            "panel reopened"
+        );
+        click(cx, "change-accept");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .paragraph_selection_bytes()),
+            (8, 0),
+            "no-change accept preserves the backward selection"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("No tracked change at the selection"),
+            "no-change status from a backward selection"
+        );
+        // A second click acts on the same pin instead of
+        // refusing as stale. (Not Accept all: that
+        // resolves changes outside the body too, and the
+        // sample carries one.)
+        click(cx, "change-reject");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("No tracked change at the selection"),
+            "pin still current after no-change accept: {status}"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .paragraph_selection_bytes()),
+            (8, 0),
+            "no-change reject preserves the backward selection"
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, Accept all refuses and changes nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "change-accept-all");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel accept-all changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Changes");
+        assert!(
+            view.read_with(cx, |shell, _| shell.changes_panel.is_none()),
+            "toolbar toggles the panel closed"
+        );
+
+        // Ctrl+Shift+E toggles tracking; plain Ctrl+E
+        // still centers.
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "ctrl-shift-e turns tracking off"
+        );
+        cx.simulate_keystrokes("ctrl-e");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment()),
+            Alignment::Center,
+            "ctrl-e still centers"
+        );
+    }
+
+    /// P3 (Dot PR #38): the legacy mixed thread
+    /// (resolved root, unresolved reply + nested reply)
+    /// rendered in the real comments panel — the nested
+    /// row itself offers Reopen, and clicking that same
+    /// row's button reopens the whole thread in one
+    /// click. The bridge fixture test covers the API;
+    /// this covers the rendered row and its click.
+    #[gpui::test]
+    fn gpui_dispatch_mixed_thread_reopen_same_row(cx: &mut gpui::TestAppContext) {
+        fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+            fn crc32(bytes: &[u8]) -> u32 {
+                let mut crc = 0xFFFF_FFFFu32;
+                for &b in bytes {
+                    crc ^= u32::from(b);
+                    for _ in 0..8 {
+                        crc = if crc & 1 != 0 {
+                            (crc >> 1) ^ 0xEDB8_8320
+                        } else {
+                            crc >> 1
+                        };
+                    }
+                }
+                !crc
+            }
+            let mut out = Vec::new();
+            let mut central = Vec::new();
+            for (name, bytes) in entries {
+                let offset = out.len() as u32;
+                let crc = crc32(bytes);
+                let len = bytes.len() as u32;
+                let name_len = name.len() as u16;
+                out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+                out.extend_from_slice(&20u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(&0x21u16.to_le_bytes());
+                out.extend_from_slice(&crc.to_le_bytes());
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(&len.to_le_bytes());
+                out.extend_from_slice(&name_len.to_le_bytes());
+                out.extend_from_slice(&0u16.to_le_bytes());
+                out.extend_from_slice(name.as_bytes());
+                out.extend_from_slice(bytes);
+                central.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&20u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0x21u16.to_le_bytes());
+                central.extend_from_slice(&crc.to_le_bytes());
+                central.extend_from_slice(&len.to_le_bytes());
+                central.extend_from_slice(&len.to_le_bytes());
+                central.extend_from_slice(&name_len.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u16.to_le_bytes());
+                central.extend_from_slice(&0u32.to_le_bytes());
+                central.extend_from_slice(&offset.to_le_bytes());
+                central.extend_from_slice(name.as_bytes());
+            }
+            let central_offset = out.len() as u32;
+            let central_len = central.len() as u32;
+            out.extend_from_slice(&central);
+            out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+            out.extend_from_slice(&central_len.to_le_bytes());
+            out.extend_from_slice(&central_offset.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out
+        }
+
+        // The same legacy package as the bridge fixture:
+        // only the root is done in commentsExtended.
+        let document = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:commentRangeStart w:id="2"/><w:r><w:t>Alpha beta gamma.</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p></w:body></w:document>"#;
+        let comments = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:comment w:id="0" w:author="Ann" w:date="2026-01-02T10:00:00" w:initials="A"><w:p w14:paraId="11111111"><w:r><w:t>Root.</w:t></w:r></w:p></w:comment><w:comment w:id="1" w:author="Ben" w:date="2026-01-03T11:00:00" w:initials="B"><w:p w14:paraId="22222222"><w:r><w:t>Reply.</w:t></w:r></w:p></w:comment><w:comment w:id="2" w:author="Ann" w:date="2026-01-04T12:00:00" w:initials="A"><w:p w14:paraId="33333333"><w:r><w:t>Nested.</w:t></w:r></w:p></w:comment></w:comments>"#;
+        let comments_ex = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w15:commentsEx xmlns:w15="http://schemas.microsoft.com/office/word/2012/wordml"><w15:commentEx w15:paraId="11111111" w15:done="1"/><w15:commentEx w15:paraId="22222222" w15:paraIdParent="11111111" w15:done="0"/><w15:commentEx w15:paraId="33333333" w15:paraIdParent="22222222" w15:done="0"/></w15:commentsEx>"#;
+        let styles = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>"#;
+        let root_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#;
+        let doc_rels = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/comments" Target="comments.xml"/><Relationship Id="rId3" Type="http://schemas.microsoft.com/office/2011/relationships/commentsExtended" Target="commentsExtended.xml"/></Relationships>"#;
+        let content_types = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/><Override PartName="/word/commentsExtended.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.commentsExtended+xml"/></Types>"#;
+        let bytes = stored_zip(&[
+            ("[Content_Types].xml", content_types.as_bytes()),
+            ("_rels/.rels", root_rels.as_bytes()),
+            ("word/document.xml", document.as_bytes()),
+            ("word/_rels/document.xml.rels", doc_rels.as_bytes()),
+            ("word/styles.xml", styles.as_bytes()),
+            ("word/comments.xml", comments.as_bytes()),
+            ("word/commentsExtended.xml", comments_ex.as_bytes()),
+        ]);
+        let dir = std::env::temp_dir().join(format!("wc-mixed22-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("legacy-mixed.docx");
+        std::fs::write(&target, &bytes).unwrap();
+        let doc = DocumentView::open_path(&target).expect("legacy mixed fixture opens");
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-Comments");
+        assert!(cx.debug_bounds("comments-heading").is_some(), "panel open");
+        // The rendered rows: root resolved, reply and
+        // nested unresolved in their raw flags, yet the
+        // whole thread reads resolved and the nested
+        // row's own button offers Reopen.
+        let entries = view.read_with(cx, |shell, _| {
+            shell
+                .comments_panel
+                .as_ref()
+                .map(|panel| panel.entries.clone())
+                .unwrap_or_default()
+        });
+        assert_eq!(entries.len(), 3, "{entries:?}");
+        let nested = entries
+            .iter()
+            .find(|e| e.text == "Nested.")
+            .expect("nested row")
+            .clone();
+        assert!(!nested.resolved, "raw flag keeps the legacy mix");
+        assert!(nested.thread_resolved, "effective status resolved");
+        assert_eq!(comment_toggle_label(&nested), "Reopen");
+        assert!(
+            comment_entry_label(&nested).contains("· resolved"),
+            "{}",
+            comment_entry_label(&nested)
+        );
+        let nested_selector: &'static str =
+            Box::leak(format!("comment-entry-{}", nested.id).into_boxed_str());
+        assert!(
+            cx.debug_bounds(nested_selector).is_some(),
+            "nested row rendered"
+        );
+        // Dot PR #39 P3: the rendered button itself
+        // says Reopen — its selector carries the label
+        // it paints, so this asserts the row a user
+        // sees, not only the label function. No Resolve
+        // button stands on that row.
+        let reopen_selector: &'static str =
+            Box::leak(format!("comment-resolve-{}-reopen", nested.id).into_boxed_str());
+        assert!(
+            cx.debug_bounds(reopen_selector).is_some(),
+            "nested row's rendered button says Reopen"
+        );
+        let resolve_selector: &'static str =
+            Box::leak(format!("comment-resolve-{}-resolve", nested.id).into_boxed_str());
+        assert!(
+            cx.debug_bounds(resolve_selector).is_none(),
+            "nested row renders no Resolve button"
+        );
+
+        // One click on that same row's Reopen button
+        // reopens the whole thread — not a first click
+        // that re-resolves it.
+        click(cx, &format!("comment-resolve-{}-reopen", nested.id));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("reopened"),
+            "reopen status"
+        );
+        let entries = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        assert!(
+            entries.iter().all(|c| !c.resolved && !c.thread_resolved),
+            "whole thread reopened from the nested row: {entries:?}"
+        );
+        let panel_entries = view.read_with(cx, |shell, _| {
+            shell
+                .comments_panel
+                .as_ref()
+                .map(|panel| panel.entries.clone())
+                .unwrap_or_default()
+        });
+        assert!(
+            panel_entries.iter().all(|c| !c.thread_resolved),
+            "rendered panel re-pinned unresolved: {panel_entries:?}"
+        );
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

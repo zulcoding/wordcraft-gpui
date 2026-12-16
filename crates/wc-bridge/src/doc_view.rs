@@ -402,6 +402,106 @@ pub struct CommentEntry {
     pub anchored: bool,
 }
 
+/// Kind of one tracked change (batch 22), as the
+/// engine's pure `review.changes` reports it: a tracked
+/// insertion or deletion, one end of a tracked move, a
+/// formatting change, or a tracked cell merge/split.
+/// `Other` keeps an engine kind this bridge does not
+/// know yet honest instead of dressing it as one of
+/// these.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TrackedChangeKind {
+    Insert,
+    Delete,
+    Format,
+    MoveFrom,
+    MoveTo,
+    CellMerge,
+    CellSplit,
+    Other(String),
+}
+
+impl TrackedChangeKind {
+    pub fn label(&self) -> &str {
+        match self {
+            TrackedChangeKind::Insert => "Inserted",
+            TrackedChangeKind::Delete => "Deleted",
+            TrackedChangeKind::Format => "Formatted",
+            TrackedChangeKind::MoveFrom => "Moved from",
+            TrackedChangeKind::MoveTo => "Moved to",
+            TrackedChangeKind::CellMerge => "Merged cells",
+            TrackedChangeKind::CellSplit => "Split cells",
+            TrackedChangeKind::Other(kind) => kind,
+        }
+    }
+}
+
+/// One tracked change in the body (batch 22), from the
+/// engine's pure `review.changes` in reading order —
+/// the Reviewing Pane list. Style-definition changes
+/// sit at the document start, as Word shows them.
+/// Changes in headers, footers, notes, and comments are
+/// not in this list (the engine list is body-anchored);
+/// Accept All / Reject All still resolve those, which
+/// the shell label must not claim the list covers.
+/// `text` is the changed range's plain text (empty for
+/// a paragraph-mark or cell change); `description` is
+/// the engine's own wording for a formatting or move
+/// change ("Bold", "Moved to"), `None` otherwise.
+/// `start`/`end` are the change's range: a
+/// style-definition change's range is collapsed at the
+/// document start, so two style revisions share the
+/// exact anchor and only their place in this list (and
+/// author/description) tells them apart — selection
+/// equality alone cannot (Dot PR #39 P2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackedChange {
+    pub kind: TrackedChangeKind,
+    pub author: String,
+    pub date: String,
+    pub text: String,
+    pub description: Option<String>,
+    pub start: Pos,
+    pub end: Pos,
+}
+
+/// The bridge's mirror of the engine's navigated-change
+/// target (Dot PR #39 P2): which entry of
+/// [`DocumentView::tracked_changes`] Next/Previous or a
+/// move-only Accept/Reject landed on, when that entry's
+/// range is collapsed (a style revision at the document
+/// start, a table/cell change at a cell start) so the
+/// selection alone cannot say which change Accept will
+/// resolve. The engine remembers the same target
+/// internally but does not expose it, so the bridge
+/// records the identity it navigated to, fenced to the
+/// exact content revision, selection, and list entry it
+/// was armed against; any other selection move or
+/// mutation forgets it, exactly as the engine forgets
+/// its own.
+#[derive(Clone, Debug)]
+struct ChangeTarget {
+    index: usize,
+    entry: TrackedChange,
+    selection: Selection,
+    content_revision: u64,
+}
+
+/// What one Accept/Reject did (batch 22). The engine
+/// command resolves the change at the selection — or,
+/// with no change there, only moves to the next one,
+/// like Word. Those are different outcomes and the
+/// shell must not claim a resolution for a move:
+/// `MovedToChange` is pure navigation (no dirty flag,
+/// no content-revision bump, no undo step, redo kept),
+/// and `NoChange` changed nothing at all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrackedResolve {
+    Resolved,
+    MovedToChange,
+    NoChange,
+}
+
 /// Word's margin presets (batch 20), exactly the engine's
 /// `layout.margins` presets: id and top / bottom / left /
 /// right in points. `Mirrored` also turns the document's
@@ -913,6 +1013,9 @@ pub struct DocumentView {
     /// process's memory — the shell says so honestly
     /// instead of claiming they were saved.
     custom_dictionary: Option<PathBuf>,
+    /// Navigated tracked-change identity (batch 22, Dot
+    /// PR #39 P2): see [`ChangeTarget`].
+    change_target: Option<ChangeTarget>,
 }
 
 impl DocumentView {
@@ -987,6 +1090,7 @@ impl DocumentView {
             find_match_case: false,
             find_content_revision: 0,
             custom_dictionary: None,
+            change_target: None,
         }
     }
 
@@ -1238,10 +1342,14 @@ impl DocumentView {
             return false;
         };
         self.session.page_hint = page;
+        let before = self.session.sel.clone();
         if extend {
             self.session.sel.focus = pos;
         } else {
             self.session.sel = Selection::caret(pos);
+        }
+        if self.session.sel != before {
+            self.change_target = None;
         }
         true
     }
@@ -1329,7 +1437,11 @@ impl DocumentView {
         };
         self.session.page_hint = page;
         let Some(unit) = gesture.unit else {
+            let before = self.session.sel.clone();
             self.session.sel.focus = pos;
+            if self.session.sel != before {
+                self.change_target = None;
+            }
             return true;
         };
         // Engine `select.dragUnit` owns the unit semantics
@@ -1434,7 +1546,38 @@ impl DocumentView {
             .get(id)
             .map(|spec| spec.mutates)
             .unwrap_or(true);
-        let out = self.session.run(id, &params).map_err(|e| e.to_string())?;
+        let before_sel = self.session.sel.clone();
+        let out = match self.session.run(id, &params) {
+            Ok(out) => out,
+            Err(e) => {
+                // A refused command that still moved the
+                // selection ends the navigated change,
+                // like any other selection move.
+                if self.session.sel != before_sel {
+                    self.change_target = None;
+                }
+                return Err(e.to_string());
+            }
+        };
+        // The navigated tracked change (batch 22) is for
+        // the Accept/Reject that follows it: any other
+        // command that edits or moves the selection
+        // forgets it, mirroring the engine's own target.
+        // Change navigation and Accept/Reject set or end
+        // it themselves; reading the change list keeps it.
+        if !matches!(
+            id,
+            "review.nextChange"
+                | "review.previousChange"
+                | "review.accept"
+                | "review.reject"
+                | "review.acceptAndNext"
+                | "review.rejectAndNext"
+                | "review.changes"
+        ) && (mutates || self.session.sel != before_sel)
+        {
+            self.change_target = None;
+        }
         if mutates {
             self.finish_mutation();
         }
@@ -1570,6 +1713,9 @@ impl DocumentView {
             Ok(_) => {
                 let selection = self.session.sel.clone();
                 self.session.restore(snapshot);
+                if self.session.sel != selection {
+                    self.change_target = None;
+                }
                 self.session.sel = selection;
                 self.session.close_typing();
                 if let Some((page, _)) = self.caret_rect() {
@@ -2118,7 +2264,11 @@ impl DocumentView {
                 .unwrap_or_default(),
             off: 0,
         });
+        let before = self.session.sel.clone();
         self.session.sel = Selection::caret(target);
+        if self.session.sel != before {
+            self.change_target = None;
+        }
         self.session.close_typing();
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;
@@ -2443,6 +2593,433 @@ impl DocumentView {
             }
         }
         Ok(moved)
+    }
+
+    // --- Track changes (batch 22): the engine's
+    // `review.trackChanges` / `review.changes` /
+    // `review.nextChange` / `review.previousChange` /
+    // `review.accept` / `review.reject` /
+    // `review.acceptAll` / `review.rejectAll`. Recording
+    // insertions, deletions, moves, and formatting while
+    // tracking is on, the markup layout, the protected
+    // guard (a document protected for tracked changes
+    // refuses Accept/Reject and turning tracking off —
+    // its changes stay tracked), undo grouping, and
+    // `.docx` round-trip are the engine's.
+
+    /// Whether Track Changes is on for this document
+    /// (the document setting, saved with it). Read-only.
+    pub fn track_changes_enabled(&self) -> bool {
+        self.session.doc.settings.track_changes
+    }
+
+    /// Turn Track Changes on or off (engine
+    /// `review.trackChanges`, batch 22), returning the
+    /// new state. Re-applying the current state is a
+    /// no-op with no checkpoint — the engine command
+    /// would still count as a mutation here. A real
+    /// toggle is a document edit: dirty, undoable, and
+    /// refused by the protected guard like any other.
+    pub fn set_track_changes(&mut self, enabled: bool) -> Result<bool, String> {
+        if self.track_changes_enabled() == enabled {
+            return Ok(enabled);
+        }
+        self.run(
+            "review.trackChanges",
+            serde_json::json!({ "value": enabled }),
+        )?;
+        Ok(self.track_changes_enabled())
+    }
+
+    /// Every tracked change in the body (see
+    /// [`TrackedChange`]), from the engine's pure
+    /// `review.changes`. Read-only: no dirty flag, no
+    /// revision bump.
+    pub fn tracked_changes(&mut self) -> Vec<TrackedChange> {
+        let value = self
+            .run("review.changes", serde_json::json!({}))
+            .unwrap_or_default();
+        let Some(list) = value.as_array() else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|entry| {
+                let kind = match entry.get("kind")?.as_str()? {
+                    "insert" => TrackedChangeKind::Insert,
+                    "delete" => TrackedChangeKind::Delete,
+                    "format" => TrackedChangeKind::Format,
+                    "moveFrom" => TrackedChangeKind::MoveFrom,
+                    "moveTo" => TrackedChangeKind::MoveTo,
+                    "cellMerge" => TrackedChangeKind::CellMerge,
+                    "cellSplit" => TrackedChangeKind::CellSplit,
+                    other => TrackedChangeKind::Other(other.to_string()),
+                };
+                Some(TrackedChange {
+                    kind,
+                    author: entry
+                        .get("author")
+                        .and_then(|a| a.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    date: entry
+                        .get("date")
+                        .and_then(|d| d.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    text: entry
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .unwrap_or_default()
+                        .to_string(),
+                    description: entry
+                        .get("description")
+                        .and_then(|d| d.as_str())
+                        .map(str::to_string),
+                    start: entry
+                        .get("start")
+                        .and_then(|p| serde_json::from_value(p.clone()).ok())
+                        .unwrap_or_default(),
+                    end: entry
+                        .get("end")
+                        .and_then(|p| serde_json::from_value(p.clone()).ok())
+                        .unwrap_or_default(),
+                })
+            })
+            .collect()
+    }
+
+    /// Which entry of [`Self::tracked_changes`] the
+    /// navigated-change target names (batch 22, Dot
+    /// PR #39 P2), when one is armed and still describes
+    /// the exact content revision and selection it was
+    /// armed at. `None` for an ordinary caret — even one
+    /// sitting at the document start where every style
+    /// revision anchors — and for a ranged change, whose
+    /// selection already says which change it is. The
+    /// shell marks this row in the changes panel and
+    /// pins it, so two style revisions at the same
+    /// anchor are never confused.
+    pub fn tracked_change_target(&self) -> Option<usize> {
+        self.change_target
+            .as_ref()
+            .filter(|t| {
+                t.content_revision == self.content_revision && t.selection == self.session.sel
+            })
+            .map(|t| t.index)
+    }
+
+    /// The armed target's index, validated against the
+    /// current change list as well as the revision and
+    /// selection fences.
+    fn valid_change_target(&self, list: &[TrackedChange]) -> Option<usize> {
+        let target = self.change_target.as_ref()?;
+        (target.content_revision == self.content_revision
+            && target.selection == self.session.sel
+            && list.get(target.index) == Some(&target.entry))
+        .then_some(target.index)
+    }
+
+    /// Record `list[index]` as the navigated change when
+    /// its range is collapsed at the selection — the
+    /// only case the selection cannot identify it — and
+    /// forget any target otherwise. Returns the armed
+    /// index.
+    fn arm_change_target(&mut self, list: &[TrackedChange], index: Option<usize>) -> Option<usize> {
+        self.change_target = None;
+        let index = index?;
+        let entry = list.get(index)?;
+        let (a, b) = self.session.sel.ordered();
+        if entry.start != entry.end || a != entry.start || b != entry.end {
+            return None;
+        }
+        self.change_target = Some(ChangeTarget {
+            index,
+            entry: entry.clone(),
+            selection: self.session.sel.clone(),
+            content_revision: self.content_revision,
+        });
+        Some(index)
+    }
+
+    /// Which change Next/Previous lands on from a
+    /// selection with no armed target: the engine's
+    /// reading-order pick over its own list — the first
+    /// change starting at or after the selection end
+    /// (skipping one the selection already covers),
+    /// wrapping to the first; mirrored for Previous.
+    /// Only the identity is computed here; the engine
+    /// command still makes the move and arms its own
+    /// target.
+    fn change_nav_pick(
+        list: &[TrackedChange],
+        selection: &Selection,
+        forward: bool,
+    ) -> Option<usize> {
+        if list.is_empty() {
+            return None;
+        }
+        let (a, b) = selection.ordered();
+        if forward {
+            list.iter()
+                .position(|c| c.start >= b && (c.start > a || c.end > b))
+                .or(Some(0))
+        } else {
+            list.iter()
+                .rposition(|c| c.end <= a && (c.end < b || c.start < a))
+                .or(Some(list.len() - 1))
+        }
+    }
+
+    /// Select the next/previous tracked change in
+    /// reading order, wrapping (engine
+    /// `review.nextChange` / `review.previousChange`,
+    /// batch 22). Returns whether the targeted change
+    /// actually changed: the selection moved, or — for
+    /// collapsed-anchor changes like two style revisions
+    /// at the document start, where the selection cannot
+    /// move — the navigated identity advanced to another
+    /// revision. With no changes, or already on the only
+    /// one, it stays and this is false. Pure navigation:
+    /// no dirty flag, no content-revision bump, no undo
+    /// step. The engine remembers a navigated style or
+    /// table change so the Accept/Reject that follows
+    /// resolves that one alone; any other selection move
+    /// forgets it, which is why this goes through the
+    /// engine command rather than setting a selection.
+    pub fn navigate_change(&mut self, forward: bool) -> Result<bool, String> {
+        let list = self.tracked_changes();
+        if list.is_empty() {
+            self.change_target = None;
+            return Ok(false);
+        }
+        let before = self.session.sel.clone();
+        let prior = self.valid_change_target(&list);
+        // From an armed collapsed-anchor target, the
+        // neighbouring entry in the list (wrapping) —
+        // they share their anchor, so a position pick
+        // would land on the same one forever.
+        let expected = match prior {
+            Some(index) if forward => Some((index + 1) % list.len()),
+            Some(index) => Some((index + list.len() - 1) % list.len()),
+            None => Self::change_nav_pick(&list, &before, forward),
+        };
+        let command = if forward {
+            "review.nextChange"
+        } else {
+            "review.previousChange"
+        };
+        self.run(command, serde_json::json!({}))?;
+        // Self-check: the engine's landing selection must
+        // be the expected entry's range. Collapsed
+        // same-anchor entries share that range, so their
+        // identity comes from the sequence above; a
+        // landing anywhere else means the mirror and the
+        // engine disagree, and no target is claimed.
+        let landed = expected.filter(|&index| {
+            let entry = &list[index];
+            self.session.sel.ordered() == (entry.start.clone(), entry.end.clone())
+        });
+        let target = self.arm_change_target(&list, landed);
+        let moved = self.session.sel != before || target != prior;
+        if moved {
+            self.drag = None;
+            self.session.close_typing();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Accept (`accept = true`) or reject the tracked
+    /// change at the selection (engine `review.accept` /
+    /// `review.reject`, batch 22); with `next`, the next
+    /// change is selected afterwards, as Word's Accept
+    /// and Move to Next. A ranged selection resolves
+    /// every change inside it; a collapsed caret
+    /// resolves the change around it. With no change at
+    /// the selection the engine only moves to the next
+    /// change — that move is reported as
+    /// [`TrackedResolve::MovedToChange`] and kept pure:
+    /// the engine command is mutating, so a move-only
+    /// run would checkpoint, dirty the document, and eat
+    /// the redo stack for a navigation. The bridge
+    /// snapshots first, and a run that left the document
+    /// content identical is rolled back to the snapshot
+    /// (history, dirty flag, and redo exactly as they
+    /// were), keeping only the selection the move made
+    /// and the navigated-change target it armed — the
+    /// snapshot does not cover that target, so it
+    /// survives the rollback for the Accept that
+    /// follows. That includes a move onto a style
+    /// revision at the document start from a caret
+    /// already there, where the selection does not move
+    /// at all but the targeted revision is new (Dot
+    /// PR #39 P2): re-running navigation there would
+    /// advance to the *next* revision instead. `next`
+    /// only controls the move after a resolution: a
+    /// caret with no change around it moves to the next
+    /// change either way (the engine's Word behavior),
+    /// while a ranged selection with no change inside
+    /// it and `next = false` is not navigation at all —
+    /// the engine merely collapses it to its start.
+    /// That collapse, like resolving nothing at all, is
+    /// [`TrackedResolve::NoChange`] and changes
+    /// nothing: the exact selection (backward included),
+    /// targeted change, dirty flag, and undo/redo
+    /// stacks are restored, so a panel pinned to the
+    /// selection stays current (Dot PR #39 r2 P2). The
+    /// protected guard is the engine's.
+    pub fn resolve_change(&mut self, accept: bool, next: bool) -> Result<TrackedResolve, String> {
+        let command = if accept {
+            "review.accept"
+        } else {
+            "review.reject"
+        };
+        self.resolve_tracked(command, serde_json::json!({ "next": next }), Some(next))
+    }
+
+    /// Accept or reject every tracked change in the
+    /// document (engine `review.acceptAll` /
+    /// `review.rejectAll`, batch 22) — every story, not
+    /// only the body changes [`Self::tracked_changes`]
+    /// lists. Tracking itself stays as it is (Word's
+    /// Accept All and Stop Tracking is a separate
+    /// choice this does not make silently). With nothing
+    /// to resolve anywhere this is
+    /// [`TrackedResolve::NoChange`] and changes nothing,
+    /// redo included (see [`Self::resolve_change`]).
+    pub fn resolve_all_changes(&mut self, accept: bool) -> Result<TrackedResolve, String> {
+        let command = if accept {
+            "review.acceptAll"
+        } else {
+            "review.rejectAll"
+        };
+        self.resolve_tracked(command, serde_json::json!({}), None)
+    }
+
+    /// Run one mutating resolve command, keeping a
+    /// move-only or empty run pure (see
+    /// [`Self::resolve_change`]). `next` is the
+    /// move-to-next choice for a single resolve, `None`
+    /// for Accept/Reject All. A run that changed the
+    /// document content gets the normal mutation
+    /// bookkeeping and records which change the engine
+    /// selected next; one that did not is rolled back —
+    /// keeping only a genuine navigation onto a change
+    /// and the target it armed, and restoring the exact
+    /// prior state when it did not even navigate.
+    fn resolve_tracked(
+        &mut self,
+        command: &str,
+        params: serde_json::Value,
+        next: Option<bool>,
+    ) -> Result<TrackedResolve, String> {
+        let list = self.tracked_changes();
+        let prior_target = self.valid_change_target(&list);
+        let snapshot = self.session.edit_snapshot();
+        let before_doc = self.session.doc.clone();
+        let before_sel = self.session.sel.clone();
+        // Direct session run, not `run`: whether this is
+        // a mutation at all is exactly what is being
+        // judged, and `run` would bump the content
+        // revision before the judgement.
+        if let Err(e) = self.session.run(command, &params) {
+            if self.session.sel != before_sel {
+                self.change_target = None;
+            }
+            return Err(e.to_string());
+        }
+        if !before_doc.same_content(&self.session.doc) {
+            self.finish_mutation();
+            // Which change Accept-and-next selected: the
+            // first at or after the caret the resolution
+            // left, wrapping — the engine's own pick over
+            // the new list. Only a collapsed-anchor entry
+            // needs the identity recorded; a ranged
+            // selection already says which change it is.
+            // Without `next`, and for All, no target is
+            // armed.
+            self.change_target = None;
+            if next == Some(true) {
+                let after = self.tracked_changes();
+                let caret = self.session.sel.ordered().0;
+                let index = after
+                    .iter()
+                    .position(|c| c.start >= caret)
+                    .or(if after.is_empty() { None } else { Some(0) });
+                self.arm_change_target(&after, index);
+            }
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+            return Ok(TrackedResolve::Resolved);
+        }
+        // Nothing resolved. That is navigation only if
+        // the command actually landed on a change: a
+        // caret with no change around it moves to the
+        // next one whatever `next` says (it only governs
+        // the move after a resolution), and a ranged
+        // selection with no change inside it collapses
+        // to its start and then selects the first change
+        // at or after it — but only with `next`. Without
+        // `next` that ranged run is a bare collapse, and
+        // with no changes at all (or All resolving
+        // nothing) the same collapse is all that
+        // happened. Reporting either as a move would
+        // claim navigation that never occurred while
+        // silently eating the selection — backward
+        // selections included — and stranding any panel
+        // pinned to it (Dot PR #39 r2 P2).
+        let after_sel = self.session.sel.clone();
+        let expected = if list.is_empty() || next.is_none() {
+            None
+        } else if before_sel.is_collapsed() {
+            Self::change_nav_pick(&list, &before_sel, true)
+        } else if next == Some(true) {
+            let start = before_sel.ordered().0;
+            list.iter().position(|c| c.start >= start).or(Some(0))
+        } else {
+            None
+        };
+        // The landing must be the expected entry's
+        // range, and something must actually have
+        // navigated: the selection moved onto it, or a
+        // change collapsed at the caret (a style
+        // revision at the document start, Dot PR #39 P2)
+        // was newly armed in place — reporting NoChange
+        // there would claim the click did nothing while
+        // the next click resolves a revision the user
+        // was never told was targeted. An unchanged
+        // selection already covering a ranged entry, or
+        // already targeting the collapsed one, navigated
+        // nowhere.
+        let landed = expected.filter(|&index| {
+            let entry = &list[index];
+            after_sel.ordered() == (entry.start.clone(), entry.end.clone())
+                && (after_sel != before_sel
+                    || (entry.start == entry.end && prior_target != Some(index)))
+        });
+        // Roll history, dirty flag, redo, and selection
+        // back to the snapshot either way. The engine's
+        // navigated target is not part of the snapshot,
+        // so the one a genuine move armed stays armed
+        // for the Accept that follows; a bare collapse
+        // armed none (the engine only arms on selecting
+        // a change), so restoring the prior selection
+        // and bridge target makes NoChange exact.
+        self.session.restore(snapshot);
+        let Some(landed) = landed else {
+            return Ok(TrackedResolve::NoChange);
+        };
+        self.session.sel = after_sel;
+        self.arm_change_target(&list, Some(landed));
+        self.drag = None;
+        self.session.close_typing();
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(TrackedResolve::MovedToChange)
     }
 
     // --- Page setup (batch 20): margins, orientation,
@@ -4377,10 +4954,14 @@ impl DocumentView {
                 .position(|(a, _)| *a >= from)
                 .unwrap_or(0);
             let (a, b) = self.find_matches[idx].clone();
+            let before = self.session.sel.clone();
             self.session.sel = Selection {
                 anchor: a.clone(),
                 focus: b,
             };
+            if self.session.sel != before {
+                self.change_target = None;
+            }
             self.session.page_hint = self
                 .layout
                 .caret_on(&a, self.session.page_hint)
@@ -4589,6 +5170,9 @@ impl DocumentView {
         if saved.content_revision != self.content_revision {
             return false;
         }
+        if self.session.sel != saved.selection {
+            self.change_target = None;
+        }
         self.session.sel = saved.selection.clone();
         self.drag = None;
         if let Some((page, _)) = self.caret_rect() {
@@ -4663,7 +5247,11 @@ impl DocumentView {
         anchor.off = start;
         let mut focus = self.session.sel.focus.clone();
         focus.off = end;
-        self.session.sel = Selection { anchor, focus };
+        let selection = Selection { anchor, focus };
+        if self.session.sel != selection {
+            self.change_target = None;
+        }
+        self.session.sel = selection;
     }
 
     /// Accurate page rect for a byte range in the caret paragraph
@@ -5209,6 +5797,12 @@ mod page_setup_tests;
 /// refusal and protected honesty, .docx round-trips.
 #[cfg(test)]
 mod notes_tests;
+
+/// Batch 22 track-changes tests: toggle, recorded
+/// insert/delete/format, accept/reject/all honesty,
+/// protected guard, .docx round-trip.
+#[cfg(test)]
+mod track_tests;
 
 #[cfg(test)]
 mod tests {

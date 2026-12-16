@@ -101,6 +101,12 @@ engine's.
   the preflight judges the rotated (top+bottom) sum
   at the exact fit boundary: 2 pt over refuses,
   exact fit turns.
+- **P3 (Dot PR #38, batch 22)**: that mixed fixture
+  rendered in the real comments panel — the nested
+  row offers Reopen and clicking that same row's
+  button reopens the whole thread in one click,
+  through GPUI dispatch
+  (`gpui_dispatch_mixed_thread_reopen_same_row`).
 - **Screenshot fixture**: `WC_SHOT=1 WC_DEMO_BATCH21=1`
   scripts a sentence with a typed footnote and a
   comment thread on the sample with the comments
