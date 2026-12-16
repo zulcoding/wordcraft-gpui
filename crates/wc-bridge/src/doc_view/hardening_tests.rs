@@ -942,9 +942,9 @@ fn soak_autosave_recovery_cycles() {
         let recovery = v.autosave_recovery().unwrap();
         assert!(recovery.exists(), "cycle {cycle}: recovery written");
         assert_eq!(
-            v.last_autosaved_revision(),
-            Some(v.revision()),
-            "cycle {cycle}: autosaved revision recorded"
+            v.last_autosaved_content_revision(),
+            Some(v.content_revision()),
+            "cycle {cycle}: autosaved content revision recorded"
         );
         assert_eq!(v.edits_since_autosave(), 0, "cycle {cycle}: counter reset");
         // Autosave is not a save: still dirty, file on disk

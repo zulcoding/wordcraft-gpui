@@ -429,13 +429,26 @@ fn line_strokes(l: &LineSeg) -> Vec<StrokePath> {
             let mut points = Vec::new();
             let mut t = 0.0f32;
             let mut i = 0usize;
-            while t < len && points.len() < 20_000 {
+            // Termination (Dot PR #34 P2): the points cap alone
+            // cannot bound this loop — gap iterations push no
+            // points, and when `t` is huge next to a tiny dash
+            // `t + dash == t` in f32, so `end == t` forever and
+            // the painter spins. Two independent guards: break
+            // when an iteration makes no progress (`end <= t`,
+            // as the wave loop already does), and cap the
+            // iteration count itself, independent of how many
+            // points were pushed. 20k iterations preserves the
+            // old visible cap (~10k on-segments = 20k points).
+            while t < len && i < 20_000 && points.len() < 20_000 {
                 let dash = pattern[i % pattern.len()] * l.width;
                 if !dash.is_finite() || dash <= 0.0 {
                     break;
                 }
                 let end = (t + dash).min(len);
-                if i.is_multiple_of(2) && end > t {
+                if end <= t {
+                    break;
+                }
+                if i.is_multiple_of(2) {
                     let (ax, ay) = at(t, 0.0);
                     let (bx, by) = at(end, 0.0);
                     points.push(PathPoint::Move(ax, ay));
@@ -572,6 +585,99 @@ mod tests {
             }
             other => panic!("dash geometry, got {other:?}"),
         }
+    }
+
+    /// Dot PR #34 P2 termination property: for every dashed
+    /// style and every hostile (length, width) pair — huge
+    /// coordinates with a width so small `t + dash == t` in
+    /// f32, subnormal widths, lengths at the f32 ceiling —
+    /// `line_strokes` returns (this test completing is the
+    /// proof) with bounded output: at most the 20k-point cap,
+    /// every emitted coordinate finite, and on-segments in
+    /// non-decreasing order along the line. Before the
+    /// `end <= t` guard + independent iteration bound, the
+    /// huge-length/tiny-width cases spun forever on gap
+    /// iterations that push no points.
+    #[test]
+    fn dashed_stroke_terminates_for_hostile_geometry() {
+        let styles = [
+            LineStroke::Dotted,
+            LineStroke::Dashed,
+            LineStroke::BorderDotted,
+            LineStroke::BorderDashed,
+            LineStroke::BorderDotDash,
+        ];
+        let lengths = [
+            0.001f32,
+            1.0,
+            100.0,
+            20_000.0,
+            1.0e6,
+            1.0e12,
+            1.0e30,
+            f32::MAX / 4.0,
+        ];
+        let widths = [
+            f32::MIN_POSITIVE,
+            1.0e-30,
+            1.0e-12,
+            1.0e-6,
+            0.001,
+            0.8,
+            1.0e6,
+            1.0e30,
+        ];
+        for stroke in styles {
+            for len in lengths {
+                for width in widths {
+                    let mut l = line(stroke);
+                    l.x0 = 0.0;
+                    l.y0 = 0.0;
+                    l.x1 = len;
+                    l.y1 = 0.0;
+                    l.width = width;
+                    let paths = line_strokes(&l);
+                    assert_eq!(paths.len(), 1, "{stroke:?} len={len} width={width}");
+                    let points = &paths[0].points;
+                    assert!(
+                        points.len() <= 20_000,
+                        "{stroke:?} len={len} width={width}: {} points",
+                        points.len()
+                    );
+                    let mut last_x = f32::NEG_INFINITY;
+                    for point in points {
+                        let (x, y) = match *point {
+                            PathPoint::Move(x, y) | PathPoint::Line(x, y) => (x, y),
+                            other => panic!("dash path holds only move/line, got {other:?}"),
+                        };
+                        assert!(
+                            x.is_finite() && y.is_finite(),
+                            "{stroke:?} len={len} width={width}: ({x}, {y})"
+                        );
+                        assert!(
+                            x >= last_x,
+                            "{stroke:?} len={len} width={width}: x went backwards {last_x} -> {x}"
+                        );
+                        last_x = x;
+                    }
+                }
+            }
+        }
+        // The exact non-progress shape: t grows past the point
+        // where a 0.8-width dash can move it in f32, so the
+        // loop must stop instead of spinning on gaps — and
+        // still have drawn the dashes before that point.
+        let mut l = line(LineStroke::Dashed);
+        l.x0 = 0.0;
+        l.y0 = 0.0;
+        l.x1 = 1.0e12;
+        l.y1 = 0.0;
+        let paths = line_strokes(&l);
+        assert!(
+            !paths[0].points.is_empty() && paths[0].points.len() <= 20_000,
+            "bounded dashes before f32 non-progress: {}",
+            paths[0].points.len()
+        );
     }
 
     #[test]

@@ -350,13 +350,15 @@ impl DocFormat {
 }
 
 /// Opaque selection snapshot for Esc-closes-find-bar: the
-/// exact selection plus the document revision it belongs to.
+/// exact selection plus the content revision it belongs to.
 /// Restoring after an edit (replace) would point into changed
-/// text, so restore only applies at the same revision.
+/// text, so restore only applies at the same content
+/// revision. A paint-only change (spellcheck toggle) does
+/// not invalidate it (Dot PR #34 P3).
 #[derive(Clone, Debug)]
 pub struct SavedSelection {
     selection: Selection,
-    revision: u64,
+    content_revision: u64,
 }
 
 /// Unit grabbed by a double/triple click: dragging after it
@@ -371,14 +373,16 @@ struct DragUnit {
 
 /// One armed mouse-drag gesture (Dot PR #26 P2): the raw
 /// anchor/unit `Pos` values are only meaningful at the
-/// document revision where the press landed. The gesture is
+/// content revision where the press landed. The gesture is
 /// fenced to that revision — any mutation (typing, toolbar
 /// formatting, undo, …) cancels it, and `drag_to` refuses to
-/// extend a selection from stale positions if a revision bump
-/// ever bypasses the explicit cancellation in `run`.
+/// extend a selection from stale positions if a content bump
+/// ever bypasses the explicit cancellation in `run`. A
+/// paint-only change (spellcheck toggle) moves no text, so
+/// it neither cancels nor fences the gesture (Dot PR #34 P3).
 #[derive(Clone, Debug)]
 struct DragGesture {
-    revision: u64,
+    content_revision: u64,
     unit: Option<DragUnit>,
 }
 
@@ -432,7 +436,10 @@ pub struct UnsupportedScan {
 }
 
 struct UnsupportedScanState {
-    revision: u64,
+    /// Content revision the counts describe: raster slots
+    /// are a content property, so a paint-only spellcheck
+    /// toggle does not restart the scan (Dot PR #34 P3).
+    content_revision: u64,
     next_page: usize,
     counts: Vec<(String, usize)>,
 }
@@ -446,7 +453,23 @@ pub struct DocumentView {
     layout: Arc<DocLayout>,
     bridge: FontBridge,
     cache: SceneCache,
-    revision: u64,
+    /// Paint generation (Dot PR #34 P3): bumped whenever the
+    /// extracted scenes may change — every content mutation
+    /// AND paint-only view changes (spellcheck squiggles).
+    /// Keys the scene cache and nothing else; it must never
+    /// fence content-keyed state (confirmations, consent,
+    /// autosave, find, drag), or toggling spellcheck would
+    /// silently disarm a discard confirmation / re-arm a
+    /// lossy-save warning for unchanged content.
+    paint_generation: u64,
+    /// Content revision (Dot PR #34 P3): bumped only when
+    /// the document itself changes (mutating command, undo,
+    /// redo, replace). Keys everything that describes the
+    /// document's content: discard/lossy confirmations in
+    /// the shell, autosave identity, find-match staleness,
+    /// drag/selection fences, word-count and unsupported
+    /// caches.
+    content_revision: u64,
     /// Incremental unsupported-element scan (batch 15): the
     /// banner counts hybrid slots document-wide, but extracting
     /// every page on every keystroke made typing pay for pages
@@ -479,26 +502,26 @@ pub struct DocumentView {
     own_recovery: HashMap<PathBuf, Option<RecoveryIdentity>>,
     edits_since_save: u64,
     edits_since_autosave: u64,
-    last_autosaved_revision: Option<u64>,
+    last_autosaved_content_revision: Option<u64>,
     /// Armed drag gesture from the last successful `click`
     /// (plain, shift, or double/triple unit drag), fenced to
-    /// the revision at press time. Cleared by mouse-up /
+    /// the content revision at press time. Cleared by mouse-up /
     /// focus loss (`cancel_drag`), by any mutation, and by a
     /// direct `hit`.
     drag: Option<DragGesture>,
     /// Find-bar matches (batch 11): body-story match ranges
-    /// from the last engine search, fenced to the bridge
-    /// revision they were computed at. Any mutation bumps the
-    /// revision, which makes these stale (`find_stale`) until
+    /// from the last engine search, fenced to the content
+    /// revision they were computed at. Any mutation bumps
+    /// it, which makes these stale (`find_stale`) until
     /// the shell refreshes them — stale ranges are never
     /// painted.
     find_matches: Vec<(Pos, Pos)>,
-    /// Matches in every shown story at `find_revision`
+    /// Matches in every shown story at `find_content_revision`
     /// (Replace All scope; `find_matches` is body-only).
     find_total: usize,
     find_query: String,
     find_match_case: bool,
-    find_revision: u64,
+    find_content_revision: u64,
 }
 
 impl DocumentView {
@@ -554,7 +577,8 @@ impl DocumentView {
             layout,
             bridge: FontBridge::new(),
             cache: SceneCache::new(),
-            revision: 1,
+            paint_generation: 1,
+            content_revision: 1,
             unsupported_scan: None,
             word_count_cache: None,
             name,
@@ -564,13 +588,13 @@ impl DocumentView {
             own_recovery: HashMap::new(),
             edits_since_save: 0,
             edits_since_autosave: 0,
-            last_autosaved_revision: None,
+            last_autosaved_content_revision: None,
             drag: None,
             find_matches: Vec::new(),
             find_total: 0,
             find_query: String::new(),
             find_match_case: false,
-            find_revision: 0,
+            find_content_revision: 0,
         }
     }
 
@@ -603,12 +627,12 @@ impl DocumentView {
 
     pub fn word_count(&mut self) -> usize {
         if let Some((rev, count)) = self.word_count_cache
-            && rev == self.revision
+            && rev == self.content_revision
         {
             return count;
         }
         let count = self.session.word_count();
-        self.word_count_cache = Some((self.revision, count));
+        self.word_count_cache = Some((self.content_revision, count));
         count
     }
 
@@ -620,7 +644,7 @@ impl DocumentView {
     /// number as exact.
     pub fn word_count_if_cached(&self) -> Option<usize> {
         match self.word_count_cache {
-            Some((rev, count)) if rev == self.revision => Some(count),
+            Some((rev, count)) if rev == self.content_revision => Some(count),
             _ => None,
         }
     }
@@ -632,8 +656,9 @@ impl DocumentView {
         self.word_count_cache.map(|(_, count)| count)
     }
 
-    /// Extracted scene for a page (Arc-cached per revision; every
-    /// mutating command bumps the revision, invalidating stale scenes).
+    /// Extracted scene for a page (Arc-cached per paint
+    /// generation; every mutating command and every paint-only
+    /// view change bumps it, invalidating stale scenes).
     /// The cache is checked BEFORE `page_display` (batch 15):
     /// building the draw list first made every repaint — scroll,
     /// caret blink, pure navigation — pay display extraction
@@ -642,14 +667,14 @@ impl DocumentView {
         if page >= self.layout.pages.len() {
             return None;
         }
-        if let Some(scene) = self.cache.get(page, self.revision) {
+        if let Some(scene) = self.cache.get(page, self.paint_generation) {
             return Some(scene);
         }
         let page_layout = &self.layout.pages[page];
         let draws = page_display(&self.session.doc, page_layout, &DisplayOptions::default());
         Some(
             self.cache
-                .get_or_extract(page, self.revision, &draws, &mut self.bridge),
+                .get_or_extract(page, self.paint_generation, &draws, &mut self.bridge),
         )
     }
 
@@ -685,10 +710,10 @@ impl DocumentView {
         let stale = self
             .unsupported_scan
             .as_ref()
-            .is_none_or(|scan| scan.revision != self.revision);
+            .is_none_or(|scan| scan.content_revision != self.content_revision);
         if stale {
             self.unsupported_scan = Some(UnsupportedScanState {
-                revision: self.revision,
+                content_revision: self.content_revision,
                 next_page: 0,
                 counts: Vec::new(),
             });
@@ -702,7 +727,7 @@ impl DocumentView {
             if done {
                 break;
             }
-            let cached = self.cache.peek(next_page, self.revision);
+            let cached = self.cache.peek(next_page, self.paint_generation);
             let scene = match cached {
                 Some(scene) => Some(scene),
                 None if extracts < budget => {
@@ -743,8 +768,31 @@ impl DocumentView {
         }
     }
 
+    /// Paint generation: changes whenever scenes may differ
+    /// (content mutation or paint-only view change such as
+    /// the spellcheck toggle). For repaint/scene purposes
+    /// only — never bind a confirmation, consent, or autosave
+    /// identity to it; that is [`Self::content_revision`]
+    /// (Dot PR #34 P3).
+    pub fn paint_generation(&self) -> u64 {
+        self.paint_generation
+    }
+
+    /// Content revision: changes only when the document
+    /// itself changes. Confirmations, lossy-save consent,
+    /// autosave identity, and content caches bind to this,
+    /// so a paint-only spellcheck toggle neither disarms nor
+    /// re-arms them (Dot PR #34 P3).
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
+    }
+
+    /// Legacy alias for [`Self::paint_generation`], kept for
+    /// the many tests that pin "mutation bumps, navigation /
+    /// refusal does not". New code must pick paint vs content
+    /// explicitly.
     pub fn revision(&self) -> u64 {
-        self.revision
+        self.paint_generation
     }
 
     pub fn dirty(&self) -> bool {
@@ -837,13 +885,13 @@ impl DocumentView {
         true
     }
 
-    /// Arm a drag gesture fenced to the current revision.
-    /// `select.word`/`select.paragraph` are pure commands, so
-    /// the revision captured here is the one the anchor/unit
-    /// positions were computed against.
+    /// Arm a drag gesture fenced to the current content
+    /// revision. `select.word`/`select.paragraph` are pure
+    /// commands, so the revision captured here is the one the
+    /// anchor/unit positions were computed against.
     fn arm_drag(&mut self, unit: Option<DragUnit>) {
         self.drag = Some(DragGesture {
-            revision: self.revision,
+            content_revision: self.content_revision,
             unit,
         });
     }
@@ -863,7 +911,7 @@ impl DocumentView {
         let Some(gesture) = self.drag.clone() else {
             return false;
         };
-        if gesture.revision != self.revision {
+        if gesture.content_revision != self.content_revision {
             self.drag = None;
             return false;
         }
@@ -1001,7 +1049,11 @@ impl DocumentView {
     fn finish_mutation(&mut self) {
         self.drag = None;
         self.layout = self.session.layout();
-        self.revision += 1;
+        // A content change is also a paint change: both
+        // generations advance together here, and only here
+        // (plus undo/redo/replace, which funnel through this).
+        self.paint_generation += 1;
+        self.content_revision += 1;
         self.edits_since_save += 1;
         self.edits_since_autosave += 1;
     }
@@ -1384,12 +1436,16 @@ impl DocumentView {
     /// the layout. This is a view preference, not a
     /// document edit — no undo step, no dirty flag, no
     /// autosave counter — but the scenes change, so the
-    /// layout is refreshed and the scene revision bumps
-    /// exactly as for a mutation (the engine command is
-    /// `pure`, so `run` alone would leave stale scenes
-    /// showing the old squiggles). Setting the value it
-    /// already has is a no-op: no relayout, no revision
-    /// bump. Returns the resulting state.
+    /// layout is refreshed and the *paint generation* bumps
+    /// (the engine command is `pure`, so `run` alone would
+    /// leave stale scenes showing the old squiggles). The
+    /// *content revision* deliberately does not move (Dot
+    /// PR #34 P3): an armed discard confirmation, a recorded
+    /// lossy-save consent, the autosave identity, find
+    /// matches, and an armed drag all describe unchanged
+    /// content and stay valid across the toggle. Setting the
+    /// value it already has is a no-op: no relayout, no
+    /// generation bump. Returns the resulting state.
     pub fn set_spellcheck(&mut self, enabled: bool) -> Result<bool, String> {
         if self.session.view.proofing == enabled {
             return Ok(enabled);
@@ -1399,9 +1455,8 @@ impl DocumentView {
             .get("value")
             .and_then(|v| v.as_bool())
             .unwrap_or(self.session.view.proofing);
-        self.drag = None;
         self.layout = self.session.layout();
-        self.revision += 1;
+        self.paint_generation += 1;
         Ok(value)
     }
 
@@ -2154,7 +2209,7 @@ impl DocumentView {
         if self.find_query.is_empty() {
             self.find_matches.clear();
             self.find_total = 0;
-            self.find_revision = self.revision;
+            self.find_content_revision = self.content_revision;
             return Ok(());
         }
         let saved_sel = self.session.sel.clone();
@@ -2187,7 +2242,7 @@ impl DocumentView {
         self.run("edit.advancedFind", params)?;
         self.find_matches = self.session.find.results.clone();
         self.find_total = self.find_matches.len() + outside_body;
-        self.find_revision = self.revision;
+        self.find_content_revision = self.content_revision;
         Ok(())
     }
 
@@ -2195,7 +2250,7 @@ impl DocumentView {
     /// match the selection exactly covers, if any — clicking
     /// away from a match honestly drops the "n of m" anchor.
     pub fn find_status(&self) -> FindStatus {
-        if self.find_revision != self.revision {
+        if self.find_content_revision != self.content_revision {
             return FindStatus::default();
         }
         let ordered = self.session.sel.ordered();
@@ -2213,7 +2268,7 @@ impl DocumentView {
     /// (typing/undo/replace while the bar is open). The shell
     /// refreshes before painting; stale ranges never paint.
     pub fn find_stale(&self) -> bool {
-        !self.find_query.is_empty() && self.find_revision != self.revision
+        !self.find_query.is_empty() && self.find_content_revision != self.content_revision
     }
 
     /// Refresh stale matches after an edit made outside the
@@ -2276,7 +2331,7 @@ impl DocumentView {
         match self.run(id, self.find_params()) {
             Ok(_) => {
                 self.find_matches = self.session.find.results.clone();
-                self.find_revision = self.revision;
+                self.find_content_revision = self.content_revision;
                 self.drag = None;
                 if let Some((page, _)) = self.caret_rect() {
                     self.session.page_hint = page;
@@ -2289,7 +2344,7 @@ impl DocumentView {
                 // would change them, so the total must stand
                 // (never report a plain 0 here).
                 self.find_matches.clear();
-                self.find_revision = self.revision;
+                self.find_content_revision = self.content_revision;
                 Ok(FindStatus {
                     count: 0,
                     current: None,
@@ -2314,7 +2369,7 @@ impl DocumentView {
         self.find_matches.clear();
         self.find_total = 0;
         self.find_query.clear();
-        self.find_revision = self.revision;
+        self.find_content_revision = self.content_revision;
     }
 
     /// Highlight rects for every match (page, rect, is the
@@ -2323,7 +2378,7 @@ impl DocumentView {
     /// ordinary selection overlay; the shell paints it in a
     /// stronger color so it stands out from the rest.
     pub fn find_match_rects(&self) -> Vec<(usize, Rect, bool)> {
-        if self.find_revision != self.revision {
+        if self.find_content_revision != self.content_revision {
             return Vec::new();
         }
         let ordered = self.session.sel.ordered();
@@ -2439,16 +2494,18 @@ impl DocumentView {
     pub fn save_selection(&self) -> SavedSelection {
         SavedSelection {
             selection: self.session.sel.clone(),
-            revision: self.revision,
+            content_revision: self.content_revision,
         }
     }
 
     /// Restore a snapshot (Esc closes the bar). Only at the
-    /// same revision: after a replace the saved positions
-    /// describe text that no longer exists, so the current
-    /// selection stands. Returns whether it restored.
+    /// same content revision: after a replace the saved
+    /// positions describe text that no longer exists, so the
+    /// current selection stands. A paint-only spellcheck
+    /// toggle in between does not block the restore.
+    /// Returns whether it restored.
     pub fn restore_selection(&mut self, saved: &SavedSelection) -> bool {
-        if saved.revision != self.revision {
+        if saved.content_revision != self.content_revision {
             return false;
         }
         self.session.sel = saved.selection.clone();
@@ -2585,8 +2642,12 @@ impl DocumentView {
     pub fn edits_since_autosave(&self) -> u64 {
         self.edits_since_autosave
     }
-    pub fn last_autosaved_revision(&self) -> Option<u64> {
-        self.last_autosaved_revision
+    /// Content revision the last autosave recovery copy
+    /// holds, if any. Paint-only changes do not move it, so
+    /// a spellcheck toggle never triggers a redundant
+    /// recovery rewrite (Dot PR #34 P3).
+    pub fn last_autosaved_content_revision(&self) -> Option<u64> {
+        self.last_autosaved_content_revision
     }
 
     /// Working format of the document's current path, if it
@@ -2719,10 +2780,11 @@ impl DocumentView {
     /// Autosave to an explicit target (shell uses a separate
     /// session path while an older recovery offer is pending,
     /// so the offered copy is never overwritten before the user
-    /// chooses). Same-revision autosaves are skipped: the copy
-    /// already holds this exact state.
+    /// chooses). Same-content-revision autosaves are skipped:
+    /// the copy already holds this exact content (a paint-only
+    /// spellcheck toggle since then changes nothing to save).
     pub fn autosave_recovery_to(&mut self, target: &Path) -> Result<PathBuf, String> {
-        if self.last_autosaved_revision == Some(self.revision) && target.exists() {
+        if self.last_autosaved_content_revision == Some(self.content_revision) && target.exists() {
             self.own_recovery
                 .insert(target.to_path_buf(), recovery_identity(target));
             return Ok(target.to_path_buf());
@@ -2736,7 +2798,7 @@ impl DocumentView {
         self.own_recovery
             .insert(target.to_path_buf(), recovery_identity(target));
         self.edits_since_autosave = 0;
-        self.last_autosaved_revision = Some(self.revision);
+        self.last_autosaved_content_revision = Some(self.content_revision);
         Ok(target.to_path_buf())
     }
 

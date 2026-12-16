@@ -35,15 +35,20 @@ fn spellcheck_squiggle_toggle_is_view_only() {
     assert!(v.proofing_state().enabled, "proofing on by default");
     assert!(squiggles(&mut v) >= 1, "quik is flagged");
     assert!(!v.dirty() && !v.can_undo(), "clean start");
-    let revision = v.revision();
+    let paint = v.paint_generation();
+    let content = v.content_revision();
     let autosave_edits = v.edits_since_autosave();
 
-    // Off: squiggles gone, scenes refreshed (revision
-    // bump), but nothing about the document changed.
+    // Off: squiggles gone, scenes refreshed (paint
+    // generation bump), but nothing about the document
+    // changed — the content revision must not move, or
+    // content-keyed confirmations/consent/autosave would
+    // treat unchanged content as new (Dot PR #34 P3).
     assert!(!v.set_spellcheck(false).unwrap());
     assert!(!v.proofing_state().enabled);
     assert_eq!(squiggles(&mut v), 0, "no squiggles while off");
-    assert!(v.revision() > revision, "scene revision bumped");
+    assert!(v.paint_generation() > paint, "paint generation bumped");
+    assert_eq!(v.content_revision(), content, "content revision unmoved");
     assert!(!v.dirty(), "toggle does not dirty");
     assert!(!v.can_undo(), "toggle adds no undo step");
     assert_eq!(
@@ -53,9 +58,10 @@ fn spellcheck_squiggle_toggle_is_view_only() {
     );
 
     // Same value again: a true no-op, no relayout churn.
-    let revision = v.revision();
+    let paint = v.paint_generation();
     assert!(!v.set_spellcheck(false).unwrap());
-    assert_eq!(v.revision(), revision, "same-value toggle is a no-op");
+    assert_eq!(v.paint_generation(), paint, "same-value toggle is a no-op");
+    assert_eq!(v.content_revision(), content, "still no content change");
 
     // Back on: the squiggle returns.
     assert!(v.set_spellcheck(true).unwrap());
@@ -170,4 +176,70 @@ fn offered_languages_are_the_builtin_dictionaries() {
         assert_eq!(v.proofing_state().language.as_deref(), Some(tag));
         assert!(squiggles(&mut v) >= 1, "{tag} flags zzqxjv");
     }
+}
+
+/// Dot PR #34 P3 interaction: content-keyed state survives a
+/// paint-only spellcheck toggle and is invalidated by a real
+/// edit. Find matches do not go stale, a saved selection
+/// still restores, and the autosave identity still matches
+/// (same-content autosave is skipped — sentinel bytes prove
+/// no rewrite); after an actual edit all three move.
+#[test]
+fn spellcheck_toggle_keeps_content_keyed_state_valid() {
+    let mut v = view("The quik brown fox. The quik hare.");
+    v.insert_text("Edit ").unwrap();
+    assert!(v.dirty(), "dirty content arranged");
+    let status = v.find("quik", false).unwrap();
+    assert_eq!(status.total, 2, "two matches arranged: {status:?}");
+    assert!(!v.find_stale(), "matches fresh");
+    v.select_all().unwrap();
+    let saved = v.save_selection();
+    let selected = v.selected_text();
+
+    // Autosave once, then plant sentinel bytes: a second
+    // autosave at the same content revision must skip the
+    // write entirely and leave the sentinel standing.
+    let dir = std::env::temp_dir().join(format!("wc-spell-paint-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("recovery.docx");
+    v.autosave_recovery_to(&target).unwrap();
+    assert_eq!(v.last_autosaved_content_revision(), Some(v.content_revision()));
+    std::fs::write(&target, b"sentinel").unwrap();
+
+    let paint = v.paint_generation();
+    let content = v.content_revision();
+    assert!(!v.set_spellcheck(false).unwrap());
+    assert!(v.paint_generation() > paint, "paint moved");
+    assert_eq!(v.content_revision(), content, "content did not");
+    assert!(!v.find_stale(), "find matches survive the toggle");
+    assert!(
+        v.restore_selection(&saved),
+        "saved selection restores across the toggle"
+    );
+    assert_eq!(v.selected_text(), selected);
+    v.autosave_recovery_to(&target).unwrap();
+    assert_eq!(
+        std::fs::read(&target).unwrap(),
+        b"sentinel",
+        "same-content autosave after toggle writes nothing"
+    );
+
+    // A real edit moves the content revision: find goes
+    // stale, the saved selection no longer restores, and
+    // autosave writes fresh bytes over the sentinel.
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("New ").unwrap();
+    assert!(v.content_revision() > content, "edit moves content");
+    assert!(v.find_stale(), "find stale after a real edit");
+    assert!(
+        !v.restore_selection(&saved),
+        "saved selection refused after a real edit"
+    );
+    v.autosave_recovery_to(&target).unwrap();
+    assert_ne!(
+        std::fs::read(&target).unwrap(),
+        b"sentinel",
+        "autosave rewrites after a real edit"
+    );
+    std::fs::remove_dir_all(&dir).ok();
 }

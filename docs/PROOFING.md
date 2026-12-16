@@ -21,8 +21,13 @@ proofing logic is reimplemented in the bridge or shell.
 - **Toolbar Spellcheck toggle**: engine
   `review.proofing`. A view preference, not an edit —
   no undo step, no dirty flag, no autosave counter —
-  but scenes refresh (layout + scene-revision bump), and
-  setting the current value is a true no-op.
+  but scenes refresh (layout + paint-generation bump).
+  The content revision does not move, so an armed discard
+  confirmation, recorded lossy-save consent, autosave
+  identity, and find matches stay valid across the toggle
+  (paint generation vs content revision are separate,
+  Dot PR #34 P3). Setting the current value is a true
+  no-op.
 - **Toolbar Language panel**: proofing language for the
   selection (whole word at a caret inside one, pending
   format between words — same targeting as font

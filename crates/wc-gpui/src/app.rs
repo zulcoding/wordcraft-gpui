@@ -944,23 +944,27 @@ enum DiscardAction {
 }
 
 /// Discard confirmation bound to one action on one document at
-/// one revision: arming it for document A (or an older revision
-/// of B, or a different action) never authorizes discarding
-/// B's newer edits.
+/// one *content* revision: arming it for document A (or an
+/// older content revision of B, or a different action) never
+/// authorizes discarding B's newer edits. A paint-only
+/// spellcheck toggle moves only the paint generation, so it
+/// neither disarms an armed confirmation nor needs a fresh
+/// one — the content being discarded is unchanged (Dot PR
+/// #34 P3).
 type DiscardConfirm = Rc<RefCell<Option<(DiscardAction, u64, u64)>>>;
 
 fn discard_armed(doc: &DocumentView, confirm: &DiscardConfirm, action: &DiscardAction) -> bool {
-    confirm.borrow().as_ref() == Some(&(action.clone(), doc.id(), doc.revision()))
+    confirm.borrow().as_ref() == Some(&(action.clone(), doc.id(), doc.content_revision()))
 }
 
 /// Guard shared by Open/Close/Recover: clean documents always
 /// pass; a dirty document passes only when this exact action
-/// was already armed at this exact (document, revision) —
-/// otherwise arm it and refuse, so the user confirms with a
-/// second attempt at the same action.
+/// was already armed at this exact (document, content
+/// revision) — otherwise arm it and refuse, so the user
+/// confirms with a second attempt at the same action.
 fn discard_allowed(doc: &DocumentView, confirm: &DiscardConfirm, action: DiscardAction) -> bool {
     if doc.dirty() && !discard_armed(doc, confirm, &action) {
-        *confirm.borrow_mut() = Some((action, doc.id(), doc.revision()));
+        *confirm.borrow_mut() = Some((action, doc.id(), doc.content_revision()));
         return false;
     }
     true
@@ -1002,20 +1006,23 @@ fn save_active(doc: &Rc<RefCell<DocumentView>>, target: Option<&Path>) -> Result
 /// document, or an Export PDF target picked in a dialog.
 /// Nothing is written — and no recovery copy is cleared —
 /// until the user clicks the confirmation row's button.
-/// Bound to the exact document and revision the warning
-/// was shown for — an edit (or a different document) after
-/// arming makes the confirmation stale, so the warning is
-/// re-shown for the new state instead of silently covering
-/// it. Consent is per revision: confirming one Markdown
-/// save never covers the next edit's Ctrl+S (Dot PR #31
-/// P1 — a reopened .md edited with underline/color used to
-/// lose them silently on Ctrl+S, recovery included).
+/// Bound to the exact document and *content* revision the
+/// warning was shown for — an edit (or a different document)
+/// after arming makes the confirmation stale, so the warning
+/// is re-shown for the new state instead of silently covering
+/// it. Consent is per content revision: confirming one
+/// Markdown save never covers the next edit's Ctrl+S (Dot PR
+/// #31 P1 — a reopened .md edited with underline/color used
+/// to lose them silently on Ctrl+S, recovery included). A
+/// paint-only spellcheck toggle changes no content, so it
+/// neither stales an armed warning nor voids recorded
+/// consent (Dot PR #34 P3).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PendingLossy {
     path: PathBuf,
     format: DocFormat,
     doc_id: u64,
-    revision: u64,
+    content_revision: u64,
 }
 
 impl PendingLossy {
@@ -1024,12 +1031,12 @@ impl PendingLossy {
             path,
             format,
             doc_id: doc.id(),
-            revision: doc.revision(),
+            content_revision: doc.content_revision(),
         }
     }
 
     fn is_current(&self, doc: &DocumentView) -> bool {
-        self.doc_id == doc.id() && self.revision == doc.revision()
+        self.doc_id == doc.id() && self.content_revision == doc.content_revision()
     }
 
     fn confirm_label(&self) -> &'static str {
@@ -1676,11 +1683,11 @@ struct Shell {
     /// Lossy Markdown save / PDF export awaiting the
     /// confirmation row's explicit click (batch 14).
     pending_lossy: Option<PendingLossy>,
-    /// The one Markdown revision the user explicitly
-    /// consented to write lossily: (document id, revision,
-    /// path), recorded only after that confirmed write
-    /// succeeds. Ctrl+S on a Markdown document whose
-    /// current revision is not exactly this one arms the
+    /// The one Markdown content revision the user explicitly
+    /// consented to write lossily: (document id, content
+    /// revision, path), recorded only after that confirmed
+    /// write succeeds. Ctrl+S on a Markdown document whose
+    /// current content revision is not exactly this one arms the
     /// confirmation row instead of writing — consent never
     /// carries to a later edit (Dot PR #31 P1).
     markdown_confirmed: Option<(u64, u64, PathBuf)>,
@@ -1705,14 +1712,19 @@ struct Shell {
     /// Focus-loss / window-deactivation listeners that cancel
     /// an in-flight drag gesture; kept alive with the shell.
     _gesture_subscriptions: Vec<gpui::Subscription>,
-    last_revision: u64,
+    /// Content revision last seen by the autosave timer: a
+    /// paint-only spellcheck toggle is not an edit, so it
+    /// must not reset the idle clock or trigger a recovery
+    /// rewrite (Dot PR #34 P3).
+    last_content_revision: u64,
     last_edit_at: std::time::Instant,
     last_autosave_at: std::time::Instant,
     /// Batch 15 idle tracking for deferred work (unsupported
-    /// scan, word recount): revision last seen by render and
-    /// when it last changed. Deferred work runs only after
-    /// the document has been quiet briefly, never mid-burst.
-    render_revision: u64,
+    /// scan, word recount): content revision last seen by
+    /// render and when it last changed. Deferred work runs
+    /// only after the content has been quiet briefly, never
+    /// mid-burst; a paint-only toggle does not restart it.
+    render_content_revision: u64,
     last_change_at: std::time::Instant,
     /// Batch 15 screenshot fixture: focus the first toolbar
     /// control on first paint so the focus ring is evidence,
@@ -1784,16 +1796,16 @@ impl Shell {
         } else {
             None
         };
-        let last_revision = doc.revision();
+        let last_content_revision = doc.content_revision();
         let doc = Rc::new(RefCell::new(doc));
         Self {
             active_doc: Rc::new(RefCell::new(doc.clone())),
             recovery,
             _gesture_subscriptions: Vec::new(),
-            last_revision,
+            last_content_revision,
             last_edit_at: std::time::Instant::now(),
             last_autosave_at: std::time::Instant::now(),
-            render_revision: last_revision,
+            render_content_revision: last_content_revision,
             last_change_at: std::time::Instant::now(),
             fixture_focus_toolbar: fixture.is_some_and(|f| f.batch15),
             doc,
@@ -2822,7 +2834,7 @@ impl Shell {
     /// slot, revision tracking, and discard confirmation all
     /// follow the new document, never the previous one.
     fn replace_doc(&mut self, doc: DocumentView) {
-        self.last_revision = doc.revision();
+        self.last_content_revision = doc.content_revision();
         self.last_edit_at = std::time::Instant::now();
         self.last_autosave_at = std::time::Instant::now();
         *self.confirm_discard.borrow_mut() = None;
@@ -2996,8 +3008,10 @@ impl Shell {
         if format == Some(DocFormat::Markdown) {
             let doc = self.doc.borrow();
             let consented = self.markdown_confirmed.as_ref().is_some_and(
-                |(doc_id, revision, confirmed_path)| {
-                    *doc_id == doc.id() && *revision == doc.revision() && *confirmed_path == path
+                |(doc_id, content_revision, confirmed_path)| {
+                    *doc_id == doc.id()
+                        && *content_revision == doc.content_revision()
+                        && *confirmed_path == path
                 },
             );
             if !consented {
@@ -3086,7 +3100,7 @@ impl Shell {
                     // cleanup happens inside the save above /
                     // after_save below — never before consent.
                     self.markdown_confirmed =
-                        Some((pending.doc_id, pending.revision, saved.clone()));
+                        Some((pending.doc_id, pending.content_revision, saved.clone()));
                     self.after_save(&saved);
                     self.status = format!(
                         "Saved {} (Markdown, lossy — .docx stays primary)",
@@ -3265,23 +3279,23 @@ impl Render for Shell {
                         .await;
                     let alive = this.update(cx, |shell, cx| {
                         let now = std::time::Instant::now();
-                        let (dirty, revision, edits, autosaved_revision) = {
+                        let (dirty, content_revision, edits, autosaved_revision) = {
                             let d = shell.doc.borrow();
                             (
                                 d.dirty(),
-                                d.revision(),
+                                d.content_revision(),
                                 d.edits_since_autosave(),
-                                d.last_autosaved_revision(),
+                                d.last_autosaved_content_revision(),
                             )
                         };
-                        if revision != shell.last_revision {
-                            shell.last_revision = revision;
+                        if content_revision != shell.last_content_revision {
+                            shell.last_content_revision = content_revision;
                             shell.last_edit_at = now;
                         }
                         let idle = now.duration_since(shell.last_edit_at).as_millis() as u64;
                         let since = now.duration_since(shell.last_autosave_at).as_millis() as u64;
                         if autosave_due(dirty, idle, since, edits)
-                            && autosaved_revision != Some(revision)
+                            && autosaved_revision != Some(content_revision)
                         {
                             // Refresh inside: candidates beside a
                             // changed path are protected before
@@ -3348,9 +3362,9 @@ impl Render for Shell {
         // quiet for a beat (caret-blink repaints drive them);
         // mid-typing they would restart on every revision.
         {
-            let revision = self.doc.borrow().revision();
-            if revision != self.render_revision {
-                self.render_revision = revision;
+            let content_revision = self.doc.borrow().content_revision();
+            if content_revision != self.render_content_revision {
+                self.render_content_revision = content_revision;
                 self.last_change_at = std::time::Instant::now();
             }
         }
@@ -5559,6 +5573,51 @@ mod tests {
         assert!(!discard_allowed(&doc, &confirm, DiscardAction::Open));
         assert!(discard_allowed(&doc, &confirm, DiscardAction::Open));
         assert!(!discard_allowed(&doc, &confirm, DiscardAction::Close));
+        assert!(discard_allowed(&doc, &confirm, DiscardAction::Close));
+    }
+
+    /// Dot PR #34 P3 confirm interaction: confirmations bind
+    /// to the content revision, not the paint generation.
+    /// Toggling spellcheck (paint-only) between arming and
+    /// confirming must neither disarm a discard confirmation
+    /// nor stale a lossy-save warning — the content the user
+    /// was warned about is unchanged. A real edit after
+    /// arming still re-arms both.
+    #[test]
+    fn spellcheck_toggle_does_not_disarm_confirmations() {
+        let confirm: DiscardConfirm = Rc::new(RefCell::new(None));
+        let mut doc = DocumentView::sample();
+        doc.nav("caret.docStart", false).unwrap();
+        doc.insert_text("Unsaved ").unwrap();
+        assert!(doc.dirty() && doc.spellcheck_enabled());
+
+        // Arm Close, toggle spellcheck off, confirm: the
+        // second attempt still discards.
+        assert!(!discard_allowed(&doc, &confirm, DiscardAction::Close));
+        let paint = doc.paint_generation();
+        assert!(!doc.set_spellcheck(false).unwrap());
+        assert!(doc.paint_generation() > paint, "paint moved");
+        assert!(
+            discard_allowed(&doc, &confirm, DiscardAction::Close),
+            "paint-only toggle must not disarm the discard confirmation"
+        );
+
+        // Same for an armed lossy-save warning, toggling back on.
+        let pending = PendingLossy::arm(&doc, PathBuf::from("notes.md"), DocFormat::Markdown);
+        assert!(doc.set_spellcheck(true).unwrap());
+        assert!(
+            pending.is_current(&doc),
+            "paint-only toggle must not stale the lossy warning"
+        );
+
+        // A real edit re-arms both: content changed after the
+        // warning, so neither confirmation covers it.
+        doc.insert_text("newer ").unwrap();
+        assert!(!pending.is_current(&doc), "edit stales the lossy warning");
+        assert!(
+            !discard_allowed(&doc, &confirm, DiscardAction::Close),
+            "edit re-arms the discard confirmation"
+        );
         assert!(discard_allowed(&doc, &confirm, DiscardAction::Close));
     }
 
