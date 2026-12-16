@@ -140,7 +140,13 @@ only one channel loses the other form. There is no third signal.
 - `Done`'s serial is recorded and used only to decide whether to
   re-send the cursor rectangle (`client.rs:2341-2360`); a stale or
   mismatched serial does not stop `SetMarkedText`/`DeleteText` from
-  being delivered.
+  being delivered. That part is protocol-correct, not a bug: per
+  text-input-v3, a `done` whose serial differs from the client's
+  commit-request count must still have its edit changes evaluated
+  and applied as normal — the serial only constrains *state*
+  updates (see item 3 of the patch spec). What is missing is the
+  separate focus/session check: nothing distinguishes a batch for
+  the live entered surface/session from one for a dead one.
 - `delete_surrounding_text` has **no handler arm**; it falls into the
   wildcard `_ => {}` (`client.rs:2368`). An IME asking to delete
   surrounding text (backspace handling inside composition,
@@ -321,15 +327,64 @@ as a patch spec against the pin, in dependency order.
    `synthetic: bool` / `source` field on `KeyDownEvent` that is
    `true` exactly for IME-generated key events — but then the app
    still needs item 1 to bind the commit to a session.
-3. **Atomic, serial-checked Wayland batches.** Buffer
-   `commit_string` / `preedit_string` / `delete_surrounding_text`
-   and apply them in protocol order on `done`, only if the `done`
-   serial matches the last `commit()` serial the client sent;
-   drop (and log) batches with stale serials. Implement
-   `delete_surrounding_text` as a first-class callback with
-   UTF-16 before/after counts. Route by the surface from
-   `enter`, not by current keyboard focus; drop events whose
-   surface is not the entered one.
+3. **Atomic Wayland batches; the state serial never gates edits.**
+   Buffer `commit_string` / `preedit_string` /
+   `delete_surrounding_text` and apply them on `done` in the
+   protocol's evaluation order (replace existing preedit with the
+   cursor, delete surrounding text, insert commit string,
+   calculate surrounding text to send, insert new preedit, place
+   cursor inside it, perform any action). Two independent checks
+   then apply, and they must not be conflated:
+
+   - *State serial* (`done.serial` vs the number of `commit()`
+     requests the client has issued): on mismatch, text-input-v3
+     requires the batch's edit changes to be evaluated and
+     applied as normal; only the client's text-input *state* must
+     not change — pending state requests (`set_surrounding_text`,
+     `set_content_type`, `set_cursor_rectangle`) are held and
+     sent + committed after a `done` with a matching serial.
+     A serial mismatch alone is therefore never grounds to drop
+     a commit/preedit/delete batch: the compositor simply had
+     not yet seen the client's newest state commit, and dropping
+     the batch would lose valid input.
+   - *Focus/session identity* (item 1's session id, the entered
+     surface, item 4's generation): a batch is dropped/rejected
+     only when its session is no longer live — `leave`, disable,
+     focus change, or handler replacement invalidated it, or its
+     surface is not the entered one. Route by the surface from
+     `enter`, not by current keyboard focus. A matching serial
+     does not resurrect a dead session, and a mismatched serial
+     does not kill a live one.
+
+   Implement `delete_surrounding_text(before_length, after_length)`
+   as a first-class callback. Its lengths are **UTF-8 byte**
+   counts — bytes before/after the cursor index, excluding the
+   selection; with a preedit present, `before_length` counts from
+   the preedit's beginning and `after_length` from its end (the
+   protocol order above first replaces the preedit with the
+   cursor, so conversion happens against that state). Byte
+   lengths must never be forwarded as UTF-16 counts. The backend
+   must convert against the surrounding-text snapshot it last
+   sent for that session (`set_surrounding_text` text plus
+   cursor/anchor byte offsets, and the current preedit range).
+   Because the lengths exclude the selection, measure from the
+   selection span `sel_start = min(cursor, anchor)`,
+   `sel_end = max(cursor, anchor)` (equal when nothing is
+   selected): validate that `sel_start - before_length` and
+   `sel_end + after_length` lie inside the snapshot on
+   code-point boundaries, then count UTF-16 code units of the
+   snapshot slices `[sel_start - before_length, sel_start)` and
+   `[sel_end, sel_end + after_length)` and only then expose
+   those UTF-16 before/after counts — still excluding the
+   selection, which the app deletes/replaces as part of the same
+   batch — to the app. The snapshot may be truncated (the protocol caps
+   surrounding text at 4000 bytes), so a length reaching beyond
+   it, landing mid-code-point, or arriving with no snapshot for
+   the session is unconvertible: never clamp, extrapolate, or
+   guess a deletion — apply none of that batch's text mutations,
+   cancel the session (item 6), log, and resync surrounding
+   state. (Preedit `cursor_begin`/`cursor_end` are likewise byte
+   offsets, converted against the preedit string itself.)
 4. **Disable actually invalidates.** `disable_ime` (both backends)
    must bump the session generation so any in-flight commit/preedit/
    delete from before the disable is dropped by the backend or
