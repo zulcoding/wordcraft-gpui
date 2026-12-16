@@ -17,6 +17,23 @@ fn nav(v: &mut DocumentView, id: &str, extend: bool) {
     v.nav(id, extend).unwrap();
 }
 
+/// Caret x at the paragraph start: the geometry every
+/// style/list step must move (or restore) — asserted on
+/// undo/redo/outdent too, not only on the forward step
+/// (Dot PR #27 P3).
+fn home_x(v: &mut DocumentView) -> f32 {
+    nav(v, "caret.home", false);
+    v.caret_rect().unwrap().1.x
+}
+
+fn assert_x(v: &mut DocumentView, expected: f32, what: &str) {
+    let x = home_x(v);
+    assert!(
+        (x - expected).abs() < 1.0,
+        "{what}: caret x {x}, expected {expected}"
+    );
+}
+
 const THREE: &str = "alpha beta gamma\ndelta epsilon zeta\neta theta iota";
 
 // --- Headings H1–H3 + Normal ---
@@ -50,11 +67,22 @@ fn heading_set_active_reapply_and_normal() {
 
     v.set_para_style(ParaStyle::Normal).unwrap();
     assert_eq!(v.para_style(), ParaStyle::Normal);
-    // Undo/redo walk the exact style steps.
+    // Undo/redo walk the exact style steps, caret geometry
+    // included (Dot PR #27 P3).
     v.undo().unwrap();
     assert_eq!(v.para_style(), ParaStyle::Heading1, "undo to H1");
+    nav(&mut v, "caret.home", false);
+    assert!(
+        (v.caret_rect().unwrap().1.h - h1_h).abs() < 0.5,
+        "undo restores H1 caret height"
+    );
     v.redo().unwrap();
     assert_eq!(v.para_style(), ParaStyle::Normal, "redo to Normal");
+    nav(&mut v, "caret.home", false);
+    assert!(
+        (v.caret_rect().unwrap().1.h - normal_h).abs() < 0.5,
+        "redo restores Normal caret height"
+    );
 }
 
 #[test]
@@ -210,22 +238,33 @@ fn list_toggle_bullet_numbered_convert_and_off() {
     v.toggle_list(ListKind::Numbered).unwrap();
     assert_eq!(v.list_kind(), Some(ListKind::Numbered));
     assert_eq!(v.list_level(), Some(0));
+    let numbered_x = home_x(&mut v);
+    assert!(
+        numbered_x > plain_x + 10.0,
+        "numbered indents text: {plain_x} -> {numbered_x}"
+    );
 
     // Applying the active kind toggles the list off.
     v.toggle_list(ListKind::Numbered).unwrap();
     assert_eq!(v.list_kind(), None, "toggle off");
     assert_eq!(v.list_level(), None);
     assert_eq!(v.para_style(), ParaStyle::Normal, "back to Normal");
+    assert_x(&mut v, plain_x, "toggle off restores plain x");
 
-    // Undo/redo walk the exact list steps.
+    // Undo/redo walk the exact list steps, geometry
+    // included (Dot PR #27 P3).
     v.undo().unwrap();
     assert_eq!(v.list_kind(), Some(ListKind::Numbered), "undo toggle-off");
+    assert_x(&mut v, numbered_x, "undo toggle-off geometry");
     v.undo().unwrap();
     assert_eq!(v.list_kind(), Some(ListKind::Bullet), "undo convert");
+    assert_x(&mut v, bullet_x, "undo convert geometry");
     v.redo().unwrap();
     assert_eq!(v.list_kind(), Some(ListKind::Numbered), "redo convert");
+    assert_x(&mut v, numbered_x, "redo convert geometry");
     v.redo().unwrap();
     assert_eq!(v.list_kind(), None, "redo toggle-off");
+    assert_x(&mut v, plain_x, "redo toggle-off geometry");
 }
 
 #[test]
@@ -289,33 +328,57 @@ fn list_indent_outdent_levels_and_caps() {
 
     v.indent().unwrap();
     assert_eq!(v.list_level(), Some(2));
+    let level2_x = home_x(&mut v);
+    assert!(
+        level2_x > level1_x + 10.0,
+        "level 2 indents further: {level1_x} -> {level2_x}"
+    );
+    // Outdent geometry walks back through the exact level
+    // positions (Dot PR #27 P3).
     v.outdent().unwrap();
     assert_eq!(v.list_level(), Some(1));
+    assert_x(&mut v, level1_x, "outdent to level 1 geometry");
     v.outdent().unwrap();
     assert_eq!(v.list_level(), Some(0));
+    assert_x(&mut v, level0_x, "outdent to level 0 geometry");
     // Outdent at level 0 stays in the list at level 0 (Word
     // keeps the item; removing the list is the toggle's job).
     v.outdent().unwrap();
     assert_eq!(v.list_kind(), Some(ListKind::Bullet));
     assert_eq!(v.list_level(), Some(0));
+    assert_x(&mut v, level0_x, "capped outdent geometry unchanged");
 
     // Indent caps at level 8.
     for _ in 0..12 {
         v.indent().unwrap();
     }
     assert_eq!(v.list_level(), Some(8), "level cap");
+    let level8_x = home_x(&mut v);
+    assert!(
+        level8_x > level2_x + 10.0,
+        "level 8 indents furthest: {level2_x} -> {level8_x}"
+    );
     // Undo restores the previous level exactly: the capped
     // indents past 8 recorded no step, so one undo lands on 7.
     v.undo().unwrap();
     assert_eq!(v.list_level(), Some(7), "undo last effective indent");
+    let level7_x = home_x(&mut v);
+    assert!(
+        level7_x < level8_x - 5.0,
+        "undo indent geometry: {level8_x} -> {level7_x}"
+    );
     v.redo().unwrap();
     assert_eq!(v.list_level(), Some(8), "redo indent");
+    assert_x(&mut v, level8_x, "redo indent geometry");
     v.outdent().unwrap();
     assert_eq!(v.list_level(), Some(7));
+    assert_x(&mut v, level7_x, "outdent from cap geometry");
     v.undo().unwrap();
     assert_eq!(v.list_level(), Some(8), "undo outdent");
+    assert_x(&mut v, level8_x, "undo outdent geometry");
     v.redo().unwrap();
     assert_eq!(v.list_level(), Some(7), "redo outdent");
+    assert_x(&mut v, level7_x, "redo outdent geometry");
 }
 
 #[test]
@@ -332,6 +395,15 @@ fn indent_outdent_outside_list_moves_paragraph_indent() {
     nav(&mut v, "caret.home", false);
     let x2 = v.caret_rect().unwrap().1.x;
     assert!((x2 - x0).abs() < 1.0, "outdent restores: {x0} -> {x2}");
+    // Undo/redo of the outdent move the geometry too
+    // (Dot PR #27 P3).
+    v.undo().unwrap();
+    assert_x(&mut v, x1, "undo outdent geometry");
+    v.redo().unwrap();
+    assert_x(&mut v, x0, "redo outdent geometry");
+    v.undo().unwrap();
+    v.undo().unwrap();
+    assert_x(&mut v, x0, "undo indent geometry");
 }
 
 #[test]
@@ -547,7 +619,7 @@ const W_NS: &str = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingm
 /// more levels than the part defines; tests that need an
 /// unpadded definition truncate after opening
 /// (`truncate_numbering_levels`).
-fn numbering_xml(formats: &[&str]) -> String {
+pub(super) fn numbering_xml(formats: &[&str]) -> String {
     let levels: String = formats
         .iter()
         .enumerate()
@@ -570,7 +642,7 @@ fn numbering_xml(formats: &[&str]) -> String {
 
 /// Styles part whose NestedList style carries the only
 /// `w:numPr`, at `level` of list 7.
-fn nested_styles_xml(level: u8) -> String {
+pub(super) fn nested_styles_xml(level: u8) -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles {W_NS}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="NestedList"><w:name w:val="Nested List"/><w:basedOn w:val="Normal"/><w:next w:val="NestedList"/><w:pPr><w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="7"/></w:numPr></w:pPr></w:style></w:styles>"#
     )
@@ -614,7 +686,12 @@ fn docx_package(body: &str, styles: &str, numbering: &str, settings: Option<&str
 }
 
 /// Open a fixture package with the caret at the start.
-fn fixture_view(body: &str, styles: &str, numbering: &str, settings: Option<&str>) -> DocumentView {
+pub(super) fn fixture_view(
+    body: &str,
+    styles: &str,
+    numbering: &str,
+    settings: Option<&str>,
+) -> DocumentView {
     let doc = io::open_bytes(
         "fixture.docx",
         &docx_package(body, styles, numbering, settings),
@@ -677,9 +754,9 @@ fn style_only_nested_list_indent_outdent_one_undo() {
     assert_eq!(v.list_kind(), Some(ListKind::Numbered));
     assert_eq!(v.list_level(), Some(3), "indent demotes style-only item");
     assert_eq!(v.paragraph_text(), "nested one", "text untouched");
-    nav(&mut v, "caret.home", false);
+    let level3_x = home_x(&mut v);
     assert!(
-        v.caret_rect().unwrap().1.x > level2_x + 10.0,
+        level3_x > level2_x + 10.0,
         "level 3 indents further than level 2"
     );
     // The second item is untouched, still style-only.
@@ -695,18 +772,29 @@ fn style_only_nested_list_indent_outdent_one_undo() {
     assert_eq!(v.list_level(), Some(2), "undo indent");
     assert_eq!(direct_numbering(&v), None, "undo removes normalization");
     assert!(!v.can_undo(), "indent was a single undo step");
+    assert_x(&mut v, level2_x, "undo indent geometry");
     v.redo().unwrap();
     assert_eq!(v.list_level(), Some(3), "redo indent");
+    assert_x(&mut v, level3_x, "redo indent geometry");
 
-    // Shift+Tab/Outdent promotes back through the levels.
+    // Shift+Tab/Outdent promotes back through the levels,
+    // geometry included (Dot PR #27 P3).
     v.outdent().unwrap();
     assert_eq!(v.list_level(), Some(2));
+    assert_x(&mut v, level2_x, "outdent to level 2 geometry");
     v.outdent().unwrap();
     assert_eq!(v.list_level(), Some(1), "outdent promotes style-only item");
+    let level1_x = home_x(&mut v);
+    assert!(
+        level1_x < level2_x - 5.0,
+        "level 1 outdents: {level2_x} -> {level1_x}"
+    );
     v.undo().unwrap();
     assert_eq!(v.list_level(), Some(2), "undo outdent");
+    assert_x(&mut v, level2_x, "undo outdent geometry");
     v.redo().unwrap();
     assert_eq!(v.list_level(), Some(1), "redo outdent");
+    assert_x(&mut v, level1_x, "redo outdent geometry");
 }
 
 #[test]
@@ -1229,7 +1317,7 @@ fn marker_less_adjacent_level_blocks_indent_and_outdent() {
 // already-normalized baseline) and retain direct numbering
 // on the protected paragraph.
 
-fn read_only_settings() -> String {
+pub(super) fn read_only_settings() -> String {
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings {W_NS}><w:documentProtection w:edit="readOnly" w:enforcement="1"/></w:settings>"#
     )

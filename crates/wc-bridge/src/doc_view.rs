@@ -98,6 +98,44 @@ impl ListKind {
     }
 }
 
+/// Find-bar state reported to the shell (batch 11): how many
+/// matches the current query has in the body (`count`, the
+/// highlighted/navigable scope), which one (0-based) the
+/// selection currently sits on, if any, and `total` — every
+/// match in every shown story (body + headers/footers/
+/// footnotes/endnotes/text boxes), which is the wider scope
+/// engine `edit.replaceAll` actually replaces in. The shell
+/// must show `total` before Replace All whenever it exceeds
+/// `count`, so a header match is never edited silently
+/// (Dot PR #28 P2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindStatus {
+    pub count: usize,
+    pub current: Option<usize>,
+    pub total: usize,
+}
+
+/// Outcome of one Replace click (batch 11), from the engine
+/// `edit.replace` result: `replaced` is 0 when the selection
+/// was not a match yet (the click only selected the next
+/// match, Word behavior) and 1 when it replaced.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReplaceStatus {
+    pub replaced: usize,
+    pub remaining: usize,
+    pub current: Option<usize>,
+}
+
+/// Opaque selection snapshot for Esc-closes-find-bar: the
+/// exact selection plus the document revision it belongs to.
+/// Restoring after an edit (replace) would point into changed
+/// text, so restore only applies at the same revision.
+#[derive(Clone, Debug)]
+pub struct SavedSelection {
+    selection: Selection,
+    revision: u64,
+}
+
 /// Unit grabbed by a double/triple click: dragging after it
 /// extends the selection a whole word/paragraph at a time
 /// (Word behavior), anchored on the originally clicked unit.
@@ -192,6 +230,19 @@ pub struct DocumentView {
     /// focus loss (`cancel_drag`), by any mutation, and by a
     /// direct `hit`.
     drag: Option<DragGesture>,
+    /// Find-bar matches (batch 11): body-story match ranges
+    /// from the last engine search, fenced to the bridge
+    /// revision they were computed at. Any mutation bumps the
+    /// revision, which makes these stale (`find_stale`) until
+    /// the shell refreshes them — stale ranges are never
+    /// painted.
+    find_matches: Vec<(Pos, Pos)>,
+    /// Matches in every shown story at `find_revision`
+    /// (Replace All scope; `find_matches` is body-only).
+    find_total: usize,
+    find_query: String,
+    find_match_case: bool,
+    find_revision: u64,
 }
 
 impl DocumentView {
@@ -230,6 +281,11 @@ impl DocumentView {
             edits_since_autosave: 0,
             last_autosaved_revision: None,
             drag: None,
+            find_matches: Vec::new(),
+            find_total: 0,
+            find_query: String::new(),
+            find_match_case: false,
+            find_revision: 0,
         }
     }
 
@@ -1142,6 +1198,358 @@ impl DocumentView {
             ))
         }
     }
+    // --- Find & replace (batch 11): engine commands only.
+    // Search is `edit.advancedFind` (populates every body
+    // match without moving the selection, so typing in the
+    // find bar never jumps the caret per keystroke),
+    // next/previous are `edit.findNext`/`edit.findPrevious`
+    // (they re-search and select, wrapping), replace is
+    // `edit.replace` / `edit.replaceAll` (one undo step for
+    // Replace All; the engine's protected-document guard
+    // refuses or limits them — nothing is faked here).
+    // Scope honesty (Dot PR #28 P2): highlights/navigation
+    // cover the body, but `edit.replaceAll` covers every
+    // shown story, so every status also carries the exact
+    // all-story `total` counted before the click.
+    // Queries and replacements are literal text
+    // (`special: false`): `^p` typed in the bar is two
+    // characters, not a paragraph mark.
+
+    fn find_params(&self) -> serde_json::Value {
+        serde_json::json!({
+            "text": self.find_query,
+            "matchCase": self.find_match_case,
+            "wholeWord": false,
+            "regex": false,
+            "wildcards": false,
+            "special": false,
+        })
+    }
+
+    /// Re-run the body search without moving the selection
+    /// and adopt the engine's match list at this revision.
+    /// Also count every match in every other shown story —
+    /// exactly the stories engine `edit.replaceAll` covers
+    /// (`doc.shown_stories()`: headers, footers, footnotes,
+    /// endnotes, text boxes) — so the shell can state the
+    /// Replace All total before the click instead of letting
+    /// it silently edit outside the highlighted body scope
+    /// (Dot PR #28 P2). Per-story counting uses the engine's
+    /// own pure `edit.find`, which searches the caret's
+    /// story: park a caret at each story's start, count,
+    /// then restore the selection exactly and re-run the
+    /// body search last so the engine's find state is the
+    /// body list the bar highlights. No mutation, no dirty
+    /// flag, no undo step, no revision bump.
+    fn find_refresh_matches(&mut self) -> Result<(), String> {
+        if self.find_query.is_empty() {
+            self.find_matches.clear();
+            self.find_total = 0;
+            self.find_revision = self.revision;
+            return Ok(());
+        }
+        let saved_sel = self.session.sel.clone();
+        let mut outside_body = 0usize;
+        let mut count_result: Result<(), String> = Ok(());
+        for story in self.session.doc.shown_stories() {
+            if story == StoryRef::Body {
+                continue;
+            }
+            let Some(path) = self.session.doc.para_paths(story).into_iter().next() else {
+                continue;
+            };
+            self.session.sel = Selection::caret(Pos {
+                story,
+                path,
+                off: 0,
+            });
+            match self.run("edit.find", self.find_params()) {
+                Ok(_) => outside_body += self.session.find.results.len(),
+                Err(e) => {
+                    count_result = Err(e);
+                    break;
+                }
+            }
+        }
+        self.session.sel = saved_sel;
+        count_result?;
+        let mut params = self.find_params();
+        params["in"] = serde_json::json!("main");
+        self.run("edit.advancedFind", params)?;
+        self.find_matches = self.session.find.results.clone();
+        self.find_total = self.find_matches.len() + outside_body;
+        self.find_revision = self.revision;
+        Ok(())
+    }
+
+    /// Status from the adopted matches: `current` is the
+    /// match the selection exactly covers, if any — clicking
+    /// away from a match honestly drops the "n of m" anchor.
+    pub fn find_status(&self) -> FindStatus {
+        if self.find_revision != self.revision {
+            return FindStatus::default();
+        }
+        let ordered = self.session.sel.ordered();
+        FindStatus {
+            count: self.find_matches.len(),
+            current: self
+                .find_matches
+                .iter()
+                .position(|(a, b)| *a == ordered.0 && *b == ordered.1),
+            total: self.find_total,
+        }
+    }
+
+    /// Whether the adopted matches predate the latest edit
+    /// (typing/undo/replace while the bar is open). The shell
+    /// refreshes before painting; stale ranges never paint.
+    pub fn find_stale(&self) -> bool {
+        !self.find_query.is_empty() && self.find_revision != self.revision
+    }
+
+    /// Refresh stale matches after an edit made outside the
+    /// find bar, without moving the selection.
+    pub fn find_refresh(&mut self) -> Result<FindStatus, String> {
+        self.find_refresh_matches()?;
+        Ok(self.find_status())
+    }
+
+    /// Set the query (typing in the find bar, or toggling
+    /// Match Case): highlight every match and select the
+    /// first match at or after the current selection start,
+    /// wrapping to the first. An empty query clears the
+    /// highlights and leaves the selection alone. No match
+    /// leaves the selection alone too — the bar reports 0.
+    pub fn find(&mut self, query: &str, match_case: bool) -> Result<FindStatus, String> {
+        self.find_query = query.to_string();
+        self.find_match_case = match_case;
+        self.find_refresh_matches()?;
+        if !self.find_matches.is_empty() {
+            let from = self.session.sel.ordered().0;
+            let idx = self
+                .find_matches
+                .iter()
+                .position(|(a, _)| *a >= from)
+                .unwrap_or(0);
+            let (a, b) = self.find_matches[idx].clone();
+            self.session.sel = Selection {
+                anchor: a.clone(),
+                focus: b,
+            };
+            self.session.page_hint = self
+                .layout
+                .caret_on(&a, self.session.page_hint)
+                .map(|c| c.page)
+                .unwrap_or(self.session.page_hint);
+            self.drag = None;
+        }
+        Ok(self.find_status())
+    }
+
+    /// Next/previous match (Enter / Shift+Enter, buttons):
+    /// the engine re-searches from the selection and wraps.
+    /// No matches is a status (0), not an error.
+    fn find_step(&mut self, next: bool) -> Result<FindStatus, String> {
+        if self.find_query.is_empty() {
+            return Ok(FindStatus::default());
+        }
+        // Stepping after an edit outside the bar must recount
+        // first, or the all-story total would describe the
+        // pre-edit document.
+        if self.find_stale() {
+            self.find_refresh_matches()?;
+        }
+        let id = if next {
+            "edit.findNext"
+        } else {
+            "edit.findPrevious"
+        };
+        match self.run(id, self.find_params()) {
+            Ok(_) => {
+                self.find_matches = self.session.find.results.clone();
+                self.find_revision = self.revision;
+                self.drag = None;
+                if let Some((page, _)) = self.caret_rect() {
+                    self.session.page_hint = page;
+                }
+                Ok(self.find_status())
+            }
+            Err(e) if e.contains("no matches") => {
+                // No body match to step to; matches outside
+                // the body may still exist and Replace All
+                // would change them, so the total must stand
+                // (never report a plain 0 here).
+                self.find_matches.clear();
+                self.find_revision = self.revision;
+                Ok(FindStatus {
+                    count: 0,
+                    current: None,
+                    total: self.find_total,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn find_next(&mut self) -> Result<FindStatus, String> {
+        self.find_step(true)
+    }
+
+    pub fn find_previous(&mut self) -> Result<FindStatus, String> {
+        self.find_step(false)
+    }
+
+    /// Clear highlights (find bar closed). The query text is
+    /// the shell's to keep for the next open.
+    pub fn find_clear(&mut self) {
+        self.find_matches.clear();
+        self.find_total = 0;
+        self.find_query.clear();
+        self.find_revision = self.revision;
+    }
+
+    /// Highlight rects for every match (page, rect, is the
+    /// selected/current match). Empty when stale — the shell
+    /// refreshes first. The current match also carries the
+    /// ordinary selection overlay; the shell paints it in a
+    /// stronger color so it stands out from the rest.
+    pub fn find_match_rects(&self) -> Vec<(usize, Rect, bool)> {
+        if self.find_revision != self.revision {
+            return Vec::new();
+        }
+        let ordered = self.session.sel.ordered();
+        let mut out = Vec::new();
+        for (a, b) in &self.find_matches {
+            let current = *a == ordered.0 && *b == ordered.1;
+            for (page, r) in
+                self.layout
+                    .selection_rects(&self.session.doc, a, b, self.session.page_hint)
+            {
+                out.push((
+                    page,
+                    Rect {
+                        x: r.x,
+                        y: r.y,
+                        w: r.w,
+                        h: r.h,
+                    },
+                    current,
+                ));
+            }
+        }
+        out
+    }
+
+    /// Replace the selected match and select the next one
+    /// (engine `edit.replace`). When the selection is not a
+    /// match, nothing is replaced and the next match is
+    /// selected instead (`replaced: 0`, Word behavior). A
+    /// protected document refuses through the engine guard
+    /// and the document is left exactly as it was.
+    pub fn replace_one(&mut self, with: &str) -> Result<ReplaceStatus, String> {
+        if self.find_query.is_empty() {
+            return Err("enter text to find first".into());
+        }
+        // Selection is not a match: advance only, through the
+        // pure find-next, so the click records no edit, no
+        // dirty flag, and no undo step. (The engine's
+        // `edit.replace` would do the same advance but book
+        // it as a mutating command.)
+        self.find_refresh_matches()?;
+        if self.find_status().current.is_none() {
+            let st = self.find_next()?;
+            return Ok(ReplaceStatus {
+                replaced: 0,
+                remaining: st.count,
+                current: st.current,
+            });
+        }
+        let mut params = self.find_params();
+        params["with"] = serde_json::json!(with);
+        // Direct session run: a `replaced: 0` click changed
+        // only the selection, so it must not count as an edit
+        // (revision/autosave) the way `run` would book it.
+        let out = self
+            .session
+            .run("edit.replace", &params)
+            .map_err(|e| e.to_string())?;
+        let replaced = out.get("replaced").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let remaining = out.get("remaining").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        if replaced > 0 {
+            self.finish_mutation();
+        } else {
+            self.drag = None;
+        }
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        self.find_refresh_matches()?;
+        Ok(ReplaceStatus {
+            replaced,
+            remaining,
+            current: self.find_status().current,
+        })
+    }
+
+    /// Replace every match (engine `edit.replaceAll`): one
+    /// undo step for the whole batch, across every shown
+    /// story — the `total` the status reported beforehand.
+    /// In a protected document only editable regions change;
+    /// the returned count is what actually changed, so the
+    /// shell can say so when it is fewer than that total.
+    pub fn replace_all(&mut self, with: &str) -> Result<usize, String> {
+        if self.find_query.is_empty() {
+            return Err("enter text to find first".into());
+        }
+        let mut params = self.find_params();
+        params["with"] = serde_json::json!(with);
+        let out = self
+            .session
+            .run("edit.replaceAll", &params)
+            .map_err(|e| e.to_string())?;
+        let replaced = out.get("replaced").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        if replaced > 0 {
+            self.finish_mutation();
+            // Replace All leaves the old selection positions
+            // pointing into changed text; collapse to a valid
+            // caret at the selection start, clamped to its
+            // paragraph, instead of painting a stale range.
+            let (a, _) = self.session.sel.ordered();
+            let len = self.session.doc.para_at(&a).map(|p| p.len()).unwrap_or(0);
+            let caret = Pos {
+                off: a.off.min(len),
+                ..a
+            };
+            self.session.sel = Selection::caret(caret);
+        }
+        self.find_refresh_matches()?;
+        Ok(replaced)
+    }
+
+    /// Snapshot the selection before the find bar moves it.
+    pub fn save_selection(&self) -> SavedSelection {
+        SavedSelection {
+            selection: self.session.sel.clone(),
+            revision: self.revision,
+        }
+    }
+
+    /// Restore a snapshot (Esc closes the bar). Only at the
+    /// same revision: after a replace the saved positions
+    /// describe text that no longer exists, so the current
+    /// selection stands. Returns whether it restored.
+    pub fn restore_selection(&mut self, saved: &SavedSelection) -> bool {
+        if saved.revision != self.revision {
+            return false;
+        }
+        self.session.sel = saved.selection.clone();
+        self.drag = None;
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        true
+    }
+
     pub fn can_undo(&self) -> bool {
         self.session.can_undo()
     }
@@ -1156,6 +1564,11 @@ impl DocumentView {
             return Ok(());
         }
         self.run("edit.undo", serde_json::json!({}))?;
+        // The engine marks undo/redo `.pure()` (no new undo
+        // step), but they swap the whole document: without
+        // this, layout, scene cache, and caret geometry stay
+        // at the pre-undo state (Dot PR #27 P3 geometry).
+        self.finish_mutation();
         Ok(())
     }
     pub fn redo(&mut self) -> Result<(), String> {
@@ -1163,6 +1576,7 @@ impl DocumentView {
             return Ok(());
         }
         self.run("edit.redo", serde_json::json!({}))?;
+        self.finish_mutation();
         Ok(())
     }
 
@@ -1580,6 +1994,13 @@ mod selection_tests;
 /// active state, undo, save/reopen.
 #[cfg(test)]
 mod style_list_tests;
+
+/// Batch 11 find/replace tests: count/current, next/previous
+/// wrap, match case, highlight rects, stale fencing, replace
+/// one/all, one-undo Replace All, protected guard, Esc
+/// snapshot, save/reopen.
+#[cfg(test)]
+mod find_replace_tests;
 
 #[cfg(test)]
 mod tests {

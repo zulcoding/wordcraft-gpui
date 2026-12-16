@@ -13,6 +13,22 @@ limits, no daily-driver claim.
   with indent/outdent levels from the toolbar and keyboard
   (Ctrl+Alt+1/2/3, Ctrl+Shift+N/L, Ctrl+M / Ctrl+Shift+M);
   Enter continues a list, Enter on an empty item exits it
+- Find & replace bar (Ctrl+F / Ctrl+H, toolbar Find):
+  literal query with match count, next/previous (Enter /
+  Shift+Enter, buttons), every match highlighted with the
+  current match in orange, Match Case (Aa) toggle, Replace
+  and Replace All (one undo step) through the engine
+  commands; protected documents only change inside editable
+  regions and the bar says how many actually changed; Esc
+  closes, restores the pre-open selection and scrolls it
+  back into view, and returns focus to the document.
+  Highlights and next/previous cover the body text;
+  Replace All follows the engine across headers, footers,
+  footnotes, endnotes, and text boxes, and the bar states
+  that exact all-story total before the click whenever it
+  exceeds the body count. No
+  whole-word/regex/wildcard options in the bar yet, and
+  `^p`-style codes are literal text
 - Atomic .docx save (tmp + fsync + ZIP check + rename),
   first-save `.bak`, Save As, unsaved guard on Open/close
 - Autosave recovery copy (30s / 50 edits, 2s idle) beside the
