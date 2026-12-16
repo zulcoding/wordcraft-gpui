@@ -3845,7 +3845,11 @@ mod tests {
         // Enter at the item end continues the list with an
         // empty item; Enter on that empty item exits it.
         view.update(cx, |shell, _| {
-            shell.doc.borrow_mut().nav("caret.end", false).unwrap();
+            // Caret to the paragraph end (caret.end is only
+            // the line end in this wrapped paragraph).
+            let mut doc = shell.doc.borrow_mut();
+            let len = doc.paragraph_text().len();
+            doc.set_paragraph_selection_bytes(len, len);
         });
         cx.simulate_keystrokes("enter");
         let (kind, level, after, caret) = state(cx);
