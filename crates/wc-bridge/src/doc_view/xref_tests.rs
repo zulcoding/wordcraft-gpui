@@ -751,7 +751,7 @@ fn update_fields_pageref_follows_toc_growth_in_one_click() {
     v.set_para_style(ParaStyle::Heading1).unwrap();
     v.nav("caret.docStart", false).unwrap();
     assert!(!v.insert_toc(1).unwrap(), "table inserted");
-    for _ in 0..10 {
+    for _ in 0..30 {
         if v.paragraph_text().starts_with("See page") {
             break;
         }
@@ -770,7 +770,7 @@ fn update_fields_pageref_follows_toc_growth_in_one_click() {
     // target, so they do not move it themselves —
     // only the table's growth on update can, by
     // more than a page of new entries.
-    for _ in 0..10 {
+    for _ in 0..30 {
         if v.paragraph_text().starts_with("Chapter") {
             break;
         }
@@ -875,7 +875,7 @@ fn update_fields_pageref_after_heading_field_grows_toc() {
     }
     v.nav("caret.docStart", false).unwrap();
     assert!(!v.insert_toc(1).unwrap());
-    for _ in 0..60 {
+    for _ in 0..30 {
         if v.paragraph_text().starts_with("See page") {
             break;
         }
@@ -938,13 +938,64 @@ fn update_fields_property_setter_one_pass_semantics() {
     let text = body_text(&v);
     assert!(text.contains("Reader Lama"), "{text:?}");
     assert_eq!(v.session.doc.core.title, "Baru");
-    // With TOC: refuse, nothing changes.
+    // With TOC: still one-pass reader semantics.
+    v.session.doc.core.title = "Lama".into();
     v.nav("caret.docStart", false).unwrap();
     v.set_para_style(ParaStyle::Heading1).unwrap();
     assert!(!v.insert_toc(1).unwrap());
-    let before = body_text(&v);
-    let title_before = v.session.doc.core.title.clone();
-    assert!(v.update_fields().is_err());
-    assert_eq!(body_text(&v), before);
-    assert_eq!(v.session.doc.core.title, title_before);
+    v.update_fields().unwrap();
+    assert!(body_text(&v).contains("Reader Lama"), "{:?}", body_text(&v));
+    assert_eq!(v.session.doc.core.title, "Baru");
+}
+
+#[test]
+fn update_fields_pageref_without_toc_after_field_grows() {
+    let mut text = String::from("See page \n");
+    for _ in 0..30 {
+        text.push_str("Word T word\n");
+    }
+    text.push_str("Target");
+    let mut v = view(&text);
+    for _ in 0..30 {
+        v.nav("caret.paraDown", false).unwrap();
+        v.set_paragraph_selection_bytes(5, 6);
+        v.session
+            .run(
+                "insert.field",
+                &serde_json::json!({"instr":"TITLE","result":"T"}),
+            )
+            .unwrap();
+    }
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(v.paragraph_text(), "Target");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    let end = v.paragraph_text().len();
+    v.set_paragraph_selection_bytes(end, end);
+    let page = v
+        .insert_cross_reference(&CrossRefKind::Heading, "Target", CrossRefShow::Page)
+        .unwrap();
+    v.session.doc.core.title = "LongTitleWord\n".repeat(20).trim().to_string();
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    let pageref = text
+        .lines()
+        .find_map(|l| l.strip_prefix("See page "))
+        .unwrap()
+        .trim()
+        .to_string();
+    assert_ne!(
+        pageref, page,
+        "target moved, PAGEREF final: {pageref} vs {page}"
+    );
+    v.update_fields().unwrap();
+    let text2 = body_text(&v);
+    assert_eq!(
+        text2
+            .lines()
+            .find_map(|l| l.strip_prefix("See page "))
+            .unwrap()
+            .trim(),
+        pageref
+    );
 }

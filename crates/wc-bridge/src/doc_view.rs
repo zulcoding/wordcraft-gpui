@@ -4059,20 +4059,6 @@ impl DocumentView {
     /// undo step, with layout/revision bookkeeping
     /// once, on the final state.
     pub fn update_fields(&mut self) -> Result<(), String> {
-        // Dot PR #41 round 4 P2: fixpoint passes
-        // must not re-run property-setter fields
-        // (TITLE "New" after a TITLE reader would
-        // rewrite the reader on pass 2, changing
-        // one-pass semantics). With a TOC the
-        // extra passes are needed for PAGEREF, so
-        // that combination refuses unchanged;
-        // without a TOC one pass runs as before.
-        if self.has_toc() && self.has_property_setter_field() {
-            return Err(
-                "Update Fields cannot keep page references exact while a field sets a document property; nothing was changed"
-                    .to_string(),
-            );
-        }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
         let preserved =
@@ -4100,30 +4086,38 @@ impl DocumentView {
             } else if preserved {
                 self.session.join_next_undo();
             }
-            // Fixpoint (Dot PR #41 round 3 P2): a
-            // field result inside a heading (cached
-            // TITLE short, property long) can grow
-            // the TOC during the field pass itself,
-            // after PAGEREF pages were snapshotted
-            // from the shorter layout. Repeat the
-            // engine pass until the document is
-            // stable, so the last pass snapshots
-            // pages from the final field results
-            // and final TOC; bounded, and a
-            // document that never stabilizes
-            // refuses with everything restored.
-            for pass in 0..if self.has_toc() { 4 } else { 1 } {
+            // One general pass, then PAGEREF-only
+            // passes (Dot PR #41 rounds 3-5 P2):
+            // PAGEREF pages are snapshotted before
+            // field results are written, so a field
+            // that grows (TITLE in a heading, with
+            // or without a TOC) can move its target
+            // after the snapshot. Extra engine
+            // passes recompute PAGEREF from the
+            // final layout, but every non-PAGEREF
+            // field result and the core properties
+            // are restored from before the extra
+            // pass, so setter/reader one-pass
+            // semantics never re-run. Bounded;
+            // unstable refuses with restore.
+            for pass in 0..4 {
                 if pass > 0 || self.has_toc() {
                     self.session.join_next_undo();
                 }
                 let before = self.session.doc.clone();
+                if pass > 0 {
+                    self.session.touch();
+                }
                 self.session
                     .run(
                         "references.updateFields",
                         &serde_json::json!({ "all": true }),
                     )
                     .map_err(|e| e.to_string())?;
-                if self.session.doc == before || !self.has_toc() {
+                if pass > 0 {
+                    Self::restore_non_pageref_results(&before, &mut self.session.doc);
+                }
+                if pass > 0 && self.session.doc == before {
                     return Ok(());
                 }
             }
@@ -4158,42 +4152,49 @@ impl DocumentView {
         field.name == "TOC" && !field.is_table_of_figures()
     }
 
-    fn has_property_setter_field(&self) -> bool {
+    fn restore_non_pageref_results(
+        before: &wordcraft_engine::doc::Document,
+        doc: &mut wordcraft_engine::doc::Document,
+    ) {
         use wordcraft_engine::doc::InlineObject;
-        let stories = std::iter::once(StoryRef::Body)
-            .chain(self.session.doc.parts.keys().map(|k| StoryRef::Part(*k)));
+        doc.core.clone_from(&before.core);
+        let stories: Vec<StoryRef> = std::iter::once(StoryRef::Body)
+            .chain(before.parts.keys().map(|k| StoryRef::Part(*k)))
+            .collect();
         for story in stories {
-            for path in self.session.doc.para_paths(story) {
-                let Some(para) = self.session.doc.para(story, &path) else {
+            for path in before.para_paths(story) {
+                let Some(old) = before.para(story, &path) else {
                     continue;
                 };
-                for object in &para.objects {
-                    let InlineObject::Field {
-                        instr,
-                        locked: false,
-                        ..
-                    } = object
-                    else {
-                        continue;
-                    };
-                    let field = wordcraft_engine::cmd::references::FieldCode::parse(instr);
-                    if matches!(
-                        field.name.as_str(),
-                        "TITLE"
-                            | "SUBJECT"
-                            | "AUTHOR"
-                            | "KEYWORDS"
-                            | "COMMENTS"
-                            | "USERNAME"
-                            | "USERINITIALS"
-                    ) && !field.args.is_empty()
+                let results: Vec<Option<String>> = old
+                    .objects
+                    .iter()
+                    .map(|o| match o {
+                        InlineObject::Field { instr, result, .. }
+                            if wordcraft_engine::cmd::references::FieldCode::parse(instr).name
+                                != "PAGEREF" =>
+                        {
+                            Some(result.clone())
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                let Ok(para) = doc.para_mut(story, &path) else {
+                    continue;
+                };
+                for (object, result) in para.objects.iter_mut().zip(results) {
+                    if let (
+                        InlineObject::Field {
+                            result: current, ..
+                        },
+                        Some(result),
+                    ) = (object, result)
                     {
-                        return true;
+                        *current = result;
                     }
                 }
             }
         }
-        false
     }
 
     /// Whether the body holds the engine's own table of
