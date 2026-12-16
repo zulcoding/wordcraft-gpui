@@ -4848,9 +4848,15 @@ impl Shell {
 
     /// Apply link: the address field, or a place in
     /// this document when a target row was clicked.
-    /// The display-text field rides along either way;
-    /// the engine's kept-text warning becomes the
-    /// status instead of a success claim.
+    /// The display-text field rides along either way,
+    /// literally — its leading/trailing spaces are
+    /// never trimmed (Dot PR #40 P2), so an unedited
+    /// prefill that includes the selection's spaces
+    /// stays the bridge's same-address no-op and spaces
+    /// the user added are an edit; only an empty field
+    /// means keep-the-selection. The engine's kept-text
+    /// warning becomes the status instead of a success
+    /// claim.
     fn link_apply_click(&mut self, place: Option<LinkDestination>) {
         if !self.links_pin_current() {
             return;
@@ -4877,11 +4883,10 @@ impl Shell {
             LinkDestination::Bookmark(name) => format!("bookmark {name}"),
             LinkDestination::Heading(_) => "the heading".into(),
         };
-        let text = text.trim();
         let result = self
             .doc
             .borrow_mut()
-            .insert_link(&destination, (!text.is_empty()).then_some(text))
+            .insert_link(&destination, (!text.is_empty()).then_some(text.as_str()))
             .map(|warning| match warning {
                 Some(warning) => warning,
                 None => format!("Linked to {label}"),

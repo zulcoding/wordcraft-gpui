@@ -3243,14 +3243,23 @@ impl DocumentView {
     /// claiming the display text was applied.
     /// Re-applying the address the selection already
     /// uniformly carries, with its own text, is a no-op
-    /// with no checkpoint. A bad address or display
-    /// text is refused before any command runs.
+    /// with no checkpoint. Display text is literal:
+    /// leading/trailing spaces are preserved, never
+    /// trimmed (Dot PR #40 P2) — an unedited prefill of
+    /// a selection that includes its spaces compares
+    /// equal to that selection and stays the no-op
+    /// above, while spaces the user added around the
+    /// selection's text are an edit that retypes it.
+    /// Only an empty text means "keep the selection /
+    /// use the address"; a spaces-only text is literal
+    /// display text. A bad address or display text is
+    /// refused before any command runs.
     pub fn insert_link(
         &mut self,
         destination: &LinkDestination,
         text: Option<&str>,
     ) -> Result<Option<String>, String> {
-        let text = text.map(str::trim).filter(|t| !t.is_empty());
+        let text = text.filter(|t| !t.is_empty());
         if let Some(text) = text
             && (text.len() > 4096 || text.chars().any(|c| c.is_control()))
         {
@@ -3441,48 +3450,73 @@ impl DocumentView {
         Ok(moved)
     }
 
-    /// Whether the body holds a table of contents the
-    /// engine's Update/Remove would act on (batch 23):
-    /// a top-level `TOC` field (not a table of figures,
-    /// `TOC \c`/`\a`), or an imported top-level TOC
-    /// range field an update would convert. A TOC
-    /// inside a table or a header is not this — the
-    /// engine's table is body-anchored, and claiming
-    /// one would offer Update/Remove buttons that do
-    /// nothing. Read-only.
-    pub fn has_toc(&self) -> bool {
-        use wordcraft_engine::doc::InlineObject;
-        fn is_toc(instr: &str) -> bool {
-            let mut words = instr.split_whitespace();
-            let name = words
-                .next()
-                .unwrap_or_default()
-                .trim_start_matches('=')
-                .to_ascii_uppercase();
-            name == "TOC"
-                && !words.any(|word| {
-                    word.strip_prefix('\\').is_some_and(|switch| {
-                        switch
-                            .chars()
-                            .next()
-                            .is_some_and(|c| c == 'c' || c == 'a' || c == 'C' || c == 'A')
-                    })
+    /// A `TOC` field instruction that is a table of
+    /// contents, not a table of figures (`TOC \c`/`\a`).
+    fn is_toc_instr(instr: &str) -> bool {
+        let mut words = instr.split_whitespace();
+        let name = words
+            .next()
+            .unwrap_or_default()
+            .trim_start_matches('=')
+            .to_ascii_uppercase();
+        name == "TOC"
+            && !words.any(|word| {
+                word.strip_prefix('\\').is_some_and(|switch| {
+                    switch
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c == 'c' || c == 'a' || c == 'C' || c == 'A')
                 })
-        }
-        let doc = &self.session.doc;
-        doc.body.iter().any(|block| {
-            block.as_para().is_some_and(|para| {
-                para.objects.iter().any(
-                    |object| matches!(object, InlineObject::Field { instr, .. } if is_toc(instr)),
-                )
             })
-        }) || doc.field_ranges(StoryRef::Body).iter().any(|range| {
-            range.depth == 0
-                && !range.locked
-                && range.start.path.depth() == 0
-                && range.end.path.depth() == 0
-                && is_toc(&range.instr)
+    }
+
+    /// Whether the body holds the engine's own table of
+    /// contents: a top-level `TOC` field paragraph (not
+    /// a table of figures), the shape the engine's
+    /// `references.removeToc` removes directly.
+    fn has_engine_toc(&self) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        self.session.doc.body.iter().any(|block| {
+            block.as_para().is_some_and(|para| {
+                para.objects.iter().any(|object| {
+                    matches!(object, InlineObject::Field { instr, .. } if Self::is_toc_instr(instr))
+                })
+            })
         })
+    }
+
+    /// How many imported top-level TOC range fields the
+    /// body holds: an unlocked `FieldStart`…`FieldEnd`
+    /// TOC an update would convert to the engine's
+    /// table (a locked, nested, in-table, or
+    /// table-of-figures range is not one — the engine
+    /// would not convert it either).
+    fn imported_toc_ranges(&self) -> usize {
+        self.session
+            .doc
+            .field_ranges(StoryRef::Body)
+            .iter()
+            .filter(|range| {
+                range.depth == 0
+                    && !range.locked
+                    && range.start.path.depth() == 0
+                    && range.end.path.depth() == 0
+                    && Self::is_toc_instr(&range.instr)
+            })
+            .count()
+    }
+
+    /// Whether the body holds a table of contents the
+    /// panel's Update/Replace/Remove would act on
+    /// (batch 23): the engine's own table, or an
+    /// imported TOC range field (update/replace convert
+    /// it in the engine; remove converts then removes,
+    /// see [`Self::remove_toc`]). A TOC inside a table
+    /// or a header is not this — the engine's table is
+    /// body-anchored, and claiming one would offer
+    /// buttons that do nothing. Read-only.
+    pub fn has_toc(&self) -> bool {
+        self.has_engine_toc() || self.imported_toc_ranges() > 0
     }
 
     /// Insert a table of contents at the caret, or
@@ -3492,8 +3526,17 @@ impl DocumentView {
     /// hyperlinked entries, page numbers with dot
     /// leaders, title "Contents". Returns whether an
     /// existing table was replaced. The caret lands
-    /// after the table, as Word leaves it. A caret
-    /// outside the main text is the engine's refusal.
+    /// after the table, as Word leaves it. A selection
+    /// is never deleted by the insert (Dot PR #40 P2):
+    /// the engine command deletes the selection before
+    /// inserting, so the bridge first collapses it to
+    /// its end — the table lands after the selected
+    /// text, which stays, forward or backward
+    /// selection alike. A refusal (a caret outside the
+    /// main text, a protected document) restores the
+    /// exact selection collapsed for the insert,
+    /// backward selections included, and changes
+    /// nothing else.
     pub fn insert_toc(&mut self, levels: u8) -> Result<bool, String> {
         if !(1..=9).contains(&levels) {
             return Err(format!(
@@ -3501,7 +3544,17 @@ impl DocumentView {
             ));
         }
         let replaced = self.has_toc();
-        self.run("references.toc", serde_json::json!({ "levels": levels }))?;
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let (_, end) = self.session.sel.ordered();
+        self.session.sel = Selection::caret(end);
+        if let Err(e) = self.run("references.toc", serde_json::json!({ "levels": levels })) {
+            self.session.restore(snapshot);
+            // The collapse alone must not end a navigated
+            // tracked change the refusal leaves untouched.
+            self.change_target = change_target;
+            return Err(e);
+        }
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;
         }
@@ -3524,12 +3577,62 @@ impl DocumentView {
     /// Remove the table of contents, title and entries
     /// (engine `references.removeToc`, batch 23). With
     /// no table this is `Ok(false)` and changes
-    /// nothing.
+    /// nothing. An imported TOC range field is removed
+    /// too (Dot PR #40 P2): the engine's remove only
+    /// acts on its own table shape and would silently
+    /// leave the range standing while this reported
+    /// success, so the bridge first lets the engine
+    /// convert the range (`references.updateToc`, as an
+    /// update does) and then removes the converted
+    /// table — both joined into the one undo step a
+    /// single Remove click is, and verified: if the
+    /// range did not actually go, the whole attempt is
+    /// restored and refused instead of claimed. A
+    /// refusal (protected document) likewise restores
+    /// document, history, and selection exactly.
     pub fn remove_toc(&mut self) -> Result<bool, String> {
         if !self.has_toc() {
             return Ok(false);
         }
-        self.run("references.removeToc", serde_json::json!({}))?;
+        if self.has_engine_toc() {
+            self.run("references.removeToc", serde_json::json!({}))?;
+        } else {
+            let ranges_before = self.imported_toc_ranges();
+            let snapshot = self.session.edit_snapshot();
+            self.session.checkpoint("Remove Table of Contents");
+            // Convert, then remove, inside the checkpoint
+            // above: one undo brings the imported range
+            // back exactly, never the converted table.
+            // Run on the session directly, not through
+            // `run`, so layout/revision bookkeeping
+            // happens once, on the final state
+            // (`finish_mutation` below).
+            let converted = {
+                self.session.join_next_undo();
+                self.session
+                    .run("references.updateToc", &serde_json::json!({}))
+                    .map_err(|e| e.to_string())
+            };
+            let removed = converted.and_then(|_| {
+                self.session.join_next_undo();
+                self.session
+                    .run("references.removeToc", &serde_json::json!({}))
+                    .map_err(|e| e.to_string())
+            });
+            if let Err(e) = removed {
+                self.session.restore(snapshot);
+                return Err(e);
+            }
+            if self.has_engine_toc() || self.imported_toc_ranges() >= ranges_before {
+                self.session.restore(snapshot);
+                return Err(
+                    "this imported table of contents could not be removed — update it first, then remove it"
+                        .into(),
+                );
+            }
+            self.change_target = None;
+            self.finish_mutation();
+        }
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;
         }

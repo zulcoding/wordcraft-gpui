@@ -206,6 +206,53 @@ fn hyperlink_insert_edit_remove_and_targets() {
         "no-link removal bumps nothing"
     );
 
+    // Display text is literal, spaces included (Dot
+    // PR #40 P2): a selection that includes its spaces,
+    // re-applied with that exact unedited text and the
+    // same address, is the no-op — trimming would have
+    // retyped it and eaten the spaces. Spaces added
+    // around the text are an edit and retype literally,
+    // even at the same address.
+    let mut v = view("Alpha beta gamma.");
+    v.set_paragraph_selection_bytes(5, 11);
+    assert_eq!(v.selected_text(), " beta ");
+    v.insert_link(&url("https://example.com"), Some(" beta "))
+        .unwrap();
+    v.set_paragraph_selection_bytes(5, 11);
+    assert_eq!(v.link_state(), LinkState::One("https://example.com".into()));
+    let content = v.content_revision();
+    assert_eq!(
+        v.insert_link(&url("https://example.com"), Some(" beta "))
+            .unwrap(),
+        None
+    );
+    assert_eq!(v.content_revision(), content, "unedited spaces: no-op");
+    assert_eq!(body_text(&v), "Alpha beta gamma.");
+    v.set_paragraph_selection_bytes(5, 11);
+    assert_eq!(
+        v.insert_link(&url("https://example.com"), Some("  beta  "))
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        body_text(&v),
+        "Alpha  beta  gamma.",
+        "added spaces retype literally: {:?}",
+        body_text(&v)
+    );
+
+    // At a caret the literal spaces are inserted linked;
+    // a spaces-only display text is literal too, not
+    // the empty-field address fallback.
+    let mut v = view("Alpha.");
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_link(&url("https://example.com"), Some(" Example "))
+        .unwrap();
+    assert_eq!(body_text(&v), "Alpha. Example ");
+    v.insert_link(&url("https://example.org"), Some("   "))
+        .unwrap();
+    assert_eq!(body_text(&v), "Alpha. Example    ");
+
     // Refusals change nothing: bad address, bad display
     // text, missing bookmark, non-heading block,
     // read-only document.
@@ -449,6 +496,193 @@ fn toc_insert_update_remove_and_honesty() {
     doc.body.push(para_block(para));
     let v = DocumentView::from_session(Session::new(doc), "b23".into());
     assert!(!v.has_toc(), "TOC \\c is a table of figures");
+
+    // Inserting over a selection never deletes it (Dot
+    // PR #40 P2): the bridge collapses to the selection
+    // end first, forward or backward, so the selected
+    // text stays and the table lands after it.
+    for (anchor, focus) in [(6, 10), (10, 6)] {
+        let mut v = view("Alpha beta gamma.\nDelta epsilon.");
+        v.set_paragraph_selection_bytes(anchor, focus);
+        assert_eq!(v.selected_text(), "beta");
+        assert!(!v.insert_toc(3).unwrap(), "inserted, not replaced");
+        assert!(v.has_toc());
+        let text = body_text(&v);
+        assert!(
+            text.contains("Alpha beta") && text.contains("gamma."),
+            "selected text kept ({anchor},{focus}): {text:?}"
+        );
+        assert!(text.contains("Contents"), "table inserted: {text:?}");
+    }
+
+    // A refused insert restores the exact selection it
+    // collapsed for the attempt, backward included.
+    let mut doc = Document::from_text("Alpha beta gamma.");
+    doc.settings.protection = Some("readOnly".into());
+    let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(10, 6);
+    let content = v.content_revision();
+    assert!(v.insert_toc(3).is_err(), "read-only insert refused");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (10, 6),
+        "backward selection restored exactly"
+    );
+    assert_eq!(v.selected_text(), "beta");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert!(!v.has_toc());
+
+    // An imported TOC range field removes for real
+    // (Dot PR #40 P2): the engine's remove alone would
+    // leave it standing while claiming success. The
+    // bridge converts then removes in one undo step —
+    // one undo brings the imported range (title, old
+    // entry) back, never a converted table.
+    {
+        use wordcraft_engine::doc::props::CharProps;
+        use wordcraft_engine::doc::{InlineObject, Path};
+        let mut doc = Document::from_text("Contents\nOld entry\t9\nAlpha\nBody text.");
+        {
+            let title = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            title.props.style = Some("TOCHeading".into());
+            let entry = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+            entry.props.style = Some("TOC1".into());
+            let n = entry.len();
+            entry
+                .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            entry
+                .insert_object(
+                    0,
+                    InlineObject::FieldStart {
+                        instr: "TOC \\o \"1-3\" \\h".into(),
+                        locked: false,
+                        dirty: false,
+                    },
+                    &CharProps::default(),
+                )
+                .unwrap();
+            let heading = doc.para_mut(StoryRef::Body, &Path::top(2)).unwrap();
+            heading.props.style = Some("Heading1".into());
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.has_toc(), "imported range counts as a table");
+        assert!(v.remove_toc().unwrap(), "imported range removed");
+        assert!(!v.has_toc(), "no table left standing: {:?}", body_text(&v));
+        let text = body_text(&v);
+        assert!(!text.contains("Contents"), "title removed: {text:?}");
+        assert!(!text.contains("Old entry"), "entries removed: {text:?}");
+        assert!(text.contains("Alpha"), "headings stay: {text:?}");
+        assert!(text.contains("Body text."), "body stays: {text:?}");
+        let content = v.content_revision();
+        assert!(!v.remove_toc().unwrap(), "second remove is a no-op");
+        assert_eq!(v.content_revision(), content);
+        v.undo().unwrap();
+        assert!(v.has_toc(), "one undo restores the imported table");
+        let text = body_text(&v);
+        assert!(
+            text.contains("Contents") && text.contains("Old entry"),
+            "undo restores the range as imported: {text:?}"
+        );
+        v.redo().unwrap();
+        assert!(!v.has_toc(), "redo removes it again");
+
+        // A locked imported range is not claimed: remove
+        // is the exact no-op, never a success claim.
+        let mut doc = Document::from_text("Old entry\t9\nAlpha");
+        {
+            let entry = doc.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
+            let n = entry.len();
+            entry
+                .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                .unwrap();
+            entry
+                .insert_object(
+                    0,
+                    InlineObject::FieldStart {
+                        instr: "TOC \\o \"1-3\" \\h".into(),
+                        locked: true,
+                        dirty: false,
+                    },
+                    &CharProps::default(),
+                )
+                .unwrap();
+        }
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        assert!(!v.has_toc(), "locked range is not claimed");
+        let content = v.content_revision();
+        assert!(!v.remove_toc().unwrap());
+        assert_eq!(v.content_revision(), content, "locked no-op bumps nothing");
+        assert!(body_text(&v).contains("Old entry"), "locked entry kept");
+    }
+
+    // Removing an imported range in a protected
+    // document refuses and restores everything: the
+    // range still stands, nothing bumps, not dirty.
+    // Two imported ranges remove one at a time, each
+    // removal real, until none stands.
+    {
+        use wordcraft_engine::doc::props::CharProps;
+        use wordcraft_engine::doc::{InlineObject, Path};
+        let range_doc = |text: &str, paras: &[usize], locked: bool| {
+            let mut doc = Document::from_text(text);
+            for para in paras {
+                let entry = doc.para_mut(StoryRef::Body, &Path::top(*para)).unwrap();
+                let n = entry.len();
+                entry
+                    .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+                    .unwrap();
+                entry
+                    .insert_object(
+                        0,
+                        InlineObject::FieldStart {
+                            instr: "TOC \\o \"1-3\" \\h".into(),
+                            locked,
+                            dirty: false,
+                        },
+                        &CharProps::default(),
+                    )
+                    .unwrap();
+            }
+            doc
+        };
+        let mut doc = range_doc("Old entry\t9\nAlpha\nBody text.", &[0], false);
+        doc.settings.protection = Some("readOnly".into());
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.has_toc());
+        let content = v.content_revision();
+        assert!(v.remove_toc().is_err(), "protected remove refused");
+        assert!(v.has_toc(), "range still stands after refusal");
+        assert!(body_text(&v).contains("Old entry"), "entry kept");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert!(!v.dirty(), "refusal records nothing");
+
+        let doc = range_doc(
+            "First entry\t9\nAlpha\nSecond entry\t9\nBeta",
+            &[0, 2],
+            false,
+        );
+        let mut v = DocumentView::from_session(Session::new(doc), "b23".into());
+        v.nav("caret.docStart", false).unwrap();
+        assert!(v.remove_toc().unwrap(), "first range removed");
+        assert!(v.has_toc(), "second range still stands");
+        assert!(
+            !body_text(&v).contains("First entry"),
+            "{:?}",
+            body_text(&v)
+        );
+        assert!(v.remove_toc().unwrap(), "second range removed");
+        assert!(!v.has_toc(), "no range left: {:?}", body_text(&v));
+        assert!(
+            !body_text(&v).contains("Second entry"),
+            "{:?}",
+            body_text(&v)
+        );
+        assert!(body_text(&v).contains("Alpha") && body_text(&v).contains("Beta"));
+    }
 
     // Read-only refuses the insert and creates nothing.
     let mut doc = Document::from_text("Alpha\nBody.");

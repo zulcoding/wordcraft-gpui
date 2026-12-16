@@ -37,9 +37,16 @@ are the engine's.
   Re-applying the address the selection already
   uniformly carries, with its own text, is a no-op with
   no checkpoint; removing where no link stands is
-  likewise a no-op. Bad addresses (empty, spaces, over
-  4096 bytes) and multi-line display text refuse
-  before any command runs.
+  likewise a no-op. Display text is literal — its
+  leading/trailing spaces are never trimmed, so an
+  unedited prefill that includes the selection's
+  spaces stays that no-op while spaces added around
+  the text are an edit that retypes it (only an empty
+  field means keep-the-selection / use-the-address; a
+  spaces-only field is literal display text). Bad
+  addresses (empty, spaces, over 4096 bytes) and
+  multi-line display text refuse before any command
+  runs.
 - **Bookmark panel** (toolbar Bookmark, Ctrl+Shift+F5 —
   Word's shortcut): name field and Add bookmark
   (Enter) over the selection, one row per visible body
@@ -70,13 +77,21 @@ are the engine's.
   for doing nothing. Entries collect heading styles,
   hyperlinked, with page numbers and dot leaders,
   title "Contents"; the caret lands after the table,
-  as Word leaves it. A table of figures (`TOC \c`) is
+  as Word leaves it. Inserting over a selection never
+  deletes it: the selection collapses to its end
+  first (forward or backward), the table lands after
+  the selected text, and a refused insert restores the
+  exact selection. A table of figures (`TOC \c`) is
   not claimed as a table of contents, and neither is a
   TOC inside a table or header — the engine's table is
   body-anchored, so the heading and buttons never
   offer actions that would do nothing. An imported
   TOC range field counts: an update converts and
-  rebuilds it, as the engine does.
+  rebuilds it, as the engine does, and Remove
+  converts then removes it in one undo step (the
+  engine's remove alone would leave the range
+  standing) — one undo brings the imported range back
+  exactly. A locked range field is not claimed.
 - **Panel honesty** (all three modes, one panel): the
   snapshot is pinned to document + content revision +
   selection at open and re-pinned after each apply; a
