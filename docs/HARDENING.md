@@ -30,16 +30,31 @@ suite runs in ordinary CI (`cargo test --workspace`).
   indent/outdent, alignment, paste, cut+paste) with
   per-step invariants (revision monotonic, pages ≥ 1,
   geometry/counts answer), then the undo invariant:
-  undo-all restores the exact starting document (Markdown
-  snapshot + word count), redo-all restores the exact
-  edited document. Interleaved undo/redo/edit sequences
-  additionally pin that a fresh edit clears the redo stack.
+  undo-all restores the exact starting document, redo-all
+  restores the exact edited document — compared by a
+  canonical, formatting-preserving model snapshot (every
+  paragraph's style-resolved paragraph formatting and its
+  text in runs of equal style-resolved character
+  formatting, so underline/alignment/font/color count;
+  adjacent equal runs coalesce and numbering references
+  normalize to their level definition, so run re-splits
+  and fresh list ids do not false-fail) plus word count.
+  Interleaved undo/redo/edit sequences additionally pin
+  that a fresh edit clears the redo stack.
+  `undo_redo_underline_and_alignment_exact_canonical` pins
+  the formatting a Markdown snapshot cannot see: an
+  underline/alignment-only edit changes the canonical
+  snapshot while the Markdown export stays byte-equal,
+  and undo/redo restore underline and alignment exactly.
 - **Autosave/recovery soak** (`soak_autosave_recovery_cycles`,
   `soak_corrupt_recovery_refused_original_untouched`):
   40 edit → autosave → crash-recover cycles asserting
   dirty/counter/revision bookkeeping, same-revision
-  autosave byte-identity, recovered content per cycle, no
-  leaked `.wc-tmp-*` files, and explicit save clearing the
+  autosave performing no write at all (file
+  inode/ctime/mtime observed unchanged — byte-identity
+  alone would not prove that), recovered content per
+  cycle, no leaked `.wc-tmp-*` files, and explicit save
+  clearing the
   session recovery. Corrupt recovery copies (40 seeded
   mutations) are refused or open usable, with the original
   file byte-identical throughout.
@@ -65,11 +80,13 @@ suite runs in ordinary CI (`cargo test --workspace`).
   malformed file can. A future `cargo-fuzz` target over
   `DocumentView::open_path` would deepen this; it is not
   claimed here.
-- The undo snapshot is the Markdown export: it captures
-  text, structure, headings, lists, and bold/italic, but
-  not alignment/font/color/underline (Markdown drops them),
-  so undo of those is exercised for panics, not verified
-  for exact restoration.
+- The undo snapshot is the canonical effective document:
+  text, structure, and style-resolved paragraph/character
+  formatting (alignment/font/color/underline included).
+  It deliberately excludes orphan style/numbering
+  definitions, internal id counters, selection, dirty
+  state, and revision, so "exact" means the same effective
+  document, not byte-identical internal representation.
 - Soaks are cycle counts on small/large fixtures in CI,
   not wall-clock endurance or real-crash (power loss)
   testing; atomic-write fsync behaviour is asserted only

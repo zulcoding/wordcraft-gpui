@@ -9,9 +9,12 @@
 //! malformed file has — open either succeeds with a usable
 //! document or fails with an error, never a panic, hang, or
 //! a half-built view. The property cases assert the undo
-//! invariant over random edit sequences: undo-all returns
-//! the exact starting document, redo-all returns the exact
-//! edited document. The soaks assert autosave/recovery and
+//! invariant over random edit sequences against a canonical
+//! formatting-preserving model snapshot (see
+//! `canonical_snapshot`): undo-all returns the exact
+//! starting document — underline, alignment, font, and
+//! color included — and redo-all returns the exact edited
+//! document. The soaks assert autosave/recovery and
 //! large documents survive many cycles with counters,
 //! dirty state, and content intact.
 
@@ -48,6 +51,29 @@ impl Rng {
     }
 }
 
+/// Identity of a file on disk for write observation: any
+/// rewrite through the atomic temp-file-plus-rename path
+/// changes the inode, and any in-place write changes
+/// ctime/mtime, so an unchanged tuple proves no write.
+#[cfg(unix)]
+fn file_identity(path: &Path) -> (u64, u64, u64, (i64, i64), Option<std::time::SystemTime>) {
+    use std::os::unix::fs::MetadataExt;
+    let meta = std::fs::metadata(path).unwrap();
+    (
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        (meta.ctime(), meta.ctime_nsec()),
+        meta.modified().ok(),
+    )
+}
+
+#[cfg(not(unix))]
+fn file_identity(path: &Path) -> (u64, Option<std::time::SystemTime>) {
+    let meta = std::fs::metadata(path).unwrap();
+    (meta.len(), meta.modified().ok())
+}
+
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("wc-hardening-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -55,14 +81,100 @@ fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 
-/// Whole-document snapshot through the Markdown exporter:
-/// captures text, paragraph structure, headings, lists, and
-/// bold/italic — the state the undo invariant is about —
-/// without depending on internal id counters a JSON dump
-/// would expose (edits legitimately advance those).
+/// Whole-document snapshot through the Markdown exporter.
+/// Only used for marker-presence checks in the soaks:
+/// Markdown drops underline, alignment, font, and color, so
+/// it must never stand in for the undo invariant (Dot PR #33
+/// P2) — that is [`canonical_snapshot`]'s job.
 fn snapshot(v: &DocumentView) -> String {
     let bytes = io::save_bytes("snapshot.md", &v.session.doc).expect("snapshot export");
     String::from_utf8(bytes).expect("markdown snapshot is UTF-8")
+}
+
+/// Canonical, formatting-preserving snapshot of the document
+/// model: every shown story's paragraphs in document order
+/// (path included, so table structure counts), each with
+/// its style-resolved paragraph formatting (style, alignment,
+/// indents, spacing, numbering), its section props, its
+/// inline objects, its paragraph-mark formatting, and its
+/// text split into runs of equal style-resolved character
+/// formatting (bold/italic/underline/font/size/color/…).
+///
+/// Canonicalization, so equality means "same effective
+/// document", not "same internal representation": adjacent
+/// runs with equal resolved formatting coalesce and empty
+/// runs drop (undo may re-split runs), and a numbering
+/// reference is replaced by its level plus the resolved
+/// level definition (undo/redo may allocate a fresh list id
+/// for the same list). Orphan style/numbering definitions,
+/// id counters, selection, dirty state, and revision are
+/// deliberately excluded — edits legitimately advance those
+/// without changing the effective document.
+fn canonical_snapshot(v: &DocumentView) -> String {
+    let doc = &v.session.doc;
+    let mut paras = Vec::new();
+    for story in doc.shown_stories() {
+        for path in doc.para_paths(story) {
+            let Some(para) = doc.para(story, &path) else {
+                continue;
+            };
+            let style = para.props.style.as_deref();
+            let resolved_para = doc.styles.resolve_para(&para.props);
+            let numbering = resolved_para.numbering;
+            let mut para_value =
+                serde_json::to_value(&resolved_para).expect("resolved para serializes");
+            if let Some(num_ref) = numbering {
+                let definition = doc
+                    .numbering
+                    .level(num_ref.num, num_ref.level)
+                    .map(|level| serde_json::to_value(level).expect("level serializes"));
+                para_value["numbering"] = serde_json::json!({
+                    "level": num_ref.level,
+                    "definition": definition,
+                });
+            }
+            // Runs must cover the whole text, or the snapshot
+            // would silently drop characters — fail loudly.
+            let mut runs: Vec<serde_json::Value> = Vec::new();
+            let mut covered = 0usize;
+            for (range, props) in para.run_ranges() {
+                covered = covered.max(range.end);
+                if range.is_empty() {
+                    continue;
+                }
+                let text = para
+                    .text
+                    .get(range)
+                    .expect("run range inside paragraph text");
+                let format = serde_json::to_value(doc.styles.resolve_char(style, props))
+                    .expect("resolved char serializes");
+                if let Some(last) = runs.last_mut()
+                    && last["format"] == format
+                {
+                    let merged = format!("{}{text}", last["text"].as_str().unwrap_or_default());
+                    last["text"] = serde_json::Value::String(merged);
+                    continue;
+                }
+                runs.push(serde_json::json!({ "text": text, "format": format }));
+            }
+            assert_eq!(
+                covered,
+                para.text.len(),
+                "runs cover the whole paragraph text"
+            );
+            paras.push(serde_json::json!({
+                "story": format!("{story:?}"),
+                "path": path.0,
+                "para": para_value,
+                "section": serde_json::to_value(&para.section).expect("section serializes"),
+                "objects": serde_json::to_value(&para.objects).expect("objects serialize"),
+                "mark": serde_json::to_value(doc.styles.resolve_char(style, &para.mark))
+                    .expect("resolved mark serializes"),
+                "runs": runs,
+            }));
+        }
+    }
+    serde_json::to_string(&paras).expect("canonical snapshot serializes")
 }
 
 /// A document that opened from malformed input must still
@@ -397,7 +509,7 @@ fn property_random_edit_sequences_undo_redo_invariant() {
             )),
             "property".into(),
         );
-        let initial = snapshot(&v);
+        let initial = canonical_snapshot(&v);
         let initial_words = v.word_count();
         let mut rng = Rng::new(seed);
         let mut last_revision = v.revision();
@@ -416,12 +528,12 @@ fn property_random_edit_sequences_undo_redo_invariant() {
             let _ = v.paragraph_text();
             let _ = v.caret_rect();
         }
-        let edited = snapshot(&v);
+        let edited = canonical_snapshot(&v);
         let edited_words = v.word_count();
 
         let undone = undo_all(&mut v, &format!("seed {seed}"));
         assert_eq!(
-            snapshot(&v),
+            canonical_snapshot(&v),
             initial,
             "seed {seed}: undo-all ({undone} steps) must restore the start"
         );
@@ -434,7 +546,7 @@ fn property_random_edit_sequences_undo_redo_invariant() {
 
         let redone = redo_all(&mut v, &format!("seed {seed}"));
         assert_eq!(
-            snapshot(&v),
+            canonical_snapshot(&v),
             edited,
             "seed {seed}: redo-all ({redone} steps) must restore the edit"
         );
@@ -458,7 +570,7 @@ fn property_interleaved_undo_redo_edit_stays_consistent() {
             Session::new(Document::from_text("Interleave start text.\nMore text.")),
             "interleave".into(),
         );
-        let initial = snapshot(&v);
+        let initial = canonical_snapshot(&v);
         let mut rng = Rng::new(seed);
         for step in 0..160 {
             match rng.below(6) {
@@ -484,20 +596,88 @@ fn property_interleaved_undo_redo_edit_stays_consistent() {
                 "seed {seed}: fresh edit must clear the redo stack"
             );
         }
-        let landed = snapshot(&v);
+        let landed = canonical_snapshot(&v);
         undo_all(&mut v, &format!("seed {seed} interleave"));
         assert_eq!(
-            snapshot(&v),
+            canonical_snapshot(&v),
             initial,
             "seed {seed}: undo-all after interleaving"
         );
         redo_all(&mut v, &format!("seed {seed} interleave"));
         assert_eq!(
-            snapshot(&v),
+            canonical_snapshot(&v),
             landed,
             "seed {seed}: redo-all after interleaving"
         );
     }
+}
+
+/// Dot PR #33 P2 targeted case: underline and alignment are
+/// exactly what a Markdown snapshot cannot see, so pin them
+/// directly — the canonical snapshot must change when only
+/// underline/alignment change (while Markdown stays equal,
+/// proving the old snapshot was blind to this edit), and
+/// undo-all/redo-all must restore them exactly.
+#[test]
+fn undo_redo_underline_and_alignment_exact_canonical() {
+    let mut v = DocumentView::from_session(
+        Session::new(Document::from_text("First paragraph.\nSecond paragraph.")),
+        "underline-align".into(),
+    );
+    let initial = canonical_snapshot(&v);
+    let initial_markdown = snapshot(&v);
+
+    // Underline + center the first paragraph, right-align
+    // the second: no text change at all.
+    v.nav("caret.docStart", false).unwrap();
+    v.select_paragraph().unwrap();
+    v.toggle_underline().unwrap();
+    v.set_alignment(Alignment::Center).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_alignment(Alignment::Right).unwrap();
+
+    let edited = canonical_snapshot(&v);
+    assert_ne!(
+        edited, initial,
+        "canonical snapshot sees underline/alignment-only edits"
+    );
+    assert_eq!(
+        snapshot(&v),
+        initial_markdown,
+        "markdown snapshot is blind to underline/alignment (why it cannot prove undo)"
+    );
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.alignment(), Alignment::Center, "first para centered");
+    v.select_paragraph().unwrap();
+    assert!(v.format_state().underline, "first para underlined");
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(v.alignment(), Alignment::Right, "second para right-aligned");
+
+    undo_all(&mut v, "underline/align");
+    assert_eq!(
+        canonical_snapshot(&v),
+        initial,
+        "undo-all restores underline/alignment exactly"
+    );
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.alignment(), Alignment::Left, "undo removes centering");
+    v.select_paragraph().unwrap();
+    assert!(!v.format_state().underline, "undo removes underline");
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(v.alignment(), Alignment::Left, "undo removes right-align");
+
+    redo_all(&mut v, "underline/align");
+    assert_eq!(
+        canonical_snapshot(&v),
+        edited,
+        "redo-all restores underline/alignment exactly"
+    );
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.alignment(), Alignment::Center, "redo re-centers");
+    v.select_paragraph().unwrap();
+    assert!(v.format_state().underline, "redo re-underlines");
+    v.nav("caret.paraDown", false).unwrap();
+    assert_eq!(v.alignment(), Alignment::Right, "redo re-right-aligns");
 }
 
 #[test]
@@ -530,14 +710,25 @@ fn soak_autosave_recovery_cycles() {
         // Autosave is not a save: still dirty, file on disk
         // still holds the last explicit save.
         assert!(v.dirty(), "cycle {cycle}: autosave does not clear dirty");
-        // Same-revision autosave is a no-op rewrite: the
-        // copy is byte-identical afterwards.
+        // Same-revision autosave must not write at all
+        // (Dot PR #33 P3): byte-identity alone cannot prove
+        // that — a rewrite of the same bytes is also
+        // byte-identical — so observe the file identity.
+        // The atomic write replaces the file via rename, so
+        // any rewrite changes the inode (and ctime/mtime);
+        // all three staying put proves no write happened.
         let before = std::fs::read(&recovery).unwrap();
+        let identity_before = file_identity(&recovery);
         v.autosave_recovery().unwrap();
+        assert_eq!(
+            file_identity(&recovery),
+            identity_before,
+            "cycle {cycle}: same-revision autosave performs no write"
+        );
         assert_eq!(
             std::fs::read(&recovery).unwrap(),
             before,
-            "cycle {cycle}: same-revision autosave rewrites nothing"
+            "cycle {cycle}: same-revision autosave is byte-idempotent"
         );
         // Crash simulation: a fresh view recovers exactly
         // this cycle's state, dirty, bound to the original.
@@ -700,15 +891,15 @@ fn soak_long_paragraph_and_many_edits_undo() {
         Session::new(Document::from_text("Burst base.")),
         "burst".into(),
     );
-    let initial = snapshot(&burst);
+    let initial = canonical_snapshot(&burst);
     burst.nav("caret.docEnd", false).unwrap();
     for i in 0..200 {
         burst.insert_text(&format!(" w{i}")).unwrap();
     }
     assert_eq!(burst.word_count(), 2 + 200, "burst words counted");
-    let edited = snapshot(&burst);
+    let edited = canonical_snapshot(&burst);
     undo_all(&mut burst, "burst");
-    assert_eq!(snapshot(&burst), initial, "burst undo-all");
+    assert_eq!(canonical_snapshot(&burst), initial, "burst undo-all");
     redo_all(&mut burst, "burst");
-    assert_eq!(snapshot(&burst), edited, "burst redo-all");
+    assert_eq!(canonical_snapshot(&burst), edited, "burst redo-all");
 }
