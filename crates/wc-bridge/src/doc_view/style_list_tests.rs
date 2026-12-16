@@ -1035,6 +1035,96 @@ fn single_level_imported_list_indent_caps_without_change() {
     );
 }
 
+/// Painted glyph positions on page 0, grouped into lines by
+/// baseline (top line first, glyphs left to right).
+fn glyph_lines(v: &mut DocumentView) -> Vec<Vec<(u32, f32, f32)>> {
+    let scene = v.scene(0).expect("scene");
+    let mut glyphs: Vec<(u32, f32, f32)> = scene
+        .glyph_runs()
+        .flat_map(|run| run.glyphs.iter().copied())
+        .collect();
+    glyphs.sort_by(|a, b| a.2.total_cmp(&b.2).then(a.1.total_cmp(&b.1)));
+    let mut lines: Vec<Vec<(u32, f32, f32)>> = Vec::new();
+    for glyph in glyphs {
+        match lines.last_mut() {
+            Some(line) if (line[0].2 - glyph.2).abs() < 0.5 => line.push(glyph),
+            _ => lines.push(vec![glyph]),
+        }
+    }
+    lines
+}
+
+#[test]
+fn mixed_indent_paints_and_hits_final_marker_immediately() {
+    // Dot PR #27 round 3 P2: the engine layout cache is keyed
+    // by session revision, so laying out while blocked items
+    // were temporarily shifted and then restoring them
+    // without invalidating that cache painted and hit-tested
+    // the shifted marker. Immediately after a mixed indent —
+    // no navigation, no further edit — the capped items must
+    // paint their markers exactly where they were and
+    // hit-test against that same geometry, while the plain
+    // paragraph really moves.
+    let mut v = fixture_view(
+        r#"<w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested one</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="NestedList"/></w:pPr><w:r><w:t>nested two</w:t></w:r></w:p><w:p><w:r><w:t>plain para</w:t></w:r></w:p>"#,
+        &nested_styles_xml(0),
+        &numbering_xml(&["decimal"]),
+        None,
+    );
+    truncate_numbering_levels(&mut v, 1);
+    let lines_before = glyph_lines(&mut v);
+    assert_eq!(lines_before.len(), 3, "two list lines + plain line");
+    let (_, caret) = v.caret_rect().expect("caret at document start");
+    // A point inside "nested" on the first line, and the
+    // offset it hit-tests to before the command.
+    let probe = (caret.x + 24.0, caret.y + caret.h / 2.0);
+    let (_, para_before, offset_before) = v.hit_probe(0, probe.0, probe.1).expect("probe");
+    assert_eq!(para_before, "nested one");
+    assert!(offset_before > 0, "probe lands inside the text");
+
+    v.select_all().unwrap();
+    v.indent().unwrap();
+
+    // Paint: capped lines (marker + text) glyph-for-glyph
+    // where they were; the plain line moved right.
+    let lines_after = glyph_lines(&mut v);
+    assert_eq!(lines_after.len(), 3);
+    for line in 0..2 {
+        assert_eq!(
+            lines_after[line].len(),
+            lines_before[line].len(),
+            "capped line {line} keeps its marker glyphs"
+        );
+        for (after, before) in lines_after[line].iter().zip(&lines_before[line]) {
+            assert_eq!(after.0, before.0, "capped line {line} same glyph");
+            assert!(
+                (after.1 - before.1).abs() < 0.1 && (after.2 - before.2).abs() < 0.1,
+                "capped line {line} glyph paints at final geometry: {after:?} vs {before:?}"
+            );
+        }
+    }
+    assert!(
+        lines_after[2][0].1 > lines_before[2][0].1 + 10.0,
+        "plain paragraph really indented"
+    );
+
+    // Hit geometry: the same point resolves to the same
+    // paragraph offset as before the command, and the caret
+    // at the document start sits at its pre-command x.
+    let (_, para_after, offset_after) = v.hit_probe(0, probe.0, probe.1).expect("probe");
+    assert_eq!(
+        (para_after.as_str(), offset_after),
+        (para_before.as_str(), offset_before),
+        "hit-testing uses the final marker geometry"
+    );
+    nav(&mut v, "caret.docStart", false);
+    let (_, caret_after) = v.caret_rect().expect("caret");
+    assert!(
+        (caret_after.x - caret.x).abs() < 0.1 && (caret_after.y - caret.y).abs() < 0.1,
+        "caret geometry is final, not the temporary shift: {caret_after:?} vs {caret:?}"
+    );
+}
+
 #[test]
 fn marker_less_adjacent_level_blocks_indent_and_outdent() {
     // Levels: 0 numbered, 1 marker-less, 2 numbered. Neither
