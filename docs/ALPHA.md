@@ -29,6 +29,27 @@ limits, no daily-driver claim.
   (or in an empty paragraph) sets the pending format
   typed text inherits, and protected documents refuse
   outside editable regions with the reason in the status bar
+- Table editing from the toolbar Table panel: a 6×8
+  hover/click insert picker (label states the size a
+  click inserts; larger tables grow by inserting rows /
+  columns), Row Above/Below, Column Left/Right, Delete
+  Row/Column, and Select Cell/Row/Column/Table — disabled
+  honestly when the caret is not in a table, with the
+  panel stating the caret table's size and cell by grid
+  column (a merged cell shows its whole column range).
+  Tab moves to the next cell selecting its content
+  (adding a row after the last cell) and Shift+Tab to
+  the previous cell, winning over the list rule inside
+  a cell; pure cell navigation adds no undo step and
+  does not clear redo. Tab/Shift+Tab and every table
+  panel action scroll the caret into view, so a table
+  pages away never leaves its result off-screen.
+  Whole-cell selections shade the picked cells (empty
+  cells included, never the cells between a
+  column selection's corners). Protected documents refuse
+  table inserts and structure edits outside editable
+  regions with the reason in the status bar; navigation
+  and cell selection still work there
 - Heading styles (Normal, H1–H3) and bullet/numbered lists
   with indent/outdent levels from the toolbar and keyboard
   (Ctrl+Alt+1/2/3, Ctrl+Shift+N/L, Ctrl+M / Ctrl+Shift+M);
