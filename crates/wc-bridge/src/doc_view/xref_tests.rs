@@ -1004,3 +1004,40 @@ fn update_fields_pageref_without_toc_after_field_grows() {
         pageref
     );
 }
+
+#[test]
+fn update_fields_empty_setter_keeps_heading_and_toc() {
+    let mut v = view("T\nSetter ");
+    v.session.doc.core.title = "Lama".into();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.set_paragraph_selection_bytes(0, 1);
+    v.session
+        .run(
+            "insert.field",
+            &serde_json::json!({"instr":"TITLE","result":"T"}),
+        )
+        .unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    let end = v.paragraph_text().len();
+    v.set_paragraph_selection_bytes(end, end);
+    v.session
+        .run(
+            "insert.field",
+            &serde_json::json!({"instr":"TITLE \"\"","result":"?"}),
+        )
+        .unwrap();
+    v.session.doc.core.title = "Lama".into();
+    v.nav("caret.docStart", false).unwrap();
+    assert!(!v.insert_toc(1).unwrap());
+    let before = body_text(&v);
+    v.update_fields().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.lines().any(|l| l.starts_with("Lama\t")),
+        "TOC entry Lama: {text:?}"
+    );
+    assert!(text.contains("\nLama\n"), "heading Lama: {text:?}");
+    assert_eq!(v.session.doc.core.title, "");
+    v.undo().unwrap();
+    assert_eq!(body_text(&v), before, "one undo");
+}

@@ -4105,28 +4105,26 @@ impl DocumentView {
                     self.session.join_next_undo();
                 }
                 let before = self.session.doc.clone();
-                if pass > 0 {
+                // Extra passes lock every non-PAGEREF
+                // field (TOC excluded: it must rebuild
+                // from first-pass results) so setters
+                // never re-run and no result is
+                // restored by stale index after the
+                // TOC structure changes.
+                let originally_locked = if pass > 0 {
                     self.session.touch();
-                }
-                self.session
-                    .run(
-                        "references.updateFields",
-                        &serde_json::json!({ "all": true }),
-                    )
-                    .map_err(|e| e.to_string())?;
+                    Self::lock_non_pageref_fields(&mut self.session.doc)
+                } else {
+                    Default::default()
+                };
+                let run = self.session.run(
+                    "references.updateFields",
+                    &serde_json::json!({ "all": true }),
+                );
                 if pass > 0 {
-                    Self::restore_non_pageref_results(&before, &mut self.session.doc);
-                    // TOC entries copied from temporary
-                    // extra-pass field results must be
-                    // rebuilt from restored results.
-                    if self.has_toc() {
-                        self.session.join_next_undo();
-                        self.session.touch();
-                        self.session
-                            .run("references.updateToc", &serde_json::json!({}))
-                            .map_err(|e| e.to_string())?;
-                    }
+                    Self::unlock_non_pageref_fields(&mut self.session.doc, originally_locked);
                 }
+                run.map_err(|e| e.to_string())?;
                 if pass > 0 && self.session.doc == before {
                     return Ok(());
                 }
@@ -4162,45 +4160,77 @@ impl DocumentView {
         field.name == "TOC" && !field.is_table_of_figures()
     }
 
-    fn restore_non_pageref_results(
-        before: &wordcraft_engine::doc::Document,
+    fn lock_non_pageref_fields(
         doc: &mut wordcraft_engine::doc::Document,
-    ) {
+    ) -> std::collections::HashMap<(String, String), usize> {
         use wordcraft_engine::doc::InlineObject;
-        doc.core.clone_from(&before.core);
+        let mut originally_locked: std::collections::HashMap<(String, String), usize> =
+            Default::default();
         let stories: Vec<StoryRef> = std::iter::once(StoryRef::Body)
-            .chain(before.parts.keys().map(|k| StoryRef::Part(*k)))
+            .chain(doc.parts.keys().map(|k| StoryRef::Part(*k)))
             .collect();
         for story in stories {
-            for path in before.para_paths(story) {
-                let Some(old) = before.para(story, &path) else {
-                    continue;
-                };
-                let results: Vec<Option<String>> = old
-                    .objects
-                    .iter()
-                    .map(|o| match o {
-                        InlineObject::Field { instr, result, .. }
-                            if wordcraft_engine::cmd::references::FieldCode::parse(instr).name
-                                != "PAGEREF" =>
-                        {
-                            Some(result.clone())
-                        }
-                        _ => None,
-                    })
-                    .collect();
+            for path in doc.para_paths(story) {
                 let Ok(para) = doc.para_mut(story, &path) else {
                     continue;
                 };
-                for (object, result) in para.objects.iter_mut().zip(results) {
-                    if let (
-                        InlineObject::Field {
-                            result: current, ..
-                        },
-                        Some(result),
-                    ) = (object, result)
+                for object in &mut para.objects {
+                    if let InlineObject::Field {
+                        instr,
+                        result,
+                        locked,
+                        ..
+                    } = object
                     {
-                        *current = result;
+                        let name = wordcraft_engine::cmd::references::FieldCode::parse(instr).name;
+                        if name != "PAGEREF" && name != "TOC" {
+                            if *locked {
+                                *originally_locked
+                                    .entry((instr.clone(), result.clone()))
+                                    .or_default() += 1;
+                            }
+                            *locked = true;
+                        }
+                    }
+                }
+            }
+        }
+        originally_locked
+    }
+
+    fn unlock_non_pageref_fields(
+        doc: &mut wordcraft_engine::doc::Document,
+        mut originally_locked: std::collections::HashMap<(String, String), usize>,
+    ) {
+        use wordcraft_engine::doc::InlineObject;
+        let stories: Vec<StoryRef> = std::iter::once(StoryRef::Body)
+            .chain(doc.parts.keys().map(|k| StoryRef::Part(*k)))
+            .collect();
+        for story in stories {
+            for path in doc.para_paths(story) {
+                let Ok(para) = doc.para_mut(story, &path) else {
+                    continue;
+                };
+                for object in &mut para.objects {
+                    if let InlineObject::Field {
+                        instr,
+                        result,
+                        locked: true,
+                        ..
+                    } = object
+                    {
+                        let name = wordcraft_engine::cmd::references::FieldCode::parse(instr).name;
+                        if name != "PAGEREF" && name != "TOC" {
+                            let key = (instr.clone(), result.clone());
+                            match originally_locked.get_mut(&key) {
+                                Some(count) if *count > 0 => *count -= 1,
+                                _ => {
+                                    if let InlineObject::Field { locked, .. } = object {
+                                        *locked = false;
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
