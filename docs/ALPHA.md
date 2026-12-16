@@ -35,13 +35,17 @@ limits, no daily-driver claim.
   columns), Row Above/Below, Column Left/Right, Delete
   Row/Column, and Select Cell/Row/Column/Table — disabled
   honestly when the caret is not in a table, with the
-  panel stating the caret table's size and cell. Tab
-  moves to the next cell selecting its content (adding a
-  row after the last cell) and Shift+Tab to the previous
-  cell, winning over the list rule inside a cell; pure
-  cell navigation adds no undo step and does not clear
-  redo. Whole-cell selections shade the picked cells
-  (empty cells included, never the cells between a
+  panel stating the caret table's size and cell by grid
+  column (a merged cell shows its whole column range).
+  Tab moves to the next cell selecting its content
+  (adding a row after the last cell) and Shift+Tab to
+  the previous cell, winning over the list rule inside
+  a cell; pure cell navigation adds no undo step and
+  does not clear redo. Tab/Shift+Tab and every table
+  panel action scroll the caret into view, so a table
+  pages away never leaves its result off-screen.
+  Whole-cell selections shade the picked cells (empty
+  cells included, never the cells between a
   column selection's corners). Protected documents refuse
   table inserts and structure edits outside editable
   regions with the reason in the status bar; navigation

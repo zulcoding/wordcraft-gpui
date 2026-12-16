@@ -34,9 +34,21 @@ const TABLE_PICKER_COLS: usize = 8;
 /// Table panel state label: the caret table's size and
 /// cell (1-based, as a person counts), or honestly that
 /// the caret is not in a table and the row/column
-/// controls are disabled.
+/// controls are disabled. `col` is the caret cell's
+/// starting grid column (Dot PR #30 P3): a merged cell
+/// is labelled with its whole grid-column range, and
+/// the cell after it by its grid column, never by cell
+/// index.
 fn table_state_label(state: Option<TableState>) -> String {
     match state {
+        Some(t) if t.col_span > 1 => format!(
+            "Table {} rows × {} columns — cell row {}, columns {}–{}",
+            t.rows,
+            t.cols,
+            t.row + 1,
+            t.col + 1,
+            t.col + t.col_span
+        ),
         Some(t) => format!(
             "Table {} rows × {} columns — cell row {}, column {}",
             t.rows,
@@ -1558,7 +1570,14 @@ impl Shell {
     /// panel (the picker did its job); row/column and
     /// selection actions keep it open for the next one. A
     /// refusal — a protected document — keeps it open and
-    /// puts the engine's reason in the status bar.
+    /// puts the engine's reason in the status bar. On
+    /// success the caret/selection focus is scrolled into
+    /// the viewport (Dot PR #30 P2): in a multi-page
+    /// document the table may sit pages away from the
+    /// current scroll position, and an insert / row /
+    /// column / select action must not leave its result
+    /// off-screen. Scrolling is shell-only state — it
+    /// adds no undo step and never dirties the document.
     fn apply_table(&mut self, result: Result<(), String>, close_menu: bool) {
         match result {
             Ok(()) => {
@@ -1566,6 +1585,7 @@ impl Shell {
                     self.table_menu = false;
                     self.table_hover = None;
                 }
+                self.scroll_to_caret();
             }
             Err(e) => self.status = e,
         }
@@ -2223,8 +2243,16 @@ impl Shell {
                     Ok(())
                 };
                 drop(doc);
-                if let Err(e) = result {
-                    self.status = e;
+                match result {
+                    // Tab/Shift+Tab can land pages away in a
+                    // multi-page table (next cell across a
+                    // page break, row added at the end):
+                    // follow the caret into the viewport
+                    // (Dot PR #30 P2). Pure navigation stays
+                    // pure — scrolling is shell-only, no
+                    // undo step, no dirty flag.
+                    Ok(()) => self.scroll_to_caret(),
+                    Err(e) => self.status = e,
                 }
                 self.caret_on.set(true);
                 cx.notify();
@@ -5715,9 +5743,22 @@ mod tests {
                 rows: 3,
                 cols: 4,
                 row: 1,
-                col: 2
+                col: 2,
+                col_span: 1
             })),
             "Table 3 rows \u{00d7} 4 columns \u{2014} cell row 2, column 3"
+        );
+        // Dot PR #30 P3: a merged cell is labelled by its
+        // grid-column range, not a single column.
+        assert_eq!(
+            table_state_label(Some(TableState {
+                rows: 2,
+                cols: 3,
+                row: 0,
+                col: 0,
+                col_span: 2
+            })),
+            "Table 2 rows \u{00d7} 3 columns \u{2014} cell row 1, columns 1\u{2013}2"
         );
         assert_eq!(
             table_state_label(None),
@@ -5750,7 +5791,8 @@ mod tests {
                 rows: 3,
                 cols: 4,
                 row: 2,
-                col: 1
+                col: 1,
+                col_span: 1
             }),
             "fixture leaves the Qty column selected (focus in its last cell)"
         );
@@ -5821,7 +5863,8 @@ mod tests {
                 rows: 2,
                 cols: 3,
                 row: 0,
-                col: 0
+                col: 0,
+                col_span: 1
             }),
             "picker inserted 2x3, caret in first cell"
         );
@@ -5897,6 +5940,159 @@ mod tests {
         cx.simulate_keystrokes("escape");
         assert!(!panel_open(cx), "Esc closes the table panel");
         assert_eq!(table_state(cx).map(|t| (t.rows, t.cols)), Some((3, 3)));
+    }
+
+    /// Dot PR #30 P2: in a multi-page document, Tab /
+    /// Shift+Tab cell navigation and table panel actions
+    /// (picker insert, Row Below, Select Column) scroll
+    /// the caret into the viewport instead of leaving it
+    /// pages away at the old scroll position. Pure
+    /// navigation/selection still records nothing: no
+    /// revision bump, no dirty change, undo/redo intact.
+    #[gpui::test]
+    fn gpui_table_actions_scroll_caret_into_viewport_multipage(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().page_count()) > 1,
+            "sample is multi-page"
+        );
+
+        // Focus the document, put the caret at the very
+        // end (a later page), and scroll back to page 1:
+        // the caret is now far outside the viewport.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            shell.scroll_y = 0.0;
+        });
+        cx.run_until_parked();
+
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        // (caret page, caret inside viewport, scroll_y)
+        let caret_view = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                let y = offsets[page] + r.y * zoom;
+                (
+                    page,
+                    y >= shell.scroll_y && y <= shell.scroll_y + shell.viewport.get().1,
+                    shell.scroll_y,
+                )
+            })
+        };
+        let table_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().table_state())
+        };
+        // History/dirty snapshot pure actions must preserve.
+        let history = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (doc.revision(), doc.dirty(), doc.can_undo(), doc.can_redo())
+            })
+        };
+        let scroll_to_top = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| shell.scroll_y = 0.0);
+            cx.run_until_parked();
+            let (_, in_viewport, _) = caret_view(cx);
+            assert!(!in_viewport, "setup: caret starts outside the viewport");
+        };
+
+        let (page, in_viewport, _) = caret_view(cx);
+        assert!(page > 0, "doc end is on a later page: {page}");
+        assert!(!in_viewport, "caret off-screen at scroll 0");
+
+        // Picker insert at the far caret scrolls to it.
+        click(cx, "toolbar-Table");
+        click(cx, "table-picker-2x3");
+        assert_eq!(
+            table_state(cx).map(|t| (t.rows, t.cols, t.row, t.col)),
+            Some((2, 3, 0, 0)),
+            "picker inserted at doc end"
+        );
+        let (_, in_viewport, scroll) = caret_view(cx);
+        assert!(
+            in_viewport && scroll > 0.0,
+            "insert scrolled caret into view"
+        );
+
+        // Tab from page-1 scroll: next cell, viewport
+        // follows, and navigation records nothing.
+        scroll_to_top(cx);
+        let before = history(cx);
+        cx.simulate_keystrokes("tab");
+        assert_eq!(
+            table_state(cx).map(|t| (t.row, t.col)),
+            Some((0, 1)),
+            "Tab next cell"
+        );
+        let (_, in_viewport, scroll) = caret_view(cx);
+        assert!(in_viewport && scroll > 0.0, "Tab scrolled caret into view");
+        assert_eq!(history(cx), before, "Tab: no revision/dirty/undo change");
+
+        // Shift+Tab likewise, back to the first cell.
+        scroll_to_top(cx);
+        cx.simulate_keystrokes("shift-tab");
+        assert_eq!(
+            table_state(cx).map(|t| (t.row, t.col)),
+            Some((0, 0)),
+            "Shift+Tab previous cell"
+        );
+        let (_, in_viewport, scroll) = caret_view(cx);
+        assert!(
+            in_viewport && scroll > 0.0,
+            "Shift+Tab scrolled caret into view"
+        );
+        assert_eq!(
+            history(cx),
+            before,
+            "Shift+Tab: no revision/dirty/undo change"
+        );
+
+        // Panel structure action from page-1 scroll.
+        click(cx, "toolbar-Table");
+        scroll_to_top(cx);
+        click(cx, "toolbar-Row Below");
+        assert_eq!(table_state(cx).map(|t| t.rows), Some(3), "Row Below adds");
+        let (_, in_viewport, scroll) = caret_view(cx);
+        assert!(
+            in_viewport && scroll > 0.0,
+            "Row Below scrolled caret into view"
+        );
+
+        // Panel selection action: pure, so history/dirty
+        // preserved, and the selection focus is visible.
+        scroll_to_top(cx);
+        let before = history(cx);
+        click(cx, "toolbar-Select Column");
+        let (_, in_viewport, scroll) = caret_view(cx);
+        assert!(
+            in_viewport && scroll > 0.0,
+            "Select Column scrolled focus into view"
+        );
+        assert_eq!(
+            history(cx),
+            before,
+            "Select Column: no revision/dirty/undo change"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selection_rects().len()),
+            3,
+            "selected column shades one rect per row"
+        );
     }
 
     /// Dot PR #26 P3: binding-level smoke through real GPUI

@@ -95,7 +95,8 @@ fn table_insert_state_and_invalid_sizes_refuse() {
             rows: 2,
             cols: 3,
             row: 0,
-            col: 0
+            col: 0,
+            col_span: 1
         })
     );
     assert_eq!(grid(&v), vec![vec!["", "", ""], vec!["", "", ""]]);
@@ -113,7 +114,8 @@ fn table_insert_state_and_invalid_sizes_refuse() {
             rows: 2,
             cols: 3,
             row: 0,
-            col: 0
+            col: 0,
+            col_span: 1
         }),
         "redo restores the table and caret cell"
     );
@@ -131,7 +133,8 @@ fn table_insert_replaces_selection() {
             rows: 1,
             cols: 2,
             row: 0,
-            col: 0
+            col: 0,
+            col_span: 1
         })
     );
     // The selected text is gone; "alpha " remains outside.
@@ -159,7 +162,8 @@ fn table_tab_shift_tab_navigation_and_add_row_at_end() {
             rows: 2,
             cols: 2,
             row: 1,
-            col: 1
+            col: 1,
+            col_span: 1
         }),
         "caret in the last filled cell"
     );
@@ -202,7 +206,8 @@ fn table_tab_shift_tab_navigation_and_add_row_at_end() {
             rows: 3,
             cols: 2,
             row: 2,
-            col: 0
+            col: 0,
+            col_span: 1
         }),
         "Tab past the last cell adds a row"
     );
@@ -513,7 +518,8 @@ fn table_protected_guard_refuses_and_editable_region_works() {
             rows: 2,
             cols: 2,
             row: 0,
-            col: 0
+            col: 0,
+            col_span: 1
         }),
         "table inserted in the editable region"
     );
@@ -557,7 +563,8 @@ fn table_protected_table_structure_refuses() {
             rows: 2,
             cols: 2,
             row: 0,
-            col: 0
+            col: 0,
+            col_span: 1
         }),
         "caret in protected table cell: {:?}",
         v.paragraph_text()
@@ -636,7 +643,8 @@ fn table_save_reopen_round_trip() {
             rows: 3,
             cols: 3,
             row: 0,
-            col: 0
+            col: 0,
+            col_span: 1
         }),
         "reopened caret in first cell"
     );
@@ -658,4 +666,80 @@ fn table_save_reopen_round_trip() {
         "undo restores it"
     );
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn table_merged_cell_reports_grid_column_and_span() {
+    // Dot PR #30 P3: row 1 is a merged cell spanning grid
+    // columns 1-2 plus a plain cell in grid column 3; row
+    // 2 is three plain cells. The plain cell's cell index
+    // in its row is 1, but its grid column is 2 (0-based)
+    // — table_state must report the grid column, and the
+    // merged cell its span, so the panel label never
+    // calls the third column "column 2".
+    let cell = |text: &str| format!(r#"<w:tc><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"#);
+    let wide = r#"<w:tc><w:tcPr><w:gridSpan w:val="2"/></w:tcPr><w:p><w:r><w:t>wide</w:t></w:r></w:p></w:tc>"#;
+    let body = format!(
+        r#"<w:tbl><w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid><w:tr>{wide}{}</w:tr><w:tr>{}{}{}</w:tr></w:tbl><w:p><w:r><w:t>after</w:t></w:r></w:p>"#,
+        cell("c3"),
+        cell("a"),
+        cell("b"),
+        cell("c")
+    );
+    let mut v = fixture_view(
+        &body,
+        &nested_styles_xml(0),
+        &numbering_xml(&["decimal"; 9]),
+        None,
+    );
+    assert_eq!(
+        grid(&v),
+        vec![vec!["wide", "c3"], vec!["a", "b", "c"]],
+        "merged fixture imported (fewer cell objects in row 1)"
+    );
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 2,
+            cols: 3,
+            row: 0,
+            col: 0,
+            col_span: 2
+        }),
+        "caret in the merged cell: grid columns 1-2"
+    );
+
+    v.tab().unwrap();
+    assert_eq!(v.selected_text(), "c3", "Tab lands in the next cell");
+    assert_eq!(
+        v.table_state(),
+        Some(TableState {
+            rows: 2,
+            cols: 3,
+            row: 0,
+            col: 2,
+            col_span: 1
+        }),
+        "cell after a gridSpan=2 cell is grid column 3, not cell index 2"
+    );
+
+    v.tab().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col, s.col_span)),
+        Some((1, 0, 1)),
+        "Tab wraps to row 2 first cell"
+    );
+    v.back_tab().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col, s.col_span)),
+        Some((0, 2, 1)),
+        "Shift+Tab returns to grid column 3"
+    );
+    v.back_tab().unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col, s.col_span)),
+        Some((0, 0, 2)),
+        "Shift+Tab returns to the merged cell"
+    );
+    assert!(!v.dirty() && !v.can_undo(), "navigation recorded nothing");
 }

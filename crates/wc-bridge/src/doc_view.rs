@@ -210,17 +210,24 @@ pub struct ReplaceStatus {
 /// Table state at the caret (batch 13): the innermost
 /// table the caret (selection focus) is in — its row and
 /// grid-column counts and the caret cell's 0-based row /
-/// cell index. `None` outside a table, so the shell can
-/// disable the row/column controls honestly instead of
-/// letting them fail. `cols` is the table's grid width;
-/// a row with merged cells holds fewer cell objects, and
-/// `col` is the cell index in its row, not a grid column.
+/// starting grid column. `None` outside a table, so the
+/// shell can disable the row/column controls honestly
+/// instead of letting them fail. `col` is a grid column
+/// (engine `Table::grid_col`), not the cell index in its
+/// row: a row with merged cells holds fewer cell objects,
+/// so the cell after a `gridSpan=2` cell starts at grid
+/// column 2 while its cell index is 1 — labelling it
+/// "column 2" would lie (Dot PR #30 P3). `col_span` is
+/// how many grid columns the caret cell spans (1 unless
+/// merged), so the shell can label a merged cell with
+/// its whole column range.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableState {
     pub rows: usize,
     pub cols: usize,
     pub row: usize,
     pub col: usize,
+    pub col_span: usize,
 }
 
 /// Largest table the insert picker / bridge will create:
@@ -871,7 +878,14 @@ impl DocumentView {
             rows: table.rows.len(),
             cols: table.cols(),
             row,
-            col,
+            // Grid column, not cell index (see TableState).
+            col: table.grid_col(row, col),
+            col_span: table
+                .rows
+                .get(row)
+                .and_then(|r| r.cells.get(col))
+                .map(|c| c.span())
+                .unwrap_or(1),
         })
     }
 
