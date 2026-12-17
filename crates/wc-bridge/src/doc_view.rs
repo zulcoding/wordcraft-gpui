@@ -15528,7 +15528,7 @@ impl DocumentView {
     ///
     /// Shaded legibility (Dot PR #67 P2): the
     /// engine's style-set overlay shades
-    /// Heading 1 in the accent with white text,
+    /// Heading 1 in the accent with readable text,
     /// then its accent re-apply recolours the
     /// heading text to that same accent —
     /// glyph on identical fill, unreadable.
@@ -15545,6 +15545,33 @@ impl DocumentView {
     /// shading clears the correction with it,
     /// and a user's own shading at another
     /// colour is never moved.
+    /// The readable foreground on a shading
+    /// colour (Dot PR #67 P2): black or white,
+    /// whichever contrasts more against the
+    /// shading by WCAG relative luminance — a
+    /// white or pale imported accent takes black
+    /// text, never white on white.
+    fn readable_on(
+        shading: wordcraft_engine::doc::props::Rgb,
+    ) -> wordcraft_engine::doc::props::Rgb {
+        let luminance = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let l = 0.2126 * luminance(shading.0)
+            + 0.7152 * luminance(shading.1)
+            + 0.0722 * luminance(shading.2);
+        if (1.05 / (l + 0.05)) >= ((l + 0.05) / 0.05) {
+            wordcraft_engine::doc::props::Rgb::WHITE
+        } else {
+            wordcraft_engine::doc::props::Rgb(0, 0, 0)
+        }
+    }
+
     fn design_act(&mut self, id: &str, params: serde_json::Value) -> Result<bool, String> {
         self.note_merge_preview_history();
         let before_doc = self.session.doc.clone();
@@ -15556,12 +15583,22 @@ impl DocumentView {
             self.session.doc.styles.get("Heading1").is_some_and(|st| {
                 st.para.shading.is_some()
                     && st.para.shading == accent
-                    && st.chr.color
-                        == Some(wordcraft_engine::doc::props::TextColor::Rgb(
-                            wordcraft_engine::doc::props::Rgb::WHITE,
-                        ))
+                    && st.para.shading.is_some_and(|shading| {
+                        st.chr.color
+                            == Some(wordcraft_engine::doc::props::TextColor::Rgb(
+                                Self::readable_on(shading),
+                            ))
+                    })
             })
         };
+        // The whole edit state as it stands
+        // (Dot PR #67 P2): the engine judges
+        // history/dirty from its intermediate
+        // state, before the shaded correction
+        // below, so a final no-op must restore
+        // undo/redo/dirty exactly — never leave
+        // a visually empty undo step or eat redo.
+        let snapshot = self.session.edit_snapshot();
         if let Err(e) = self.session.run(id, &params) {
             if self.session.sel != before_sel {
                 self.change_target = None;
@@ -15580,22 +15617,21 @@ impl DocumentView {
                 if shaded_standing && let Some(accent) = accent {
                     heading.para.shading = Some(accent);
                 }
-                if heading.chr.color
-                    == heading
-                        .para
-                        .shading
-                        .map(wordcraft_engine::doc::props::TextColor::Rgb)
-                {
+                if let Some(shading) = heading.para.shading {
                     heading.chr.color = Some(wordcraft_engine::doc::props::TextColor::Rgb(
-                        wordcraft_engine::doc::props::Rgb::WHITE,
+                        Self::readable_on(shading),
                     ));
                 }
             }
         }
         if before_doc.same_content(&self.session.doc) && self.session.sel == before_sel {
-            // Nothing stood differently: the
-            // navigated change target stands too,
-            // as on the current-theme no-op.
+            // Nothing stood differently: restore
+            // the whole edit state (undo, redo,
+            // dirty) the engine may have moved
+            // judging its intermediate state, and
+            // the navigated change target stands
+            // too, as on the current-theme no-op.
+            self.session.restore(snapshot);
             self.change_target = before_target;
             return Ok(false);
         }

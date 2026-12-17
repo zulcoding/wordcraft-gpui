@@ -568,3 +568,107 @@ fn default_set_clears_lines_and_centered_marks() {
         "Centered alignment cleared"
     );
 }
+
+#[test]
+fn shaded_no_op_preserves_history_and_white_accent_reads() {
+    // Batch 50 (Dot PR #67 P2s): a final no-op
+    // restores undo/redo/dirty whole — no
+    // visually empty undo step, redo survives —
+    // and a white imported accent takes black
+    // shaded text, never white on white.
+    use crate::page_scene::OpKind;
+    let mut v = view("A heading\n\nBody text");
+    v.set_paragraph_selection_bytes(0, 0);
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    assert!(v.apply_style_set("shaded").unwrap());
+    assert!(v.apply_theme_colors("Studio").unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "Studio colours redo stands");
+    let dirty = v.dirty();
+    // Re-applying Shaded and the standing
+    // accent while shaded are both no-ops.
+    assert!(!v.apply_style_set("shaded").unwrap());
+    assert!(v.can_redo(), "no-op shaded keeps redo");
+    assert_eq!(v.dirty(), dirty, "no-op shaded keeps dirty");
+    assert!(!v.apply_theme_colors("Craft").unwrap());
+    assert!(v.can_redo(), "standing accent keeps redo");
+    assert_eq!(v.dirty(), dirty);
+    // Redo still reapplies the Studio shading;
+    // the next Undo is that act, not an empty
+    // step the no-ops left behind.
+    v.redo().unwrap();
+    let studio = wordcraft_engine::doc::props::Rgb(0x8C, 0x2F, 0x39);
+    assert_eq!(
+        v.session.doc.styles.get("Heading1").unwrap().para.shading,
+        Some(studio)
+    );
+    v.undo().unwrap();
+    let craft = wordcraft_engine::doc::props::Rgb(0x15, 0x60, 0x82);
+    assert_eq!(
+        v.session.doc.styles.get("Heading1").unwrap().para.shading,
+        Some(craft),
+        "undo lands on the colours act, no empty step"
+    );
+
+    // A white imported accent: shaded text is
+    // black in the style and in the scene.
+    let mut v = view("A heading\n\nBody text");
+    v.set_paragraph_selection_bytes(0, 0);
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    if let Some(slot) = v.session.doc.settings.theme_colors.get_mut(4) {
+        *slot = wordcraft_engine::doc::props::Rgb::WHITE;
+    }
+    assert!(v.apply_style_set("shaded").unwrap());
+    let heading = v.session.doc.styles.get("Heading1").unwrap();
+    assert_eq!(
+        heading.para.shading,
+        Some(wordcraft_engine::doc::props::Rgb::WHITE)
+    );
+    assert_eq!(
+        heading.chr.color,
+        Some(wordcraft_engine::doc::props::TextColor::Rgb(
+            wordcraft_engine::doc::props::Rgb(0, 0, 0)
+        )),
+        "black text on white shading"
+    );
+    let scene = v.scene(0).expect("first page scene");
+    assert!(
+        scene
+            .glyph_runs()
+            .any(|run| (run.color.r, run.color.g, run.color.b) == (0, 0, 0)),
+        "black heading glyphs paint"
+    );
+    assert!(
+        scene.ops.iter().any(|op| matches!(
+            &op.kind,
+            OpKind::Fill(fill)
+                if (fill.color.r, fill.color.g, fill.color.b)
+                    == (0xFF, 0xFF, 0xFF)
+        )),
+        "white shading fill paints"
+    );
+    // Colours to a dark accent while shaded:
+    // shading follows, foreground flips white;
+    // Undo restores white shading, black text.
+    assert!(v.apply_theme_colors("Craft").unwrap());
+    let heading = v.session.doc.styles.get("Heading1").unwrap();
+    assert_eq!(heading.para.shading, Some(craft));
+    assert_eq!(
+        heading.chr.color,
+        Some(wordcraft_engine::doc::props::TextColor::Rgb(
+            wordcraft_engine::doc::props::Rgb::WHITE
+        ))
+    );
+    v.undo().unwrap();
+    let heading = v.session.doc.styles.get("Heading1").unwrap();
+    assert_eq!(
+        heading.para.shading,
+        Some(wordcraft_engine::doc::props::Rgb::WHITE)
+    );
+    assert_eq!(
+        heading.chr.color,
+        Some(wordcraft_engine::doc::props::TextColor::Rgb(
+            wordcraft_engine::doc::props::Rgb(0, 0, 0)
+        ))
+    );
+}

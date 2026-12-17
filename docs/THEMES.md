@@ -105,12 +105,15 @@ stands at the click.
   re-apply after, so name, fonts, and accent
   stand as they were (the accent's re-apply is
   why Basic/Minimalist heading colour is the
-  accent's). Shaded's Heading 1 stands white
-  text on the accent shading — the bridge holds
-  that foreground inside the same act, across
-  colours and theme re-applies, where the
-  engine's accent re-apply alone would colour
-  the text to its own fill (Dot PR #67 P2); a
+  accent's). Shaded's Heading 1 stands in the
+  black-or-white foreground that contrasts more
+  against the accent shading — white on a dark
+  accent, black on a white or pale imported
+  one — the bridge holds that foreground inside
+  the same act, across colours and theme
+  re-applies, where the engine's accent
+  re-apply alone would colour the text to its
+  own fill (Dot PR #67 P2); a
   set that clears the shading clears that with
   it, and a user's own shading at another
   colour is never moved. The set already
