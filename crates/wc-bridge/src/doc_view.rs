@@ -1291,11 +1291,11 @@ impl MarkupColourTarget {
 /// row (see [`MarkupColourTarget`]).
 pub const MARKUP_COLOUR_PRESETS: [(&str, u32); 6] = [
     ("Red", 0xC0_0000),
-    ("Blue", 0x0000_FF),
+    ("Blue", 0x0000FF),
     ("Green", 0x1A_7F37),
     ("Purple", 0x70_30A0),
     ("Orange", 0xED_7D31),
-    ("Black", 0x0000_00),
+    ("Black", 0x000000),
 ];
 
 /// An engine colour as `0xRRGGBB`

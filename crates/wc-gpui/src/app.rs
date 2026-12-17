@@ -3360,7 +3360,7 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.docStart", false);
         let _ = doc.set_markup_colour(MarkupColourTarget::Insertions, Some(0x70_30A0));
         let _ = doc.set_markup_colour(MarkupColourTarget::Deletions, Some(0xC0_0000));
-        let _ = doc.set_markup_colour(MarkupColourTarget::ChangedLines, Some(0x0000_FF));
+        let _ = doc.set_markup_colour(MarkupColourTarget::ChangedLines, Some(0x0000FF));
         let _ = doc.set_move_from_mark(DeleteMarkChoice::Strikethrough);
         let _ = doc.set_move_to_mark(InsertMarkChoice::Underline);
     }
@@ -37609,7 +37609,7 @@ mod tests {
         let state = doc.options_state().unwrap();
         assert_eq!(state.insert_colour, Some(0x70_30A0));
         assert_eq!(state.delete_colour, Some(0xC0_0000));
-        assert_eq!(state.changed_lines_colour, Some(0x0000_FF));
+        assert_eq!(state.changed_lines_colour, Some(0x0000FF));
         assert_eq!(state.move_from_mark, DeleteMarkChoice::Strikethrough);
         assert_eq!(state.move_to_mark, InsertMarkChoice::Underline);
         // The fixture document carries the

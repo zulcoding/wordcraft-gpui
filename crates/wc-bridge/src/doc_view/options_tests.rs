@@ -889,7 +889,7 @@ fn each_colour_and_move_choice_moves_alone_and_edits_no_document() {
     // any command runs: nothing moves.
     let paint = v.paint_generation();
     assert!(
-        v.set_markup_colour(MarkupColourTarget::Insertions, Some(0x1_0000_00))
+        v.set_markup_colour(MarkupColourTarget::Insertions, Some(0x1000000))
             .is_err()
     );
     assert_eq!(v.paint_generation(), paint);
