@@ -18736,11 +18736,8 @@ impl Render for Shell {
                             })),
                         );
                     body = body.child(actions_row);
-                    match &panel.templates_state {
-                        Some(Err(e)) => {
-                            body = body.child(div().child(e.clone()));
-                        }
-                        Some(Ok(_)) | None => {}
+                    if let Some(Err(e)) = &panel.templates_state {
+                        body = body.child(div().child(e.clone()));
                     }
                     // The listed file's styles, with
                     // Copy beside each.
