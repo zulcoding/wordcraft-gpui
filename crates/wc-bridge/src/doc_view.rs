@@ -1137,6 +1137,235 @@ impl MailMergeRule {
     }
 }
 
+/// Which pages a print job holds (batch 30), the
+/// engine's print-plan `range` — an enum, never a
+/// string the panel could mistype. `Selection` is
+/// every page the selection touches; at a collapsed
+/// caret that is the caret page, and the panel says
+/// so instead of claiming a selection stands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintRange {
+    #[default]
+    All,
+    Current,
+    Selection,
+    Custom,
+}
+
+impl PrintRange {
+    pub const ALL: [PrintRange; 4] = [
+        PrintRange::All,
+        PrintRange::Current,
+        PrintRange::Selection,
+        PrintRange::Custom,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PrintRange::All => "All pages",
+            PrintRange::Current => "Current page",
+            PrintRange::Selection => "Selection pages",
+            PrintRange::Custom => "Custom pages",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            PrintRange::All => "all",
+            PrintRange::Current => "current",
+            PrintRange::Selection => "selection",
+            PrintRange::Custom => "custom",
+        }
+    }
+}
+
+/// Odd/even page filter of a print job (batch 30),
+/// the engine's print-plan `parity`, applied after
+/// the range. A filter that leaves no page refuses
+/// in the engine and writes nothing.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PrintParity {
+    #[default]
+    All,
+    Odd,
+    Even,
+}
+
+impl PrintParity {
+    pub const ALL: [PrintParity; 3] = [PrintParity::All, PrintParity::Odd, PrintParity::Even];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PrintParity::All => "All",
+            PrintParity::Odd => "Odd only",
+            PrintParity::Even => "Even only",
+        }
+    }
+
+    fn value(self) -> &'static str {
+        match self {
+            PrintParity::All => "all",
+            PrintParity::Odd => "odd",
+            PrintParity::Even => "even",
+        }
+    }
+}
+
+/// Pages imposed on one sheet side (batch 30), the
+/// engine's `pagesPerSheet`: 1/2/4/6/9/16-up or a
+/// booklet (reverse booklet for right-to-left
+/// binding). Imposition shapes the PDF only; it
+/// never changes the document's page setup.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PagesPerSheet {
+    #[default]
+    One,
+    Two,
+    Four,
+    Six,
+    Nine,
+    Sixteen,
+    Booklet,
+    BookletReverse,
+}
+
+impl PagesPerSheet {
+    pub const ALL: [PagesPerSheet; 8] = [
+        PagesPerSheet::One,
+        PagesPerSheet::Two,
+        PagesPerSheet::Four,
+        PagesPerSheet::Six,
+        PagesPerSheet::Nine,
+        PagesPerSheet::Sixteen,
+        PagesPerSheet::Booklet,
+        PagesPerSheet::BookletReverse,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PagesPerSheet::One => "1 page per sheet",
+            PagesPerSheet::Two => "2 pages per sheet",
+            PagesPerSheet::Four => "4 pages per sheet",
+            PagesPerSheet::Six => "6 pages per sheet",
+            PagesPerSheet::Nine => "9 pages per sheet",
+            PagesPerSheet::Sixteen => "16 pages per sheet",
+            PagesPerSheet::Booklet => "Booklet",
+            PagesPerSheet::BookletReverse => "Booklet (reverse)",
+        }
+    }
+
+    fn value(self) -> serde_json::Value {
+        match self {
+            PagesPerSheet::One => serde_json::json!(1),
+            PagesPerSheet::Two => serde_json::json!(2),
+            PagesPerSheet::Four => serde_json::json!(4),
+            PagesPerSheet::Six => serde_json::json!(6),
+            PagesPerSheet::Nine => serde_json::json!(9),
+            PagesPerSheet::Sixteen => serde_json::json!(16),
+            PagesPerSheet::Booklet => serde_json::json!("booklet"),
+            PagesPerSheet::BookletReverse => serde_json::json!("bookletReverse"),
+        }
+    }
+}
+
+/// Paper a print job scales every page to (batch
+/// 30): exactly the engine's standard paper names,
+/// in its order. `None` in [`PrintSettings`] prints
+/// at the document's own page sizes. Scaling is the
+/// PDF's; the document keeps its size.
+pub const PRINT_PAPERS: [&str; 12] = [
+    "Letter",
+    "Legal",
+    "Executive",
+    "A3",
+    "A4",
+    "A5",
+    "B4 (JIS)",
+    "B5 (JIS)",
+    "Tabloid",
+    "Statement",
+    "Envelope #10",
+    "Envelope DL",
+];
+
+/// One print job's settings (batch 30), as the
+/// panel holds them. This frontend prints to a PDF
+/// file — no printer, duplex, or tray is wired, and
+/// the panel says so — so every setting here is one
+/// the engine's print plan shapes the PDF with:
+/// range, parity, copies, collation, imposition,
+/// paper scaling, and Print Markup. `pages` is the
+/// custom range text (`1-3, 5`, `8-`, `-3`), read
+/// only for [`PrintRange::Custom`]; the engine
+/// parses it, sorts it into document order, and
+/// drops repeats. `markup` is this job's Print
+/// Markup choice; the session preference it starts
+/// from is [`PrintState::print_markup`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintSettings {
+    pub range: PrintRange,
+    pub pages: String,
+    pub parity: PrintParity,
+    pub copies: u32,
+    pub collate: bool,
+    pub pages_per_sheet: PagesPerSheet,
+    pub paper: Option<String>,
+    pub markup: bool,
+}
+
+impl Default for PrintSettings {
+    fn default() -> Self {
+        Self {
+            range: PrintRange::All,
+            pages: String::new(),
+            parity: PrintParity::All,
+            copies: 1,
+            collate: true,
+            pages_per_sheet: PagesPerSheet::One,
+            paper: None,
+            markup: false,
+        }
+    }
+}
+
+/// What the print panel shows (batch 30): the page
+/// count and the caret/selection pages in the layout
+/// on screen (1-based; `current_page` is 0 only if
+/// the document somehow has no pages), whether a
+/// selection stands, the session's Print Markup
+/// preference, and whether the document is dirty —
+/// printing to PDF is not a save, so a dirty
+/// document stays dirty and the heading says so.
+/// Print Markup can repaginate the job (comments in
+/// balloons beside each page), so the counts here
+/// describe the screen layout, not a promise about
+/// the job's pagination; the outcome reports what
+/// the engine actually chose.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrintState {
+    pub pages: usize,
+    pub current_page: usize,
+    pub selection_first_page: usize,
+    pub selection_last_page: usize,
+    pub has_selection: bool,
+    pub print_markup: bool,
+    pub dirty: bool,
+}
+
+/// What a print-to-PDF job wrote (batch 30), from
+/// the engine's print plan: distinct pages chosen
+/// before copies, copies, the plan's page count
+/// (chosen × copies, before imposition folds them
+/// onto sheets), and the file size. The status
+/// reports these, never the panel's guess.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PrintOutcome {
+    pub chosen: usize,
+    pub copies: u32,
+    pub plan_pages: usize,
+    pub bytes: usize,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -2609,6 +2838,15 @@ impl DocumentView {
 
     pub fn new_paragraph(&mut self) -> Result<(), String> {
         self.run("text.newParagraph", serde_json::json!({}))?;
+        Ok(())
+    }
+
+    /// Insert a page break at the caret (batch 30,
+    /// for the print fixture): the engine's
+    /// `insert.pageBreak`, replacing the selection
+    /// as Word does.
+    pub fn insert_page_break(&mut self) -> Result<(), String> {
+        self.run("insert.pageBreak", serde_json::json!({}))?;
         Ok(())
     }
 
@@ -11978,6 +12216,145 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Print panel state (batch 30, see [`PrintState`]).
+    /// Read-only: the session, selection, and layout
+    /// stand exactly as they were.
+    pub fn print_state(&self) -> PrintState {
+        let pages = self.layout.pages.len();
+        let (first, last) = self.session.current_pages(&self.layout);
+        let page = |index: usize| {
+            if pages == 0 {
+                0
+            } else {
+                index.min(pages - 1) + 1
+            }
+        };
+        PrintState {
+            pages,
+            current_page: page(first),
+            selection_first_page: page(first),
+            selection_last_page: page(last),
+            has_selection: self.has_selection(),
+            print_markup: self.session.prefs.print_markup,
+            dirty: self.dirty(),
+        }
+    }
+
+    /// Set the session's Print Markup preference
+    /// (batch 30) through the engine's
+    /// `file.printMarkup`: comments and tracked
+    /// changes print (balloons beside each page).
+    /// A print setting, not part of the document —
+    /// no undo step, no dirty, no content revision —
+    /// and it is the default later PDF exports and
+    /// print jobs start from, as in Word. Returns
+    /// the preference as it now stands, read back
+    /// from the session.
+    pub fn set_print_markup(&mut self, value: bool) -> Result<bool, String> {
+        self.run("file.printMarkup", serde_json::json!({ "value": value }))?;
+        Ok(self.session.prefs.print_markup)
+    }
+
+    /// Print to a PDF file (batch 30): the engine's
+    /// print plan (`Session::print_pdf`, the bytes
+    /// behind `file.printPdf`) shapes the job —
+    /// range, parity, copies, collation, imposition,
+    /// paper scaling, Print Markup — and this bridge
+    /// writes it with the same atomic write and
+    /// first-overwrite `.bak` as [`Self::export_pdf`],
+    /// which the engine command's own file write
+    /// does not do. Like an export, printing is not
+    /// a save: path, name, dirty flag, edit counters,
+    /// and recovery copies stand, a protected
+    /// document prints (protection guards editing,
+    /// not reading), and the document's own file and
+    /// recovery copies are refused as targets.
+    /// Settings the panel could mistype refuse here
+    /// before the engine runs — copies outside
+    /// 1–999 (the engine would clamp silently), a
+    /// custom range that is empty, over 500
+    /// characters, or carries control characters,
+    /// and a paper outside [`PRINT_PAPERS`] — so a
+    /// refusal writes nothing and the status names
+    /// the setting, never a clamped job dressed as
+    /// the one asked for. The engine still parses
+    /// the range and refuses a page that does not
+    /// exist, a parity that leaves no page, and a
+    /// job over its 5000-page cap, writing nothing.
+    pub fn print_to_pdf(
+        &mut self,
+        settings: &PrintSettings,
+        target: &Path,
+    ) -> Result<PrintOutcome, String> {
+        if !(1..=999).contains(&settings.copies) {
+            return Err(format!(
+                "copies must be between 1 and 999, not {}",
+                settings.copies
+            ));
+        }
+        if settings.range == PrintRange::Custom {
+            let pages = settings.pages.trim();
+            if pages.is_empty() {
+                return Err("type the pages to print, like 1-3, 5".into());
+            }
+            if settings.pages.chars().count() > 500 {
+                return Err("the page range is too long".into());
+            }
+            if settings.pages.chars().any(|c| c.is_control()) {
+                return Err("the page range holds control characters".into());
+            }
+        }
+        if let Some(paper) = &settings.paper
+            && !PRINT_PAPERS.contains(&paper.as_str())
+        {
+            return Err(format!("unknown paper `{paper}`"));
+        }
+        let name = target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .ok_or("print target has no file name")?;
+        if DocFormat::from_name(&name) != Some(DocFormat::Pdf) {
+            return Err("print-to-PDF target must end in .pdf".into());
+        }
+        if self.path.as_deref() == Some(target) {
+            return Err("cannot print onto the document's own file — choose another name".into());
+        }
+        if self.protected_recovery.iter().any(|p| p == target) || is_recovery_file_name(&name) {
+            return Err("cannot print onto a recovery copy — choose another name".into());
+        }
+        let mut params = serde_json::json!({
+            "range": settings.range.value(),
+            "parity": settings.parity.value(),
+            "copies": settings.copies,
+            "collate": settings.collate,
+            "pagesPerSheet": settings.pages_per_sheet.value(),
+            "markup": settings.markup,
+        });
+        if settings.range == PrintRange::Custom {
+            params["pages"] = serde_json::json!(settings.pages.trim());
+        }
+        if let Some(paper) = &settings.paper {
+            params["paper"] = serde_json::json!(paper);
+        }
+        let (bytes, plan) = self.session.print_pdf(&params).map_err(|e| e.to_string())?;
+        let overwriting = target.exists();
+        atomic_write_format(
+            target,
+            &bytes,
+            DocFormat::Pdf,
+            !self.backed_up.contains(target),
+        )?;
+        if overwriting {
+            self.backed_up.insert(target.to_path_buf());
+        }
+        Ok(PrintOutcome {
+            chosen: plan.chosen,
+            copies: plan.copies,
+            plan_pages: plan.pages.len(),
+            bytes: bytes.len(),
+        })
+    }
+
     /// Recovery file beside the document (never the document
     /// itself): autosave must never silently overwrite the
     /// user's file. Untitled/sample docs recover from temp dir.
@@ -12403,6 +12780,13 @@ mod equation_tests;
 /// header fields, `.docx` round-trip.
 #[cfg(test)]
 mod mail_merge_tests;
+
+/// Batch 30 print tests: print state, range /
+/// parity / copies, imposition, paper scaling,
+/// Print Markup, refusal and protected honesty,
+/// and the not-a-save atomic write.
+#[cfg(test)]
+mod print_tests;
 
 #[cfg(test)]
 mod tests {
