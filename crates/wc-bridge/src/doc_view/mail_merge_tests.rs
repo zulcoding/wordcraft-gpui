@@ -681,3 +681,161 @@ fn non_utf8_recipients_and_finish_paths_refused_without_mutation() {
     assert!(target.exists(), "UTF-8 target written");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Dot PR #46 (89): undo/redo swapped the document
+/// but not the session's preview record, so the
+/// body, the panel heading (preview + record from
+/// `mail_merge_state`), and a current-record Finish
+/// could each name a different recipient. The
+/// preview record now travels with history: undo
+/// restores the record the restored document shows,
+/// redo restores the one it returns to, and body,
+/// heading, and current-record export agree at
+/// every step.
+#[test]
+fn undo_redo_restores_preview_record_body_heading_and_export() {
+    let dir = temp_dir("undo-preview");
+    let current_export = |v: &mut DocumentView, tag: &str| {
+        let path = dir.join(format!("{tag}.docx"));
+        assert_eq!(v.finish_mail_merge(&path, true).unwrap(), 1, "{tag}");
+        body_text(&DocumentView::open_path(&path).unwrap())
+    };
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.insert_text(" of ").unwrap();
+    v.insert_merge_field("City").unwrap();
+    v.insert_text(".").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name,City\nAda,London\nGrace,Paris\n")
+        .unwrap();
+
+    // Preview record 1, then record 2: body, heading
+    // state, and current export all name Grace.
+    v.set_mail_merge_preview(true).unwrap();
+    let state = v.go_to_mail_merge_record(2).unwrap();
+    assert!(state.preview && state.record == 2, "{state:?}");
+    assert!(
+        body_text(&v).contains("Dear Grace of Paris."),
+        "body: {}",
+        body_text(&v)
+    );
+    let text = current_export(&mut v, "record2");
+    assert!(text.contains("Dear Grace of Paris."), "{text:?}");
+    assert!(!text.contains("Ada"), "only record 2: {text:?}");
+
+    // Undo the navigation: record 1 everywhere, not
+    // a record-1 body under a record-2 heading
+    // exporting Grace.
+    v.undo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 1, "heading: {state:?}");
+    assert!(
+        body_text(&v).contains("Dear Ada of London."),
+        "body: {}",
+        body_text(&v)
+    );
+    let text = current_export(&mut v, "undo-record1");
+    assert!(text.contains("Dear Ada of London."), "export: {text:?}");
+    assert!(!text.contains("Grace"), "only record 1: {text:?}");
+
+    // Redo returns to record 2 everywhere.
+    v.redo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 2, "heading: {state:?}");
+    assert!(body_text(&v).contains("Dear Grace of Paris."));
+    let text = current_export(&mut v, "redo-record2");
+    assert!(text.contains("Dear Grace of Paris."), "export: {text:?}");
+
+    // Undo twice more crosses Preview Results itself:
+    // placeholders stand, the heading claims no
+    // preview, and the current record is record 1.
+    v.undo().unwrap();
+    v.undo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(!state.preview && state.record == 1, "heading: {state:?}");
+    assert!(
+        body_text(&v).contains("Dear «Name» of «City»."),
+        "body: {}",
+        body_text(&v)
+    );
+    let text = current_export(&mut v, "undo-preview-off");
+    assert!(text.contains("Dear Ada of London."), "export: {text:?}");
+
+    // Redo twice stands preview record 2 again.
+    v.redo().unwrap();
+    v.redo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 2, "heading: {state:?}");
+    assert!(body_text(&v).contains("Dear Grace of Paris."));
+
+    // An ordinary edit while previewing record 2
+    // keeps the record through its own undo/redo:
+    // restoration, not invalidation on any history
+    // move.
+    v.nav("caret.end", false).unwrap();
+    v.insert_text("!").unwrap();
+    v.undo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 2, "heading: {state:?}");
+    assert!(body_text(&v).contains("Dear Grace of Paris."));
+    assert!(!body_text(&v).contains('!'), "edit undone");
+    v.redo().unwrap();
+    assert!(body_text(&v).contains("Dear Grace of Paris.!"));
+
+    // A new edit after undoing to record 1 branches
+    // history: redo replays the branch at record 1,
+    // never the abandoned record-2 navigation.
+    v.undo().unwrap();
+    v.undo().unwrap();
+    assert_eq!(v.mail_merge_state().record, 1);
+    v.nav("caret.end", false).unwrap();
+    v.insert_text("?").unwrap();
+    assert!(!v.can_redo(), "branch clears redo");
+    v.undo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 1, "heading: {state:?}");
+    assert!(body_text(&v).contains("Dear Ada of London."));
+    v.redo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 1, "heading: {state:?}");
+    assert!(
+        body_text(&v).contains("Dear Ada of London.?"),
+        "body: {}",
+        body_text(&v)
+    );
+    let text = current_export(&mut v, "branch-record1");
+    assert!(text.contains("Dear Ada of London.?"), "export: {text:?}");
+    assert!(!text.contains("Grace"), "only record 1: {text:?}");
+
+    // Reloading recipients is session state with no
+    // undo step of its own; undoing across it must
+    // still not resurrect the old list's values
+    // under the new list's heading. The restored
+    // record is re-shown from the list that stands.
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+    v.set_mail_merge_preview(true).unwrap();
+    v.go_to_mail_merge_record(2).unwrap();
+    assert!(body_text(&v).contains("Dear Grace"));
+    v.load_mail_merge_csv("Name\nHopper\nTuring\n").unwrap();
+    assert!(body_text(&v).contains("Dear Hopper"), "new list, record 1");
+    v.undo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 1, "heading: {state:?}");
+    assert!(
+        body_text(&v).contains("Dear Hopper"),
+        "body from the standing list: {}",
+        body_text(&v)
+    );
+    let text = current_export(&mut v, "reload-undo");
+    assert!(text.contains("Dear Hopper"), "export: {text:?}");
+    v.redo().unwrap();
+    let state = v.mail_merge_state();
+    assert!(state.preview && state.record == 1, "heading: {state:?}");
+    assert!(body_text(&v).contains("Dear Hopper"));
+    std::fs::remove_dir_all(&dir).ok();
+}
