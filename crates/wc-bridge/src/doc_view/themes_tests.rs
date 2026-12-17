@@ -986,20 +986,24 @@ fn page_borders_box_draws_on_every_section_and_mixed_stands_honest() {
     let border_sides = |v: &mut DocumentView, page: usize| {
         let (page_w, page_h) = v.page_size(page);
         let scene = v.scene(page).expect("page scene");
+        // Tolerance 2 pt: a wider border's line
+        // centre sits half its width off the
+        // 24 pt inset (the mixed 3 pt box), and
+        // its ends overshoot by the same.
         let vertical = |x: f32| {
             scene.lines().any(|line| {
-                (line.x0 - x).abs() < 1.0
-                    && (line.x1 - x).abs() < 1.0
-                    && (line.y0.min(line.y1) - 24.0).abs() < 1.0
-                    && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 1.0
+                (line.x0 - x).abs() < 2.0
+                    && (line.x1 - x).abs() < 2.0
+                    && (line.y0.min(line.y1) - 24.0).abs() < 2.0
+                    && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 2.0
             })
         };
         let horizontal = |y: f32| {
             scene.lines().any(|line| {
-                (line.y0 - y).abs() < 1.0
-                    && (line.y1 - y).abs() < 1.0
-                    && (line.x0.min(line.x1) - 24.0).abs() < 1.0
-                    && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 1.0
+                (line.y0 - y).abs() < 2.0
+                    && (line.y1 - y).abs() < 2.0
+                    && (line.x0.min(line.x1) - 24.0).abs() < 2.0
+                    && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 2.0
             })
         };
         (
@@ -1080,7 +1084,7 @@ fn page_borders_box_draws_on_every_section_and_mixed_stands_honest() {
     assert!(
         scene
             .lines()
-            .any(|line| (line.x0 - 24.0).abs() < 1.0 && (line.width - 1.0).abs() < 0.01),
+            .any(|line| (line.x0 - 24.0).abs() < 2.0 && (line.width - 1.0).abs() < 0.01),
         "the second section kept its 1 pt border through None and Undo"
     );
     // Redo removes them again, both pages.
@@ -1309,13 +1313,21 @@ fn watermark_paints_under_the_body_and_stands_honest() {
 
     // A blank text stands as stored and
     // paints nothing, as the engine raster
-    // paints nothing for it.
-    if let Some(wm) = &mut v.session.doc.settings.watermark {
-        wm.text = "  ".into();
-    }
+    // paints nothing for it. A fresh view:
+    // hand-mutating the standing document
+    // would not bump the paint generation,
+    // so its cached scene would answer.
+    let mut blank = view("Body text");
+    blank.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "  ".into(),
+        ..Default::default()
+    });
     assert_eq!(
-        v.themes().unwrap().watermark.map(|wm| wm.text),
+        blank.themes().unwrap().watermark.map(|wm| wm.text),
         Some("  ".into())
     );
-    assert!(watermark_slot(&mut v, 0).is_none(), "blank paints nothing");
+    assert!(
+        watermark_slot(&mut blank, 0).is_none(),
+        "blank paints nothing"
+    );
 }
