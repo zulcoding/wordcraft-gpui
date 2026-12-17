@@ -20,17 +20,17 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    Alignment, AuthoritiesState, BibliographyState, CaptionFormat, CaptionOptions, CitationStyle,
-    CommentEntry, CrossRefKind, CrossRefShow, DocFormat, DocumentView, EQUATION_BUILTINS,
-    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
-    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
-    FormsState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState, IndexType,
-    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS,
-    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
-    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
-    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    AccessibilityState, Alignment, AuthoritiesState, BibliographyState, CaptionFormat,
+    CaptionOptions, CitationStyle, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
+    DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind,
+    FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState,
+    FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
+    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
+    LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
+    MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
+    PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
+    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -332,6 +332,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Forms" => (
             "Forms panel",
             "Insert a form content control, set its properties, tick, choose, set a date, Design Mode",
+            None,
+        ),
+        "Navigate" => (
+            "Navigation and accessibility panel",
+            "Jump by heading or bookmark; check accessibility and fix findings",
             None,
         ),
         "Print" => (
@@ -771,14 +776,16 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// index batch 25, sources and bibliography batch 26,
 /// table of authorities batch 27, equations batch
 /// 28, mail merge batch 29, print batch 30, fields
-/// batch 31, forms batch 32): the hyperlink dialog,
+/// batch 31, forms batch 32, navigation and
+/// accessibility batch 33): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
 /// dialog, the source manager, the authorities
 /// dialog, the equations dialog, the mail merge
-/// dialog, the print dialog, the fields dialog, or
-/// the forms dialog — one panel, fourteen
+/// dialog, the print dialog, the fields dialog,
+/// the forms dialog, or the navigation and
+/// accessibility dialog — one panel, fifteen
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -799,6 +806,7 @@ enum LinksMode {
     Print,
     Fields,
     Forms,
+    Navigate,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -1178,6 +1186,60 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             };
             format!("Forms — {count}; {at}{design}{stale_note}")
         }
+        LinksMode::Navigate => {
+            let state = &panel.a11y_state;
+            let outline = match panel.targets.headings.len() {
+                0 => "no headings in the body yet".to_string(),
+                1 => "1 heading".to_string(),
+                n => format!("{n} headings"),
+            };
+            let bookmarks = match panel.targets.bookmarks.len() {
+                0 => String::new(),
+                1 => ", 1 bookmark".to_string(),
+                n => format!(", {n} bookmarks"),
+            };
+            let findings = if state.total() == 0 {
+                "accessibility: no findings".to_string()
+            } else {
+                let mut parts = Vec::new();
+                if state.errors > 0 {
+                    parts.push(format!(
+                        "{} error{}",
+                        state.errors,
+                        if state.errors == 1 { "" } else { "s" }
+                    ));
+                }
+                if state.warnings > 0 {
+                    parts.push(format!(
+                        "{} warning{}",
+                        state.warnings,
+                        if state.warnings == 1 { "" } else { "s" }
+                    ));
+                }
+                if state.tips > 0 {
+                    parts.push(format!(
+                        "{} tip{}",
+                        state.tips,
+                        if state.tips == 1 { "" } else { "s" }
+                    ));
+                }
+                // Findings of a kind this shell does not
+                // name still count in the total; say so
+                // rather than letting the parts claim
+                // the whole.
+                let named = state.errors + state.warnings + state.tips;
+                if state.total() > named {
+                    parts.push(format!("{} other", state.total() - named));
+                }
+                format!("accessibility: {}", parts.join(", "))
+            };
+            let capped = if state.capped {
+                " (first 500 findings shown; more may stand)"
+            } else {
+                ""
+            };
+            format!("Navigate — {outline}{bookmarks}; {findings}{capped}{stale_note}")
+        }
     }
 }
 
@@ -1187,6 +1249,42 @@ fn heading_target_label(level: u8, text: &str) -> String {
     let text: String = text.chars().take(80).collect();
     let text = text.replace('\n', " ");
     format!("H{level} {text}")
+}
+
+/// Navigate-panel page sizes (batch 33, Dot PR #50):
+/// findings past the first page (31+) and outline
+/// rows past the first page must stay reachable by
+/// paging, not counted-and-cut. One page of rows
+/// paints at a time; row clicks keep their absolute
+/// index in the full list, so the bridge's
+/// stale-row verification sees the row shown.
+const NAV_PAGE_ROWS: usize = 20;
+const A11Y_PAGE_ROWS: usize = 30;
+
+/// Pages in a list of `total` rows at `size` a page
+/// (an empty list still has its one empty page).
+fn nav_page_count(total: usize, size: usize) -> usize {
+    total.div_ceil(size).max(1)
+}
+
+/// `page` clamped to the last page that still
+/// stands for `total` rows: after a fix or a
+/// recheck shrinks a list, the panel stays on the
+/// nearest page with rows instead of painting an
+/// empty page past the end (or silently resetting
+/// to the first page and losing the user's place).
+fn nav_clamped_page(page: usize, total: usize, size: usize) -> usize {
+    page.min(nav_page_count(total, size) - 1)
+}
+
+/// The 1-based "first–last of total" a pager states
+/// for `page` (already clamped by the caller).
+fn nav_page_range(page: usize, total: usize, size: usize) -> (usize, usize) {
+    if total == 0 {
+        return (0, 0);
+    }
+    let first = page * size + 1;
+    (first, (first + size - 1).min(total))
 }
 
 /// Where "Add to Dictionary" persists (batch 18):
@@ -1442,6 +1540,7 @@ struct DemoFixture {
     batch30: bool,
     batch31: bool,
     batch32: bool,
+    batch33: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1478,6 +1577,7 @@ fn demo_fixture(
     demo_batch30: bool,
     demo_batch31: bool,
     demo_batch32: bool,
+    demo_batch33: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1504,7 +1604,8 @@ fn demo_fixture(
             || demo_batch29
             || demo_batch30
             || demo_batch31
-            || demo_batch32)
+            || demo_batch32
+            || demo_batch33)
     {
         return None;
     }
@@ -1533,6 +1634,7 @@ fn demo_fixture(
         batch30: demo_batch30,
         batch31: demo_batch31,
         batch32: demo_batch32,
+        batch33: demo_batch33,
     })
 }
 
@@ -1981,6 +2083,39 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.choose_form_item(1);
         let _ = doc.nav("caret.left", false);
         let _ = doc.set_design_mode(true);
+    }
+    if fixture.batch33 {
+        // Scripted evidence (screenshot): a skipped
+        // heading level, a "click here" link, a
+        // picture whose alt text is its file name, and
+        // a table with no header row at the top — the
+        // navigation/accessibility panel opens over it
+        // in `Shell::new` with the outline and the
+        // checker's findings, one-click fixes beside
+        // the ones the engine offers.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_text("Chapter one");
+        let _ = doc.set_para_style(ParaStyle::Heading1);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Deep section");
+        let _ = doc.set_para_style(ParaStyle::Heading3);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Body text. click here please. ");
+        doc.set_paragraph_selection_bytes(11, 21);
+        let _ = doc.insert_link(&LinkDestination::Url("https://example.com".into()), None);
+        let _ = doc.nav("caret.end", false);
+        if let Some(image) = fixture_image_path() {
+            let _ = doc.insert_image(&image);
+        }
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_table(2, 2);
+        for (i, text) in ["Year", "Sales", "2025", "10"].iter().enumerate() {
+            if i > 0 {
+                let _ = doc.tab();
+            }
+            let _ = doc.insert_text(text);
+        }
+        let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3454,6 +3589,23 @@ struct LinksPanel {
     form_lock_edit: bool,
     form_temporary: bool,
     form_multi_line: bool,
+    /// Navigate mode (batch 33): the checker's
+    /// findings and the heading the caret stands
+    /// under, as of open / last jump, fix, or
+    /// recheck. The outline itself rides in
+    /// `targets` (headings + bookmarks, batch 23).
+    /// Read only in this mode: the checker does not
+    /// run for the other fourteen panels.
+    a11y_state: AccessibilityState,
+    nav_current: Option<usize>,
+    /// Which page of each navigate list paints
+    /// (batch 33 paging): headings and bookmarks at
+    /// [`NAV_PAGE_ROWS`], findings at
+    /// [`A11Y_PAGE_ROWS`]. Preserved (clamped) across
+    /// a jump, fix, or recheck refresh.
+    nav_heading_page: usize,
+    nav_bookmark_page: usize,
+    a11y_page: usize,
 }
 
 impl LinksPanel {
@@ -3493,6 +3645,7 @@ impl LinksPanel {
             LinksMode::Print => LinksField::Text,
             LinksMode::Fields => LinksField::Text,
             LinksMode::Forms => LinksField::FormTitle,
+            LinksMode::Navigate => LinksField::Text,
         };
         let text = if matches!(
             mode,
@@ -3503,6 +3656,7 @@ impl LinksPanel {
                 | LinksMode::Print
                 | LinksMode::Fields
                 | LinksMode::Forms
+                | LinksMode::Navigate
         ) {
             String::new()
         } else {
@@ -3555,6 +3709,14 @@ impl LinksPanel {
                 ),
                 None => (false, false, false, false),
             };
+        // The checker runs only for its own panel
+        // (batch 33): opening Link or Forms must not
+        // pay a whole-document accessibility scan.
+        let (a11y_state, nav_current) = if mode == LinksMode::Navigate {
+            (doc.accessibility_state(), doc.current_heading_block())
+        } else {
+            (AccessibilityState::default(), None)
+        };
         let print_state = doc.print_state();
         let caption_labels = doc.caption_labels();
         let xref_kind = CrossRefKind::Heading;
@@ -3623,6 +3785,11 @@ impl LinksPanel {
             form_lock_edit,
             form_temporary,
             form_multi_line,
+            a11y_state,
+            nav_current,
+            nav_heading_page: 0,
+            nav_bookmark_page: 0,
+            a11y_page: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3712,7 +3879,24 @@ impl LinksPanel {
         let form_lock_edit = self.form_lock_edit;
         let form_temporary = self.form_temporary;
         let form_multi_line = self.form_multi_line;
+        // Navigate pages survive a jump / fix /
+        // recheck, clamped to the refreshed lists: a
+        // fix on page 2 stays on page 2 while it
+        // stands, and a list that shrank past the
+        // page lands on its last page, never an
+        // empty one.
+        let nav_heading_page = self.nav_heading_page;
+        let nav_bookmark_page = self.nav_bookmark_page;
+        let a11y_page = self.a11y_page;
         *self = Self::capture(doc, mode);
+        self.nav_heading_page =
+            nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
+        self.nav_bookmark_page = nav_clamped_page(
+            nav_bookmark_page,
+            self.targets.bookmarks.len(),
+            NAV_PAGE_ROWS,
+        );
+        self.a11y_page = nav_clamped_page(a11y_page, self.a11y_state.total(), A11Y_PAGE_ROWS);
         self.levels = levels;
         self.field = field;
         self.caption_label = caption_label;
@@ -4111,6 +4295,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Fields))
         } else if fixture.is_some_and(|f| f.batch32) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Forms))
+        } else if fixture.is_some_and(|f| f.batch33) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Navigate))
         } else {
             None
         };
@@ -7645,6 +7831,172 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Jump to an outline heading (batch 33): pure
+    /// navigation, the panel re-pins on the heading
+    /// landed on so the next row click works too.
+    fn nav_heading_click(&mut self, heading: &HeadingTarget, label: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let label = label.to_string();
+        let heading = heading.clone();
+        let result = self.doc.borrow_mut().goto_heading(&heading).map(|moved| {
+            if moved {
+                format!("Jumped to {label}")
+            } else {
+                format!("Already at {label}")
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Jump to where a checker finding stands (batch
+    /// 33): the object or link text is selected, or
+    /// the caret lands at its paragraph. The bridge
+    /// re-verifies the finding as it now stands.
+    fn a11y_goto_click(&mut self, index: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(shown) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.a11y_state.issues.get(index).cloned())
+        else {
+            return;
+        };
+        let issue = shown.issue.clone();
+        let result = self
+            .doc
+            .borrow_mut()
+            .goto_accessibility_issue(index, &shown)
+            .map(|moved| {
+                if moved {
+                    format!("At the finding: {issue}")
+                } else {
+                    format!("Already at the finding: {issue}")
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Run a finding's one-click fix (batch 33): the
+    /// engine's own offered action, allowlisted in
+    /// the bridge. The status says how many findings
+    /// the recheck still reports — never a clean
+    /// claim the recheck did not make.
+    fn a11y_fix_click(&mut self, index: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(shown) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.a11y_state.issues.get(index).cloned())
+        else {
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .fix_accessibility_issue(index, &shown)
+            .map(|(label, remaining)| match remaining {
+                0 => format!("{label} — rechecked: no findings remain"),
+                1 => format!("{label} — rechecked: 1 finding remains"),
+                n => format!("{label} — rechecked: {n} findings remain"),
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Page one navigate list (batch 33): findings
+    /// past the first 30 (and outline rows past the
+    /// first 20) are reached with Previous / Next,
+    /// rows keeping their absolute index so a jump
+    /// or fix on a later page acts on the row shown.
+    /// Pin-gated like every row click: a stale panel
+    /// refuses and the page does not move — Recheck
+    /// first, then page the fresh list. Paging edits
+    /// nothing and does not re-pin: the snapshot the
+    /// rows came from still stands.
+    fn nav_page_click(&mut self, list: &str, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let (page, total, size, noun) = match list {
+            "headings" => (
+                &mut panel.nav_heading_page,
+                panel.targets.headings.len(),
+                NAV_PAGE_ROWS,
+                "Headings",
+            ),
+            "bookmarks" => (
+                &mut panel.nav_bookmark_page,
+                panel.targets.bookmarks.len(),
+                NAV_PAGE_ROWS,
+                "Bookmarks",
+            ),
+            _ => (
+                &mut panel.a11y_page,
+                panel.a11y_state.total(),
+                A11Y_PAGE_ROWS,
+                "Findings",
+            ),
+        };
+        let wanted = (*page as isize + delta).max(0) as usize;
+        *page = nav_clamped_page(wanted, total, size);
+        let (first, last) = nav_page_range(*page, total, size);
+        self.status = format!(
+            "{noun} {first}–{last} of {total} (page {} of {})",
+            *page + 1,
+            nav_page_count(total, size)
+        );
+        self.caret_on.set(true);
+    }
+
+    /// Recheck (batch 33; Enter in the navigate
+    /// panel): re-snapshot the outline and findings
+    /// as they now stand. Deliberately not pin-gated
+    /// — it is how a stale panel recovers without
+    /// closing, and it edits nothing.
+    fn a11y_recheck_click(&mut self) {
+        if let Some(panel) = &mut self.links_panel {
+            panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            let state = &panel.a11y_state;
+            self.status = if state.total() == 0 {
+                "Rechecked — no accessibility findings".into()
+            } else {
+                // An unknown engine kind counts in the
+                // total but in no named severity: say
+                // so (as the heading does) instead of
+                // letting the parts claim the whole,
+                // and state the engine cap the same way.
+                let named = state.errors + state.warnings + state.tips;
+                let other = if state.total() > named {
+                    format!(", {} other", state.total() - named)
+                } else {
+                    String::new()
+                };
+                let capped = if state.capped {
+                    "; first 500 shown, more may stand"
+                } else {
+                    ""
+                };
+                format!(
+                    "Rechecked — {} finding{} ({} errors, {} warnings, {} tips{other}{capped})",
+                    state.total(),
+                    if state.total() == 1 { "" } else { "s" },
+                    state.errors,
+                    state.warnings,
+                    state.tips
+                )
+            };
+        }
+        self.caret_on.set(true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -8059,6 +8411,7 @@ impl Shell {
                             self.status = "Pick a content control kind above to insert it".into();
                         }
                     }
+                    Some(LinksMode::Navigate) => self.a11y_recheck_click(),
                     None => {}
                 }
                 cx.notify();
@@ -8103,9 +8456,25 @@ impl Shell {
                         (LinksMode::Forms, LinksField::FormDate) => LinksField::FormPlaceholder,
                         (LinksMode::Forms, LinksField::FormPlaceholder) => LinksField::FormFormat,
                         (LinksMode::Forms, _) => LinksField::FormTitle,
+                        (LinksMode::Navigate, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Navigate) =>
+            {
+                // Page the findings list (batch 33):
+                // PageDown reaches finding 31 and past
+                // without leaving the keyboard; the
+                // pin gate inside refuses a stale
+                // panel exactly like the Next button.
+                self.nav_page_click("findings", if ks.key == "pagedown" { 1 } else { -1 });
                 cx.notify();
                 return;
             }
@@ -8138,7 +8507,10 @@ impl Shell {
             ks.modifiers.alt,
             ev.prefer_character_input,
         ) && let Some(panel) = &mut self.links_panel
-            && !matches!(panel.mode, LinksMode::Toc | LinksMode::Xref)
+            && !matches!(
+                panel.mode,
+                LinksMode::Toc | LinksMode::Xref | LinksMode::Navigate
+            )
         {
             // Typing in the figures custom-label field
             // chooses it, so typed text is never ignored
@@ -11887,7 +12259,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, thirteen modes. Link: display
+        // open: one panel, fifteen modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -11907,7 +12279,11 @@ impl Render for Shell {
                          aria: String,
                          enabled: bool|
              -> gpui::Stateful<gpui::Div> {
-                let enabled = enabled && !stale;
+                // Recheck is the stale panel's recovery
+                // (batch 33): it stays enabled and is
+                // never announced unavailable while it
+                // is the one control that still works.
+                let enabled = enabled && (!stale || selector == "a11y-recheck");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -15098,6 +15474,386 @@ impl Render for Shell {
                              wired yet.",
                         ))
                 }
+                LinksMode::Navigate => {
+                    // Navigation + accessibility (batch
+                    // 33): the heading outline and
+                    // bookmarks (click jumps, the
+                    // current heading is marked), then
+                    // the engine checker's findings —
+                    // click a finding to stand on it,
+                    // its one-click fix beside it when
+                    // the engine offers one this shell
+                    // runs. Lists are capped and the
+                    // remainder counted, never silently
+                    // cut; Recheck re-snapshots (Enter).
+                    // One page of each list paints;
+                    // Previous / Next reach the rest
+                    // (findings 31+, headings and
+                    // bookmarks 21+) with absolute row
+                    // indices, never counted-and-cut.
+                    let mut outline = div().flex().flex_col().gap_1().child(
+                        div()
+                            .text_color(rgb(palette::TEXT_HEADING))
+                            .child("Headings:"),
+                    );
+                    if panel.targets.headings.is_empty() {
+                        outline = outline.child(
+                            div().text_color(rgb(palette::TEXT_DIM)).child(
+                                "none yet — apply Heading 1–3 to build the outline",
+                            ),
+                        );
+                    }
+                    let heading_page = nav_clamped_page(
+                        panel.nav_heading_page,
+                        panel.targets.headings.len(),
+                        NAV_PAGE_ROWS,
+                    );
+                    for heading in panel
+                        .targets
+                        .headings
+                        .iter()
+                        .skip(heading_page * NAV_PAGE_ROWS)
+                        .take(NAV_PAGE_ROWS)
+                    {
+                        let block = heading.block;
+                        let heading = heading.clone();
+                        let text = if heading.text.trim().is_empty() {
+                            "(empty heading)".to_string()
+                        } else {
+                            heading.text.clone()
+                        };
+                        let label = heading_target_label(heading.level, &text);
+                        let current = panel.nav_current == Some(block);
+                        let shown = if current {
+                            format!("✓ {label}")
+                        } else {
+                            label.clone()
+                        };
+                        outline = outline.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .when(heading.level > 1, |el| {
+                                    el.pl(px(12.0 + 12.0 * (heading.level - 1) as f32))
+                                })
+                                .child(
+                                    entry(
+                                        format!("nav-heading-{block}"),
+                                        shown,
+                                        format!(
+                                            "Jump to heading {label}{}",
+                                            if current {
+                                                " (the caret stands under it)"
+                                            } else {
+                                                ""
+                                            }
+                                        ),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.nav_heading_click(&heading, &label);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+                    if panel.targets.headings.len() > NAV_PAGE_ROWS {
+                        let page = nav_clamped_page(panel.nav_heading_page, panel.targets.headings.len(), NAV_PAGE_ROWS);
+                        let (first, last) = nav_page_range(page, panel.targets.headings.len(), NAV_PAGE_ROWS);
+                        outline = outline.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    entry(
+                                        "nav-headings-prev".to_string(),
+                                        "Previous".to_string(),
+                                        "Previous page of headings".to_string(),
+                                        page > 0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("headings", -1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                    format!(
+                                        "{first}–{last} of {} (page {} of {})",
+                                        panel.targets.headings.len(),
+                                        page + 1,
+                                        nav_page_count(panel.targets.headings.len(), NAV_PAGE_ROWS)
+                                    ),
+                                ))
+                                .child(
+                                    entry(
+                                        "nav-headings-next".to_string(),
+                                        "Next".to_string(),
+                                        "Next page of headings".to_string(),
+                                        page + 1 < nav_page_count(panel.targets.headings.len(), NAV_PAGE_ROWS),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("headings", 1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                    if !panel.targets.bookmarks.is_empty() {
+                        outline = outline.child(
+                            div()
+                                .text_color(rgb(palette::TEXT_HEADING))
+                                .child("Bookmarks:"),
+                        );
+                        let bookmark_page = nav_clamped_page(
+                            panel.nav_bookmark_page,
+                            panel.targets.bookmarks.len(),
+                            NAV_PAGE_ROWS,
+                        );
+                        for name in panel
+                            .targets
+                            .bookmarks
+                            .iter()
+                            .skip(bookmark_page * NAV_PAGE_ROWS)
+                            .take(NAV_PAGE_ROWS)
+                        {
+                            let target = name.clone();
+                            outline = outline.child(
+                                div().flex().flex_row().items_center().gap_2().child(
+                                    entry(
+                                        format!("nav-bookmark-{name}"),
+                                        format!("Bookmark: {name}"),
+                                        format!("Jump to bookmark {name}"),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.bookmark_goto_click(&target);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                            );
+                        }
+                    if panel.targets.bookmarks.len() > NAV_PAGE_ROWS {
+                        let page = nav_clamped_page(panel.nav_bookmark_page, panel.targets.bookmarks.len(), NAV_PAGE_ROWS);
+                        let (first, last) = nav_page_range(page, panel.targets.bookmarks.len(), NAV_PAGE_ROWS);
+                        outline = outline.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    entry(
+                                        "nav-bookmarks-prev".to_string(),
+                                        "Previous".to_string(),
+                                        "Previous page of bookmarks".to_string(),
+                                        page > 0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("bookmarks", -1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                    format!(
+                                        "{first}–{last} of {} (page {} of {})",
+                                        panel.targets.bookmarks.len(),
+                                        page + 1,
+                                        nav_page_count(panel.targets.bookmarks.len(), NAV_PAGE_ROWS)
+                                    ),
+                                ))
+                                .child(
+                                    entry(
+                                        "nav-bookmarks-next".to_string(),
+                                        "Next".to_string(),
+                                        "Next page of bookmarks".to_string(),
+                                        page + 1 < nav_page_count(panel.targets.bookmarks.len(), NAV_PAGE_ROWS),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("bookmarks", 1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                    }
+                    let state = &panel.a11y_state;
+                    let mut findings = div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_color(rgb(palette::TEXT_HEADING))
+                                        .child("Accessibility checker:"),
+                                )
+                                .child(
+                                    entry(
+                                        "a11y-recheck".to_string(),
+                                        "Recheck".to_string(),
+                                        "Run the accessibility checker again (Enter)"
+                                            .to_string(),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.a11y_recheck_click();
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    if state.total() == 0 {
+                        findings = findings.child(
+                            div().text_color(rgb(palette::TEXT_DIM)).child(
+                                "no findings — the checker reports nothing to fix",
+                            ),
+                        );
+                    }
+                    let issue_page =
+                        nav_clamped_page(panel.a11y_page, state.total(), A11Y_PAGE_ROWS);
+                    for (index, issue) in state
+                        .issues
+                        .iter()
+                        .enumerate()
+                        .skip(issue_page * A11Y_PAGE_ROWS)
+                        .take(A11Y_PAGE_ROWS)
+                    {
+                        let label = format!(
+                            "{}: {}",
+                            issue.kind.label(),
+                            issue.issue.chars().take(100).collect::<String>()
+                        );
+                        let mut row = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                entry(
+                                    format!("a11y-issue-{index}"),
+                                    label,
+                                    if issue.navigable {
+                                        format!(
+                                            "Jump to this finding: {}",
+                                            issue.issue
+                                        )
+                                    } else {
+                                        format!(
+                                            "{} (about the whole document)",
+                                            issue.issue
+                                        )
+                                    },
+                                    issue.navigable,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, window, cx| {
+                                        s.a11y_goto_click(index);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        if let Some(action) = &issue.action_label {
+                            row = row.child(
+                                entry(
+                                    format!("a11y-fix-{index}"),
+                                    action.clone(),
+                                    format!("Fix this finding: {action}"),
+                                    true,
+                                )
+                                .on_click(cx.listener(
+                                    move |s, _, window, cx| {
+                                        s.a11y_fix_click(index);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    },
+                                )),
+                            );
+                        }
+                        if let Some(fix) = &issue.fix {
+                            row = row.child(
+                                div()
+                                    .text_color(rgb(palette::TEXT_DIM))
+                                    .child(fix.clone()),
+                            );
+                        }
+                        findings = findings.child(row);
+                    }
+                    if state.total() > A11Y_PAGE_ROWS {
+                        let page = nav_clamped_page(panel.a11y_page, state.total(), A11Y_PAGE_ROWS);
+                        let (first, last) = nav_page_range(page, state.total(), A11Y_PAGE_ROWS);
+                        findings = findings.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    entry(
+                                        "a11y-prev".to_string(),
+                                        "Previous".to_string(),
+                                        "Previous page of findings (PageUp / PageDown)".to_string(),
+                                        page > 0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("findings", -1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                    format!(
+                                        "{first}–{last} of {} (page {} of {})",
+                                        state.total(),
+                                        page + 1,
+                                        nav_page_count(state.total(), A11Y_PAGE_ROWS)
+                                    ),
+                                ))
+                                .child(
+                                    entry(
+                                        "a11y-next".to_string(),
+                                        "Next".to_string(),
+                                        "Next page of findings (PageUp / PageDown)".to_string(),
+                                        page + 1 < nav_page_count(state.total(), A11Y_PAGE_ROWS),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("findings", 1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(outline)
+                        .child(findings)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Headings inside tables are not in the outline. The                              checker is the engine's: alt text, heading order,                              contrast, table headers, link text, document title                              and language. A finding without a fix button is                              fixed where it stands — click it to jump there.                              Long lists page with Previous / Next (findings                              also PageUp / PageDown). Recheck (Enter) re-reads                              the document as it now is.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -15910,6 +16666,9 @@ impl Render for Shell {
                     .child(toggle("Forms", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Forms), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Forms, window, cx);
                     })))
+                    .child(toggle("Navigate", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Navigate), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Navigate, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -16488,6 +17247,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH30"),
         env_flag_named("WC_DEMO_BATCH31"),
         env_flag_named("WC_DEMO_BATCH32"),
+        env_flag_named("WC_DEMO_BATCH33"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -16513,7 +17273,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH29")
             || env_flag_named("WC_DEMO_BATCH30")
             || env_flag_named("WC_DEMO_BATCH31")
-            || env_flag_named("WC_DEMO_BATCH32"))
+            || env_flag_named("WC_DEMO_BATCH32")
+            || env_flag_named("WC_DEMO_BATCH33"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -17756,7 +18517,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
+                false, false,
             ),
             None
         );
@@ -17765,7 +18526,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
+                false, false,
             ),
             None
         );
@@ -17774,7 +18535,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             None
         );
@@ -17783,7 +18544,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -17810,13 +18571,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -17843,13 +18605,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -17876,13 +18639,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -17909,13 +18673,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -17942,6 +18707,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
     }
@@ -18037,6 +18803,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -18079,6 +18846,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -18159,6 +18927,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -18563,6 +19332,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         assert_eq!(
@@ -19497,7 +20267,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19524,6 +20294,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
     }
@@ -19975,7 +20746,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -20011,7 +20782,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -20389,7 +21160,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -20822,7 +21593,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -21122,7 +21893,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -21276,7 +22047,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -21494,7 +22265,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -21976,7 +22747,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -22212,7 +22983,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -22442,7 +23213,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -22607,7 +23378,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -22784,7 +23555,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -22962,7 +23733,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -23127,7 +23898,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -23354,7 +24125,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false,
+            false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -23489,7 +24260,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false,
+            true, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -23629,7 +24400,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true,
+            false, true, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -23767,6 +24538,356 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the forms panel closed"
+        );
+    }
+
+    #[test]
+    fn batch33_fixture_arms_navigate_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, true,
+        )
+        .expect("batch33 fixture");
+        assert!(fixture.batch33);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let targets = doc.link_targets();
+        assert!(
+            targets
+                .headings
+                .iter()
+                .any(|heading| heading.text.starts_with("Chapter one")),
+            "fixture heading in the outline: {targets:?}"
+        );
+        let state = doc.accessibility_state();
+        let rules: Vec<&str> = state
+            .issues
+            .iter()
+            .map(|issue| issue.rule.as_str())
+            .collect();
+        for rule in ["headingOrder", "linkText", "tableHeader", "altText"] {
+            assert!(rules.contains(&rule), "{rule} in {rules:?}");
+        }
+        assert!(
+            state
+                .issues
+                .iter()
+                .any(|issue| issue.action_label.is_some()),
+            "a one-click fix stands: {state:?}"
+        );
+        assert_eq!(
+            control_spec("Navigate").0,
+            "Navigation and accessibility panel"
+        );
+        assert_eq!(control_spec("Navigate").2, None);
+    }
+
+    /// Batch 33 navigation/accessibility through real
+    /// GPUI dispatch: the fixture panel opens, a
+    /// finding click jumps, a fix click runs and
+    /// rechecks, typing never reaches the document,
+    /// a stale click refuses, and Recheck recovers
+    /// the stale panel.
+    #[gpui::test]
+    fn gpui_dispatch_navigate_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch33: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("a11y-recheck").is_some(),
+            "fixture opens the navigate panel"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.as_ref().is_some_and(
+                |panel| panel.mode == LinksMode::Navigate && panel.a11y_state.total() > 0
+            )),
+            "findings stand in the panel"
+        );
+
+        // Jump to the first navigable finding.
+        let goto_index = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| {
+                    panel
+                        .a11y_state
+                        .issues
+                        .iter()
+                        .position(|issue| issue.navigable)
+                })
+                .expect("a navigable finding")
+        });
+        click(cx, &format!("a11y-issue-{goto_index}"));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("finding:"),
+            "jump status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Typing in the panel never reaches the document.
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("x y z");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+
+        // Run the table-header one-click fix; the
+        // status reports the recheck.
+        let fix_index = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| {
+                    panel
+                        .a11y_state
+                        .issues
+                        .iter()
+                        .position(|issue| issue.rule == "tableHeader")
+                })
+                .expect("tableHeader finding")
+        });
+        click(cx, &format!("a11y-fix-{fix_index}"));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Repeat Header Rows — rechecked:"),
+            "fix status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.as_ref().is_some_and(
+                |panel| !panel
+                    .a11y_state
+                    .issues
+                    .iter()
+                    .any(|issue| issue.rule == "tableHeader")
+            )),
+            "the fixed finding is gone from the refreshed panel"
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, a fix click refuses and changes
+        // nothing; Recheck then recovers the panel.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let stale_fix = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| {
+                    panel
+                        .a11y_state
+                        .issues
+                        .iter()
+                        .position(|issue| issue.action_label.is_some())
+                })
+                .expect("another fixable finding")
+        });
+        click(cx, &format!("a11y-fix-{stale_fix}"));
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel fix changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "a11y-recheck");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .starts_with("Rechecked —"),
+            "recheck status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        click(cx, "toolbar-Navigate");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the navigate panel closed"
+        );
+        click(cx, "toolbar-Navigate");
+        assert!(
+            cx.debug_bounds("a11y-recheck").is_some(),
+            "toolbar reopens the navigate panel"
+        );
+    }
+
+    #[test]
+    fn nav_paging_math_reaches_past_the_first_page() {
+        // Findings: 30 a page, so 31 is page 2's
+        // first row and 500 is 17 pages.
+        assert_eq!(nav_page_count(0, A11Y_PAGE_ROWS), 1);
+        assert_eq!(nav_page_count(30, A11Y_PAGE_ROWS), 1);
+        assert_eq!(nav_page_count(31, A11Y_PAGE_ROWS), 2);
+        assert_eq!(nav_page_count(500, A11Y_PAGE_ROWS), 17);
+        assert_eq!(nav_page_range(1, 31, A11Y_PAGE_ROWS), (31, 31));
+        assert_eq!(nav_page_range(1, 65, A11Y_PAGE_ROWS), (31, 60));
+        assert_eq!(nav_page_range(0, 0, A11Y_PAGE_ROWS), (0, 0));
+        // A list that shrank clamps to its last page
+        // with rows, never an empty page past the end.
+        assert_eq!(nav_clamped_page(9, 31, A11Y_PAGE_ROWS), 1);
+        assert_eq!(nav_clamped_page(9, 0, A11Y_PAGE_ROWS), 0);
+        assert_eq!(nav_clamped_page(1, 21, NAV_PAGE_ROWS), 1);
+        assert_eq!(nav_page_range(1, 21, NAV_PAGE_ROWS), (21, 21));
+    }
+
+    /// Batch 33 paging through GPUI dispatch (Dot
+    /// PR #50): findings 31+ and headings 21+ are
+    /// reached by paging with absolute row indices,
+    /// a later-page row the document no longer
+    /// stands behind refuses, and paging a stale
+    /// panel refuses without moving the page. The
+    /// panel lists are inflated with clones of the
+    /// fixture's own rows (the bridge test covers a
+    /// real 31st finding's jump); what is pinned
+    /// here is the shell's paging and refusal.
+    #[gpui::test]
+    fn gpui_dispatch_navigate_paging(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch33: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("navigate panel");
+            let issue = panel.a11y_state.issues[0].clone();
+            panel.a11y_state.issues = vec![issue; 35];
+            let heading = panel.targets.headings[0].clone();
+            panel.targets.headings = (0..25)
+                .map(|i| HeadingTarget {
+                    block: heading.block + i,
+                    level: 1,
+                    text: format!("Heading {}", i + 1),
+                })
+                .collect();
+            panel.targets.bookmarks = (0..21).map(|i| format!("mark{i}")).collect();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("a11y-next").is_some(),
+            "findings pager paints past 30 findings"
+        );
+        assert!(
+            cx.debug_bounds("a11y-issue-29").is_some(),
+            "first page ends at finding 30"
+        );
+        assert!(
+            cx.debug_bounds("a11y-issue-30").is_none(),
+            "finding 31 is not on the first page"
+        );
+
+        // Page to findings 31–35 and headings 21–25.
+        view.update(cx, |shell, cx| {
+            shell.nav_page_click("findings", 1);
+            assert_eq!(
+                shell.status, "Findings 31–35 of 35 (page 2 of 2)",
+                "pager status states the range reached"
+            );
+            shell.nav_page_click("headings", 1);
+            shell.nav_page_click("bookmarks", 1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("a11y-issue-30").is_some(),
+            "finding 31 paints on page 2 with its absolute index"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().expect("panel");
+                (
+                    panel.a11y_page,
+                    panel.nav_heading_page,
+                    panel.nav_bookmark_page,
+                )
+            }) == (1, 1, 1),
+            "all three lists paged"
+        );
+        // Next past the end clamps, never an empty page.
+        view.update(cx, |shell, _| shell.nav_page_click("findings", 1));
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Findings 31–35 of 35 (page 2 of 2)"
+        );
+
+        // The cloned 31st row is not a finding the
+        // document stands behind: its jump refuses
+        // through the bridge verification and the
+        // selection does not move.
+        let before = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        view.update(cx, |shell, _| shell.a11y_goto_click(30));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("findings changed since the panel snapshot"),
+            "later-page stale row refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            before,
+            "refused jump moves nothing"
+        );
+
+        // Stale panel: paging refuses and the page
+        // stands; Recheck recovers and clamps the
+        // page to the real (short) findings list.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.nav_page_click("findings", -1));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale paging refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().expect("panel").a11y_page
+            }),
+            1,
+            "stale paging does not move the page"
+        );
+        view.update(cx, |shell, cx| {
+            shell.a11y_recheck_click();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().expect("panel").a11y_page
+            }),
+            0,
+            "recheck clamps the page to the refreshed list"
         );
     }
 }

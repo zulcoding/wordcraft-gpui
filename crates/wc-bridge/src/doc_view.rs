@@ -1667,6 +1667,88 @@ pub struct FormProperties {
     pub format: Option<String>,
 }
 
+/// Severity of one accessibility-checker finding
+/// (batch 33), exactly the engine's `kind` values.
+/// An engine kind this bridge does not know stands
+/// as `Other` under its own name — never dressed as
+/// a tip, which would understate it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum A11yKind {
+    Error,
+    Warning,
+    Tip,
+    Other(String),
+}
+
+impl A11yKind {
+    pub fn label(&self) -> &str {
+        match self {
+            A11yKind::Error => "Error",
+            A11yKind::Warning => "Warning",
+            A11yKind::Tip => "Tip",
+            A11yKind::Other(kind) => kind,
+        }
+    }
+
+    fn from_name(name: &str) -> Self {
+        match name {
+            "error" => A11yKind::Error,
+            "warning" => A11yKind::Warning,
+            "tip" => A11yKind::Tip,
+            other => A11yKind::Other(other.to_string()),
+        }
+    }
+}
+
+/// One accessibility-checker finding (batch 33),
+/// from the engine's pure `file.accessibility`:
+/// its severity, the engine's rule name, the issue
+/// and fix wording as the engine states them, and
+/// whether it stands somewhere the caret can go
+/// (`navigable`) and whether the engine offers a
+/// one-click fix this bridge will run
+/// (`action_label`). The raw engine item rides
+/// along privately: a jump or a fix re-runs the
+/// checker and acts only when the item at the
+/// clicked index is still exactly this one, so a
+/// stale row can never select or fix whatever
+/// moved into its place. Document-wide findings
+/// (no title, no default language) are not
+/// navigable — there is nowhere honest to land.
+#[derive(Clone, Debug, PartialEq)]
+pub struct A11yIssue {
+    pub kind: A11yKind,
+    pub rule: String,
+    pub issue: String,
+    pub fix: Option<String>,
+    pub navigable: bool,
+    pub action_label: Option<String>,
+    raw: serde_json::Value,
+}
+
+/// What the accessibility checker reports (batch
+/// 33): the findings, errors first as the engine
+/// orders them, with the severity counts the panel
+/// heading states. `capped` is true at the
+/// engine's 500-finding cap: the counts then
+/// describe the findings shown, and more may stand
+/// unreported — the heading must say so instead of
+/// claiming a complete count.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AccessibilityState {
+    pub issues: Vec<A11yIssue>,
+    pub errors: usize,
+    pub warnings: usize,
+    pub tips: usize,
+    pub capped: bool,
+}
+
+impl AccessibilityState {
+    pub fn total(&self) -> usize {
+        self.issues.len()
+    }
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -13712,6 +13794,285 @@ impl DocumentView {
         rects
     }
 
+    // --- Navigation + accessibility checker (batch
+    // 33): the outline is the engine's own heading /
+    // bookmark targets (`link.targets`, batch 23) and
+    // the findings are the engine's own checker
+    // (`file.accessibility`, pure) — no heading rule,
+    // contrast ratio, or alt-text judgement is
+    // reimplemented here. This bridge only parses
+    // the report, lands the caret where a finding
+    // stands, and runs a one-click fix the engine
+    // itself offered, from a short allowlist.
+
+    /// The accessibility checker's findings (batch
+    /// 33, see [`AccessibilityState`]). Read-only:
+    /// `file.accessibility` is a pure engine command,
+    /// so the selection, dirty flag, and revisions
+    /// stand exactly as they were.
+    pub fn accessibility_state(&mut self) -> AccessibilityState {
+        let value = self
+            .run("file.accessibility", serde_json::json!({}))
+            .unwrap_or_default();
+        Self::accessibility_parse(&value)
+    }
+
+    /// One `file.accessibility` answer as an
+    /// [`AccessibilityState`]. A malformed item (no
+    /// kind or no issue wording) is dropped rather
+    /// than shown as a finding nobody can act on;
+    /// the engine's own items always carry both.
+    /// The one fix wording the engine states as a
+    /// command (`file.properties {title}`) is said
+    /// in words here — the panel is not a console.
+    fn accessibility_parse(value: &serde_json::Value) -> AccessibilityState {
+        let issues: Vec<A11yIssue> = value
+            .get("issues")
+            .and_then(|issues| issues.as_array())
+            .map(|list| {
+                list.iter()
+                    .filter_map(|item| {
+                        let kind = A11yKind::from_name(item.get("kind")?.as_str()?);
+                        let issue = item.get("issue")?.as_str()?.to_string();
+                        let fix =
+                            item.get("fix")
+                                .and_then(|fix| fix.as_str())
+                                .map(|fix| match fix {
+                                    "file.properties {title}" => {
+                                        "Set a document title in the file properties".to_string()
+                                    }
+                                    other => other.to_string(),
+                                });
+                        Some(A11yIssue {
+                            kind,
+                            rule: item
+                                .get("rule")
+                                .and_then(|rule| rule.as_str())
+                                .unwrap_or_default()
+                                .to_string(),
+                            issue,
+                            fix,
+                            navigable: item.get("pos").is_some() || item.get("select").is_some(),
+                            action_label: Self::a11y_action(item)
+                                .map(|(label, _, _)| label.to_string()),
+                            raw: item.clone(),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let count = |kind: &A11yKind| issues.iter().filter(|issue| &issue.kind == kind).count();
+        AccessibilityState {
+            errors: count(&A11yKind::Error),
+            warnings: count(&A11yKind::Warning),
+            tips: count(&A11yKind::Tip),
+            capped: issues.len() >= 500,
+            issues,
+        }
+    }
+
+    /// The one-click fix an engine finding offers,
+    /// when this bridge will run it: the label, the
+    /// command, and its parameters, from the exact
+    /// allowlist of actions the pinned engine
+    /// offers (mark an object decorative, place it
+    /// in line with text, repeat a table's header
+    /// row), parameters exact. Anything else — a
+    /// future engine action, a changed parameter —
+    /// is not offered as a button here; the fix
+    /// wording still stands, and no command string
+    /// from a report is ever run blind.
+    fn a11y_action(item: &serde_json::Value) -> Option<(&str, &'static str, serde_json::Value)> {
+        let action = item.get("action")?;
+        let label = action.get("label")?.as_str()?;
+        let command = action.get("command")?.as_str()?;
+        let params = action.get("params")?;
+        let (command, want): (&'static str, serde_json::Value) = match command {
+            "object.altText" => ("object.altText", serde_json::json!({ "decorative": true })),
+            "arrange.wrap" => ("arrange.wrap", serde_json::json!({ "wrap": "inline" })),
+            "table.repeatHeader" => ("table.repeatHeader", serde_json::json!({ "value": true })),
+            _ => return None,
+        };
+        (params == &want).then_some((label, command, want))
+    }
+
+    /// The finding at `index` as it stands now,
+    /// verified against the snapshot row the panel
+    /// showed: the checker re-runs and the item
+    /// must be exactly the clicked one. A document
+    /// edited since the snapshot (or an index past
+    /// the end) refuses instead of acting on
+    /// whatever finding moved into that place.
+    fn a11y_verified(&mut self, index: usize, shown: &A11yIssue) -> Result<A11yIssue, String> {
+        let state = self.accessibility_state();
+        match state.issues.into_iter().nth(index) {
+            Some(current) if current.raw == shown.raw => Ok(current),
+            _ => Err(
+                "the accessibility findings changed since the panel snapshot — \
+                 recheck and pick the finding again"
+                    .into(),
+            ),
+        }
+    }
+
+    /// Land the caret (or the selection) where a
+    /// finding stands: its `select` range when the
+    /// engine gives one (the object or link text
+    /// the finding is about), else its `pos`.
+    /// Returns whether the selection moved. Pure
+    /// navigation: no dirty flag, no revision bump.
+    fn a11y_land(&mut self, issue: &A11yIssue) -> Result<bool, String> {
+        let before = self.session.sel.clone();
+        if let Some(select) = issue.raw.get("select") {
+            let anchor: Pos = serde_json::from_value(
+                select
+                    .get("anchor")
+                    .cloned()
+                    .ok_or("the finding's selection is malformed")?,
+            )
+            .map_err(|_| "the finding's selection is malformed".to_string())?;
+            let focus: Pos = serde_json::from_value(
+                select
+                    .get("focus")
+                    .cloned()
+                    .ok_or("the finding's selection is malformed")?,
+            )
+            .map_err(|_| "the finding's selection is malformed".to_string())?;
+            self.session.sel = Selection {
+                anchor: self.session.doc.clamp(&anchor),
+                focus: self.session.doc.clamp(&focus),
+            };
+        } else if let Some(pos) = issue.raw.get("pos") {
+            let pos: Pos = serde_json::from_value(pos.clone())
+                .map_err(|_| "the finding's position is malformed".to_string())?;
+            let pos = self.session.doc.clamp(&pos);
+            self.session.sel = Selection {
+                anchor: pos.clone(),
+                focus: pos,
+            };
+        } else {
+            return Err(
+                "this finding is about the whole document — there is nowhere to jump to".into(),
+            );
+        }
+        let moved = self.session.sel != before;
+        if moved {
+            self.drag = None;
+            self.change_target = None;
+            self.session.close_typing();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// Jump to the finding the panel showed at
+    /// `index` (batch 33), verified as it now
+    /// stands (see [`Self::a11y_verified`]).
+    /// Returns whether the selection moved.
+    pub fn goto_accessibility_issue(
+        &mut self,
+        index: usize,
+        shown: &A11yIssue,
+    ) -> Result<bool, String> {
+        let issue = self.a11y_verified(index, shown)?;
+        self.a11y_land(&issue)
+    }
+
+    /// Run the one-click fix the panel showed at
+    /// `index` (batch 33): verified as it now
+    /// stands, landed on first (the engine's action
+    /// runs with the caret at the finding, or the
+    /// object selected), then the allowlisted
+    /// command. Returns the fix label and how many
+    /// findings the recheck still reports, so the
+    /// status can say what remains instead of
+    /// claiming the document is now clean. A
+    /// protected document refuses through the
+    /// engine guard, with its reason.
+    pub fn fix_accessibility_issue(
+        &mut self,
+        index: usize,
+        shown: &A11yIssue,
+    ) -> Result<(String, usize), String> {
+        let issue = self.a11y_verified(index, shown)?;
+        let (label, command, params) = Self::a11y_action(&issue.raw).ok_or_else(|| {
+            "this finding has no one-click fix here — its fix wording says what to do".to_string()
+        })?;
+        let label = label.to_string();
+        // Land first (the action runs at the finding),
+        // but a refused fix restores the selection it
+        // found: the refusal changes nothing, and the
+        // panel pin stays current for the next click.
+        let before = self.session.sel.clone();
+        let page_hint = self.session.page_hint;
+        self.a11y_land(&issue)?;
+        if let Err(e) = self.run(command, params) {
+            self.session.sel = before;
+            self.session.page_hint = page_hint;
+            return Err(e);
+        }
+        Ok((label, self.accessibility_state().total()))
+    }
+
+    /// Jump to the heading the outline showed
+    /// (batch 33): that exact heading — block, level,
+    /// and text — must still stand in the engine's
+    /// list, so a stale row refuses instead of
+    /// landing on whatever heading (or paragraph)
+    /// moved into its block under the old label.
+    /// Returns whether the selection moved. Pure
+    /// navigation: no dirty flag, no revision bump,
+    /// redo kept.
+    pub fn goto_heading(&mut self, shown: &HeadingTarget) -> Result<bool, String> {
+        if !self.link_targets().headings.contains(shown) {
+            return Err("that heading is no longer there — recheck and pick it again".into());
+        }
+        let pos = Pos {
+            story: StoryRef::Body,
+            path: wordcraft_engine::doc::Path(vec![shown.block as u32]),
+            off: 0,
+        };
+        let before = self.session.sel.clone();
+        self.session.sel = Selection {
+            anchor: pos.clone(),
+            focus: pos,
+        };
+        let moved = self.session.sel != before;
+        if moved {
+            self.drag = None;
+            self.change_target = None;
+            self.session.close_typing();
+            if let Some((page, _)) = self.caret_rect() {
+                self.session.page_hint = page;
+            }
+        }
+        Ok(moved)
+    }
+
+    /// The heading the caret stands under (batch
+    /// 33): the last body heading at or before the
+    /// caret's block, by body block, or `None` when
+    /// the caret is before the first heading or
+    /// outside the body (a header caret is under no
+    /// body heading, and the outline must not claim
+    /// one). Read-only.
+    pub fn current_heading_block(&mut self) -> Option<usize> {
+        let focus = &self.session.sel.focus;
+        if focus.story != StoryRef::Body {
+            return None;
+        }
+        // The first path index is the top-level body
+        // block even inside a table cell.
+        let caret_block = *focus.path.0.first()? as usize;
+        self.link_targets()
+            .headings
+            .iter()
+            .map(|heading| heading.block)
+            .rfind(|block| *block <= caret_block)
+    }
+
     /// Recovery file beside the document (never the document
     /// itself): autosave must never silently overwrite the
     /// user's file. Untitled/sample docs recover from temp dir.
@@ -14157,6 +14518,13 @@ mod fields_tests;
 /// round-trip.
 #[cfg(test)]
 mod forms_tests;
+
+/// Batch 33 navigation/accessibility tests: heading
+/// outline jumps and current heading, the engine
+/// checker's findings, finding jumps, one-click
+/// fixes, stale-row and protected refusals.
+#[cfg(test)]
+mod navigation_tests;
 
 #[cfg(test)]
 mod tests {
