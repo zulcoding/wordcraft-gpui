@@ -302,21 +302,23 @@ fn current_page_is_caret_not_selection_span() {
     // otherwise stamps the clock) so exported bytes
     // identify the page that went out, reproducibly.
     v.session.doc.core.created = "2026-01-01T00:00:00Z".into();
-    // Caret positions on pages 2 and 3, found by
-    // paragraph so the fixture's page-break
-    // paragraphs cannot shift the test's meaning.
-    let at = |v: &mut DocumentView, text: &str| {
-        v.nav("caret.docStart", false).unwrap();
-        for _ in 0..20 {
-            if v.paragraph_text() == text {
-                return v.session.sel.focus.clone();
-            }
-            v.nav("caret.paraDown", false).unwrap();
-        }
-        panic!("fixture never reaches {text:?}");
+    // Caret positions on pages 2 and 3, hit-tested
+    // on those pages (the fixture is one paragraph
+    // with page-break runs, so paragraph navigation
+    // cannot reach them) and checked against the
+    // caret geometry before they mean anything.
+    let at = |v: &mut DocumentView, page: usize| {
+        let (pw, ph) = v.page_size(page);
+        assert!(v.hit(page, pw / 2.0, ph / 2.0, false), "hit page {page}");
+        assert_eq!(
+            v.caret_rect().expect("caret").0,
+            page,
+            "hit lands on page {page}"
+        );
+        v.session.sel.focus.clone()
     };
-    let two = at(&mut v, "Page two.");
-    let three = at(&mut v, "Page three.");
+    let two = at(&mut v, 1);
+    let three = at(&mut v, 2);
     // Reference exports by explicit page: the
     // identity Current/Selection must match.
     let reference = |v: &mut DocumentView, pages: &str| {
