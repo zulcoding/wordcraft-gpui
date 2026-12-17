@@ -1053,12 +1053,13 @@ impl MailMergeKind {
 /// (`source_records`), whether Preview Results is
 /// effectively on (the engine flag with records to
 /// show) and the record it shows (1-based, 0 with no
-/// records), the distinct `MERGEFIELD` names the
-/// document uses in body, headers, and footers in
-/// first-used order (the engine's own collection
-/// scope), which of those the recipient list cannot
-/// fill (`unknown_fields`, by the engine's column
-/// match: case-insensitive, underscores for spaces
+/// records), the distinct recipient columns the
+/// document reads in body, headers, and footers in
+/// first-used order — direct `MERGEFIELD` names
+/// plus the column each `IF` / `NEXTIF` / `SKIPIF`
+/// rule tests — which of those the recipient list
+/// cannot fill (`unknown_fields`, by the engine's
+/// column match: case-insensitive, underscores for spaces
 /// only when unambiguous), and whether any merge
 /// field at all stands (`has_merge_fields`, address
 /// block / greeting line / rules included).
@@ -7175,6 +7176,40 @@ impl DocumentView {
         Some(name)
     }
 
+    /// The recipient column a rule tests, by the
+    /// engine's own parse (its `rule_field` /
+    /// `condition`): the `MERGEFIELD` name in the
+    /// first nested `{ … }` of an `IF` / `NEXTIF` /
+    /// `SKIPIF`. An `IF` on any other field is not
+    /// mail merge's to claim, so it names no column
+    /// here. A `NEXTIF` / `SKIPIF` naming no merge
+    /// field still evaluates in the engine — against
+    /// the empty column name — so it stands as
+    /// `Some("")`, unknown unless the list really
+    /// has an empty header, exactly as a nameless
+    /// `MERGEFIELD` does. Collecting these beside the
+    /// direct `MERGEFIELD` names is what lets
+    /// check-errors and Finish refuse a rule whose
+    /// column the list cannot fill, instead of the
+    /// engine silently comparing against empty and
+    /// skipping, advancing, or branching wrong
+    /// (Dot PR #46 P2).
+    fn rule_field(instr: &str) -> Option<String> {
+        let keyword = instr
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        let nested = instr
+            .split_once('{')
+            .and_then(|(_, rest)| rest.split('}').next());
+        match keyword.as_str() {
+            "IF" => nested.and_then(Self::mergefield_name),
+            "NEXTIF" | "SKIPIF" => Some(nested.and_then(Self::mergefield_name).unwrap_or_default()),
+            _ => None,
+        }
+    }
+
     /// Whether an instruction is a merge field the
     /// engine resolves (its `placeholder` test): a
     /// `MERGEFIELD`, address block, greeting line,
@@ -7192,10 +7227,7 @@ impl DocumentView {
             .to_ascii_uppercase();
         match keyword.as_str() {
             "ADDRESSBLOCK" | "GREETINGLINE" | "NEXT" | "NEXTIF" | "SKIPIF" | "MERGEREC" => true,
-            "IF" => instr
-                .split_once('{')
-                .and_then(|(_, rest)| rest.split('}').next())
-                .is_some_and(|nested| Self::mergefield_name(nested).is_some()),
+            "IF" => Self::rule_field(instr).is_some(),
             _ => false,
         }
     }
@@ -7259,7 +7291,14 @@ impl DocumentView {
                     if Self::is_merge_field(instr) {
                         has_merge_fields = true;
                     }
-                    if let Some(name) = Self::mergefield_name(instr)
+                    // Direct fields and the column each
+                    // IF / NEXTIF / SKIPIF rule tests:
+                    // both read the recipient list, so
+                    // both stand in the heading, in
+                    // check-errors, and in Finish's
+                    // unknown-field refusal.
+                    if let Some(name) =
+                        Self::mergefield_name(instr).or_else(|| Self::rule_field(instr))
                         && !doc_fields.contains(&name)
                     {
                         doc_fields.push(name);
@@ -7317,12 +7356,25 @@ impl DocumentView {
     /// and moves nothing. In a protected document the
     /// list still loads — session state — and the
     /// shown results stay as they were, as the engine
-    /// leaves them; preview then refuses there.
+    /// leaves them; preview then refuses there. A
+    /// non-UTF-8 path refuses before any command
+    /// runs: the engine command takes a JSON string,
+    /// and a lossy conversion would collapse distinct
+    /// paths onto one replacement-character path,
+    /// which could load a different list than the one
+    /// picked (Dot PR #46 P1, as picture insert).
     pub fn load_mail_merge_recipients(
         &mut self,
         path: &Path,
         sheet: Option<&str>,
     ) -> Result<MailMergeRecipients, String> {
+        let Some(path_str) = path.to_str() else {
+            return Err(format!(
+                "recipients file {} has a non-UTF-8 path and cannot be loaded — \
+                 rename it and try again",
+                path.display()
+            ));
+        };
         let extension = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -7336,7 +7388,7 @@ impl DocumentView {
                 path.display()
             ));
         }
-        let mut params = serde_json::json!({ "path": path.to_string_lossy() });
+        let mut params = serde_json::json!({ "path": path_str });
         if let Some(sheet) = sheet {
             params["sheet"] = serde_json::json!(sheet);
         }
@@ -7611,10 +7663,16 @@ impl DocumentView {
     /// started, a kind this frontend does not finish
     /// (e-mail, envelopes, labels, normal), no
     /// recipients, no merge field in the document, a
-    /// merge field the recipient list cannot fill
-    /// (named — finishing would blank it silently), a
-    /// target that is not `.docx`, and the template's
-    /// own file as the target. A protected document
+    /// column the recipient list cannot fill — a
+    /// direct field or the column an `IF` / `NEXTIF`
+    /// / `SKIPIF` rule tests (named — finishing would
+    /// blank it, or compare it against empty,
+    /// silently) — a non-UTF-8 target path (the
+    /// engine command takes a JSON string, and a
+    /// lossy conversion could write a different file
+    /// than the one picked, Dot PR #46 P1), a target
+    /// that is not `.docx`, and the template's own
+    /// file as the target. A protected document
     /// refuses through the engine guard.
     pub fn finish_mail_merge(&mut self, path: &Path, current_only: bool) -> Result<usize, String> {
         let state = self.mail_merge_state();
@@ -7653,6 +7711,13 @@ impl DocumentView {
                     .join(", ")
             ));
         }
+        let Some(path_str) = path.to_str() else {
+            return Err(format!(
+                "merged document {} has a non-UTF-8 path and cannot be written — \
+                 choose a different file name and try again",
+                path.display()
+            ));
+        };
         if path
             .extension()
             .is_none_or(|e| !e.to_string_lossy().eq_ignore_ascii_case("docx"))
@@ -7679,7 +7744,7 @@ impl DocumentView {
             .run(
                 "mailings.finish",
                 &serde_json::json!({
-                    "path": path.to_string_lossy(),
+                    "path": path_str,
                     "records": if current_only { "current" } else { "all" },
                 }),
             )

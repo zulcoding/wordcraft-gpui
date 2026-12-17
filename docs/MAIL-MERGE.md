@@ -29,13 +29,15 @@ list travels with the file.
   closes; Save and undo/redo still act). The heading
   names the kind (or that none is started), how many
   records merge of how many the list holds, the
-  previewed record, the distinct merge fields the
-  document uses (body, headers, and footers — the
-  engine's collection scope), and which of those the
-  recipient list cannot fill. Column matching is the
-  engine's: case-insensitive, underscores for spaces
-  only when unambiguous, so an ambiguous name stands
-  unknown instead of guessed.
+  previewed record, the distinct recipient columns
+  the document reads (body, headers, and footers:
+  direct merge fields plus the column each `IF` /
+  `NEXTIF` / `SKIPIF` rule tests), and which of
+  those the recipient list cannot fill. Column
+  matching is the engine's: case-insensitive,
+  underscores for spaces only when unambiguous, so
+  an ambiguous name stands unknown instead of
+  guessed.
 - **Start**: Letters, Directory, or Normal. The
   engine's other kinds (e-mail messages, envelopes,
   labels) are reported as they stand if another host
@@ -56,7 +58,11 @@ list travels with the file.
   moves with it. In a protected document the list
   still loads — session state — and the shown
   results stay as they were, as the engine leaves
-  them; preview then refuses there.
+  them; preview then refuses there. A non-UTF-8
+  recipients path refuses before any command runs:
+  the engine command takes a JSON string, and a
+  lossy conversion could load a different list
+  than the one picked.
 - **Insert fields**: the named field (Enter does
   this), a recipient-field row (first twelve shown,
   the rest counted; type the name for those), the
@@ -81,8 +87,9 @@ list travels with the file.
   Navigation clamps at the ends and reports the
   record that stands; a find with no match changes
   nothing.
-- **Check for errors**: every merge field against
-  the recipient list, said plainly, with the record
+- **Check for errors**: every column the document
+  reads, rule columns included, against the
+  recipient list, said plainly, with the record
   count — or that no list is selected yet.
 - **Finish & Merge to file**: all records, or only
   the current one, into a new `.docx` the user picks
@@ -96,11 +103,16 @@ list travels with the file.
   target. Finish refuses before writing anything
   when no kind is started, the kind is one not
   finished here, there are no recipients, the
-  document holds no merge field, or a merge field
-  the list cannot fill would blank silently (named
-  in the refusal). A `SKIPIF` that drops every
-  record finishes with zero merged and the status
-  says so; the file holds the empty merged document.
+  document holds no merge field, a column the list
+  cannot fill — a direct field or the column an
+  `IF` / `NEXTIF` / `SKIPIF` rule tests — would
+  blank or compare against empty silently (named
+  in the refusal), or the target path is not
+  UTF-8 (a lossy conversion could write a
+  different file than the one picked). A `SKIPIF`
+  that drops every record finishes with zero
+  merged and the status says so; the file holds
+  the empty merged document.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH29=1` scripts a letter with greeting,
   city, and first-name fields, letters started, a
@@ -118,9 +130,11 @@ list travels with the file.
   `NEXTIF` rule insert — they need a field, a
   comparison, and texts this panel does not collect;
   such fields already in a document still preview
-  and finish by the engine's rules. No recipient
-  filtering, sorting, editing, or match-fields UI,
-  and no highlight-merge-fields painting. Finish
+  and finish by the engine's rules, with a rule
+  column the list cannot fill refusing Finish.
+  No recipient filtering, sorting, editing, or
+  match-fields UI, and no highlight-merge-fields
+  painting. Finish
   writes a file only; it does not open the merged
   document, print it, or send it.
 - Screenshot is Xvfb/lavapipe, not real-display

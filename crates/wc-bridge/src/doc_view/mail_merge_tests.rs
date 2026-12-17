@@ -480,3 +480,204 @@ fn recipients_file_header_and_docx_round_trip() {
     assert!(reopened.set_mail_merge_preview(true).is_err());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Dot PR #46 P2: the column an `IF` / `NEXTIF` /
+/// `SKIPIF` rule tests is preflighted like a direct
+/// field. A rule column the list cannot fill stands
+/// in `doc_fields` / `unknown_fields` (so heading
+/// and check-errors name it) and Finish refuses
+/// before writing — a pre-existing target keeps its
+/// bytes, no output replaces it. Without this the
+/// engine compares the missing column against empty
+/// and silently branches, advances, or skips wrong.
+#[test]
+fn rule_columns_preflight_refuses_finish_without_output() {
+    let dir = temp_dir("rule-columns");
+    for (tag, instr) in [
+        ("if", "IF { MERGEFIELD Missing } = \"x\" \"yes\" \"no\""),
+        ("nextif", "NEXTIF { MERGEFIELD Missing } = \"x\""),
+        ("skipif", "SKIPIF { MERGEFIELD Missing } = \"x\""),
+        // Lower-case keyword and a quoted name parse
+        // as the engine parses them.
+        ("quoted", "skipif { mergefield \"Miss ing\" } = \"x\""),
+    ] {
+        let mut v = view("Dear ");
+        v.nav("caret.end", false).unwrap();
+        v.run(
+            "insert.field",
+            serde_json::json!({ "instr": instr, "result": "" }),
+        )
+        .unwrap();
+        v.insert_merge_field("Name").unwrap();
+        v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+        v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+        let missing = if tag == "quoted" {
+            "Miss ing"
+        } else {
+            "Missing"
+        };
+        let state = v.mail_merge_state();
+        assert_eq!(
+            state.doc_fields,
+            [missing, "Name"],
+            "{tag}: rule column collected: {state:?}"
+        );
+        assert_eq!(state.unknown_fields, [missing], "{tag}: {state:?}");
+        let target = dir.join(format!("{tag}.docx"));
+        std::fs::write(&target, b"sentinel").unwrap();
+        let content = v.content_revision();
+        let err = v.finish_mail_merge(&target, false).unwrap_err();
+        assert!(
+            err.contains(&format!("«{missing}»")),
+            "{tag}: missing rule column named: {err}"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"sentinel",
+            "{tag}: refusal writes no output over the target"
+        );
+        assert_eq!(v.content_revision(), content, "{tag}: template stands");
+    }
+
+    // A NEXTIF / SKIPIF naming no merge field still
+    // evaluates in the engine, against the empty
+    // column name — that stands unknown and refuses
+    // the same way, rather than skipping every
+    // record whose comparison against empty holds.
+    for (tag, instr) in [
+        ("skipif-page", "SKIPIF { PAGE } = \"\""),
+        ("nextif-bare", "NEXTIF = \"\""),
+    ] {
+        let mut v = view("Dear ");
+        v.nav("caret.end", false).unwrap();
+        v.run(
+            "insert.field",
+            serde_json::json!({ "instr": instr, "result": "" }),
+        )
+        .unwrap();
+        v.insert_merge_field("Name").unwrap();
+        v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+        v.load_mail_merge_csv("Name\nAda\n").unwrap();
+        assert_eq!(v.mail_merge_state().unknown_fields, [""], "{tag}");
+        let target = dir.join(format!("{tag}.docx"));
+        assert!(v.finish_mail_merge(&target, false).is_err(), "{tag}");
+        assert!(!target.exists(), "{tag}: refusal writes nothing");
+    }
+
+    // Positive controls: a rule column the list can
+    // fill — underscores for spaces included — is
+    // known and finishes; an IF on another field is
+    // not mail merge's and blocks nothing. A rule
+    // column also standing as a direct field is
+    // collected once.
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.run(
+        "insert.field",
+        serde_json::json!({
+            "instr": "IF { MERGEFIELD First_Name } = \"Ada\" \"yes\" \"no\"",
+            "result": ""
+        }),
+    )
+    .unwrap();
+    v.run(
+        "insert.field",
+        serde_json::json!({
+            "instr": "IF { PAGE } = \"1\" \"one\" \"many\"",
+            "result": ""
+        }),
+    )
+    .unwrap();
+    v.insert_merge_field("First_Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("First Name\nAda\nGrace\n").unwrap();
+    let state = v.mail_merge_state();
+    assert_eq!(
+        state.doc_fields,
+        ["First_Name"],
+        "collected once: {state:?}"
+    );
+    assert!(state.unknown_fields.is_empty(), "{state:?}");
+    let target = dir.join("rule-ok.docx");
+    assert_eq!(v.finish_mail_merge(&target, false).unwrap(), 2);
+    let text = body_text(&DocumentView::open_path(&target).unwrap());
+    assert!(text.contains("yes"), "rule branch merged: {text:?}");
+    assert!(text.contains("no"), "rule branch merged: {text:?}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Dot PR #46 P1: distinct recipients / finish paths
+/// differing only in a non-UTF-8 byte collapse onto
+/// the same lossy string — loading or writing
+/// through that string could read a different list,
+/// or overwrite a different file, than the one
+/// picked (the replacement-character file standing
+/// by). Both refuse before any command runs, the
+/// loaded list and the bystander file stand, and
+/// the same work under UTF-8 names succeeds.
+#[cfg(unix)]
+#[test]
+fn non_utf8_recipients_and_finish_paths_refused_without_mutation() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = temp_dir("non-utf8");
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+
+    // Recipients: two distinct non-UTF-8 lists and
+    // the lossy-collision file they would both name.
+    let a = dir.join(std::ffi::OsStr::from_bytes(b"people-\xff.csv"));
+    let b = dir.join(std::ffi::OsStr::from_bytes(b"people-\xfe.csv"));
+    assert_ne!(a, b, "distinct paths on disk");
+    assert_eq!(
+        a.to_string_lossy(),
+        b.to_string_lossy(),
+        "…that a lossy conversion would collapse into one"
+    );
+    std::fs::write(&a, "Name\nMallory\n").unwrap();
+    std::fs::write(&b, "Name\nMallory\n").unwrap();
+    std::fs::write(dir.join("people-\u{fffd}.csv"), "Name\nMallory\n").unwrap();
+    let content = v.content_revision();
+    for bad in [&a, &b] {
+        let err = v.load_mail_merge_recipients(bad, None).unwrap_err();
+        assert!(err.contains("non-UTF-8"), "honest refusal: {err}");
+    }
+    assert_eq!(v.mail_merge_state().records, 2, "loaded list stands");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+
+    // Finish: two distinct non-UTF-8 targets and
+    // the lossy-collision file, holding sentinel
+    // bytes a lossy write would overwrite.
+    let a = dir.join(std::ffi::OsStr::from_bytes(b"merged-\xff.docx"));
+    let b = dir.join(std::ffi::OsStr::from_bytes(b"merged-\xfe.docx"));
+    let collision = dir.join("merged-\u{fffd}.docx");
+    std::fs::write(&collision, b"sentinel").unwrap();
+    let template_text = body_text(&v);
+    for bad in [&a, &b] {
+        let err = v.finish_mail_merge(bad, false).unwrap_err();
+        assert!(err.contains("non-UTF-8"), "honest refusal: {err}");
+        assert!(!bad.exists(), "refusal writes no output");
+    }
+    assert_eq!(
+        std::fs::read(&collision).unwrap(),
+        b"sentinel",
+        "the lossy-collision file is untouched"
+    );
+    assert_eq!(body_text(&v), template_text, "template stands");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+
+    // Positive controls: UTF-8 names load and finish.
+    let csv = dir.join("people.csv");
+    std::fs::write(&csv, "Name\nAda\nGrace\n").unwrap();
+    assert!(matches!(
+        v.load_mail_merge_recipients(&csv, None).unwrap(),
+        MailMergeRecipients::Loaded { records: 2, .. }
+    ));
+    let target = dir.join("merged.docx");
+    assert_eq!(v.finish_mail_merge(&target, false).unwrap(), 2);
+    assert!(target.exists(), "UTF-8 target written");
+    std::fs::remove_dir_all(&dir).ok();
+}
