@@ -62,6 +62,17 @@ pub enum SlotKind {
     Path,
     Art,
     Mark,
+    /// The document watermark (batch 52): the
+    /// engine's `page_display` never carries it
+    /// (only its raster/PDF paint it), so the
+    /// bridge puts it under every other op as
+    /// one hybrid slot and the slot raster
+    /// extracts its ink alone — GPUI
+    /// `paint_glyph` can neither turn nor
+    /// stretch a run the way the watermark
+    /// frame does. Fully painted by the slot,
+    /// so it is not an unsupported element.
+    Watermark,
 }
 
 /// Hybrid raster slot: painted via cached `paint_image` by the GPUI
@@ -238,7 +249,25 @@ fn rgba(c: wordcraft_engine::doc::props::Rgb, alpha: f32) -> Rgba {
 /// Extract a scene from one page's Draw items, classifying runs via
 /// the FontBridge (which also registers faces / detects collisions).
 pub fn extract(draws: &[Draw], bridge: &mut FontBridge) -> PageScene {
+    extract_with_underlay(draws, bridge, None)
+}
+
+/// Extract with one raster slot under every
+/// Draw item (batch 52, the watermark): it
+/// takes z-index 0, so the painter lays it
+/// over the paper and under the header, body,
+/// and every fill and glyph — the engine
+/// raster's own order (paper, page picture,
+/// watermark, page layers).
+pub fn extract_with_underlay(
+    draws: &[Draw],
+    bridge: &mut FontBridge,
+    underlay: Option<RasterSlot>,
+) -> PageScene {
     let mut scene = PageScene::default();
+    if let Some(slot) = underlay {
+        scene.push(None, OpKind::RasterSlot(slot));
+    }
     extract_into(draws, bridge, None, &mut scene);
     for op in &scene.ops {
         match &op.kind {
@@ -612,6 +641,7 @@ impl SceneCache {
         page_revision: u64,
         draws: &[Draw],
         bridge: &mut FontBridge,
+        underlay: Option<RasterSlot>,
     ) -> Arc<PageScene> {
         // Direct lookup, not `get`: the caller already counted
         // this miss via `get` before building draws, and one
@@ -625,7 +655,7 @@ impl SceneCache {
         // unboundedly while typing.
         self.entries.retain(|(p, _), _| *p != page);
         self.order.retain(|(p, _)| *p != page);
-        let scene = Arc::new(extract(draws, bridge));
+        let scene = Arc::new(extract_with_underlay(draws, bridge, underlay));
         let key = (page, page_revision);
         self.entries.insert(key, Arc::clone(&scene));
         self.touch(key);
@@ -690,10 +720,10 @@ mod tests {
         let draws = sample_draws();
         let mut bridge = FontBridge::new();
         let mut cache = SceneCache::new();
-        let a = cache.get_or_extract(0, 1, &draws, &mut bridge);
-        let b = cache.get_or_extract(0, 1, &draws, &mut bridge);
+        let a = cache.get_or_extract(0, 1, &draws, &mut bridge, None);
+        let b = cache.get_or_extract(0, 1, &draws, &mut bridge, None);
         assert!(Arc::ptr_eq(&a, &b));
-        let c = cache.get_or_extract(0, 2, &draws, &mut bridge);
+        let c = cache.get_or_extract(0, 2, &draws, &mut bridge, None);
         assert!(!Arc::ptr_eq(&a, &c));
         assert_eq!(cache.len(), 1, "stale revision evicted");
     }
@@ -704,7 +734,7 @@ mod tests {
         let mut bridge = FontBridge::new();
         let mut cache = SceneCache::new();
         assert!(cache.get(0, 1).is_none(), "cold cache misses");
-        let a = cache.get_or_extract(0, 1, &draws, &mut bridge);
+        let a = cache.get_or_extract(0, 1, &draws, &mut bridge, None);
         let b = cache.get(0, 1).expect("warm cache hits without draws");
         assert!(Arc::ptr_eq(&a, &b));
         assert!(cache.get(0, 2).is_none(), "stale revision is not a hit");

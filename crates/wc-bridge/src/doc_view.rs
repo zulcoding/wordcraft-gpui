@@ -14,11 +14,11 @@ use wordcraft_engine::doc::props::Align as EngineAlign;
 use wordcraft_engine::doc::{Pos, StoryRef};
 use wordcraft_engine::layout::DocLayout;
 use wordcraft_engine::layout::display::{DisplayOptions, page_display};
-use wordcraft_engine::render::{RenderOptions, render_page};
+use wordcraft_engine::render::{RenderOptions, render_area, render_page};
 use wordcraft_engine::{Selection, Session, io, sample};
 
 use crate::font_bridge::FontBridge;
-use crate::page_scene::{PageScene, Rect, SceneCache, SceneCacheStats, SlotKind};
+use crate::page_scene::{PageScene, RasterSlot, Rect, SceneCache, SceneCacheStats, SlotKind};
 
 /// Toolbar format state from engine `format.state`
 /// (selection, the word at a caret inside one, or the
@@ -226,6 +226,36 @@ pub struct ThemeState {
     /// is mixed, never dressed up as the box
     /// the button applies.
     pub page_borders: PageBordersStanding,
+    /// The document watermark as it stands
+    /// (batch 52, engine `design.watermark`),
+    /// or `None` for none. An imported or
+    /// custom text stands exactly as stored
+    /// and matches no button, never dressed
+    /// up as the nearest gallery text.
+    pub watermark: Option<WatermarkStanding>,
+    /// The watermark texts the panel offers
+    /// (batch 52): the engine gallery's six.
+    /// Applying one sets the text alone —
+    /// a standing watermark's diagonal,
+    /// colour, font, and transparency stand,
+    /// as the engine command leaves them.
+    pub watermarks: Vec<String>,
+}
+
+/// The document watermark as it stands
+/// (batch 52): its whole record, so the
+/// panel states what a text act would keep
+/// beside the text it would set. A blank
+/// text stands as stored; it paints
+/// nothing, as the engine raster paints
+/// nothing for it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WatermarkStanding {
+    pub text: String,
+    pub diagonal: bool,
+    pub color: u32,
+    pub font: String,
+    pub semitransparent: bool,
 }
 
 /// One page colour the panel offers (batch 51).
@@ -310,6 +340,21 @@ const SPACING: &[(&str, &str, f32, f32, f32)] = &[
 /// colour outside this palette (imported, or
 /// set elsewhere) stands as stored and
 /// matches no button. No Color is separate.
+/// The watermark texts the panel offers
+/// (batch 52): the six the engine's own
+/// Design gallery carries. Free text is not
+/// offered here — a custom text an imported
+/// document carries stands in the row's own
+/// words and matches no button.
+const WATERMARKS: &[&str] = &[
+    "DRAFT",
+    "CONFIDENTIAL",
+    "DO NOT COPY",
+    "SAMPLE",
+    "ASAP",
+    "URGENT",
+];
+
 const PAGE_COLORS: &[(&str, u32)] = &[
     ("White", 0xFF_FFFF),
     ("Pale yellow", 0xFF_F2CC),
@@ -6598,10 +6643,34 @@ impl DocumentView {
         }
         let page_layout = &self.layout.pages[page];
         let draws = page_display(&self.session.doc, page_layout, &self.display_options());
-        Some(
-            self.cache
-                .get_or_extract(page, self.paint_generation, &draws, &mut self.bridge),
-        )
+        // The watermark underlay (batch 52):
+        // `page_display` never carries the
+        // document watermark — only the engine
+        // raster/PDF paint it — so without this
+        // slot a watermark set in the panel
+        // would paint nowhere on screen, a
+        // placeholder. It stands at z-index 0,
+        // over the paper and under the header
+        // and body, the engine raster's order.
+        let underlay = self
+            .session
+            .doc
+            .settings
+            .watermark
+            .as_ref()
+            .and_then(|wm| watermark_rect(page_layout, wm))
+            .map(|rect| RasterSlot {
+                kind: SlotKind::Watermark,
+                rect: Some(rect),
+                reasons: vec![],
+            });
+        Some(self.cache.get_or_extract(
+            page,
+            self.paint_generation,
+            &draws,
+            &mut self.bridge,
+            underlay,
+        ))
     }
 
     /// Scene-cache hit/miss accounting (bench + tests).
@@ -6667,6 +6736,13 @@ impl DocumentView {
             };
             let scan = self.unsupported_scan.as_mut().expect("scan state");
             for slot in scene.raster_slots() {
+                // The watermark slot (batch 52) is
+                // fully painted hybrid by design,
+                // not an unsupported element: it
+                // never joins the banner count.
+                if slot.kind == SlotKind::Watermark {
+                    continue;
+                }
                 let label = match slot.kind {
                     SlotKind::FallbackRun => "fallback text runs",
                     SlotKind::Rotated => "rotated content",
@@ -6676,6 +6752,7 @@ impl DocumentView {
                     SlotKind::Path => "paths",
                     SlotKind::Art => "art",
                     SlotKind::Mark => "marks",
+                    SlotKind::Watermark => unreachable!("skipped above"),
                 };
                 if let Some(e) = scan.counts.iter_mut().find(|(l, _)| l == label) {
                     e.1 += 1;
@@ -15573,6 +15650,16 @@ impl DocumentView {
                 })
                 .collect(),
             page_borders: self.page_borders_standing(),
+            watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
+                text: wm.text.clone(),
+                diagonal: wm.diagonal,
+                color: (u32::from(wm.color.0) << 16)
+                    | (u32::from(wm.color.1) << 8)
+                    | u32::from(wm.color.2),
+                font: wm.font.clone(),
+                semitransparent: wm.semitransparent,
+            }),
+            watermarks: WATERMARKS.iter().map(|text| text.to_string()).collect(),
         })
     }
 
@@ -16105,6 +16192,79 @@ impl DocumentView {
             return Err("the engine applied the page borders but they do not stand \
                  across every section as the act left them, or the theme \
                  moved beside them — reload the panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
+    /// Apply one offered watermark text, or
+    /// remove the watermark (batch 52, engine
+    /// `design.watermark`): the six gallery
+    /// texts, exact, or `None` for Remove. A
+    /// text the panel does not offer — free
+    /// text, a case variant — refuses with
+    /// nothing changed. Applying a text sets
+    /// the text alone: a standing watermark's
+    /// diagonal, colour, font, and
+    /// transparency stand as they were, as
+    /// the engine command leaves them, and a
+    /// first watermark takes the engine's
+    /// defaults (diagonal, #C0C0C0). The text
+    /// already standing, and Remove with no
+    /// watermark standing, are honest no-ops
+    /// keeping redo. The shell paints the
+    /// watermark on every page under the body
+    /// (see `scene`), so the act's consumer
+    /// is the page itself, not the panel row.
+    /// One undo step, held after the act to
+    /// the text standing (or none), what it
+    /// kept beside it, and the theme unmoved.
+    pub fn apply_watermark(&mut self, text: Option<&str>) -> Result<bool, String> {
+        if let Some(text) = text
+            && !WATERMARKS.contains(&text)
+        {
+            return Err(format!(
+                "{text:?} is not a watermark text the panel offers — nothing \
+                 changed"
+            ));
+        }
+        let state = self.themes()?;
+        let changed = self.design_act(
+            "design.watermark",
+            match text {
+                Some(text) => serde_json::json!({ "text": text }),
+                None => serde_json::json!({ "remove": true }),
+            },
+        )?;
+        let now = self.themes()?;
+        let kept = match (&state.watermark, &now.watermark, text) {
+            // Remove: none stands.
+            (_, None, None) => true,
+            // A text over a standing watermark:
+            // everything beside the text stands.
+            (Some(before), Some(after), Some(_)) => {
+                after.diagonal == before.diagonal
+                    && after.color == before.color
+                    && after.font == before.font
+                    && after.semitransparent == before.semitransparent
+            }
+            // A first watermark: the engine's
+            // defaults stand beside the text.
+            (None, Some(after), Some(_)) => {
+                after.diagonal && after.color == 0xC0_C0C0 && after.semitransparent
+            }
+            _ => false,
+        };
+        if !kept
+            || now.watermark.as_ref().map(|wm| wm.text.as_str()) != text
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine applied the watermark but it does not stand as \
+                 the act left it, or the theme moved beside it — reload the \
+                 panel"
                 .into());
         }
         Ok(changed)
@@ -24083,7 +24243,33 @@ impl DocumentView {
     /// Hybrid slot raster: engine page raster at `scale`, cropped to
     /// the slot rect, premultiplied BGRA8 for GPUI RenderImage.
     /// Returns (width, height, pixels).
-    pub fn slot_raster(&self, page: usize, rect: Rect, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
+    ///
+    /// The watermark slot (batch 52) is the
+    /// exception: its raster is the watermark
+    /// ink alone, transparent elsewhere, so
+    /// painting it under the native scene
+    /// neither doubles the body text the crop
+    /// would carry nor covers the paper with
+    /// an opaque rectangle. The ink is
+    /// extracted, not re-drawn: the slot area
+    /// is rendered with the watermark and
+    /// without it (a clone with the watermark
+    /// removed — the document itself never
+    /// moves), and each pixel's alpha is
+    /// solved from the two, so the shape,
+    /// stretch, turn, colour, and transparency
+    /// are exactly the engine raster's. Where
+    /// body ink already covers the watermark
+    /// the two renders agree and the alpha
+    /// falls to nothing, which is where the
+    /// native glyph paints over it anyway.
+    pub fn slot_raster(
+        &self,
+        page: usize,
+        slot: &RasterSlot,
+        scale: f32,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let rect = slot.rect?;
         let page_layout = self.layout.pages.get(page)?;
         // The raster slot paints on the same
         // paper and with the same marks as
@@ -24096,6 +24282,9 @@ impl DocumentView {
             paper: self.session.prefs.paper_color.color(),
             ..RenderOptions::default()
         };
+        if slot.kind == SlotKind::Watermark {
+            return self.watermark_raster(page_layout, rect, scale, &options);
+        }
         let img = render_page(&self.session.doc, page_layout, scale, &options);
         let x0 = (rect.x * scale).floor().max(0.0) as u32;
         let y0 = (rect.y * scale).floor().max(0.0) as u32;
@@ -24118,6 +24307,127 @@ impl DocumentView {
         }
         Some((w, h, out))
     }
+
+    /// The watermark ink alone over `rect`
+    /// (batch 52), premultiplied BGRA8: see
+    /// [`Self::slot_raster`]. `None` when no
+    /// watermark stands (a stale slot), so the
+    /// painter's placeholder says so instead
+    /// of painting ink the document no longer
+    /// carries.
+    fn watermark_raster(
+        &self,
+        page_layout: &wordcraft_engine::layout::Page,
+        rect: Rect,
+        scale: f32,
+        options: &RenderOptions,
+    ) -> Option<(u32, u32, Vec<u8>)> {
+        let wm = self.session.doc.settings.watermark.as_ref()?;
+        if wm.text.trim().is_empty() {
+            return None;
+        }
+        let area = wordcraft_geom::Rect {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+        };
+        let with = render_area(&self.session.doc, page_layout, area, scale, options);
+        let mut without_doc = self.session.doc.clone();
+        without_doc.settings.watermark = None;
+        let without = render_area(&without_doc, page_layout, area, scale, options);
+        if with.width != without.width || with.height != without.height {
+            return None;
+        }
+        // The engine paints the watermark at
+        // this alpha over whatever stands under
+        // it (paper, page picture), then the
+        // page layers over that: with = body
+        // over (alpha * ink + (1 - alpha) *
+        // under), without = body over under.
+        // Where the body is absent the alpha is
+        // recovered whole; where it covers, the
+        // difference shrinks toward nothing.
+        let ink = options.ink(wm.color);
+        let ink = [f32::from(ink.0), f32::from(ink.1), f32::from(ink.2)];
+        let max_alpha = if wm.semitransparent { 0.35 } else { 0.8 };
+        let mut out = vec![0u8; with.pixels.len()];
+        for (dst, (w_px, b_px)) in out.as_chunks_mut::<4>().0.iter_mut().zip(
+            with.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(without.pixels.as_chunks::<4>().0),
+        ) {
+            let mut num = 0.0f32;
+            let mut den = 0.0f32;
+            for c in 0..3 {
+                let under = f32::from(b_px[c]);
+                let diff = f32::from(w_px[c]) - under;
+                let span = ink[c] - under;
+                num += diff * span;
+                den += span * span;
+            }
+            // Ink the colour of what stands under
+            // it paints nothing visible there; a
+            // vanishing denominator is that case,
+            // never a division to invent alpha.
+            let alpha = if den > 64.0 {
+                (num / den).clamp(0.0, max_alpha)
+            } else {
+                0.0
+            };
+            // Premultiplied BGRA for RenderImage.
+            dst[0] = (alpha * ink[2]).round() as u8;
+            dst[1] = (alpha * ink[1]).round() as u8;
+            dst[2] = (alpha * ink[0]).round() as u8;
+            dst[3] = (alpha * 255.0).round() as u8;
+        }
+        Some((with.width, with.height, out))
+    }
+}
+
+/// Where the watermark paints on a page
+/// (batch 52), in page points: the frame
+/// the engine raster stretches the text
+/// over — centred on the body area, turned
+/// 45° when diagonal — bounded and clipped
+/// to the document page. The same centre,
+/// frame, and turn `draw_watermark` in the
+/// engine raster uses, so the slot covers
+/// exactly the ink the extraction recovers.
+/// `None` for a blank text, which the
+/// raster paints nothing for.
+fn watermark_rect(
+    page: &wordcraft_engine::layout::Page,
+    wm: &wordcraft_engine::doc::Watermark,
+) -> Option<Rect> {
+    if wm.text.trim().is_empty() {
+        return None;
+    }
+    let pw = (page.w - page.markup.max(0.0)).max(1.0);
+    let [bw, bh] = wm.frame(pw, page.h);
+    let body = page.body;
+    let (cx, cy) = if body.w > 0.0 && body.h > 0.0 {
+        (body.x + body.w / 2.0, body.y + body.h / 2.0)
+    } else {
+        (pw / 2.0, page.h.min(2000.0) / 2.0)
+    };
+    let (half_w, half_h) = if wm.diagonal {
+        let extent = (bw + bh) * std::f32::consts::FRAC_1_SQRT_2 / 2.0;
+        (extent, extent)
+    } else {
+        (bw / 2.0, bh / 2.0)
+    };
+    let x = (cx - half_w).max(0.0);
+    let y = (cy - half_h).max(0.0);
+    let rect = Rect {
+        x,
+        y,
+        w: (cx + half_w).min(pw) - x,
+        h: (cy + half_h).min(page.h) - y,
+    };
+    (rect.w > 0.0 && rect.h > 0.0).then_some(rect)
 }
 
 /// Recovery-copy file names (`*.wc-recovery.docx`,
@@ -24553,15 +24863,20 @@ mod tests {
     #[test]
     fn slot_raster_crops_and_swizzles() {
         let v = DocumentView::sample();
+        let slot = |rect| RasterSlot {
+            kind: SlotKind::Image,
+            rect: Some(rect),
+            reasons: vec![],
+        };
         let (w, h, px) = v
             .slot_raster(
                 0,
-                Rect {
+                &slot(Rect {
                     x: 72.0,
                     y: 72.0,
                     w: 100.0,
                     h: 50.0,
-                },
+                }),
                 2.0,
             )
             .expect("raster");
@@ -24570,12 +24885,12 @@ mod tests {
         assert!(
             v.slot_raster(
                 0,
-                Rect {
+                &slot(Rect {
                     x: 10000.0,
                     y: 0.0,
                     w: 10.0,
-                    h: 10.0
-                },
+                    h: 10.0,
+                }),
                 1.0
             )
             .is_none()
