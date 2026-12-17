@@ -2191,3 +2191,84 @@ fn dictionary_failed_remove_survives_external_add_and_recovery() {
     assert!(squiggles(&mut v) >= 1, "alpha flagged again");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn dictionary_pending_remove_survives_external_add_while_write_fails() {
+    // Batch 49 (Dot PR #66 P2): the
+    // external edit becomes visible
+    // before this editor's write failure
+    // lifts. Sync's intermediate saves
+    // merge alpha back into memory on
+    // their way to failing; pending
+    // intent is held independently and
+    // reconciled after, so alpha stays
+    // removed in-session and after
+    // recovery.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqpendvisalphazz";
+    let beta = "zxqpendvisbetazz";
+    let gamma = "zxqpendvisgammazz";
+    let delta = "zxqpendvisdeltazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-pendvis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    let mut v = view(&format!("A {alpha} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let report = v.remove_custom_dictionary_word(alpha).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::NotSaved);
+
+    // Another editor adds beta; this
+    // editor still cannot write.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == alpha),
+        "alpha stays removed in-session"
+    );
+    for word in [beta, gamma] {
+        assert!(
+            v.custom_dictionary_words().iter().any(|w| w == word),
+            "{word} stands in-session"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{alpha}\n{beta}\n"),
+        "file untouched while writes fail"
+    );
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let report = v.add_custom_dictionary_word(delta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha stays removed after recovery: {saved:?}"
+    );
+    for word in [beta, gamma, delta] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

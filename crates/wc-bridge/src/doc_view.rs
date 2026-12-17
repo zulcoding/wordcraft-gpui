@@ -15000,8 +15000,8 @@ impl DocumentView {
             self.refresh_proofing_paint();
             return Ok((issue.text, DictionaryPersistence::NotSaved));
         }
-        self.sync_dictionary_to_disk()?;
         let pending = self.pending_dictionary_removals();
+        self.sync_dictionary_to_disk()?;
         self.run(
             "review.addToDictionary",
             serde_json::json!({ "word": issue.text }),
@@ -17885,6 +17885,17 @@ impl DocumentView {
                 Self::verified_dictionary_answer(&value, word, true)?;
             }
         }
+        // Reconcile pending intent once,
+        // after every intermediate save
+        // (Dot PR #66 P2): a sync command
+        // whose write could not land
+        // merges disk back into memory on
+        // its way, and that merge must
+        // never overwrite a removal whose
+        // save is still pending.
+        for word in &pending_removals {
+            wordcraft_engine::proof::remove_word(word);
+        }
         self.refresh_proofing_paint();
         self.note_dictionary_disk_words();
         Ok(())
@@ -17935,7 +17946,16 @@ impl DocumentView {
             // baseline is untouched so a
             // later coordinated act carries
             // the delta.
-            let standing_before = self.custom_dictionary_words().contains(&word);
+            let words_before = self.custom_dictionary_words();
+            let standing_before = words_before.contains(&word);
+            if add && !standing_before && words_before.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
+                return Err(format!(
+                    "the custom dictionary already carries {} words, the most \
+                     the engine keeps — remove one before adding a new word; \
+                     nothing changed",
+                    MAX_CUSTOM_DICTIONARY_WORDS
+                ));
+            }
             if add {
                 wordcraft_engine::proof::add_word(&word);
             } else {
@@ -17948,8 +17968,8 @@ impl DocumentView {
                 persistence: DictionaryPersistence::NotSaved,
             });
         }
-        self.sync_dictionary_to_disk()?;
         let pending = self.pending_dictionary_removals();
+        self.sync_dictionary_to_disk()?;
         let before_words = self.custom_dictionary_words();
         let standing_before = before_words.iter().any(|standing| standing == &word);
         if add && !standing_before && before_words.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
