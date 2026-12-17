@@ -104,10 +104,25 @@ impl<K: Eq + std::hash::Hash + Clone, V: Clone> LruCache<K, V> {
     }
 }
 
-/// (page, op z_index, quantized scale) — scale quantized to 1/20 so
-/// discrete zoom steps share entries and continuous resize cannot
-/// thrash the atlas.
-pub type SlotKey = (usize, usize, i32);
+/// (document id, paint generation, page, op z_index, quantized
+/// scale) — scale quantized to 1/20 so discrete zoom steps share
+/// entries and continuous resize cannot thrash the atlas. The
+/// document id and paint generation are part of the key (Dot
+/// PR #62 P2): a slot raster is cropped from the engine page
+/// raster, so anything that changes what paints changes its
+/// pixels — content edits, paper colour, formatting marks
+/// (hidden text joins/leaves the layout), spellcheck squiggles,
+/// proofing options, field codes, and a restored preferences
+/// record all bump the bridge paint generation, and a document
+/// switch starts a new id at generation 1. Keying on page/z/
+/// scale alone served the stale slot at the same zoom after
+/// such a change. Text smoothing bumps the generation too (its
+/// verified preference act does), so slots re-rasterize then as
+/// well even though the engine raster itself is not GPUI-smoothed
+/// — harmless, and no display preference needs its own cache
+/// rule. Print Markup does not bump it: it shapes the print
+/// layout only, never the screen slot.
+pub type SlotKey = (u64, u64, usize, usize, i32);
 
 pub fn quantize_scale(scale: f32) -> i32 {
     (scale * 20.0).round() as i32
@@ -124,6 +139,12 @@ pub struct SlotRaster {
 /// Where a page scene lands in the window.
 #[derive(Clone, Copy)]
 pub struct PaintTarget {
+    /// Bridge document identity + paint generation: half the
+    /// slot cache key (see [`SlotKey`]), so a slot warmed
+    /// before a paper/marks/squiggle change — or in another
+    /// document — is never served after it.
+    pub doc_id: u64,
+    pub paint_generation: u64,
     pub page: usize,
     pub origin: Point<Pixels>,
     /// Window px per page point (zoom).
@@ -181,6 +202,32 @@ impl Painter {
         self.flush_drops(cx);
     }
 
+    /// The cached slot image for `key`, rasterizing through
+    /// `make` on a miss only. Split from `paint_scene` so the
+    /// warm-cache behaviour is testable without a window: same
+    /// page/z/scale at a new paint generation must reproduce
+    /// the slot, not serve the pixels warmed before the change
+    /// that bumped the generation (Dot PR #62 P2).
+    fn slot_image(
+        &mut self,
+        key: SlotKey,
+        make: impl FnOnce() -> Option<SlotRaster>,
+    ) -> Option<Arc<RenderImage>> {
+        self.slots.get_or_insert(key, || {
+            let r = make()?;
+            let bytes = r.bgra.len();
+            let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
+                r.width, r.height, r.bgra,
+            )?;
+            Some((
+                Arc::new(RenderImage::new(SmallVec::from_vec(vec![
+                    image::Frame::new(buf),
+                ]))),
+                bytes,
+            ))
+        })
+    }
+
     fn font_id(&mut self, cx: &mut App, run: &GlyphRun) -> FontId {
         let key = (run.gpui_family.clone(), run.weight.to_bits(), run.italic);
         if let Some(id) = self.fonts.get(&key) {
@@ -223,6 +270,8 @@ impl Painter {
         slot_source: &mut dyn FnMut(&RasterSlot, f32) -> Option<SlotRaster>,
     ) -> PaintStats {
         let PaintTarget {
+            doc_id,
+            paint_generation,
             page,
             origin,
             scale,
@@ -293,20 +342,14 @@ impl Painter {
                         return;
                     };
                     let bounds = rect_bounds(origin, scale, rect);
-                    let key = (page, op.z_index, quantize_scale(scale));
-                    let image = self.slots.get_or_insert(key, || {
-                        let r = slot_source(slot, scale)?;
-                        let bytes = r.bgra.len();
-                        let buf = image::ImageBuffer::<image::Rgba<u8>, Vec<u8>>::from_raw(
-                            r.width, r.height, r.bgra,
-                        )?;
-                        Some((
-                            Arc::new(RenderImage::new(SmallVec::from_vec(vec![
-                                image::Frame::new(buf),
-                            ]))),
-                            bytes,
-                        ))
-                    });
+                    let key = (
+                        doc_id,
+                        paint_generation,
+                        page,
+                        op.z_index,
+                        quantize_scale(scale),
+                    );
+                    let image = self.slot_image(key, || slot_source(slot, scale));
                     match image {
                         Some(img) => {
                             let _ = window.paint_image(
@@ -701,6 +744,122 @@ mod tests {
         l.x1 = 110.0;
         l.width = 0.0;
         assert!(line_strokes(&l).is_empty());
+    }
+
+    /// Dot PR #62 P2: a slot warmed at one page/z/zoom must
+    /// not be served after a display change at the same
+    /// page/z/zoom. The slot source is the bridge's own
+    /// `slot_raster` (paper + marks painted in), the key
+    /// carries the document id and the paint generation each
+    /// act bumps, and every step asserts the reproduced
+    /// pixels — the new paper colour at the corner, then a
+    /// changed buffer for space marks, then for the
+    /// spellcheck squiggle clearing. A repeat at the standing
+    /// generation is a cache hit: the source does not run
+    /// again and the same image stands.
+    #[test]
+    fn warm_slot_reproduces_after_paper_marks_and_squiggle_change() {
+        use wc_bridge::doc_view::{DocumentView, MarkToggle, PaperChoice};
+        use wc_bridge::page_scene::Rect;
+
+        let mut doc = DocumentView::from_document(
+            wordcraft_engine::doc::Document::from_text("Teh quik brown fox jumps over"),
+            "slot-cache".into(),
+        );
+        // Margin corner + first line: the corner pixel is
+        // paper, the line carries spaces and squiggles.
+        let rect = Rect {
+            x: 60.0,
+            y: 60.0,
+            w: 320.0,
+            h: 40.0,
+        };
+        let mut painter = Painter::new();
+        let rasterized = std::cell::Cell::new(0usize);
+        let mut slot = |painter: &mut Painter, doc: &DocumentView| {
+            let key = (
+                doc.id(),
+                doc.paint_generation(),
+                0usize,
+                7usize,
+                quantize_scale(1.0),
+            );
+            painter
+                .slot_image(key, || {
+                    rasterized.set(rasterized.get() + 1);
+                    doc.slot_raster(0, rect, 1.0)
+                        .map(|(width, height, bgra)| SlotRaster {
+                            width,
+                            height,
+                            bgra,
+                        })
+                })
+                .expect("slot image")
+        };
+
+        let warm = slot(&mut painter, &doc);
+        assert_eq!(rasterized.get(), 1);
+        let warm_bytes = warm.as_bytes(0).expect("bytes").to_vec();
+        assert_eq!(
+            &warm_bytes[..4],
+            &[255, 255, 255, 255],
+            "document paper corner is white (BGRA)"
+        );
+        // Same generation, same page/z/zoom: a hit, no
+        // re-raster, the identical image.
+        let hit = slot(&mut painter, &doc);
+        assert_eq!(rasterized.get(), 1, "standing generation hits the cache");
+        assert_eq!(hit.id, warm.id);
+
+        // Paper colour: same page/z/zoom, new generation —
+        // the slot reproduces on cream, corner pixel first.
+        let generation = doc.paint_generation();
+        doc.set_paper_choice(PaperChoice::Cream).unwrap();
+        assert!(doc.paint_generation() > generation, "paper bumps paint");
+        let cream = slot(&mut painter, &doc);
+        assert_eq!(rasterized.get(), 2, "paper change re-rasterizes the slot");
+        assert_ne!(cream.id, warm.id);
+        let cream_bytes = cream.as_bytes(0).expect("bytes").to_vec();
+        let rgb = PaperChoice::Cream.rgb();
+        assert_eq!(
+            &cream_bytes[..4],
+            &[
+                (rgb & 0xff) as u8,
+                ((rgb >> 8) & 0xff) as u8,
+                ((rgb >> 16) & 0xff) as u8,
+                255
+            ],
+            "corner pixel is the cream paper (BGRA)"
+        );
+
+        // Formatting marks: space marks join the slot raster.
+        let generation = doc.paint_generation();
+        doc.set_mark_toggle(MarkToggle::Spaces, true).unwrap();
+        assert!(doc.paint_generation() > generation, "marks bump paint");
+        let marked = slot(&mut painter, &doc);
+        assert_eq!(rasterized.get(), 3, "marks change re-rasterizes the slot");
+        let marked_bytes = marked.as_bytes(0).expect("bytes").to_vec();
+        assert_ne!(marked_bytes, cream_bytes, "space marks paint in the slot");
+
+        // Spellcheck squiggles: toggling proofing off clears
+        // them from the reproduced slot.
+        let generation = doc.paint_generation();
+        doc.set_spellcheck(false).unwrap();
+        assert!(
+            doc.paint_generation() > generation,
+            "spellcheck bumps paint"
+        );
+        let clean = slot(&mut painter, &doc);
+        assert_eq!(
+            rasterized.get(),
+            4,
+            "squiggle change re-rasterizes the slot"
+        );
+        assert_ne!(
+            clean.as_bytes(0).expect("bytes"),
+            marked_bytes.as_slice(),
+            "squiggles clear from the slot"
+        );
     }
 
     #[test]

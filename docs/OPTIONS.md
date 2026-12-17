@@ -102,7 +102,19 @@ persists the record between runs (batch
   joining the layout while it stands on;
   there is no Show/Hide ¶ toolbar control
   here yet, so these are the marks that
-  show.
+  show. The hybrid raster slots follow every
+  such change at the same page and zoom: the
+  slot cache key carries the document identity
+  and the paint generation each display act
+  bumps (paper, marks, spellcheck squiggles,
+  proofing options, field codes, a restored
+  record, content edits), so a slot warmed
+  before the change is reproduced with the new
+  paper/marks/pixels, never served stale (Dot
+  PR #62). Text smoothing bumps the generation
+  through its verified act too, so slots
+  re-rasterize then as well, harmlessly — the
+  engine raster is not GPUI-smoothed.
 - **Regional choices** (batch 45):
   *Measurement units* — Follow region,
   Inches, Centimeters, Millimeters, Points,

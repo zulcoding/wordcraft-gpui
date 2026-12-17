@@ -1674,7 +1674,7 @@ fn links_heading(panel: &LinksPanel, stale: bool, preferences: &PreferencesStand
                 ""
             };
             format!(
-                "Print to PDF — {} page{} in this layout, caret on page {}, {selection}{markup}{dirty}{stale_note}",
+                "Print to PDF — {} page{} in the print layout, caret on page {}, {selection}{markup}{dirty}{stale_note}",
                 state.pages,
                 if state.pages == 1 { "" } else { "s" },
                 state.caret_page,
@@ -5233,7 +5233,24 @@ impl LinksPanel {
             .and_then(|state| state.attached.clone())
             .unwrap_or_default();
         let compare_author = doc.author().to_string();
-        let print_state = doc.print_state();
+        // The print indication stands in the job's
+        // print layout under the Markup choice the
+        // panel opens with (the session preference),
+        // never the screen layout (Dot PR #62 P2):
+        // hidden text shown on screen moves screen
+        // pages the PDF does not hold. Read only for
+        // its own panel, like the options above: a
+        // print layout is a whole-document layout no
+        // other mode should pay for; the settings
+        // still open on the preference either way.
+        let print_state = if mode == LinksMode::Print {
+            doc.print_state(doc.print_markup_pref())
+        } else {
+            PrintState {
+                print_markup: doc.print_markup_pref(),
+                ..PrintState::default()
+            }
+        };
         let caption_labels = doc.caption_labels();
         let xref_kind = CrossRefKind::Heading;
         let xref_targets = doc.cross_ref_targets(&xref_kind);
@@ -5726,8 +5743,15 @@ impl LinksPanel {
         self.merge_sheets = merge_sheets;
         // Job settings survive an apply (a markup
         // toggle, a print) like the other modes'
-        // choices; the state snapshot re-reads.
+        // choices; the state snapshot re-reads under
+        // the surviving settings' Markup choice, so
+        // the heading never names one choice over
+        // another choice's print pagination (Dot
+        // PR #62 P2).
         self.print_settings = print_settings;
+        if mode == LinksMode::Print {
+            self.print_state = doc.print_state(self.print_settings.markup);
+        }
         self.form_title = form_title;
         self.form_tag = form_tag;
         self.form_items = form_items;
@@ -9405,11 +9429,17 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        let applied = result.is_ok();
-        self.apply_print(result);
-        if applied && let Some(panel) = &mut self.links_panel {
+        // The job's choice moves before the apply
+        // refresh re-reads the heading, so the print
+        // indication is read under the new Markup
+        // choice, not the one just left (Dot PR #62
+        // P2). A refused toggle moves nothing.
+        if result.is_ok()
+            && let Some(panel) = &mut self.links_panel
+        {
             panel.print_settings.markup = want;
         }
+        self.apply_print(result);
     }
 
     /// Print to PDF (batch 30): the save picker,
@@ -11045,8 +11075,9 @@ impl Shell {
                 panel.autocorrect_state = Some(self.doc.borrow().autocorrect_state());
             }
             LinksMode::Print => {
-                panel.print_state = self.doc.borrow().print_state();
-                panel.print_settings.markup = panel.print_state.print_markup;
+                let markup = self.doc.borrow().print_markup_pref();
+                panel.print_settings.markup = markup;
+                panel.print_state = self.doc.borrow().print_state(markup);
             }
             LinksMode::Statistics => {
                 panel.stats_state = Some(self.doc.borrow_mut().document_statistics());
@@ -15070,6 +15101,16 @@ impl Render for Shell {
         // background in the scene paints over
         // it.
         let paper_rgb = self.doc.borrow().paper_rgb();
+        // Slot cache identity (Dot PR #62 P2): the
+        // document and paint generation the scenes
+        // below were extracted at, so a slot warmed
+        // before a paper/marks/squiggle change (or in
+        // another document) is never served after it
+        // at the same page/z/zoom.
+        let (doc_id, paint_generation) = {
+            let d = self.doc.borrow();
+            (d.id(), d.paint_generation())
+        };
         // Pre-extract scenes for visible pages (bridge cache hits on
         // repaint); painter borrows them inside the canvas closure.
         let scenes: Vec<(usize, f32, std::sync::Arc<wc_bridge::page_scene::PageScene>)> = pages
@@ -25253,6 +25294,8 @@ LinksMode::AutoCorrect => {
                                         cx,
                                         scene,
                                         PaintTarget {
+                                            doc_id,
+                                            paint_generation,
                                             page: *page,
                                             origin: point(x, y),
                                             scale: zoom,
@@ -32612,7 +32655,7 @@ mod tests {
         assert!(fixture.batch30);
         let mut doc = DocumentView::sample();
         apply_demo_fixture(&mut doc, fixture);
-        let state = doc.print_state();
+        let state = doc.print_state(doc.print_markup_pref());
         assert!(state.pages >= 3, "fixture pages: {state:?}");
         assert!(state.print_markup, "fixture markup on: {state:?}");
         assert_eq!(control_spec("Print").0, "Print panel");

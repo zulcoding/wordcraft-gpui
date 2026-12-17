@@ -3685,24 +3685,28 @@ impl Default for PrintSettings {
 }
 
 /// What the print panel shows (batch 30): the page
-/// count and the caret/selection pages in the layout
-/// on screen (1-based; `caret_page` is 0 only if
+/// count and the caret/selection pages in the job's
+/// print layout (1-based; `caret_page` is 0 only if
 /// the document somehow has no pages), whether a
-/// selection stands, the session's Print Markup
-/// preference, and whether the document is dirty —
-/// printing to PDF is not a save, so a dirty
-/// document stays dirty and the heading says so.
-/// `caret_page` is the focus end's page: with a
+/// selection stands, the Print Markup choice the
+/// counts were read under, and whether the document
+/// is dirty — printing to PDF is not a save, so a
+/// dirty document stays dirty and the heading says
+/// so. `caret_page` is the focus end's page: with a
 /// forward cross-page selection it is the span's
 /// last page, with a reverse one its first — never
 /// dressed up as the span's first page either way.
 /// `selection_first_page`/`selection_last_page` are
-/// the ordered span both directions share. Print
-/// Markup can repaginate the job (comments in
-/// balloons beside each page), so the counts here
-/// describe the screen layout, not a promise about
-/// the job's pagination; the outcome reports what
-/// the engine actually chose.
+/// the ordered span both directions share. The
+/// counts describe the print layout, not the screen
+/// (Dot PR #62 P2): hidden text shown on screen by
+/// its formatting mark, field codes, proofing, and
+/// tracked deletions the job leaves out all move the
+/// screen pagination, and a heading read there named
+/// pages the PDF does not hold — Current, Selection,
+/// and a typed custom range all resolve against the
+/// print layout, so the indication stands there too,
+/// under the same Markup choice the job will carry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrintState {
     pub pages: usize,
@@ -19643,11 +19647,29 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Print panel state (batch 30, see [`PrintState`]).
-    /// Read-only: the session, selection, and layout
-    /// stand exactly as they were.
-    pub fn print_state(&self) -> PrintState {
-        let pages = self.layout.pages.len();
+    /// The session's Print Markup preference: the
+    /// choice a print panel opens with, and later PDF
+    /// exports and print jobs start from. Reading
+    /// mutates nothing.
+    pub fn print_markup_pref(&self) -> bool {
+        self.session.prefs.print_markup
+    }
+
+    /// Print panel state (batch 30, see [`PrintState`])
+    /// for a job carrying `markup` as its Print Markup
+    /// choice: page count, caret page, and selection
+    /// span read in that job's print layout
+    /// (`Session::print_layout`, the layout
+    /// `print_to_pdf` draws), never the screen layout
+    /// (Dot PR #62 P2) — hidden text the screen shows
+    /// under its mark shifts every later screen page,
+    /// while the PDF, Current, Selection, and custom
+    /// range validation all stand on print pages.
+    /// Read-only: the session, selection, and screen
+    /// layout stand exactly as they were.
+    pub fn print_state(&self, markup: bool) -> PrintState {
+        let layout = self.session.print_layout(markup);
+        let pages = layout.pages.len();
         // `current_pages` is the ordered selection span
         // (first, last) — the selection's pages, not the
         // caret's. The caret page is the focus end's,
@@ -19656,9 +19678,8 @@ impl DocumentView {
         // layout cannot place (a story with no page of
         // its own) falls back to the span's first page,
         // as the engine's own `current` would.
-        let (first, last) = self.session.current_pages(&self.layout);
-        let caret = self
-            .layout
+        let (first, last) = self.session.current_pages(&layout);
+        let caret = layout
             .caret_on(&self.session.sel.focus, self.session.page_hint)
             .map_or(first, |c| c.page);
         let page = |index: usize| {
@@ -19674,7 +19695,10 @@ impl DocumentView {
             selection_first_page: page(first),
             selection_last_page: page(last),
             has_selection: self.has_selection(),
-            print_markup: self.session.prefs.print_markup,
+            // The choice these counts were read under,
+            // so the heading can never name one Markup
+            // choice over another choice's pagination.
+            print_markup: markup,
             dirty: self.dirty(),
         }
     }
@@ -19734,7 +19758,14 @@ impl DocumentView {
     /// and sends that one page explicitly; parity,
     /// copies, collation, imposition, and paper
     /// still shape the job in the engine, and the
-    /// selection itself never moves.
+    /// selection itself never moves. The other ranges
+    /// need no bridge resolution (audited, Dot PR #62
+    /// P2): the engine plans Selection from
+    /// `current_pages` of the same print layout and
+    /// validates a custom range against its page
+    /// count, so every range stands on print pages —
+    /// the panel indication now reads there too
+    /// ([`Self::print_state`]).
     pub fn print_to_pdf(
         &mut self,
         settings: &PrintSettings,
