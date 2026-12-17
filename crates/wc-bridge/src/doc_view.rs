@@ -15961,6 +15961,23 @@ impl DocumentView {
                     | u32::from(entry.3[0].2),
             })
             .collect();
+        // The caret's section (batch 59), read
+        // through the engine's own focus rule
+        // so the section row states — and a
+        // section act moves — the very section
+        // the engine command would: in a
+        // header or footer that is the caret
+        // page's section, not the section the
+        // story's block index would name.
+        let caret_section_index = self.caret_section_index();
+        let caret_section_count = self.session.doc.sections().len();
+        let section_borders = Self::section_borders_standing(
+            self.session
+                .doc
+                .sections()
+                .get(caret_section_index)
+                .and_then(|(_, section)| section.page_borders),
+        );
         let settings = &self.session.doc.settings;
         // The uniform box as it stands, read
         // once: it states the row, and it
@@ -15992,23 +16009,6 @@ impl DocumentView {
         let border_sides_standing = self.border_sides_standing();
         let border_sides_enabled =
             border_sides_standing.is_some_and(|sides| Self::border_sides_toggleable(&sides));
-        // The caret's section (batch 59), read
-        // through the engine's own focus rule
-        // so the section row states — and a
-        // section act moves — the very section
-        // the engine command would: in a
-        // header or footer that is the caret
-        // page's section, not the section the
-        // story's block index would name.
-        let caret_section_index = self.caret_section_index();
-        let caret_section_count = self.session.doc.sections().len();
-        let section_borders = Self::section_borders_standing(
-            self.session
-                .doc
-                .sections()
-                .get(caret_section_index)
-                .and_then(|(_, section)| section.page_borders),
-        );
         Ok(ThemeState {
             current: settings.theme_name.clone(),
             themes,
