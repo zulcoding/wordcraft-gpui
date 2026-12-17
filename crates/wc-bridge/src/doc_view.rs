@@ -12066,11 +12066,9 @@ impl DocumentView {
                             !tail.is_empty() && tail.chars().all(|c| c.is_whitespace())
                         }));
             if !same_word {
-                return Err(
-                    "the selection is not a single word — click in one word, \
+                return Err("the selection is not a single word — click in one word, \
                      or select just it, then look again"
-                        .into(),
-                );
+                    .into());
             }
         }
         Ok((a, b, word))
@@ -12128,8 +12126,8 @@ impl DocumentView {
             return synonym.to_uppercase();
         }
         let mut chars = word.chars();
-        let capitalized = chars.next().is_some_and(|c| c.is_uppercase())
-            && chars.all(|c| !c.is_uppercase());
+        let capitalized =
+            chars.next().is_some_and(|c| c.is_uppercase()) && chars.all(|c| !c.is_uppercase());
         if capitalized {
             let mut synonym_chars = synonym.chars();
             return match synonym_chars.next() {
@@ -12171,7 +12169,10 @@ impl DocumentView {
         let (a, b, _) = self.thesaurus_range()?;
         let applied = synonym.to_string();
         let before = self.session.sel.clone();
-        self.session.sel = Selection { anchor: a, focus: b };
+        self.session.sel = Selection {
+            anchor: a,
+            focus: b,
+        };
         // The same replacement the engine's own
         // context menu makes: select the word range,
         // insert raw so the synonym stands exactly

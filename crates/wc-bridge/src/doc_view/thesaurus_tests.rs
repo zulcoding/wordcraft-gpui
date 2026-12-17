@@ -40,10 +40,7 @@ fn lookup_offers_the_engines_synonyms_without_mutating() {
         entry.synonyms.iter().any(|s| s == "fine"),
         "engine synonyms stand: {entry:?}"
     );
-    assert!(
-        entry.synonyms.iter().any(|s| s == "excellent"),
-        "{entry:?}"
-    );
+    assert!(entry.synonyms.iter().any(|s| s == "excellent"), "{entry:?}");
     // Reading is pure: no revision, dirty, undo, or
     // selection move.
     assert_eq!(v.content_revision(), revision);
@@ -158,11 +155,7 @@ fn apply_keeps_capitalized_and_all_caps_casing() {
     caret_in(&mut v, 11);
     assert_eq!(v.thesaurus().unwrap().word, "GOOD");
     assert_eq!(v.apply_synonym("GOOD", "FINE").unwrap(), "FINE");
-    assert!(
-        body_text(&v).contains("FINE work"),
-        "{}",
-        body_text(&v)
-    );
+    assert!(body_text(&v).contains("FINE work"), "{}", body_text(&v));
     // Lower-case stands as listed.
     let start = body_text(&v).find("good work").unwrap();
     caret_in(&mut v, start);

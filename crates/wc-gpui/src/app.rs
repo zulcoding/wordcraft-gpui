@@ -31,8 +31,8 @@ use wc_bridge::doc_view::{
     MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
     PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
     ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
-    ThesaurusEntry,
-    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    TableState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -23077,7 +23077,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
     }
@@ -23113,7 +23113,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
         let mut doc = DocumentView::sample();
@@ -23491,7 +23491,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
         let mut doc = DocumentView::sample();
@@ -23924,7 +23924,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
         let mut doc = DocumentView::sample();
@@ -24224,7 +24224,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
         let mut doc = DocumentView::sample();
@@ -24378,7 +24378,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
         let mut doc = DocumentView::sample();
@@ -24596,7 +24596,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
         let mut doc = DocumentView::sample();
@@ -25078,7 +25078,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
         let mut doc = DocumentView::sample();
@@ -25314,7 +25314,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
         let mut doc = DocumentView::sample();
@@ -25544,7 +25544,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
         let mut doc = DocumentView::sample();
@@ -25709,7 +25709,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
         let mut doc = DocumentView::sample();
@@ -25886,7 +25886,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
         let mut doc = DocumentView::sample();
@@ -26064,7 +26064,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
         let mut doc = DocumentView::sample();
@@ -26229,7 +26229,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
         let mut doc = DocumentView::sample();
@@ -26456,7 +26456,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false,
-            )
+        )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
         let mut doc = DocumentView::sample();
@@ -26591,7 +26591,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false,
-            )
+        )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
         let mut doc = DocumentView::sample();
@@ -26731,7 +26731,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false,
-            )
+        )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
         let mut doc = DocumentView::sample();
@@ -26877,7 +26877,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false,
-            )
+        )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
         let mut doc = DocumentView::sample();
@@ -27227,7 +27227,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false,
-            )
+        )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
         let mut doc = DocumentView::sample();
@@ -27578,7 +27578,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false,
-            )
+        )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
         let mut doc = DocumentView::sample();
@@ -27753,7 +27753,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false,
-            )
+        )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
         let mut doc = DocumentView::sample();
@@ -27985,9 +27985,7 @@ mod tests {
             thesaurus_heading(&panel, ""),
             "Thesaurus — no synonyms in the built-in list for “zebra”"
         );
-        panel.thesaurus_state = Some(Err(
-            "no word at the caret — click in a word first".into(),
-        ));
+        panel.thesaurus_state = Some(Err("no word at the caret — click in a word first".into()));
         assert_eq!(
             thesaurus_heading(&panel, " — changed since the panel opened"),
             "Thesaurus — no word at the caret — click in a word first \
