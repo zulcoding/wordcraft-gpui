@@ -23518,14 +23518,27 @@ impl Render for Shell {
                                     )
                                     .on_click(cx.listener(
                                         move |s, _, window, cx| {
+                                            // A disabled
+                                            // width is a
+                                            // true no-op
+                                            // (Dot PR #73
+                                            // P3): no act,
+                                            // and no focus
+                                            // transfer
+                                            // either — a
+                                            // keyboard-
+                                            // focused
+                                            // neighbour
+                                            // keeps its
+                                            // focus.
                                             if enabled {
                                                 s.themes_page_border_width_click(
                                                     eighths,
                                                     shown_label.clone(),
                                                 );
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
                                             }
-                                            window.focus(&s.links_focus, cx);
-                                            cx.notify();
                                         },
                                     )),
                                 );
@@ -38647,10 +38660,30 @@ mod tests {
         // A disabled sub-floor width (0.5 pt,
         // the second offered): the click is
         // a true no-op — no refusal status,
-        // no revision, the box unmoved.
+        // no revision, the box unmoved, and
+        // no focus transfer either (Dot
+        // PR #73 P3): the document keeps the
+        // focus it held, the panel does not
+        // take it.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        let links_focus = view.read_with(cx, |shell, _| shell.links_focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "document holds focus before the disabled click"
+        );
         let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
         let before = status(cx);
         click(cx, "themes-border-width-1");
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "disabled width leaves focus where it stood"
+        );
+        assert!(
+            !cx.update(|window, _| links_focus.is_focused(window)),
+            "disabled width does not take panel focus"
+        );
         assert_eq!(status(cx), before, "disabled width earns no refusal");
         assert_eq!(
             view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
