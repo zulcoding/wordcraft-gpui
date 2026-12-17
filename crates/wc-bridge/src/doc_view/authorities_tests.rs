@@ -1132,8 +1132,16 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
                 name: "List Entry".into(),
                 kind: StyleKind::Paragraph,
                 based_on: Some("Normal".into()),
+                // A right indent like Word's contents
+                // entry styles: the page list sits past
+                // it at the right tab stop, so a page
+                // list that no longer fits between the
+                // entry text and the stop wraps to
+                // another line instead of overflowing
+                // into the margin.
                 para: ParaProps {
                     space_after: Some(4.0),
+                    indent_right: Some(28.35),
                     ..Default::default()
                 },
                 hidden: true,
@@ -1235,7 +1243,7 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
     // to a second.
     let mut name = String::new();
     for pad in 0..90 {
-        let candidate = format!("Authority {} v. Case", "A".repeat(pad));
+        let candidate = format!("Authority{}vCase", "A".repeat(pad));
         let mut standing = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1")));
         let one_line = block_y(&mut standing, 2) - block_y(&mut standing, 1);
         let mut wrapped = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1, 2")));

@@ -5841,14 +5841,16 @@ impl DocumentView {
     /// with `None`) by prefixing its field instruction
     /// with a name the engine rebuild does not
     /// recognize, so a fixpoint pass rebuilds only the
-    /// list it is correcting. Lists already frozen keep
-    /// their single prefix.
+    /// list it is correcting. The excepted carrier is
+    /// unfrozen: an earlier pass froze it while
+    /// correcting another list, and a pass that left
+    /// its own list frozen would delete the
+    /// placeholders and rebuild nothing in their
+    /// place. Lists already frozen keep their single
+    /// prefix.
     fn freeze_generated_except(&mut self, prefix: &str, except: Option<usize>) {
         use wordcraft_engine::doc::InlineObject;
         for index in 0..self.session.doc.body.len() {
-            if except == Some(index) {
-                continue;
-            }
             let Ok(para) = self
                 .session
                 .doc
@@ -5858,9 +5860,15 @@ impl DocumentView {
             };
             let mut changed = false;
             for object in &mut para.objects {
-                if let InlineObject::Field { instr, .. } = object
-                    && Self::is_generated_instr(instr)
-                {
+                let InlineObject::Field { instr, .. } = object else {
+                    continue;
+                };
+                if except == Some(index) {
+                    if let Some(rest) = instr.strip_prefix(prefix) {
+                        *instr = rest.to_string();
+                        changed = true;
+                    }
+                } else if Self::is_generated_instr(instr) {
                     *instr = format!("{prefix}{instr}");
                     changed = true;
                 }
