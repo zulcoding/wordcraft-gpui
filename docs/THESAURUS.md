@@ -37,7 +37,18 @@ looked up.
   is still offered before acting, so a stale
   panel can never type into the document, and a
   protected document refuses with the selection
-  left where the refusal found it.
+  left where the refusal found it. The click
+  replaces that explicit word range — it is not
+  typing over a selection, so it does not follow
+  the "Typing replaces selected text" preference:
+  with that preference off, typed text goes in
+  front of a selection and leaves it standing,
+  but a synonym click still replaces the word
+  itself (`‘good’` becomes `‘fine’`, never
+  `‘finegood’`), the preference is left exactly
+  as found, and one undo restores the quoted
+  word exactly. Pinned by a regression test with
+  the preference off, refusal included.
 - **Casing is kept**: the engine's list is
   lower-case, so synonyms are dressed in the
   word's own casing before they are shown —

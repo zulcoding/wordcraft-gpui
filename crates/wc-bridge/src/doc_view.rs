@@ -12195,10 +12195,21 @@ impl DocumentView {
     /// stale panel can never replace a different
     /// word or insert text the engine did not offer.
     /// Exactly the word range is replaced: quotes
-    /// around it and the space after it stand. One
-    /// undo step; a protected document refuses
-    /// through the engine guard and the selection
-    /// the refusal found is the selection it leaves.
+    /// around it and the space after it stand. The
+    /// replacement is of that explicit range, not
+    /// typing over a selection, so it does not
+    /// follow the "Typing replaces selected text"
+    /// preference: with that preference off, typed
+    /// text goes in front of a selection and leaves
+    /// it standing, which would leave the word
+    /// behind its synonym (`‘finegood’`). The
+    /// preference is set aside for this one
+    /// replacement and restored exactly as found,
+    /// on refusal too. One undo step restores the
+    /// quoted word exactly; a protected document
+    /// refuses through the engine guard and the
+    /// selection the refusal found is the
+    /// selection it leaves.
     pub fn apply_synonym(&mut self, expected: &str, synonym: &str) -> Result<String, String> {
         let entry = self.thesaurus()?;
         if entry.word != expected {
@@ -12221,13 +12232,24 @@ impl DocumentView {
             focus: b,
         };
         // The same replacement the engine's own
-        // context menu makes: select the word range,
-        // insert raw so the synonym stands exactly
-        // as offered, in the replaced word's format.
-        match self.run(
+        // context menu makes: select the explicit
+        // word range, insert raw so the synonym
+        // stands exactly as offered, in the replaced
+        // word's format. `text.insert` is the
+        // keyboard's route and honours the
+        // typing-replaces-selection preference, so
+        // that preference stands aside for this
+        // replacement only — a panel click is not
+        // typing — and is restored before either
+        // outcome returns, never left flipped.
+        let typing_replaces = self.session.prefs.typing_replaces_selection;
+        self.session.prefs.typing_replaces_selection = true;
+        let replaced = self.run(
             "text.insert",
             serde_json::json!({ "text": applied, "raw": true }),
-        ) {
+        );
+        self.session.prefs.typing_replaces_selection = typing_replaces;
+        match replaced {
             Ok(_) => Ok(applied),
             Err(e) => {
                 self.session.sel = before;

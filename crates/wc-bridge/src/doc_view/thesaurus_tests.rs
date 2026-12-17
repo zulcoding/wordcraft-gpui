@@ -218,6 +218,59 @@ fn protected_document_refuses_and_leaves_the_selection() {
 }
 
 #[test]
+fn apply_replaces_the_quoted_word_with_typing_replaces_off() {
+    // Regression (Dot PR #54 P2): a panel click
+    // replaces the explicit word range, it is not
+    // typing over a selection. With "Typing
+    // replaces selected text" off, the engine's
+    // keyboard route inserts in front of a
+    // selection and leaves it standing — routing
+    // the synonym through it untouched would leave
+    // "a ‘finegood’ day". The quoted word is
+    // replaced exactly, the preference stands as
+    // found, and one undo restores the quoted word
+    // exactly.
+    let mut v = view("a ‘good’ day");
+    v.session.prefs.typing_replaces_selection = false;
+    v.set_paragraph_selection_bytes(6, 6);
+    assert_eq!(v.apply_synonym("good", "fine").unwrap(), "fine");
+    assert_eq!(
+        body_text(&v).trim(),
+        "a ‘fine’ day",
+        "the word itself is replaced; quotes and spaces stand"
+    );
+    assert!(
+        !v.session.prefs.typing_replaces_selection,
+        "the preference is restored, never left flipped"
+    );
+    v.undo().unwrap();
+    assert_eq!(
+        body_text(&v).trim(),
+        "a ‘good’ day",
+        "one undo restores the quoted word exactly"
+    );
+    assert!(!v.can_undo(), "one undo step for the replacement");
+    v.redo().unwrap();
+    assert_eq!(body_text(&v).trim(), "a ‘fine’ day");
+    assert!(!v.session.prefs.typing_replaces_selection);
+    // A refusal under the same preference leaves
+    // the preference and the selection as found.
+    let mut v = view("a ‘good’ day");
+    v.session.prefs.typing_replaces_selection = false;
+    v.set_paragraph_selection_bytes(6, 6);
+    let selection = v.paragraph_selection_bytes();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    assert!(v.apply_synonym("good", "fine").is_err());
+    assert_eq!(body_text(&v).trim(), "a ‘good’ day");
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert!(
+        !v.session.prefs.typing_replaces_selection,
+        "a refused replacement restores the preference too"
+    );
+    assert!(!v.can_undo());
+}
+
+#[test]
 fn apply_from_a_word_selection_replaces_the_word() {
     let mut v = view("a good day");
     v.set_paragraph_selection_bytes(2, 7); // "good "
