@@ -24220,7 +24220,8 @@ LinksMode::AutoCorrect => {
                         // and the status states
                         // whether it persisted.
                         let current = s.doc.borrow().spellcheck_enabled();
-                        match s.doc.borrow_mut().set_spellcheck(!current) {
+                        let outcome = s.doc.borrow_mut().set_spellcheck(!current);
+                        match outcome {
                             Ok(on) => {
                                 let saved = s.persist_preferences("options");
                                 s.status = format!(
