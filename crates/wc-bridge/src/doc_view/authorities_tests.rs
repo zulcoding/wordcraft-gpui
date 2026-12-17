@@ -1088,25 +1088,39 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
     // Dot PR #44 P2, third round: correcting only the
     // table of authorities left the other generated
     // lists frozen at labels computed before the
-    // correction. Here the corrected authority entry
-    // gains a second page, wraps to another line, and
-    // pushes the figure caption (and its index mark)
-    // across the page boundary: the table of figures
-    // and the index must list the page the caption
-    // finally stands on, the bibliography must stand
-    // rebuilt beside them, and every label below is
-    // literal — page 2, not whatever page the layout
-    // happens to report back.
+    // correction. Here every list stands at the top:
+    // the authority and the index entry each gain a
+    // second page on correction, the index entry's
+    // comma page list wraps it to another line, and
+    // that extra line pushes the figure caption
+    // across the page boundary — after the table of
+    // figures has already had its pass in the
+    // sequence. The figure entry must therefore be
+    // recomputed in a later sequence, on the final
+    // layout, and the bibliography must stand rebuilt
+    // beside them. Every label below is literal —
+    // page 2, not whatever page the layout happens to
+    // report back. (A table-of-authorities entry
+    // itself does not wrap this way in the engine's
+    // layout: its right-tab page list stays on the
+    // entry's line past the stop. The index's comma
+    // list is the entry that wraps, and the fixpoint
+    // must carry the repagination to every list
+    // whichever list's height changes.)
     use wordcraft_engine::doc::props::{ParaProps, TabAlign, TabLeader, TabStop};
     use wordcraft_engine::doc::{Source, Style, StyleKind};
 
     // A standing document with all four generated
     // lists at the top, filler, then the caption and
-    // the late marked paragraph. `toa_entry` is the
-    // standing authority entry, or `None` for the
-    // entry-less layout the engine first computes
-    // from.
-    let build = |name: &str, filler: usize, spacer: f32, toa_entry: Option<String>| {
+    // the late marked paragraph. `toa_entry` and
+    // `index_entry` are the standing entries, or
+    // `None` for the entry-less layout the engine
+    // first computes that list from.
+    let build = |index_name: &str,
+                 filler: usize,
+                 spacer: f32,
+                 toa_entry: Option<String>,
+                 index_entry: Option<String>| {
         let mut lines = vec!["Table of Authorities".to_string()];
         if let Some(entry) = toa_entry {
             lines.push(entry);
@@ -1115,7 +1129,11 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
             String::new(),
             "Figure 1: The bridge\t1".to_string(),
             "Index".to_string(),
-            "Bridge, 1".to_string(),
+        ]);
+        if let Some(entry) = index_entry {
+            lines.push(entry);
+        }
+        lines.extend([
             "References".to_string(),
             "Rivera, Alex (2021). Shared Spaces.".to_string(),
         ]);
@@ -1132,16 +1150,8 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
                 name: "List Entry".into(),
                 kind: StyleKind::Paragraph,
                 based_on: Some("Normal".into()),
-                // A right indent like Word's contents
-                // entry styles: the page list sits past
-                // it at the right tab stop, so a page
-                // list that no longer fits between the
-                // entry text and the stop wraps to
-                // another line instead of overflowing
-                // into the margin.
                 para: ParaProps {
                     space_after: Some(4.0),
-                    indent_right: Some(6.0),
                     ..Default::default()
                 },
                 hidden: true,
@@ -1170,16 +1180,16 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
                 "Table of Authorities" | "Index" | "References"
             ) {
                 para.props.style = Some("Heading1".into());
-            } else if text.starts_with(name)
+            } else if text.starts_with("Smith v. Jones\t")
                 || text == "Figure 1: The bridge\t1"
-                || text == "Bridge, 1"
+                || text.starts_with(index_name)
                 || text.starts_with("Rivera, Alex")
             {
                 para.props.style = Some("ListEntry".into());
                 if text.contains('\t') {
                     para.props.tabs = Some(entry_tabs.clone());
                 }
-                if text == "Bridge, 1" {
+                if text.starts_with(index_name) {
                     para.props.indent_left = Some(18.0);
                     para.props.indent_first = Some(-18.0);
                 }
@@ -1202,21 +1212,11 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
         let references = block_of(&v, "References");
         append_object(&mut v, references, field("BIBLIOGRAPHY"));
         let early = block_of(&v, "Filler 00");
-        append_object(&mut v, early, field(&format!("TA \\l \"{name}\"")));
-        let caption = v
-            .session
-            .doc
-            .body
-            .iter()
-            .rposition(|block| {
-                block
-                    .as_para()
-                    .is_some_and(|para| para.plain_text() == "Figure 1: The bridge")
-            })
-            .unwrap();
-        append_object(&mut v, caption, field("XE \"Bridge\""));
+        append_object(&mut v, early, field("TA \\l \"Smith v. Jones\""));
+        append_object(&mut v, early, field(&format!("XE \"{index_name}\"")));
         let late = block_of(&v, "Late holding paragraph.");
-        append_object(&mut v, late, field(&format!("TA \\l \"{name}\"")));
+        append_object(&mut v, late, field("TA \\l \"Smith v. Jones\""));
+        append_object(&mut v, late, field(&format!("XE \"{index_name}\"")));
         v.session.doc.sources.push(Source {
             tag: "Riv21".into(),
             kind: "book".into(),
@@ -1238,34 +1238,50 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
         v.caret_rect().expect("caret rect").1.y
     };
 
-    // Calibrate the authority's length: listing page 1
-    // alone fits one line, listing pages 1 and 2 wraps
-    // to a second.
-    let mut name = String::new();
-    for pad in 0..90 {
-        let candidate = format!("Authority v. Case{}", "x".repeat(pad));
-        let mut standing = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1")));
-        let one_line = block_y(&mut standing, 2) - block_y(&mut standing, 1);
-        // The figure entry below is one line; its height
-        // is the single-line baseline for this layout.
+    // Calibrate the index entry's length: listing
+    // page 1 alone fits one line, listing pages 1 and
+    // 2 wraps to a second. The figure entry above it
+    // is one line; its height is the single-line
+    // baseline for this layout.
+    let mut index_name = String::new();
+    for pad in 0..120 {
+        let candidate = format!("Bridge case{}", "x".repeat(pad));
+        let mut standing = build(
+            &candidate,
+            1,
+            0.0,
+            Some("Smith v. Jones\t1".into()),
+            Some(format!("{candidate}, 1")),
+        );
+        let one_line = block_y(&mut standing, 6) - block_y(&mut standing, 5);
         let baseline = block_y(&mut standing, 4) - block_y(&mut standing, 3);
-        let mut wrapped = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1, 2")));
-        let two_lines = block_y(&mut wrapped, 2) - block_y(&mut wrapped, 1);
+        let mut wrapped = build(
+            &candidate,
+            1,
+            0.0,
+            Some("Smith v. Jones\t1".into()),
+            Some(format!("{candidate}, 1, 2")),
+        );
+        let two_lines = block_y(&mut wrapped, 6) - block_y(&mut wrapped, 5);
         if one_line <= baseline + 2.0 && two_lines > one_line + 8.0 {
-            name = candidate;
+            index_name = candidate;
             break;
         }
     }
-    assert!(!name.is_empty(), "no entry length wraps on the second page");
+    assert!(
+        !index_name.is_empty(),
+        "no index entry length wraps on the second page"
+    );
 
     // Calibrate the filler: standing, the caption is
-    // on page 1 and the late mark on page 2; without
-    // the authority entry the late mark is back on
-    // page 1 (so the engine's first pass lists page 1
-    // alone); with the wrapped entry the caption
-    // itself is pushed to page 2. The caption is the
-    // last such paragraph, paged by its block, not by
-    // text search (the figure entry shares its text).
+    // on page 1 and the late marks on page 2; without
+    // either the authority entry or the index entry
+    // the late marks are back on page 1 (so each
+    // list's first pass lists page 1 alone); with the
+    // wrapped index entry the caption itself is
+    // pushed to page 2. The caption is the last such
+    // paragraph, paged by its block, not by text
+    // search (the figure entry shares its text).
     let caption_page = |v: &mut DocumentView| {
         let block = v
             .session
@@ -1288,15 +1304,44 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
     let mut fixture = None;
     'search: for count in 1..80 {
         for spacer in [0.0, 3.0, 6.0, 9.0, 12.0] {
-            let mut standing = build(&name, count, spacer, Some(format!("{name}\t1")));
-            if caption_page(&mut standing) != 1 || actual_page(&mut standing, "Late holding") != 2 {
+            let mut standing = build(
+                &index_name,
+                count,
+                spacer,
+                Some("Smith v. Jones\t1".into()),
+                Some(format!("{index_name}, 1")),
+            );
+            if caption_page(&mut standing) != 1 || actual_page(&mut standing, "Late holding") != 2
+            {
                 continue;
             }
-            let mut entryless = build(&name, count, spacer, None);
-            if actual_page(&mut entryless, "Late holding") != 1 {
+            let mut toa_entryless = build(
+                &index_name,
+                count,
+                spacer,
+                None,
+                Some(format!("{index_name}, 1")),
+            );
+            if actual_page(&mut toa_entryless, "Late holding") != 1 {
                 continue;
             }
-            let mut wrapped = build(&name, count, spacer, Some(format!("{name}\t1, 2")));
+            let mut index_entryless = build(
+                &index_name,
+                count,
+                spacer,
+                Some("Smith v. Jones\t1".into()),
+                None,
+            );
+            if actual_page(&mut index_entryless, "Late holding") != 1 {
+                continue;
+            }
+            let mut wrapped = build(
+                &index_name,
+                count,
+                spacer,
+                Some("Smith v. Jones\t1, 2".into()),
+                Some(format!("{index_name}, 1, 2")),
+            );
             if caption_page(&mut wrapped) == 2 && actual_page(&mut wrapped, "Late holding") == 2 {
                 fixture = Some((count, spacer));
                 break 'search;
@@ -1305,18 +1350,24 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
     }
     let (filler, spacer) = fixture.expect("fixture never straddles the page boundary");
 
-    let mut v = build(&name, filler, spacer, Some(format!("{name}\t1")));
+    let mut v = build(
+        &index_name,
+        filler,
+        spacer,
+        Some("Smith v. Jones\t1".into()),
+        Some(format!("{index_name}, 1")),
+    );
     let standing = body_text(&v);
     assert!(
-        standing.contains(&format!("{name}\t1\n"))
+        standing.contains("Smith v. Jones\t1\n")
             && standing.contains("Figure 1: The bridge\t1\n")
-            && standing.contains("Bridge, 1\n"),
+            && standing.contains(&format!("{index_name}, 1\n")),
         "standing labels list page 1: {standing:?}"
     );
     assert!(v.update_authorities().unwrap(), "table updated");
     let text = body_text(&v);
     assert!(
-        text.contains(&format!("{name}\t1, 2\n")),
+        text.contains("Smith v. Jones\t1, 2\n"),
         "authority lists both literal pages: {text:?}"
     );
     assert!(
@@ -1324,14 +1375,16 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
         "figure entry recomputed to literal page 2, not frozen at 1: {text:?}"
     );
     assert!(
-        text.contains("Bridge, 2\n") && !text.contains("Bridge, 1"),
-        "index entry recomputed to literal page 2, not frozen at 1: {text:?}"
+        text.contains(&format!("{index_name}, 1, 2\n"))
+            && !text.contains(&format!("{index_name}, 1\n")),
+        "index entry wraps listing literal pages 1 and 2: {text:?}"
     );
     assert_eq!(
         text.matches("Shared Spaces").count(),
         1,
         "bibliography rebuilt once beside them: {text:?}"
     );
+    assert_eq!(caption_page(&mut v), 2, "caption stands on literal page 2");
     assert_eq!(actual_page(&mut v, "Late holding"), 2);
     let leaders: Vec<_> = v
         .session
@@ -1354,18 +1407,18 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
     v.undo().unwrap();
     let text = body_text(&v);
     assert!(
-        text.contains(&format!("{name}\t1\n"))
+        text.contains("Smith v. Jones\t1\n")
             && text.contains("Figure 1: The bridge\t1\n")
-            && text.contains("Bridge, 1\n"),
+            && text.contains(&format!("{index_name}, 1\n")),
         "undo restores standing labels: {text:?}"
     );
     assert_no_probes(&v);
     v.redo().unwrap();
     let text = body_text(&v);
     assert!(
-        text.contains(&format!("{name}\t1, 2\n"))
+        text.contains("Smith v. Jones\t1, 2\n")
             && text.contains("Figure 1: The bridge\t2\n")
-            && text.contains("Bridge, 2\n"),
+            && text.contains(&format!("{index_name}, 1, 2\n")),
         "redo restores recomputed labels: {text:?}"
     );
     assert_no_probes(&v);

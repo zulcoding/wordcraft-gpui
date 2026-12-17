@@ -5919,8 +5919,10 @@ impl DocumentView {
     /// engine update alone recomputes from that same
     /// entry-less layout and never converges on the
     /// true page. Correcting only the table of
-    /// authorities is not enough either: its corrected
-    /// entry can wrap to another line and push a
+    /// authorities is not enough either: a corrected
+    /// entry in any list can wrap to another line (an
+    /// index entry's comma page list gaining a page)
+    /// or grow, and push a
     /// figure caption (or an index mark) across a page
     /// boundary, leaving a table of figures or index
     /// held still during the correction listing the
@@ -6360,8 +6362,8 @@ impl DocumentView {
     /// table's first cell when a table follows); and
     /// every generated list's page numbers are rebuilt
     /// to the fixpoint the new entries repaginate to,
-    /// so a table entry that wraps on correction does
-    /// not leave the table of figures or index listing
+    /// so an entry that wraps or grows on correction
+    /// does not leave the other lists listing
     /// pre-wrap pages (Dot PR #44 P2; see
     /// [`DocumentView::probe_selection`] and
     /// [`DocumentView::rebuild_generated_fixpoint`]).
