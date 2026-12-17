@@ -1468,3 +1468,301 @@ fn save_folder_home_prefix_expands_as_the_engine_stores_it() {
     );
     assert_eq!(v.default_file_location_dir(), Some(home));
 }
+
+#[test]
+fn dictionary_add_remove_live_and_move_alone() {
+    // Batch 49: the custom dictionary
+    // editor's acts — a typed word joins
+    // the list as stored (trimmed,
+    // lower-cased) and stops squiggling
+    // at once; removing it flags again.
+    // Exactly that word moves: the whole
+    // options state and the preferences
+    // record beside the act stand, no
+    // document edit or undo step stands,
+    // and the content revision does not
+    // move. Unwired, persistence is
+    // honestly session-only.
+    let word = "zxqdictfortyninezz";
+    let mut v = view(&format!("A {word} word."));
+    assert!(squiggles(&mut v) >= 1, "nonsense word flagged");
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == word),
+        "word not standing yet"
+    );
+    let state_before = v.options_state().unwrap();
+    let record_before = v.preferences_snapshot();
+    let revision = v.content_revision();
+    let paint = v.paint_generation();
+
+    let report = v
+        .add_custom_dictionary_word(&format!("  {}  ", word.to_uppercase()))
+        .unwrap();
+    assert_eq!(
+        report,
+        DictionaryWordReport {
+            word: word.to_string(),
+            changed: true,
+            persisted: false,
+        },
+        "stored as the engine keys it, session-only unwired"
+    );
+    assert_eq!(squiggles(&mut v), 0, "added word accepted at once");
+    assert!(v.paint_generation() > paint, "scenes refreshed");
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == word),
+        "word stands in the list"
+    );
+    // Sorted as the engine keeps them.
+    let words = v.custom_dictionary_words();
+    let mut sorted = words.clone();
+    sorted.sort();
+    assert_eq!(words, sorted, "dictionary list stands sorted");
+
+    // Adding what stands changes nothing
+    // and says so.
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert!(!report.changed, "already standing adds nothing");
+    assert_eq!(squiggles(&mut v), 0);
+
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert_eq!(
+        report,
+        DictionaryWordReport {
+            word: word.to_string(),
+            changed: true,
+            persisted: false,
+        }
+    );
+    assert!(squiggles(&mut v) >= 1, "removed word flags again");
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == word),
+        "word left the list"
+    );
+
+    // Removing what does not stand
+    // changes nothing and says so.
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert!(!report.changed, "not standing removes nothing");
+
+    assert_eq!(v.options_state().unwrap(), state_before);
+    assert_eq!(v.preferences_snapshot(), record_before);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), format!("A {word} word."));
+}
+
+#[test]
+fn dictionary_refusals_change_nothing() {
+    // Batch 49: a word the engine's rule
+    // refuses — empty, two words,
+    // overlong, control-carrying —
+    // refuses before any command runs,
+    // for add and remove alike, and the
+    // list, options, and record stand
+    // exactly as they stood.
+    let mut v = view("Body text");
+    let words_before = v.custom_dictionary_words();
+    let state_before = v.options_state().unwrap();
+    let record_before = v.preferences_snapshot();
+    let revision = v.content_revision();
+    for typed in ["", "   ", "two words", "zxq\u{7}bellzz", &"z".repeat(65)] {
+        assert!(
+            v.add_custom_dictionary_word(typed).is_err(),
+            "{typed:?} refuses to add"
+        );
+        assert!(
+            v.remove_custom_dictionary_word(typed).is_err(),
+            "{typed:?} refuses to remove"
+        );
+    }
+    // The refusal names the rule, never a
+    // bare failure.
+    let err = v.add_custom_dictionary_word("two words").unwrap_err();
+    assert!(err.contains("one word of at most 64"), "{err}");
+    assert_eq!(v.custom_dictionary_words(), words_before);
+    assert_eq!(v.options_state().unwrap(), state_before);
+    assert_eq!(v.preferences_snapshot(), record_before);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+}
+
+#[test]
+fn dictionary_word_stores_composed() {
+    // Batch 49: a decomposed typed word
+    // stands composed, as the engine
+    // keys it, so the list, the answer,
+    // and the file all name the same
+    // entry.
+    let decomposed = "zxqcafe\u{301}zz";
+    let composed = "zxqcaf\u{e9}zz";
+    let mut v = view("Body text");
+    let report = v.add_custom_dictionary_word(decomposed).unwrap();
+    assert_eq!(report.word, composed);
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == composed),
+        "composed entry stands"
+    );
+    let report = v.remove_custom_dictionary_word(decomposed).unwrap();
+    assert_eq!(report.word, composed);
+    assert!(report.changed);
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == composed),
+        "composed entry removed"
+    );
+}
+
+#[test]
+fn dictionary_answer_oracle_refuses_a_lying_answer() {
+    // Batch 49: the answer oracle itself
+    // — an answer naming no dictionary,
+    // an entry not as stored, the list
+    // out of order, or the acted word
+    // standing against the act refuses,
+    // so a broken engine answer can
+    // never dress the intent as landed.
+    let word = "zxqoraclezz";
+    let good = serde_json::json!({ "dictionary": ["apple", word] });
+    assert!(DocumentView::verified_dictionary_answer(&good, word, true).is_ok());
+    assert!(DocumentView::verified_dictionary_answer(&good, word, false).is_err());
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({ "dictionary": "apple" }),
+        serde_json::json!({ "dictionary": [42] }),
+        serde_json::json!({ "dictionary": ["Apple", word] }),
+        serde_json::json!({ "dictionary": [word, "apple"] }),
+        serde_json::json!({ "dictionary": [word, word] }),
+        serde_json::json!({ "dictionary": ["apple"] }),
+    ] {
+        assert!(
+            DocumentView::verified_dictionary_answer(&bad, word, true).is_err(),
+            "{bad} refuses"
+        );
+    }
+}
+
+#[test]
+fn protected_document_dictionary_still_changes() {
+    // Batch 49: the dictionary is the
+    // user's, not the document's — the
+    // command is pure and protection
+    // bars none of it.
+    let word = "zxqprotecteddictzz";
+    let mut v = view(&format!("A {word} word."));
+    v.session.doc.settings.protection = Some("readOnly".into());
+    assert!(squiggles(&mut v) >= 1);
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert!(report.changed);
+    assert_eq!(squiggles(&mut v), 0, "added under protection");
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert!(report.changed);
+    assert!(squiggles(&mut v) >= 1, "removed under protection");
+}
+
+#[test]
+fn dictionary_wired_add_remove_persist_and_reload() {
+    // Batch 49: wired to a dictionary
+    // file, an add persists as an exact
+    // entry and a fresh view wiring the
+    // same file accepts the word; a
+    // removal persists too, and after it
+    // the reloaded word flags again. The
+    // preferences record beside both
+    // acts stands — persistence here is
+    // the dictionary file's, never the
+    // record's.
+    let _guard = dictionary_wire_guard();
+    let word = "zxqwiredictzz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-dict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dict = dir.join("custom-dictionary.txt");
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert!(squiggles(&mut v) >= 1, "flagged before adding");
+    let record_before = v.preferences_snapshot();
+
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert!(report.changed && report.persisted, "{report:?}");
+    assert_eq!(squiggles(&mut v), 0);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        saved.lines().any(|line| line == word),
+        "exact entry in the file: {saved:?}"
+    );
+    assert_eq!(v.preferences_snapshot(), record_before);
+
+    let mut reopened = view(&format!("A {word} again."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut reopened), 0, "dictionary reloads");
+
+    let report = reopened.remove_custom_dictionary_word(word).unwrap();
+    assert!(report.changed && report.persisted, "{report:?}");
+    assert!(squiggles(&mut reopened) >= 1, "flags again at once");
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == word),
+        "entry left the file: {saved:?}"
+    );
+    assert_eq!(reopened.preferences_snapshot(), record_before);
+
+    let mut reloaded = view(&format!("A {word} once more."));
+    reloaded.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        squiggles(&mut reloaded) >= 1,
+        "removal reloads: the word flags again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dictionary_remove_forced_save_failure_not_persisted() {
+    // Batch 49: the engine swallows a
+    // dictionary save failure, so a
+    // removal whose save cannot land —
+    // the file corrupted after wiring —
+    // reports not-persisted, leaves the
+    // file byte-identical, and still
+    // removes the word in memory; a
+    // reload then brings it back,
+    // exactly as the report stated.
+    let _guard = dictionary_wire_guard();
+    let word = "zxqdictsavefailzz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert!(report.changed && report.persisted, "{report:?}");
+    assert_eq!(squiggles(&mut v), 0);
+
+    let mut corrupt = std::fs::read(&dict).unwrap();
+    corrupt.push(0xff);
+    std::fs::write(&dict, &corrupt).unwrap();
+
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert!(report.changed, "{report:?}");
+    assert!(
+        !report.persisted,
+        "forced save failure is not persistence: {report:?}"
+    );
+    assert!(squiggles(&mut v) >= 1, "removed in memory at once");
+    assert_eq!(
+        std::fs::read(&dict).unwrap(),
+        corrupt,
+        "failed save left the file byte-identical"
+    );
+
+    // Reload from the word's exact entry
+    // restored: it stands again, as the
+    // not-persisted report promised.
+    std::fs::write(&dict, format!("{word}\n")).unwrap();
+    let mut reopened = view(&format!("A {word} again."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut reopened), 0, "word reloads");
+    reopened.remove_custom_dictionary_word(word).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

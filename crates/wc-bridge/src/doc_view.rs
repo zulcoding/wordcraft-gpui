@@ -1651,6 +1651,39 @@ impl OptionsState {
     }
 }
 
+/// What a custom-dictionary act did
+/// (batch 49): the word as stored (the
+/// engine's key — trimmed, lower-cased,
+/// composed), whether the act changed
+/// the standing list (a word already
+/// standing adds nothing; a word not
+/// standing removes nothing), and
+/// whether the change persisted to the
+/// wired dictionary file, verified
+/// against the file itself under the
+/// engine loader's exact rules — never
+/// assumed from wiring, and never a
+/// substring match. Without a wired
+/// file the word stands for this
+/// process only and `persisted` says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DictionaryWordReport {
+    pub word: String,
+    pub changed: bool,
+    pub persisted: bool,
+}
+
+/// Most words the custom dictionary
+/// keeps (batch 49): the engine
+/// loader's own cap. Adding a new word
+/// at the cap refuses before any
+/// command runs, so an act can never
+/// land in memory and then drop on the
+/// next load; adding a word already
+/// standing adds no row and stands
+/// allowed.
+pub const MAX_CUSTOM_DICTIONARY_WORDS: usize = 100_000;
+
 /// What an AutoCorrect entry add did (batch
 /// 41): the entry as stored (trimmed), and
 /// what it replaced — nothing, a built-in
@@ -14945,9 +14978,7 @@ impl DocumentView {
     /// Paint-only: the word squiggles again where it
     /// occurs, the document does not change.
     pub fn remove_from_dictionary(&mut self, word: &str) -> Result<(), String> {
-        self.run("file.options", serde_json::json!({ "removeWords": [word] }))?;
-        self.refresh_proofing_paint();
-        Ok(())
+        self.remove_custom_dictionary_word(word).map(|_| ())
     }
 
     /// The engine's thesaurus word range at `at`
@@ -17500,6 +17531,230 @@ impl DocumentView {
         let after =
             self.verified_preference_act("the default file location", expected, record_expected)?;
         Ok(after.default_file_location)
+    }
+
+    /// The custom dictionary's words as
+    /// they stand (batch 49), sorted as
+    /// the engine keeps them: the words
+    /// proofing accepts in every language
+    /// and never squiggles. The list is
+    /// the process's user dictionary —
+    /// loaded from the wired file at
+    /// wiring, kept in memory beside it —
+    /// not a document's and not the
+    /// preferences record's, so it stands
+    /// outside [`OptionsState`] and its
+    /// equality. Reading mutates nothing.
+    pub fn custom_dictionary_words(&self) -> Vec<String> {
+        wordcraft_engine::proof::user_dictionary()
+    }
+
+    /// A typed word as the dictionary
+    /// stores it (batch 49): the engine's
+    /// own word rule — trimmed,
+    /// lower-cased, composed, one word of
+    /// at most 64 characters. Anything
+    /// else refuses before any command
+    /// runs, naming the rule.
+    fn checked_dictionary_word(typed: &str) -> Result<String, String> {
+        wordcraft_engine::proof::custom_word(typed).ok_or_else(|| {
+            let shown: String = typed.trim().chars().take(40).collect();
+            if shown.is_empty() {
+                "type one word for the custom dictionary — at most 64 \
+                 characters, no spaces; nothing changed"
+                    .into()
+            } else {
+                format!(
+                    "“{shown}” is not a dictionary word — one word of at \
+                     most 64 characters, no spaces; nothing changed"
+                )
+            }
+        })
+    }
+
+    /// Hold a dictionary act's answer to
+    /// the list as it then stands (batch
+    /// 49): the answer names the whole
+    /// dictionary, sorted, every entry a
+    /// word as stored, with the acted
+    /// word standing exactly as the act
+    /// left it — or the act refuses as a
+    /// report instead of claiming the
+    /// intent alone landed. The list is
+    /// process-global, so the whole set
+    /// beside the word is not held to the
+    /// snapshot the act started from:
+    /// another window's word is not this
+    /// act's side change to refuse.
+    fn verified_dictionary_answer(
+        value: &serde_json::Value,
+        word: &str,
+        standing: bool,
+    ) -> Result<(), String> {
+        let bad = |what: &str| {
+            format!(
+                "the engine's Options answer {what} — the act may have \
+                 landed; reload the panel"
+            )
+        };
+        let answered = value
+            .get("dictionary")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| bad("named no custom dictionary"))?;
+        let mut previous: Option<&str> = None;
+        let mut found = false;
+        for entry in answered {
+            let entry = entry
+                .as_str()
+                .ok_or_else(|| bad("named a dictionary entry that is not a word"))?;
+            if wordcraft_engine::proof::custom_word(entry).as_deref() != Some(entry) {
+                return Err(bad("named a dictionary entry not as stored"));
+            }
+            if previous.is_some_and(|standing| standing >= entry) {
+                return Err(bad("named the custom dictionary out of order"));
+            }
+            previous = Some(entry);
+            found |= entry == word;
+        }
+        if found != standing {
+            return Err(bad(if standing {
+                "does not list the word as standing"
+            } else {
+                "still lists the word as standing"
+            }));
+        }
+        Ok(())
+    }
+
+    /// Run one custom-dictionary act
+    /// (batch 49, engine `file.options`
+    /// `addWords` / `removeWords`):
+    /// exactly that word joins or leaves
+    /// the list — the command carries the
+    /// one intent, its answer is held to
+    /// the whole options state and the
+    /// dictionary as they then stand, and
+    /// the preferences record beside the
+    /// act stands as it stood, so a side
+    /// change refuses as a report instead
+    /// of persisting unclaimed. No
+    /// document edit and no undo step;
+    /// the engine classifies the command
+    /// pure, so a protected document is
+    /// no bar, and the content revision
+    /// does not move. The squiggles
+    /// repaint at once: an added word
+    /// stops flagging wherever it stands,
+    /// a removed word flags again.
+    /// Persistence is the dictionary
+    /// file's, not the preferences
+    /// record's — the engine saves it
+    /// inside the act when a file is
+    /// wired, swallowing a save failure,
+    /// so the report verifies the file
+    /// itself under the loader's exact
+    /// rules and never claims a save
+    /// that did not land.
+    fn dictionary_word_act(
+        &mut self,
+        typed: &str,
+        add: bool,
+    ) -> Result<DictionaryWordReport, String> {
+        let word = Self::checked_dictionary_word(typed)?;
+        let before_words = self.custom_dictionary_words();
+        let standing_before = before_words.iter().any(|standing| standing == &word);
+        if add && !standing_before && before_words.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
+            return Err(format!(
+                "the custom dictionary already carries {} words, the most \
+                 the engine keeps — remove one before adding a new word; \
+                 nothing changed",
+                MAX_CUSTOM_DICTIONARY_WORDS
+            ));
+        }
+        let before = self.options_state()?;
+        let record_before = self.preferences_snapshot();
+        let value = self.run(
+            "file.options",
+            if add {
+                serde_json::json!({ "addWords": [word] })
+            } else {
+                serde_json::json!({ "removeWords": [word] })
+            },
+        )?;
+        Self::verified_options_answer(&value, &before)?;
+        Self::verified_dictionary_answer(&value, &word, add)?;
+        if self.options_state()? != before {
+            return Err("the engine set the custom dictionary but another option \
+                 moved beside it — reload the panel"
+                .into());
+        }
+        if self.preferences_snapshot() != record_before {
+            return Err("the engine set the custom dictionary but another \
+                 preference moved beside it — reload the panel"
+                .into());
+        }
+        let standing_after = self
+            .custom_dictionary_words()
+            .iter()
+            .any(|standing| standing == &word);
+        if standing_after != add {
+            return Err("the engine set the custom dictionary but the word does \
+                 not stand as the act left it — reload the panel"
+                .into());
+        }
+        self.refresh_proofing_paint();
+        // Persistence verified against the
+        // file itself, exact entry only
+        // (Dot PR #35 P2): an add persists
+        // exactly when the file holds the
+        // word; a removal persists exactly
+        // when a wired file no longer holds
+        // it. Unwired, both stand in this
+        // process only.
+        let persisted = self.custom_dictionary.as_ref().is_some_and(|path| {
+            // The checked reader, not a plain
+            // contains: a file that no longer
+            // decodes reads as holding
+            // nothing, and a removal over it
+            // must not claim persistence from
+            // that silence.
+            wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+                .is_ok_and(|words| words.iter().any(|w| w == &word) == add)
+        });
+        Ok(DictionaryWordReport {
+            word,
+            changed: standing_before != add,
+            persisted,
+        })
+    }
+
+    /// Add a word to the custom
+    /// dictionary (batch 49), verified as
+    /// [`Self::dictionary_word_act`]
+    /// states. Adding a word already
+    /// standing still runs and verifies,
+    /// and the report says nothing
+    /// changed.
+    pub fn add_custom_dictionary_word(
+        &mut self,
+        typed: &str,
+    ) -> Result<DictionaryWordReport, String> {
+        self.dictionary_word_act(typed, true)
+    }
+
+    /// Remove a word from the custom
+    /// dictionary (batch 49), verified as
+    /// [`Self::dictionary_word_act`]
+    /// states: the word squiggles again
+    /// wherever it occurs. Removing a
+    /// word not standing still runs and
+    /// verifies, and the report says
+    /// nothing changed.
+    pub fn remove_custom_dictionary_word(
+        &mut self,
+        typed: &str,
+    ) -> Result<DictionaryWordReport, String> {
+        self.dictionary_word_act(typed, false)
     }
 
     /// A folder path as the engine stores
@@ -23127,6 +23382,27 @@ mod macros_tests;
 /// edit, and each taking effect live —
 /// squiggles for the proofing toggles,
 /// typing for the editing ones.
+/// The custom dictionary is process-
+/// global in the engine and wiring a
+/// dictionary file clears and reloads
+/// the whole list, so every test that
+/// wires one — spellcheck (batch 18)
+/// and options (batch 49) alike —
+/// serializes on this lock; unique
+/// nonsense words keep the rest from
+/// un-flagging each other's squiggles
+/// whatever order the parallel test
+/// threads run in.
+#[cfg(test)]
+static DICTIONARY_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn dictionary_wire_guard() -> std::sync::MutexGuard<'static, ()> {
+    DICTIONARY_WIRE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod options_tests;
 

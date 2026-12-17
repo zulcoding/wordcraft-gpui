@@ -255,17 +255,9 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
 // un-flag another test's squiggle, whatever order the
 // parallel test threads run in. Wiring a dictionary file
 // goes further — it clears and reloads the whole global
-// dictionary — so tests that wire one serialize on this
-// lock (Dot PR #35 P2 follow-up: two wiring tests racing
-// cleared each other's reload).
-static DICTIONARY_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn dictionary_wire_guard() -> std::sync::MutexGuard<'static, ()> {
-    DICTIONARY_WIRE_LOCK
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
+// dictionary — so tests that wire one serialize on the
+// shared lock in `doc_view` (Dot PR #35 P2 follow-up: two
+// wiring tests racing cleared each other's reload).
 #[test]
 fn suggestions_at_caret_and_apply() {
     let mut v = view("The quik brown fox.");
