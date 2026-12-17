@@ -25,14 +25,14 @@ use wc_bridge::doc_view::{
     AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BalloonChoice, BibliographyState,
     BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
     CaptionOptions, ChangedLinesChoice, CitationStyle, CommentEntry, CompareSettings,
-    CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DocFormat, DocumentProperties,
-    DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView, EQUATION_BUILTINS,
-    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
-    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
-    FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState,
-    IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets, ListKind,
-    ListTabLeader, MARKUP_COLOUR_PRESETS, MacroPreset, MacroRow, MacrosState, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
+    CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DictionaryPersistence, DocFormat,
+    DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView,
+    EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState,
+    FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind,
+    FormProperties, FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions,
+    IndexState, IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets,
+    ListKind, ListTabLeader, MARKUP_COLOUR_PRESETS, MacroPreset, MacroRow, MacrosState,
+    MailMergeKind, MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
     MarkupColourTarget, MeasurementUnit, NoteKind, OptionsState, OptionsToggle, OrganizerFile,
     OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, PaperChoice,
     ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings,
@@ -1294,6 +1294,62 @@ fn tracking_toggle_aria(toggle: TrackingToggle, on: bool, heading_phrase: &str) 
     }
 }
 
+/// The default save folder as it
+/// stands, in one label (batch 49, Dot
+/// PR #65 P3): the heading and the
+/// Save section state the same label,
+/// so an unset folder reads "not set"
+/// in both — never "the working
+/// folder" in the heading beside
+/// "none set" in Save, which dressed
+/// the fallback as the choice. A
+/// standing folder that cannot start
+/// Save As says so in both places too.
+/// Pure, so the agreement stands
+/// locked by test.
+fn default_save_folder_label(state: &OptionsState) -> String {
+    match &state.default_file_location {
+        Some(folder) if state.default_file_location_usable() => {
+            format!(
+                "default save folder {}",
+                folder.chars().take(40).collect::<String>()
+            )
+        }
+        Some(folder) => format!(
+            "default save folder {} (cannot start Save As here)",
+            folder.chars().take(40).collect::<String>()
+        ),
+        None => "default save folder not set".to_string(),
+    }
+}
+
+/// The Save section's standing line
+/// (batch 49): the heading's label,
+/// capitalized, with what it means for
+/// the dialogs beside it — one label,
+/// stated the same in both places.
+fn default_save_folder_standing(state: &OptionsState) -> String {
+    let label = default_save_folder_label(state);
+    let mut chars = label.chars();
+    let label = match chars.next() {
+        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        None => label,
+    };
+    match &state.default_file_location {
+        Some(_) if state.default_file_location_usable() => label,
+        Some(_) => format!(
+            "{label} — that saved folder cannot start Save As here (it \
+             must stand as an existing local folder), so Save As starts \
+             beside the document, or in the working folder when it has \
+             no folder, until another is set"
+        ),
+        None => format!(
+            "{label} — Save As starts beside the document, or in the \
+             working folder when it has no folder"
+        ),
+    }
+}
+
 fn options_heading(
     panel: &LinksPanel,
     stale_note: &str,
@@ -1301,7 +1357,7 @@ fn options_heading(
 ) -> String {
     match &panel.options_state {
         Some(Ok(state)) => format!(
-            "Options — {} of {} proofing and editing options on, {} of {} tracking options on; paper {}, lengths in {} ({}), save folder {}; {}{stale_note}",
+            "Options — {} of {} proofing and editing options on, {} of {} tracking options on; paper {}, lengths in {} ({}), {}, custom dictionary {} word{}; {}{stale_note}",
             state.options.iter().filter(|(_, on)| *on).count(),
             state.options.len(),
             state.tracking.iter().filter(|(_, on)| *on).count(),
@@ -1309,15 +1365,12 @@ fn options_heading(
             state.paper.label().to_lowercase(),
             state.effective_unit.label().to_lowercase(),
             state.effective_region,
-            match &state.default_file_location {
-                Some(folder) if state.default_file_location_usable() => {
-                    folder.chars().take(40).collect::<String>()
-                }
-                Some(folder) => format!(
-                    "{} (cannot start Save As here)",
-                    folder.chars().take(40).collect::<String>()
-                ),
-                None => "the working folder".to_string(),
+            default_save_folder_label(state),
+            panel.options_dictionary_words.len(),
+            if panel.options_dictionary_words.len() == 1 {
+                ""
+            } else {
+                "s"
             },
             preferences.heading_phrase(),
         ),
@@ -1952,6 +2005,14 @@ const MACROS_PAGE_ROWS: usize = 6;
 /// section stays inside the window beside
 /// the measurement units.
 const OPTIONS_REGION_PAGE_ROWS: usize = 6;
+/// Custom-dictionary words a page in the
+/// Options panel's Proofing section
+/// (batch 49), paged like the region
+/// choices so the section stays inside
+/// the window beside the toggles; every
+/// word stays reachable, and each row's
+/// Remove carries the whole word.
+const OPTIONS_DICTIONARY_PAGE_ROWS: usize = 6;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -2626,6 +2687,7 @@ struct DemoFixture {
     batch46: bool,
     batch47: bool,
     batch48: bool,
+    batch49: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2677,6 +2739,7 @@ fn demo_fixture(
     demo_batch46: bool,
     demo_batch47: bool,
     demo_batch48: bool,
+    demo_batch49: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2718,7 +2781,8 @@ fn demo_fixture(
             || demo_batch45
             || demo_batch46
             || demo_batch47
-            || demo_batch48)
+            || demo_batch48
+            || demo_batch49)
     {
         return None;
     }
@@ -2762,6 +2826,7 @@ fn demo_fixture(
         batch46: demo_batch46,
         batch47: demo_batch47,
         batch48: demo_batch48,
+        batch49: demo_batch49,
     })
 }
 
@@ -3445,6 +3510,22 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.set_markup_colour(MarkupColourTarget::ChangedLines, Some(0x0000FF));
         let _ = doc.set_move_from_mark(DeleteMarkChoice::Strikethrough);
         let _ = doc.set_move_to_mark(InsertMarkChoice::Underline);
+    }
+    if fixture.batch49 {
+        // Scripted evidence (screenshot):
+        // a nonsense word standing in the
+        // text, squiggling — the Options
+        // panel opens over it in
+        // `Shell::new` on Proofing with the
+        // word typed in the dictionary
+        // field, ready to add. Nothing is
+        // added here: the fixture saves no
+        // dictionary word and no
+        // preferences.
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Dictionary fixture: the zxqbatchzz word stands here.");
+        let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch48 {
         // Scripted evidence (screenshot):
@@ -4873,6 +4954,11 @@ enum LinksField {
     // local file location folder, painted
     // in the Save section only.
     SaveFolder,
+    // Options mode (batch 49): the custom
+    // dictionary word being added,
+    // painted in the Proofing section
+    // only.
+    DictionaryWord,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -5227,6 +5313,32 @@ struct LinksPanel {
     /// it, so only the newest request's
     /// delayed result may fill the field.
     options_save_folder_browse_request: u64,
+    /// Options mode (batch 49): the
+    /// custom dictionary's words as
+    /// captured, sorted as the engine
+    /// keeps them. Empty in every other
+    /// mode. The list is the process's
+    /// user dictionary, not the
+    /// document's or the preferences
+    /// record's; a refresh re-reads it,
+    /// and the word field and page
+    /// survive a refresh like the other
+    /// modes' drafts.
+    options_dictionary_words: Vec<String>,
+    /// The Proofing section's word field
+    /// (batch 49): the word being added,
+    /// starting empty — a selection is
+    /// not a dictionary word, and prefill
+    /// would claim it is. A successful
+    /// add clears it; a refusal leaves
+    /// the typed draft standing beside
+    /// its reason.
+    options_dictionary_word: TextField,
+    /// Which page of custom-dictionary
+    /// words paints in the Proofing
+    /// section (batch 49), clamped on
+    /// refresh like the region page.
+    options_dictionary_page: usize,
     /// Which options section paints
     /// (batch 44): 0 proofing, 1 editing —
     /// one at a time, like AutoCorrect.
@@ -5476,6 +5588,14 @@ impl LinksPanel {
         } else {
             None
         };
+        // The custom dictionary reads only
+        // for its own panel (batch 49),
+        // like the options.
+        let options_dictionary_words = if mode == LinksMode::Options {
+            doc.custom_dictionary_words()
+        } else {
+            Vec::new()
+        };
         let template_path = templates_state
             .as_ref()
             .and_then(|state| state.as_ref().ok())
@@ -5635,6 +5755,9 @@ impl LinksPanel {
                     .unwrap_or_default(),
             ),
             options_save_folder_browse_request: 0,
+            options_dictionary_words,
+            options_dictionary_word: TextField::new(String::new()),
+            options_dictionary_page: 0,
             options_state,
             options_section: 0,
             options_region_page: 0,
@@ -5808,6 +5931,16 @@ impl LinksPanel {
         let options_section = self.options_section;
         let options_region_page = self.options_region_page;
         let options_tracking_page = self.options_tracking_page;
+        // The dictionary draft survives a
+        // refresh like the AutoCorrect
+        // fields (batch 49): toggling a
+        // proofing option or removing a
+        // word must not erase a typed word.
+        // A successful add clears the field
+        // before its refresh, so what
+        // survives then is the empty field.
+        let options_dictionary_word = self.options_dictionary_word.clone();
+        let options_dictionary_page = self.options_dictionary_page;
         *self = Self::capture_with_print(doc, mode, Some(print_settings));
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -5918,6 +6051,12 @@ impl LinksPanel {
         self.macros_section = macros_section;
         self.options_section = options_section;
         self.options_tracking_page = options_tracking_page.min(2);
+        self.options_dictionary_word = options_dictionary_word;
+        self.options_dictionary_page = nav_clamped_page(
+            options_dictionary_page,
+            self.options_dictionary_words.len(),
+            OPTIONS_DICTIONARY_PAGE_ROWS,
+        );
         self.options_region_page = nav_clamped_page(
             options_region_page,
             region_choice_rows(
@@ -6079,6 +6218,7 @@ impl LinksPanel {
             LinksField::AcException => &mut self.ac_exception,
             LinksField::MacroName => &mut self.macro_name,
             LinksField::SaveFolder => &mut self.options_save_folder,
+            LinksField::DictionaryWord => &mut self.options_dictionary_word,
         }
     }
 
@@ -6112,11 +6252,16 @@ impl LinksPanel {
             LinksMode::Macros => self.macros_section == 1 && self.field == LinksField::MacroName,
             // Options paints its folder
             // field in the Save section only
-            // (batch 48): in every other
-            // section the parked field must
+            // (batch 48) and its dictionary
+            // word field in Proofing only
+            // (batch 49): in every other
+            // section the parked fields must
             // never take typing, Tab, or
             // Enter from behind the choices.
-            LinksMode::Options => self.options_section == 5 && self.field == LinksField::SaveFolder,
+            LinksMode::Options => {
+                (self.options_section == 5 && self.field == LinksField::SaveFolder)
+                    || (self.options_section == 0 && self.field == LinksField::DictionaryWord)
+            }
             _ => true,
         }
     }
@@ -6567,6 +6712,12 @@ impl Shell {
             panel.options_section = 5;
             panel.field = LinksField::SaveFolder;
             Some(panel)
+        } else if fixture.is_some_and(|f| f.batch49) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+            panel.options_section = 0;
+            panel.options_dictionary_word = TextField::new("zxqbatchzz".to_string());
+            panel.field = LinksField::DictionaryWord;
+            Some(panel)
         } else {
             None
         };
@@ -6916,29 +7067,44 @@ impl Shell {
         self.apply_suggestions(result);
     }
 
-    fn add_to_dictionary_click(&mut self, expected: &str) {
-        // Retry wiring first when a dictionary path is
-        // configured: adding while unwired would keep the
-        // word in memory while the panel claims it was
-        // added to the dictionary.
+    /// Retry wiring the custom dictionary
+    /// file when a path is configured but
+    /// not wired (batch 18, shared batch
+    /// 49): acting while unwired would
+    /// keep a word in memory while the
+    /// panel claims the dictionary
+    /// changed. `false` with the reason
+    /// in the status when wiring refuses
+    /// — nothing then changes.
+    fn ensure_dictionary_wired(&mut self) -> bool {
         if let Some(path) = self.dictionary_path.clone()
             && self.doc.borrow().custom_dictionary_path() != Some(path.as_path())
             && let Err(e) = self.doc.borrow_mut().wire_custom_dictionary(&path)
         {
             self.status = format!("Custom dictionary unavailable: {e}");
+            self.caret_on.set(true);
+            return false;
+        }
+        true
+    }
+
+    fn add_to_dictionary_click(&mut self, expected: &str) {
+        if !self.ensure_dictionary_wired() {
             return;
         }
-        let result = self
-            .doc
-            .borrow_mut()
-            .add_to_dictionary(expected)
-            .map(|(word, persisted)| {
-                if persisted {
+        let result = self.doc.borrow_mut().add_to_dictionary(expected).map(
+            |(word, persistence)| match persistence {
+                DictionaryPersistence::SavedToFile => {
                     format!("Added {word:?} to the dictionary")
-                } else {
+                }
+                DictionaryPersistence::SessionOnly => {
                     format!("Added {word:?} for this session only (no dictionary file)")
                 }
-            });
+                DictionaryPersistence::NotSaved => format!(
+                    "Added {word:?} for this session only (the dictionary file could not be saved)"
+                ),
+            },
+        );
         self.apply_suggestions(result);
     }
 
@@ -11783,6 +11949,7 @@ impl Shell {
                 return;
             };
             panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            let dictionary_words = panel.options_dictionary_words.len();
             panel
                 .options_state
                 .as_ref()
@@ -11796,15 +11963,28 @@ impl Shell {
                         state.paper,
                         state.effective_unit,
                         state.effective_region.clone(),
+                        default_save_folder_label(state),
+                        dictionary_words,
                     )
                 })
         };
         self.status = match standing {
-            Some((on, total, tracking_on, tracking_total, paper, unit, region)) => format!(
-                "Options: {on} of {total} proofing and editing options on, {tracking_on} of {tracking_total} tracking options on; paper {}, lengths in {} ({}){}",
+            Some((
+                on,
+                total,
+                tracking_on,
+                tracking_total,
+                paper,
+                unit,
+                region,
+                save_folder,
+                dictionary_words,
+            )) => format!(
+                "Options: {on} of {total} proofing and editing options on, {tracking_on} of {tracking_total} tracking options on; paper {}, lengths in {} ({}), {save_folder}, custom dictionary {dictionary_words} word{}{}",
                 paper.label().to_lowercase(),
                 unit.label().to_lowercase(),
                 region,
+                if dictionary_words == 1 { "" } else { "s" },
                 self.preferences_standing().standing_suffix("options")
             ),
             None => "Options unavailable — see the panel heading".into(),
@@ -11847,15 +12027,160 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Add the typed word to the custom
+    /// dictionary (batch 49): pin-gated
+    /// like every panel act, wiring
+    /// retried first like the suggestions
+    /// panel's Add, and the bridge
+    /// verifies exactly that word joined
+    /// the list with the options and the
+    /// record beside it standing. The
+    /// word stops squiggling at once.
+    /// Persistence is the dictionary
+    /// file's, not the preferences
+    /// record's, and the status states
+    /// which it was — saved to the
+    /// dictionary file, already standing,
+    /// or this session only. A successful
+    /// add clears the field; a refusal
+    /// leaves the draft standing.
+    fn options_dictionary_add_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let typed = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.options_dictionary_word.text.clone())
+            .unwrap_or_default();
+        if typed.trim().is_empty() {
+            self.status =
+                "Type one word for the custom dictionary — proofing accepts it in every language"
+                    .into();
+            self.caret_on.set(true);
+            return;
+        }
+        // Validate before wiring (Dot PR
+        // #66 P3): an invalid draft must
+        // not create or load the configured
+        // dictionary file on its way to
+        // refusal.
+        if let Err(e) = DocumentView::custom_dictionary_word_key(&typed) {
+            self.status = e;
+            self.caret_on.set(true);
+            return;
+        }
+        if !self.ensure_dictionary_wired() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().add_custom_dictionary_word(&typed);
+        let result = outcome.map(|report| {
+            let standing = match report.persistence {
+                DictionaryPersistence::SavedToFile => " (saved to the dictionary file)",
+                DictionaryPersistence::SessionOnly => " for this session only (no dictionary file)",
+                DictionaryPersistence::NotSaved => {
+                    " for this session only (the dictionary file could not be saved)"
+                }
+            };
+            if report.changed {
+                format!("Added {:?} to the custom dictionary{standing}", report.word)
+            } else {
+                format!(
+                    "{:?} already stands in the custom dictionary{standing}",
+                    report.word
+                )
+            }
+        });
+        if result.is_ok()
+            && let Some(panel) = &mut self.links_panel
+        {
+            panel.options_dictionary_word = TextField::new(String::new());
+        }
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Remove one word from the custom
+    /// dictionary (batch 49): the row
+    /// clicked carries the whole word,
+    /// never an index into a refreshed
+    /// list. Pin-gated, wiring retried
+    /// first, and verified like the add;
+    /// the word squiggles again at once,
+    /// and the status states whether the
+    /// removal persisted to the
+    /// dictionary file or stands for this
+    /// session only.
+    fn options_dictionary_remove_click(&mut self, word: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if !self.ensure_dictionary_wired() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().remove_custom_dictionary_word(word);
+        let result = outcome.map(|report| {
+            if !report.changed {
+                format!(
+                    "{:?} does not stand in the custom dictionary — nothing removed",
+                    report.word
+                )
+            } else {
+                let standing = match report.persistence {
+                    DictionaryPersistence::SavedToFile => " (saved to the dictionary file)",
+                    DictionaryPersistence::SessionOnly => {
+                        " for this session only (no dictionary file)"
+                    }
+                    DictionaryPersistence::NotSaved => {
+                        " for this session only (the dictionary file could not be saved)"
+                    }
+                };
+                format!(
+                    "Removed {:?} from the custom dictionary{standing}",
+                    report.word
+                )
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Page the custom-dictionary words
+    /// (batch 49): panel state only,
+    /// pin-gated like the section switch,
+    /// and the status states the range
+    /// shown.
+    fn options_dictionary_page_click(&mut self, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            let total = panel.options_dictionary_words.len();
+            let wanted = (panel.options_dictionary_page as isize + delta).max(0) as usize;
+            panel.options_dictionary_page =
+                nav_clamped_page(wanted, total, OPTIONS_DICTIONARY_PAGE_ROWS);
+            let (first, last) = nav_page_range(
+                panel.options_dictionary_page,
+                total,
+                OPTIONS_DICTIONARY_PAGE_ROWS,
+            );
+            self.status = format!(
+                "Custom dictionary words {first}–{last} of {total} (page {} of {})",
+                panel.options_dictionary_page + 1,
+                nav_page_count(total, OPTIONS_DICTIONARY_PAGE_ROWS)
+            );
+        }
+        self.caret_on.set(true);
+    }
+
     /// Switch the options section shown
     /// (batch 44): panel state only —
     /// proofing or editing, one at a time
     /// so every control stays reachable
     /// inside the window. Pin-gated like
     /// the AutoCorrect section switch.
-    /// Neither section paints a field, so
+    /// Only Proofing and Save paint a
+    /// field, each only while shown, so
     /// no draft can submit from behind
-    /// either.
+    /// another section.
     fn options_section_click(&mut self, section: u8) {
         if !self.links_pin_current() {
             return;
@@ -11863,10 +12188,14 @@ impl Shell {
         if let Some(panel) = &mut self.links_panel {
             panel.options_section = section;
             // The Save section paints the
-            // folder field (batch 48): it
-            // takes typing only while shown.
+            // folder field (batch 48) and
+            // Proofing the dictionary word
+            // field (batch 49): each takes
+            // typing only while shown.
             if section == 5 {
                 panel.field = LinksField::SaveFolder;
+            } else if section == 0 {
+                panel.field = LinksField::DictionaryWord;
             }
             self.status = match section {
                 1 => "Editing options".into(),
@@ -12311,8 +12640,8 @@ impl Shell {
             .set_default_file_location(Some(&typed));
         let result = outcome.map(|folder| {
             format!(
-                "Default file location: {}{}",
-                folder.as_deref().unwrap_or("the dialog's own choice"),
+                "Default save folder: {}{}",
+                folder.as_deref().unwrap_or("not set"),
                 self.persist_preferences("options")
             )
         });
@@ -12332,7 +12661,7 @@ impl Shell {
         let outcome = self.doc.borrow_mut().set_default_file_location(None);
         let result = outcome.map(|_| {
             format!(
-                "Default file location cleared — Save As starts beside the document, or in the working folder when it has no folder{}",
+                "Default save folder not set — Save As starts beside the document, or in the working folder when it has no folder{}",
                 self.persist_preferences("options")
             )
         });
@@ -12431,7 +12760,7 @@ impl Shell {
         {
             panel.options_save_folder = TextField::new(path.to_string());
             panel.field = LinksField::SaveFolder;
-            self.status = format!("Default file location: {path} typed — Use this folder sets it");
+            self.status = format!("Default save folder: {path} typed — Use this folder sets it");
         } else {
             self.status = "Folder not chosen: the Options panel or its folder \
                            draft changed while the picker was open — try again"
@@ -13525,22 +13854,28 @@ impl Shell {
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
                     Some(LinksMode::Thesaurus) => self.thesaurus_recheck_click(),
                     Some(LinksMode::Themes) => self.themes_reload_click(),
-                    // Enter sets the folder from
-                    // the Save section's field
-                    // (batch 48), the one field
-                    // the panel paints; in every
-                    // other section Enter reloads
-                    // (batch 44), submitting
-                    // nothing, like Themes.
+                    // Enter acts from the field
+                    // the section shown paints
+                    // (batches 48–49): Save sets
+                    // the folder, Proofing adds
+                    // the dictionary word; in
+                    // every other section Enter
+                    // reloads (batch 44),
+                    // submitting nothing, like
+                    // Themes.
                     Some(LinksMode::Options) => {
-                        if self
+                        match self
                             .links_panel
                             .as_ref()
-                            .is_some_and(|panel| panel.active_field_visible())
+                            .map(|panel| (panel.field, panel.active_field_visible()))
                         {
-                            self.options_save_folder_click();
-                        } else {
-                            self.options_reload_click();
+                            Some((LinksField::SaveFolder, true)) => {
+                                self.options_save_folder_click();
+                            }
+                            Some((LinksField::DictionaryWord, true)) => {
+                                self.options_dictionary_add_click();
+                            }
+                            _ => self.options_reload_click(),
                         }
                     }
                     Some(LinksMode::Blocks) => {
@@ -13681,11 +14016,11 @@ impl Shell {
                     return;
                 }
                 // Options Tab stays in the
-                // Save section's folder field
-                // while it paints (batch 48)
-                // and does nothing in every
-                // other section (batch 44) —
-                // never into the parked field.
+                // field the section shown
+                // paints (batches 48–49) and
+                // does nothing in every other
+                // section (batch 44) — never
+                // into a parked field.
                 if self
                     .links_panel
                     .as_ref()
@@ -13694,7 +14029,6 @@ impl Shell {
                     if let Some(panel) = &mut self.links_panel
                         && panel.active_field_visible()
                     {
-                        panel.field = LinksField::SaveFolder;
                         panel.active_field().select_all();
                     }
                     cx.notify();
@@ -24439,16 +24773,20 @@ LinksMode::AutoCorrect => {
                                             "options-save-folder-standing".to_string()
                                         }
                                     })
-                                    .child(match &standing {
-                                        Some(folder) if standing_unusable => format!(
-                                            "Default file location: {folder} — that saved folder cannot start Save As here (it must stand as an existing local folder), so Save As starts beside the document, or in the working folder when it has no folder, until another is set"
-                                        ),
-                                        Some(folder) => {
-                                            format!("Default file location: {folder}")
-                                        }
-                                        None => "Default file location: none set — Save As starts beside the document, or in the working folder when it has no folder"
-                                            .to_string(),
-                                    }),
+                                    // The heading's own
+                                    // label (batch 49,
+                                    // Dot PR #65 P3):
+                                    // unset reads "not
+                                    // set" here and in
+                                    // the heading alike.
+                                    .child(
+                                        state
+                                            .map(default_save_folder_standing)
+                                            .unwrap_or_else(|| {
+                                                "Default save folder unavailable"
+                                                    .to_string()
+                                            }),
+                                    ),
                             );
                             let folder_row = div()
                                 .flex()
@@ -24558,6 +24896,173 @@ LinksMode::AutoCorrect => {
                                 );
                             }
                             body = body.child(row);
+                            if section == 0 {
+                                // Proofing's custom
+                                // dictionary (batch
+                                // 49): the words
+                                // proofing accepts
+                                // in every language,
+                                // paged so the
+                                // section stays
+                                // inside the window
+                                // beside the
+                                // toggles. Add takes
+                                // the typed word;
+                                // each row's Remove
+                                // carries the whole
+                                // word it shows.
+                                let words = &panel.options_dictionary_words;
+                                let total = words.len();
+                                body = body.child(
+                                    div()
+                                        .debug_selector(|| {
+                                            "options-dictionary-standing".to_string()
+                                        })
+                                        .child(format!(
+                                            "Custom dictionary: {total} word{} — proofing accepts {} in every language and never squiggles {}",
+                                            if total == 1 { "" } else { "s" },
+                                            if total == 1 { "it" } else { "them" },
+                                            if total == 1 { "it" } else { "them" },
+                                        )),
+                                );
+                                let word_row = div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().child("Word:"))
+                                    .child(
+                                        field_el(
+                                            &panel.options_dictionary_word,
+                                            "Custom dictionary word",
+                                            panel.field == LinksField::DictionaryWord,
+                                            "options-dictionary-field",
+                                            220.0,
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            if let Some(panel) = &mut s.links_panel {
+                                                panel.field = LinksField::DictionaryWord;
+                                            }
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        entry(
+                                            "options-dictionary-add".to_string(),
+                                            "Add word".to_string(),
+                                            "Add the typed word to the custom dictionary — proofing accepts it in every language".to_string(),
+                                            state.is_some(),
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            s.options_dictionary_add_click();
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    );
+                                body = body.child(word_row);
+                                let page = nav_clamped_page(
+                                    panel.options_dictionary_page,
+                                    total,
+                                    OPTIONS_DICTIONARY_PAGE_ROWS,
+                                );
+                                let (first, last) = nav_page_range(
+                                    page,
+                                    total,
+                                    OPTIONS_DICTIONARY_PAGE_ROWS,
+                                );
+                                if total == 0 {
+                                    body = body.child(div().child(
+                                        "No custom dictionary words stand yet",
+                                    ));
+                                }
+                                for word in words
+                                    .iter()
+                                    .skip(page * OPTIONS_DICTIONARY_PAGE_ROWS)
+                                    .take(OPTIONS_DICTIONARY_PAGE_ROWS)
+                                {
+                                    let word = word.clone();
+                                    let remove_word = word.clone();
+                                    body = body.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(div().child(word.clone()))
+                                            .child(
+                                                entry(
+                                                    format!(
+                                                        "options-dictionary-remove-{word}"
+                                                    ),
+                                                    "Remove".to_string(),
+                                                    format!(
+                                                        "Remove {word:?} from the custom dictionary — it squiggles again wherever it occurs"
+                                                    ),
+                                                    state.is_some(),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |s, _, window, cx| {
+                                                        s.options_dictionary_remove_click(
+                                                            &remove_word,
+                                                        );
+                                                        window.focus(
+                                                            &s.links_focus,
+                                                            cx,
+                                                        );
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                            ),
+                                    );
+                                }
+                                if total > OPTIONS_DICTIONARY_PAGE_ROWS {
+                                    body = body.child(
+                                        div()
+                                            .flex()
+                                            .flex_row()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                entry(
+                                                    "options-dictionary-prev".to_string(),
+                                                    "‹ Words".to_string(),
+                                                    "Show the previous page of custom dictionary words".to_string(),
+                                                    page > 0,
+                                                )
+                                                .on_click(cx.listener(|s, _, window, cx| {
+                                                    s.options_dictionary_page_click(-1);
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                            .child(div().child(format!(
+                                                "Words {first}–{last} of {total} (page {} of {})",
+                                                page + 1,
+                                                nav_page_count(
+                                                    total,
+                                                    OPTIONS_DICTIONARY_PAGE_ROWS
+                                                )
+                                            )))
+                                            .child(
+                                                entry(
+                                                    "options-dictionary-next".to_string(),
+                                                    "Words ›".to_string(),
+                                                    "Show the next page of custom dictionary words".to_string(),
+                                                    last < total,
+                                                )
+                                                .on_click(cx.listener(|s, _, window, cx| {
+                                                    s.options_dictionary_page_click(1);
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                })),
+                                            ),
+                                    );
+                                }
+                            }
                         }
                     }
                     body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
@@ -24599,7 +25104,14 @@ LinksMode::AutoCorrect => {
                              deletions on the page (the panel warns where \
                              it stands), and All inline or Comments and \
                              formatting in balloons returns them to the \
-                             text. The default file location is where Save \
+                             text. The custom dictionary's words stand \
+                             in Proofing: proofing accepts them in \
+                             every language, an added word stops \
+                             squiggling at once and a removed word \
+                             flags again; they save to the dictionary \
+                             file, not the preferences record, and the \
+                             status states which. The default file \
+                             location is where Save \
                              As, Export PDF, Print to PDF, and the merged \
                              document start when the document has no folder \
                              of its own (beside the document wins); the Open \
@@ -24616,10 +25128,10 @@ LinksMode::AutoCorrect => {
                              is the toolbar Language menu, AutoCorrect has its \
                              own panel, Print Markup stands in the Print panel, \
                              and the word-count scope in Statistics. Enter \
-                             sets the folder in Save and reloads in every \
-                             other section; Tab stays in the folder field in \
-                             Save and does nothing elsewhere — no other \
-                             section paints a field.",
+                             adds the word in Proofing, sets the folder in \
+                             Save, and reloads in every other section; Tab \
+                             stays in the field the section shown paints \
+                             and does nothing elsewhere.",
                             preferences.panel_note("Options")
                         ),
                     ))
@@ -26904,6 +27416,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH46"),
         env_flag_named("WC_DEMO_BATCH47"),
         env_flag_named("WC_DEMO_BATCH48"),
+        env_flag_named("WC_DEMO_BATCH49"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -26944,7 +27457,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH45")
             || env_flag_named("WC_DEMO_BATCH46")
             || env_flag_named("WC_DEMO_BATCH47")
-            || env_flag_named("WC_DEMO_BATCH48"))
+            || env_flag_named("WC_DEMO_BATCH48")
+            || env_flag_named("WC_DEMO_BATCH49"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -26985,6 +27499,20 @@ pub fn run(path: Option<PathBuf>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The custom dictionary is process-
+    /// global and wiring a dictionary file
+    /// clears it whole, so shell tests
+    /// that wire one (batch 18) or edit
+    /// the list (batch 49) serialize on
+    /// this lock.
+    static DICTIONARY_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn dictionary_wire_guard() -> std::sync::MutexGuard<'static, ()> {
+        DICTIONARY_WIRE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
 
     #[test]
     fn visible_pages_expands_one_each_side() {
@@ -28196,7 +28724,7 @@ mod tests {
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             None
         );
@@ -28206,7 +28734,7 @@ mod tests {
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             None
         );
@@ -28216,7 +28744,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             None
         );
@@ -28226,7 +28754,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -28268,6 +28796,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             })
         );
         assert_eq!(
@@ -28275,7 +28804,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -28317,6 +28846,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             })
         );
         assert_eq!(
@@ -28324,7 +28854,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -28366,6 +28896,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             })
         );
         assert_eq!(
@@ -28373,7 +28904,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -28415,6 +28946,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             })
         );
         assert_eq!(
@@ -28422,7 +28954,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -28464,6 +28996,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             })
         );
     }
@@ -28574,6 +29107,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -28631,6 +29165,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -28726,6 +29261,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -29145,6 +29681,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             },
         );
         assert_eq!(
@@ -30080,7 +30617,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -30122,6 +30659,7 @@ mod tests {
                 batch46: false,
                 batch47: false,
                 batch48: false,
+                batch49: false,
             })
         );
     }
@@ -30574,7 +31112,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -30611,7 +31149,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -30990,7 +31528,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -31027,6 +31565,7 @@ mod tests {
     /// process-global in the engine.
     #[gpui::test]
     fn gpui_dispatch_suggestions_apply_ignore_add(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
         let dir = std::env::temp_dir().join(format!("wc-shell-sugg-{}", std::process::id()));
         let dict = dir.join("custom-dictionary.txt");
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -31430,7 +31969,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -31761,7 +32300,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -31923,7 +32462,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -32142,7 +32681,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -32646,7 +33185,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -32890,7 +33429,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -33121,7 +33660,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -33287,7 +33826,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -33465,7 +34004,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -33644,7 +34183,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -33810,7 +34349,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -34038,7 +34577,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -34174,7 +34713,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -34315,7 +34854,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -34462,7 +35001,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -34813,7 +35352,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -35165,7 +35704,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -35341,7 +35880,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -35590,7 +36129,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -35746,7 +36285,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -35922,7 +36461,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -36123,7 +36662,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -36504,7 +37043,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -37439,7 +37978,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -37720,13 +38259,23 @@ mod tests {
         .standing(&Preferences::default());
         // Defaults: six of eight on, and the
         // heading states session-only rather
-        // than claiming saved.
+        // than claiming saved. The unset
+        // default save folder reads "not
+        // set" (batch 49, Dot PR #65 P3),
+        // never "the working folder"; the
+        // dictionary count is the captured
+        // list's, whatever words stand.
+        let dictionary_words = panel.options_dictionary_words.len();
         assert_eq!(
             links_heading(&panel, false, &standing),
-            "Options — 6 of 8 proofing and editing options on, 4 of 4 tracking \
-             options on; paper document background, lengths in inches \
-             (en-US), save folder the working folder; options live in this \
-             session only, not saved"
+            format!(
+                "Options — 6 of 8 proofing and editing options on, 4 of 4 \
+                 tracking options on; paper document background, lengths \
+                 in inches (en-US), default save folder not set, custom \
+                 dictionary {dictionary_words} word{}; options live in \
+                 this session only, not saved",
+                if dictionary_words == 1 { "" } else { "s" }
+            )
         );
         doc.set_options_toggle(OptionsToggle::IgnoreInternet, false)
             .unwrap();
@@ -37743,11 +38292,13 @@ mod tests {
         );
         assert_eq!(control_spec("Options").0, "Options panel");
         assert_eq!(control_spec("Options").2, None);
-        // No field paints outside Save
-        // (batch 48): the parked field
-        // never takes typing there, and
-        // Save's folder field paints only
-        // while Save stands.
+        // No field paints outside its
+        // section (batches 48–49): the
+        // parked fields never take typing
+        // there; Save's folder field paints
+        // only while Save stands and
+        // Proofing's dictionary word field
+        // only while Proofing stands.
         for section in 0..=5 {
             panel.options_section = section;
             assert!(!panel.active_field_visible(), "section {section}");
@@ -37760,6 +38311,16 @@ mod tests {
             !panel.active_field_visible(),
             "the folder field is parked behind Proofing"
         );
+        panel.field = LinksField::DictionaryWord;
+        assert!(
+            panel.active_field_visible(),
+            "Proofing paints its dictionary field"
+        );
+        panel.options_section = 5;
+        assert!(
+            !panel.active_field_visible(),
+            "the dictionary field is parked behind Save"
+        );
     }
 
     #[test]
@@ -37768,7 +38329,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false,
+            true, false, false, false, false, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);
@@ -38659,6 +39220,288 @@ mod tests {
         assert_eq!(doc.default_file_location_dir(), Some(std::env::temp_dir()));
     }
 
+    #[test]
+    fn heading_and_save_agree_on_the_default_save_folder() {
+        // Batch 49 (Dot PR #65 P3): one
+        // label in the heading and the Save
+        // section — unset reads "default
+        // save folder not set" in both, a
+        // standing folder names itself in
+        // both, and a folder that cannot
+        // start Save As says so in both.
+        let mut doc = DocumentView::sample();
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+        let standing = PreferencesPersistence::SessionOnly {
+            reason: "test".into(),
+        }
+        .standing(&Preferences::default());
+        let base = doc.options_state().unwrap();
+        let temp = std::env::temp_dir().to_string_lossy().into_owned();
+        for location in [
+            None,
+            Some(temp.clone()),
+            Some("/no/such/folder-batch49".to_string()),
+        ] {
+            let mut state = base.clone();
+            state.default_file_location = location.clone();
+            let label = default_save_folder_label(&state);
+            let save_line = default_save_folder_standing(&state);
+            let mut chars = label.chars();
+            let capitalized =
+                chars.next().unwrap().to_uppercase().collect::<String>() + chars.as_str();
+            assert!(
+                save_line.starts_with(&capitalized),
+                "Save states the heading's label: {save_line:?} vs {label:?}"
+            );
+            panel.options_state = Some(Ok(state));
+            let heading = links_heading(&panel, false, &standing);
+            assert!(
+                heading.contains(&label),
+                "heading states the Save label: {heading:?} vs {label:?}"
+            );
+            match &location {
+                None => {
+                    assert_eq!(label, "default save folder not set");
+                    assert!(save_line.contains("beside the document"), "{save_line}");
+                }
+                Some(folder) if *folder == temp => {
+                    assert!(label.contains(folder.as_str()), "{label}");
+                }
+                Some(_) => {
+                    assert!(label.contains("(cannot start Save As here)"), "{label}");
+                    assert!(save_line.contains("cannot start Save As"), "{save_line}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn batch49_fixture_arms_dictionary_panel() {
+        let _guard = dictionary_wire_guard();
+        let fixture = DemoFixture {
+            batch49: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        doc.nav("caret.docEnd", false).unwrap();
+        assert!(
+            doc.paragraph_text().contains("zxqbatchzz"),
+            "fixture stands over the scripted word: {:?}",
+            doc.paragraph_text()
+        );
+        // The fixture adds nothing: the
+        // word stands typed, not saved.
+        assert!(
+            !doc.custom_dictionary_words()
+                .iter()
+                .any(|word| word == "zxqbatchzz"),
+            "fixture saves no dictionary word"
+        );
+    }
+
+    /// Batch 49 custom dictionary through
+    /// real GPUI dispatch: the fixture
+    /// panel stands on Proofing with the
+    /// word typed, Add stands it in the
+    /// list session-only and clears the
+    /// field, Enter adds from the field,
+    /// Remove takes the row's word out,
+    /// and typing behind another section
+    /// submits nothing. The fixture wires
+    /// no dictionary file and saves no
+    /// preferences, so every status
+    /// states session-only.
+    /// Batch 49 (Dot PR #66 P3): an
+    /// invalid dictionary draft refuses
+    /// before wiring is retried, so it
+    /// creates no dictionary file and
+    /// mutates no list on its way to
+    /// refusal.
+    #[gpui::test]
+    fn gpui_dispatch_options_dictionary_invalid_draft_wires_nothing(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
+        let dir = std::env::temp_dir().join(format!("wc-batch49-invalid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dict = dir.join("custom-dictionary.txt");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                Some(dict.clone()),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(!dict.exists(), "no dictionary file at startup");
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx, "toolbar-Options");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_dictionary_word = TextField::new("two words".into());
+            panel.field = LinksField::DictionaryWord;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let words_before =
+            view.read_with(cx, |shell, _| shell.doc.borrow().custom_dictionary_words());
+        click(cx, "options-dictionary-add");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("is not a dictionary word"), "{status}");
+        assert!(!dict.exists(), "invalid draft created no dictionary file");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().custom_dictionary_words()),
+            words_before,
+            "invalid draft mutated no dictionary"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui::test]
+    fn gpui_dispatch_options_dictionary(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
+        let fixture = DemoFixture {
+            batch49: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        let words = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .map(|panel| panel.options_dictionary_words.clone())
+                    .unwrap_or_default()
+            })
+        };
+        assert!(
+            cx.debug_bounds("options-dictionary-field").is_some(),
+            "fixture opens Proofing with the dictionary field"
+        );
+        assert!(
+            !words(cx).iter().any(|word| word == "zxqbatchzz"),
+            "typed, not yet added"
+        );
+
+        // Add: the word stands, the field
+        // clears, the status states
+        // session-only.
+        click(cx, "options-dictionary-add");
+        assert!(
+            status(cx).contains("Added \"zxqbatchzz\" to the custom dictionary"),
+            "{}",
+            status(cx)
+        );
+        assert!(status(cx).contains("this session only"), "{}", status(cx));
+        assert!(
+            words(cx).iter().any(|word| word == "zxqbatchzz"),
+            "word stands in the list"
+        );
+        let draft = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .map(|panel| panel.options_dictionary_word.text.clone())
+                .unwrap_or_default()
+        });
+        assert_eq!(draft, "", "successful add clears the field");
+
+        // Adding it again says it already
+        // stands, through Enter in the
+        // field.
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_dictionary_word = TextField::new("zxqbatchzz".into());
+            panel.field = LinksField::DictionaryWord;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            status(cx).contains("already stands in the custom dictionary"),
+            "{}",
+            status(cx)
+        );
+
+        // Remove the row's word.
+        click(cx, "options-dictionary-remove-zxqbatchzz");
+        assert!(
+            status(cx).contains("Removed \"zxqbatchzz\" from the custom dictionary"),
+            "{}",
+            status(cx)
+        );
+        assert!(
+            !words(cx).iter().any(|word| word == "zxqbatchzz"),
+            "word left the list"
+        );
+
+        // A draft behind another section
+        // submits nothing: Enter reloads,
+        // Tab and typing leave the draft
+        // and the list alone.
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_dictionary_word = TextField::new("zxqbatchzz".into());
+            panel.field = LinksField::DictionaryWord;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "options-section-editing");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().field = LinksField::DictionaryWord;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for keys in ["tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            status(cx).contains("Options:"),
+            "Enter behind Editing reloads: {}",
+            status(cx)
+        );
+        assert!(
+            status(cx).contains("default save folder not set"),
+            "reload states the heading's label: {}",
+            status(cx)
+        );
+        assert!(
+            !words(cx).iter().any(|word| word == "zxqbatchzz"),
+            "nothing added from behind Editing"
+        );
+        let draft = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .map(|panel| panel.options_dictionary_word.text.clone())
+                .unwrap_or_default()
+        });
+        assert_eq!(draft, "zxqbatchzz", "draft stands untouched");
+    }
+
     /// Batch 48 Save options through real
     /// GPUI dispatch: the fixture panel
     /// stands on Save over the temp
@@ -38708,7 +39551,7 @@ mod tests {
         click(cx, "options-save-folder-clear");
         assert_eq!(state(cx).default_file_location, None);
         assert!(
-            status(cx).contains("Default file location cleared"),
+            status(cx).contains("Default save folder not set"),
             "{}",
             status(cx)
         );
@@ -38739,7 +39582,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(state(cx).default_file_location, Some(temp.clone()));
         assert!(
-            status(cx).contains("Default file location:"),
+            status(cx).contains("Default save folder:"),
             "{}",
             status(cx)
         );
@@ -38768,18 +39611,35 @@ mod tests {
             "the refused draft stands beside its refusal"
         );
 
-        // Typing and Enter in another
-        // section submit nothing: the
-        // folder field is parked there.
-        click(cx, "options-section-proofing");
+        // Typing and Enter in a section
+        // that paints no field submit
+        // nothing: the folder field is
+        // parked there (Proofing paints
+        // the dictionary field since batch
+        // 49, so Editing is the parked
+        // section here).
+        click(cx, "options-section-editing");
         for keys in ["tab", "x", "backspace"] {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
         }
-        assert_eq!(state(cx).default_file_location, Some(temp));
+        assert_eq!(state(cx).default_file_location, Some(temp.clone()));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(status(cx).contains("Options:"), "{}", status(cx));
+        // Reload re-prefills the folder
+        // field with the standing folder,
+        // as every refresh does.
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .unwrap()
+                .options_save_folder
+                .text
+                .clone()),
+            temp
+        );
     }
 
     /// Dot PR #64 P3: Options opened from
@@ -38951,7 +39811,7 @@ mod tests {
         click(cx, "options-save-folder-clear");
         assert_eq!(standing(cx), None);
         assert!(
-            status(cx).contains("Default file location cleared"),
+            status(cx).contains("Default save folder not set"),
             "{}",
             status(cx)
         );

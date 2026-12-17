@@ -107,8 +107,11 @@ proofing logic is reimplemented in the bridge or shell.
 
 - No right-click context menu yet: suggestions live in
   the toolbar panel (Shift+F10 / F7), not on the
-  squiggle itself. No custom-dictionary editor UI
-  (add/remove via the panel/bridge only), and picture
+  squiggle itself. The custom dictionary's words are
+  edited in Options › Proofing (batch 49, list / add /
+  remove over the same list Add to Dictionary feeds);
+  where the dictionary file lives is still the host's
+  config-folder wiring, with no picker. Picture
   resize/crop/wrap controls are not wired — insert
   only, at natural size.
 - No language-pack/dictionary installation, and no

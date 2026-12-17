@@ -1651,6 +1651,71 @@ impl OptionsState {
     }
 }
 
+/// What a custom-dictionary act did
+/// (batch 49): the word as stored (the
+/// engine's key — trimmed, lower-cased,
+/// composed), whether the act changed
+/// the standing list (a word already
+/// standing adds nothing; a word not
+/// standing removes nothing), and
+/// where the change stands
+/// ([`DictionaryPersistence`]), verified
+/// against the wired file itself under
+/// the engine loader's exact rules —
+/// never assumed from wiring, and never
+/// a substring match.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DictionaryWordReport {
+    pub word: String,
+    pub changed: bool,
+    pub persistence: DictionaryPersistence,
+}
+
+/// Where a custom-dictionary act
+/// stands (batch 49, Dot PR #66 P3):
+/// saved to the wired dictionary file
+/// (verified against the file itself),
+/// session-only because no dictionary
+/// file is configured, or not saved
+/// although a file is wired — the
+/// engine swallowed the save failure
+/// and the file does not hold the act.
+/// The three never share a status.
+/// Coordination standing for one
+/// dictionary act (batch 49).
+enum DictionaryLock {
+    /// No dictionary file wired:
+    /// session-only by design.
+    Unwired,
+    /// The advisory lock is held; the
+    /// file is the guard, released on
+    /// drop at the act's end.
+    Held(#[allow(dead_code)] std::fs::File),
+    /// A dictionary is wired but its
+    /// lock cannot be taken: the act is
+    /// strictly memory-only and invokes
+    /// no persistence.
+    Unavailable,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictionaryPersistence {
+    SavedToFile,
+    SessionOnly,
+    NotSaved,
+}
+
+/// Most words the custom dictionary
+/// keeps (batch 49): the engine
+/// loader's own cap. Adding a new word
+/// at the cap refuses before any
+/// command runs, so an act can never
+/// land in memory and then drop on the
+/// next load; adding a word already
+/// standing adds no row and stands
+/// allowed.
+pub const MAX_CUSTOM_DICTIONARY_WORDS: usize = 100_000;
+
 /// What an AutoCorrect entry add did (batch
 /// 41): the entry as stored (trimmed), and
 /// what it replaced — nothing, a built-in
@@ -5687,6 +5752,17 @@ pub struct DocumentView {
     /// process's memory — the shell says so honestly
     /// instead of claiming they were saved.
     custom_dictionary: Option<PathBuf>,
+    /// The wired dictionary file's words
+    /// as last verified on disk (batch
+    /// 49, Dot PR #66 P2): the baseline
+    /// that tells an external change
+    /// (disk moved since) from a local
+    /// unsaved delta (memory moved since
+    /// a save that could not land), so a
+    /// sync keeps the one and follows
+    /// the other. `None` unwired or the
+    /// file last read undecodable.
+    dictionary_disk_words: Option<HashSet<String>>,
     /// Navigated tracked-change identity (batch 22, Dot
     /// PR #39 P2): see [`ChangeTarget`].
     change_target: Option<ChangeTarget>,
@@ -5808,6 +5884,7 @@ impl DocumentView {
             find_match_case: false,
             find_content_revision: 0,
             custom_dictionary: None,
+            dictionary_disk_words: None,
             change_target: None,
             merge_preview_history: HashMap::new(),
             merge_recipients_generation: 0,
@@ -14755,6 +14832,7 @@ impl DocumentView {
             serde_json::json!({ "customDictionary": path_str }),
         )?;
         self.custom_dictionary = Some(path.to_path_buf());
+        self.dictionary_disk_words = Self::dictionary_disk_state(path);
         self.refresh_proofing_paint();
         Ok(())
     }
@@ -14884,20 +14962,50 @@ impl DocumentView {
 
     /// Add the spelling issue at the caret to the custom
     /// dictionary (engine `review.addToDictionary`).
-    /// Returns the word and whether it was persisted:
-    /// persisted exactly when a dictionary file is wired
-    /// (see [`Self::wire_custom_dictionary`]); without
-    /// one the word is kept for this process only and
-    /// the caller must say so. Paint-only, like
+    /// Returns the word and where it
+    /// stands ([`DictionaryPersistence`]):
+    /// saved to the wired file exactly
+    /// when the file holds it, session-only
+    /// without a file, not saved when a
+    /// wired file could not take it — the
+    /// caller states which. Paint-only, like
     /// [`Self::ignore_all`]. Grammar issues and words
     /// the engine's dictionary rule refuses (multi-word,
     /// overlong) are refused with nothing added.
-    pub fn add_to_dictionary(&mut self, expected: &str) -> Result<(String, bool), String> {
+    pub fn add_to_dictionary(
+        &mut self,
+        expected: &str,
+    ) -> Result<(String, DictionaryPersistence), String> {
         let issue = self.verified_issue(expected)?;
         if issue.kind != ProofingIssueKind::Spelling {
             return Err(format!(
                 "{expected:?} is a grammar issue — Add to Dictionary is for spelling only"
             ));
+        }
+        // Coordinated latest file first
+        // (Dot PR #66 P2): the lock holds
+        // from the sync read through this
+        // add's save, so no other instance
+        // of this frontend can interleave
+        // a removal or re-add between them.
+        let lock = self.dictionary_lock()?;
+        if matches!(lock, DictionaryLock::Unavailable) {
+            // Strictly memory-only (Dot
+            // PR #66 P2): no persistence
+            // command runs uncoordinated.
+            wordcraft_engine::proof::add_word(&issue.text);
+            self.refresh_proofing_paint();
+            return Ok((issue.text, DictionaryPersistence::NotSaved));
+        }
+        let pending = self.pending_dictionary_removals();
+        if !self.sync_dictionary_to_disk()? {
+            // Unknown disk state: strictly
+            // memory-only, no persistence
+            // until a reconciliation read
+            // succeeds (Dot PR #66 P2).
+            wordcraft_engine::proof::add_word(&issue.text);
+            self.refresh_proofing_paint();
+            return Ok((issue.text, DictionaryPersistence::NotSaved));
         }
         self.run(
             "review.addToDictionary",
@@ -14911,11 +15019,24 @@ impl DocumentView {
         // assumed from wiring, and never a substring
         // match: a longer overlapping entry containing
         // the word is not the word (Dot PR #35 P2).
-        let persisted = self
-            .custom_dictionary
-            .as_ref()
-            .is_some_and(|path| Self::dictionary_file_contains(path, &issue.text));
-        Ok((issue.text, persisted))
+        let persistence = match &self.custom_dictionary {
+            None => DictionaryPersistence::SessionOnly,
+            Some(path) => {
+                if Self::dictionary_file_contains(path, &issue.text) {
+                    DictionaryPersistence::SavedToFile
+                } else {
+                    DictionaryPersistence::NotSaved
+                }
+            }
+        };
+        for word in &pending {
+            if *word != issue.text {
+                wordcraft_engine::proof::remove_word(word);
+            }
+        }
+        self.refresh_proofing_paint();
+        self.note_dictionary_disk_words();
+        Ok((issue.text, persistence))
     }
 
     /// Whether the dictionary file at `path` holds
@@ -14945,9 +15066,7 @@ impl DocumentView {
     /// Paint-only: the word squiggles again where it
     /// occurs, the document does not change.
     pub fn remove_from_dictionary(&mut self, word: &str) -> Result<(), String> {
-        self.run("file.options", serde_json::json!({ "removeWords": [word] }))?;
-        self.refresh_proofing_paint();
-        Ok(())
+        self.remove_custom_dictionary_word(word).map(|_| ())
     }
 
     /// The engine's thesaurus word range at `at`
@@ -17500,6 +17619,535 @@ impl DocumentView {
         let after =
             self.verified_preference_act("the default file location", expected, record_expected)?;
         Ok(after.default_file_location)
+    }
+
+    /// The custom dictionary's words as
+    /// they stand (batch 49), sorted as
+    /// the engine keeps them: the words
+    /// proofing accepts in every language
+    /// and never squiggles. The list is
+    /// the process's user dictionary —
+    /// loaded from the wired file at
+    /// wiring, kept in memory beside it —
+    /// not a document's and not the
+    /// preferences record's, so it stands
+    /// outside [`OptionsState`] and its
+    /// equality. Reading mutates nothing.
+    pub fn custom_dictionary_words(&self) -> Vec<String> {
+        wordcraft_engine::proof::user_dictionary()
+    }
+
+    /// A typed word as the dictionary
+    /// stores it (batch 49): the engine's
+    /// own word rule — trimmed,
+    /// lower-cased, composed, one word of
+    /// at most 64 characters. Anything
+    /// else refuses before any command
+    /// runs, naming the rule.
+    pub fn custom_dictionary_word_key(typed: &str) -> Result<String, String> {
+        Self::checked_dictionary_word(typed)
+    }
+
+    fn checked_dictionary_word(typed: &str) -> Result<String, String> {
+        wordcraft_engine::proof::custom_word(typed).ok_or_else(|| {
+            let shown: String = typed.trim().chars().take(40).collect();
+            if shown.is_empty() {
+                "type one word for the custom dictionary — at most 64 \
+                 characters, no spaces; nothing changed"
+                    .into()
+            } else {
+                format!(
+                    "“{shown}” is not a dictionary word — one word of at \
+                     most 64 characters, no spaces; nothing changed"
+                )
+            }
+        })
+    }
+
+    /// Hold a dictionary act's answer to
+    /// the list as it then stands (batch
+    /// 49): the answer names the whole
+    /// dictionary, sorted, every entry a
+    /// word as stored, with the acted
+    /// word standing exactly as the act
+    /// left it — or the act refuses as a
+    /// report instead of claiming the
+    /// intent alone landed. The list is
+    /// process-global, so the whole set
+    /// beside the word is not held to the
+    /// snapshot the act started from:
+    /// another window's word is not this
+    /// act's side change to refuse.
+    fn verified_dictionary_answer(
+        value: &serde_json::Value,
+        word: &str,
+        standing: bool,
+    ) -> Result<(), String> {
+        let bad = |what: &str| {
+            format!(
+                "the engine's Options answer {what} — the act may have \
+                 landed; reload the panel"
+            )
+        };
+        let answered = value
+            .get("dictionary")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| bad("named no custom dictionary"))?;
+        let mut previous: Option<&str> = None;
+        let mut found = false;
+        for entry in answered {
+            let entry = entry
+                .as_str()
+                .ok_or_else(|| bad("named a dictionary entry that is not a word"))?;
+            if wordcraft_engine::proof::custom_word(entry).as_deref() != Some(entry) {
+                return Err(bad("named a dictionary entry not as stored"));
+            }
+            if previous.is_some_and(|standing| standing >= entry) {
+                return Err(bad("named the custom dictionary out of order"));
+            }
+            previous = Some(entry);
+            found |= entry == word;
+        }
+        if found != standing {
+            return Err(bad(if standing {
+                "does not list the word as standing"
+            } else {
+                "still lists the word as standing"
+            }));
+        }
+        Ok(())
+    }
+
+    /// The advisory lock coordinating
+    /// dictionary acts between instances
+    /// of this frontend sharing one file
+    /// (batch 49, Dot PR #66 P2): held
+    /// from the sync read through the
+    /// act's save, so a removal or
+    /// re-add in another instance cannot
+    /// interleave between the read and
+    /// the write and be undone by stale
+    /// memory. The wait is short — a
+    /// held lock refuses by name for a
+    /// retry, never sleeping the click
+    /// handler for seconds (Dot PR #66
+    /// P3). When the lock file cannot be
+    /// opened or locked although a
+    /// dictionary is wired, the act is
+    /// strictly memory-only: it invokes
+    /// no persistence command at all, so
+    /// an uncoordinated save can never
+    /// interleave with a coordinated one,
+    /// and the word stands for this
+    /// session as the status states.
+    fn dictionary_lock(&self) -> Result<DictionaryLock, String> {
+        let Some(path) = &self.custom_dictionary else {
+            return Ok(DictionaryLock::Unwired);
+        };
+        let mut lock_path = path.clone().into_os_string();
+        lock_path.push(".lock");
+        let file = match std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&lock_path)
+        {
+            Ok(file) => file,
+            Err(_) => return Ok(DictionaryLock::Unavailable),
+        };
+        for _ in 0..25 {
+            match file.try_lock() {
+                Ok(()) => return Ok(DictionaryLock::Held(file)),
+                Err(std::fs::TryLockError::WouldBlock) => {
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                Err(std::fs::TryLockError::Error(_)) => {
+                    return Ok(DictionaryLock::Unavailable);
+                }
+            }
+        }
+        Err(
+            "the custom dictionary is busy in another window — nothing changed; \
+             try again"
+                .into(),
+        )
+    }
+
+    /// Local removals not yet saved
+    /// (batch 49, Dot PR #66 P2): words
+    /// the baseline file holds that
+    /// memory no longer does — a removal
+    /// whose save could not land. Every
+    /// coordinated act carries them in
+    /// its removal delta even though
+    /// they are already absent from
+    /// memory, or the engine's save
+    /// merge would restore them from
+    /// disk; and they are re-applied to
+    /// memory after an act whose save
+    /// still could not land.
+    fn pending_dictionary_removals(&self) -> Vec<String> {
+        let Some(last) = &self.dictionary_disk_words else {
+            return Vec::new();
+        };
+        let memory: HashSet<String> = self.custom_dictionary_words().into_iter().collect();
+        last.difference(&memory).cloned().collect()
+    }
+
+    /// Note the wired file's words as
+    /// last verified on disk (batch 49):
+    /// the baseline the next sync tells
+    /// external changes from local
+    /// unsaved deltas against. A file
+    /// that no longer decodes notes
+    /// nothing, keeping the last
+    /// baseline that stood.
+    fn note_dictionary_disk_words(&mut self) {
+        if let Some(path) = &self.custom_dictionary
+            && let Some(words) = Self::dictionary_disk_state(path)
+        {
+            self.dictionary_disk_words = Some(words);
+        }
+    }
+
+    /// The authoritative disk state
+    /// (batch 49, Dot PR #66 P2): the
+    /// file's words, an empty set for a
+    /// confirmed absent file — an
+    /// external reset the next act must
+    /// preserve, retaining only unsaved
+    /// local deltas — or `None` for a
+    /// file that stands but cannot be
+    /// decoded, which syncs nothing and
+    /// reports not saved. Absent and
+    /// unreadable never share a path:
+    /// the engine saver recreates a
+    /// missing file from live memory, so
+    /// treating deletion as corruption
+    /// would resurrect every old word.
+    fn dictionary_disk_state(path: &Path) -> Option<HashSet<String>> {
+        match wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path) {
+            Ok(words) => Some(words.into_iter().collect()),
+            // Only a positively identified
+            // NotFound is an external reset
+            // (Dot PR #66 P2): a metadata or
+            // read failure that cannot
+            // establish absence is unknown,
+            // and unknown never synthesizes
+            // deletion intent.
+            Err(_) => match std::fs::metadata(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(HashSet::new()),
+                _ => None,
+            },
+        }
+    }
+
+    /// Sync the in-memory dictionary to
+    /// the wired file as it now stands,
+    /// under the dictionary lock (batch
+    /// 49, Dot PR #66 P2). The baseline
+    /// is the file as last verified: if
+    /// the file still stands there, no
+    /// external change happened and local
+    /// unsaved words — added while a save
+    /// could not land, standing for this
+    /// session as the status said — are
+    /// kept, never classified as another
+    /// instance's deletion. If the file
+    /// moved, the merge is the latest
+    /// file plus the local unsaved delta
+    /// (adds kept, removals kept), so a
+    /// confirmed removal cannot be
+    /// resurrected by stale memory and a
+    /// confirmed re-add cannot be deleted
+    /// by a stale cleanup. A file that no
+    /// longer decodes syncs nothing: the
+    /// act then reports not saved.
+    /// Returns whether the disk state
+    /// was reconciled: `false` is
+    /// Unknown — the caller must act
+    /// strictly memory-only, invoking no
+    /// persistence, because a later
+    /// engine read succeeding would merge
+    /// stale memory over a disk state
+    /// never established (Dot PR #66 P2).
+    fn sync_dictionary_to_disk(&mut self) -> Result<bool, String> {
+        let Some(path) = self.custom_dictionary.clone() else {
+            return Ok(true);
+        };
+        let Some(disk) = Self::dictionary_disk_state(&path) else {
+            return Ok(false);
+        };
+        let Some(last) = self.dictionary_disk_words.clone() else {
+            self.dictionary_disk_words = Some(disk);
+            return Ok(true);
+        };
+        let memory: HashSet<String> = self.custom_dictionary_words().into_iter().collect();
+        let pending_removals: HashSet<String> = last.difference(&memory).cloned().collect();
+        if disk == last && pending_removals.is_empty() {
+            return Ok(true);
+        }
+        let mut target: HashSet<String> = disk.clone();
+        for word in memory.difference(&last) {
+            target.insert(word.clone());
+        }
+        for word in &pending_removals {
+            target.remove(word);
+        }
+        // The removal delta names pending
+        // removals still on disk too, even
+        // though memory already lacks them:
+        // the engine's save excludes only
+        // the current command's removals
+        // from its disk merge (Dot PR #66
+        // P2).
+        let remove: Vec<String> = memory
+            .difference(&target)
+            .chain(pending_removals.intersection(&disk))
+            .cloned()
+            .collect();
+        let add: Vec<String> = target.difference(&memory).cloned().collect();
+        if remove.is_empty() && add.is_empty() {
+            self.dictionary_disk_words = Some(disk);
+            return Ok(true);
+        }
+        let before = self.options_state()?;
+        for chunk in remove.chunks(1000) {
+            let value = self.run("file.options", serde_json::json!({ "removeWords": chunk }))?;
+            Self::verified_options_answer(&value, &before)?;
+            for word in chunk {
+                Self::verified_dictionary_answer(&value, word, false)?;
+            }
+        }
+        for chunk in add.chunks(1000) {
+            let value = self.run("file.options", serde_json::json!({ "addWords": chunk }))?;
+            Self::verified_options_answer(&value, &before)?;
+            for word in chunk {
+                Self::verified_dictionary_answer(&value, word, true)?;
+            }
+        }
+        // Reconcile pending intent once,
+        // after every intermediate save
+        // (Dot PR #66 P2): a sync command
+        // whose write could not land
+        // merges disk back into memory on
+        // its way, and that merge must
+        // never overwrite a removal whose
+        // save is still pending.
+        for word in &pending_removals {
+            wordcraft_engine::proof::remove_word(word);
+        }
+        self.refresh_proofing_paint();
+        self.note_dictionary_disk_words();
+        Ok(true)
+    }
+
+    /// Run one custom-dictionary act
+    /// (batch 49, engine `file.options`
+    /// `addWords` / `removeWords`):
+    /// exactly that word joins or leaves
+    /// the list — the command carries the
+    /// one intent, its answer is held to
+    /// the whole options state and the
+    /// dictionary as they then stand, and
+    /// the preferences record beside the
+    /// act stands as it stood, so a side
+    /// change refuses as a report instead
+    /// of persisting unclaimed. No
+    /// document edit and no undo step;
+    /// the engine classifies the command
+    /// pure, so a protected document is
+    /// no bar, and the content revision
+    /// does not move. The squiggles
+    /// repaint at once: an added word
+    /// stops flagging wherever it stands,
+    /// a removed word flags again.
+    /// Persistence is the dictionary
+    /// file's, not the preferences
+    /// record's — the engine saves it
+    /// inside the act when a file is
+    /// wired, swallowing a save failure,
+    /// so the report verifies the file
+    /// itself under the loader's exact
+    /// rules and never claims a save
+    /// that did not land.
+    fn dictionary_word_act(
+        &mut self,
+        typed: &str,
+        add: bool,
+    ) -> Result<DictionaryWordReport, String> {
+        let word = Self::checked_dictionary_word(typed)?;
+        let lock = self.dictionary_lock()?;
+        if matches!(lock, DictionaryLock::Unavailable) {
+            // Strictly memory-only (Dot
+            // PR #66 P2): the word stands
+            // or leaves for this session,
+            // no persistence command runs
+            // uncoordinated, and the disk
+            // baseline is untouched so a
+            // later coordinated act carries
+            // the delta.
+            let words_before = self.custom_dictionary_words();
+            let standing_before = words_before.contains(&word);
+            if add && !standing_before && words_before.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
+                return Err(format!(
+                    "the custom dictionary already carries {} words, the most \
+                     the engine keeps — remove one before adding a new word; \
+                     nothing changed",
+                    MAX_CUSTOM_DICTIONARY_WORDS
+                ));
+            }
+            if add {
+                wordcraft_engine::proof::add_word(&word);
+            } else {
+                wordcraft_engine::proof::remove_word(&word);
+            }
+            self.refresh_proofing_paint();
+            return Ok(DictionaryWordReport {
+                changed: standing_before != add,
+                word,
+                persistence: DictionaryPersistence::NotSaved,
+            });
+        }
+        let pending = self.pending_dictionary_removals();
+        if !self.sync_dictionary_to_disk()? {
+            // Unknown disk state: strictly
+            // memory-only, no persistence
+            // until a reconciliation read
+            // succeeds (Dot PR #66 P2). The
+            // cap stands as on every path.
+            let words_before = self.custom_dictionary_words();
+            let standing_before = words_before.contains(&word);
+            if add && !standing_before && words_before.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
+                return Err(format!(
+                    "the custom dictionary already carries {} words, the most \
+                     the engine keeps — remove one before adding a new word; \
+                     nothing changed",
+                    MAX_CUSTOM_DICTIONARY_WORDS
+                ));
+            }
+            if add {
+                wordcraft_engine::proof::add_word(&word);
+            } else {
+                wordcraft_engine::proof::remove_word(&word);
+            }
+            self.refresh_proofing_paint();
+            return Ok(DictionaryWordReport {
+                changed: standing_before != add,
+                word,
+                persistence: DictionaryPersistence::NotSaved,
+            });
+        }
+        let before_words = self.custom_dictionary_words();
+        let standing_before = before_words.iter().any(|standing| standing == &word);
+        if add && !standing_before && before_words.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
+            return Err(format!(
+                "the custom dictionary already carries {} words, the most \
+                 the engine keeps — remove one before adding a new word; \
+                 nothing changed",
+                MAX_CUSTOM_DICTIONARY_WORDS
+            ));
+        }
+        let before = self.options_state()?;
+        let record_before = self.preferences_snapshot();
+        let value = self.run(
+            "file.options",
+            if add {
+                serde_json::json!({ "addWords": [word] })
+            } else {
+                serde_json::json!({ "removeWords": [word] })
+            },
+        )?;
+        Self::verified_options_answer(&value, &before)?;
+        Self::verified_dictionary_answer(&value, &word, add)?;
+        if self.options_state()? != before {
+            return Err("the engine set the custom dictionary but another option \
+                 moved beside it — reload the panel"
+                .into());
+        }
+        if self.preferences_snapshot() != record_before {
+            return Err("the engine set the custom dictionary but another \
+                 preference moved beside it — reload the panel"
+                .into());
+        }
+        let standing_after = self
+            .custom_dictionary_words()
+            .iter()
+            .any(|standing| standing == &word);
+        if standing_after != add {
+            return Err("the engine set the custom dictionary but the word does \
+                 not stand as the act left it — reload the panel"
+                .into());
+        }
+        self.refresh_proofing_paint();
+        // Persistence verified against the
+        // file itself, exact entry only
+        // (Dot PR #35 P2): an add persists
+        // exactly when the file holds the
+        // word; a removal persists exactly
+        // when a wired file no longer holds
+        // it. Unwired, both stand in this
+        // process only.
+        let persistence = match &self.custom_dictionary {
+            None => DictionaryPersistence::SessionOnly,
+            Some(path) => {
+                // The checked reader, not a
+                // plain contains: a file that
+                // no longer decodes reads as
+                // holding nothing, and a
+                // removal over it must not
+                // claim persistence from that
+                // silence.
+                if wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+                    .is_ok_and(|words| words.iter().any(|w| w == &word) == add)
+                {
+                    DictionaryPersistence::SavedToFile
+                } else {
+                    DictionaryPersistence::NotSaved
+                }
+            }
+        };
+        for pending_word in &pending {
+            if !(add && *pending_word == word) {
+                wordcraft_engine::proof::remove_word(pending_word);
+            }
+        }
+        self.refresh_proofing_paint();
+        self.note_dictionary_disk_words();
+        Ok(DictionaryWordReport {
+            word,
+            changed: standing_before != add,
+            persistence,
+        })
+    }
+
+    /// Add a word to the custom
+    /// dictionary (batch 49), verified as
+    /// [`Self::dictionary_word_act`]
+    /// states. Adding a word already
+    /// standing still runs and verifies,
+    /// and the report says nothing
+    /// changed.
+    pub fn add_custom_dictionary_word(
+        &mut self,
+        typed: &str,
+    ) -> Result<DictionaryWordReport, String> {
+        self.dictionary_word_act(typed, true)
+    }
+
+    /// Remove a word from the custom
+    /// dictionary (batch 49), verified as
+    /// [`Self::dictionary_word_act`]
+    /// states: the word squiggles again
+    /// wherever it occurs. Removing a
+    /// word not standing still runs and
+    /// verifies, and the report says
+    /// nothing changed.
+    pub fn remove_custom_dictionary_word(
+        &mut self,
+        typed: &str,
+    ) -> Result<DictionaryWordReport, String> {
+        self.dictionary_word_act(typed, false)
     }
 
     /// A folder path as the engine stores
@@ -23127,6 +23775,27 @@ mod macros_tests;
 /// edit, and each taking effect live —
 /// squiggles for the proofing toggles,
 /// typing for the editing ones.
+/// The custom dictionary is process-
+/// global in the engine and wiring a
+/// dictionary file clears and reloads
+/// the whole list, so every test that
+/// wires one — spellcheck (batch 18)
+/// and options (batch 49) alike —
+/// serializes on this lock; unique
+/// nonsense words keep the rest from
+/// un-flagging each other's squiggles
+/// whatever order the parallel test
+/// threads run in.
+#[cfg(test)]
+static DICTIONARY_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+fn dictionary_wire_guard() -> std::sync::MutexGuard<'static, ()> {
+    DICTIONARY_WIRE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 #[cfg(test)]
 mod options_tests;
 

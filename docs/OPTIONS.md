@@ -1,4 +1,4 @@
-# Options (batches 44–48)
+# Options (batches 44–49)
 
 An Options panel in the GPUI frontend: the
 proofing, editing, view, regional,
@@ -44,12 +44,15 @@ persists the record between runs (batch
   moves pages batch 47 — Marks, Colours,
   and Moves one at a time inside the
   section), and **Save** (batch 48).
-  Only Save paints a text field (the
-  folder): typing, Tab, and Backspace
-  submit nothing in every other section
-  and Enter reloads there, like Themes;
-  in Save, Enter sets the folder and Tab
-  stays in the field.
+  Proofing paints the custom-dictionary
+  word field (batch 49) and Save the
+  folder field: typing, Tab, and
+  Backspace submit nothing in every
+  other section and Enter reloads
+  there, like Themes; in Proofing,
+  Enter adds the word, in Save it sets
+  the folder, and Tab stays in the
+  field the section shown paints.
 - **Proofing toggles**, each with a live
   consumer verified in the engine/layout:
   *Check spelling as you type* (the live
@@ -73,6 +76,81 @@ persists the record between runs (batch
   protected document is no bar (the engine
   classifies the command pure: the options
   are the user's, not the document's).
+- **Custom dictionary** (batch 49), in
+  Proofing under the toggles: the words
+  proofing accepts in every language and
+  never squiggles, listed sorted and
+  paged six at a time, each row's
+  *Remove* carrying the whole word it
+  shows. The word field and *Add word*
+  (or Enter) join a word to the list as
+  the engine stores it — trimmed,
+  lower-cased, composed, one word of at
+  most 64 characters; anything else
+  refuses before any command runs with
+  the draft standing. An added word
+  stops squiggling at once and a removed
+  word flags again, wherever each
+  stands; adding what already stands and
+  removing what does not say so and
+  change nothing. Each act runs exactly
+  one intent, its answer is held to the
+  whole options state and the dictionary
+  as they then stand, and the preferences
+  record beside the act stands as it
+  stood — persistence here is the
+  dictionary file's, not the record's:
+  the engine saves the wired file inside
+  the act and swallows a save failure, so
+  the status verifies the file itself
+  under the loader's exact rules and
+  states saved-to-the-dictionary-file,
+  session-only (no file configured), or
+  not saved although a file is wired,
+  never claiming a save that did not
+  land. Each act is one coordinated
+  write under an advisory lock beside
+  the dictionary file, held from the
+  sync read through the save: memory
+  merges with the file as it now stands
+  against the last verified baseline —
+  an external removal or re-add is
+  followed, a local word whose save
+  could not land is kept for the
+  session as its status said — so the
+  latest file plus the explicit delta
+  is what stands — pending removals
+  ride every act's delta too, so a
+  removal whose save could not land is
+  never restored by an unrelated add.
+  A lock held past the short wait
+  refuses by name for a retry; a lock
+  that cannot be taken at all makes
+  the act strictly memory-only with no
+  disk change (Dot PR #66 P2). A
+  dictionary file deleted or moved
+  aside while the editor is open is an
+  external reset: the next act keeps
+  only unsaved local deltas plus its
+  own, never recreating the old words
+  from stale memory; a file that
+  stands but cannot be decoded is a
+  different state: the act is strictly
+  memory-only with no disk change
+  until a reconciliation read
+  succeeds, and reports not saved. The suggestions panel's *Add to
+  Dictionary* shares the lock, the
+  merge, and the three persistence
+  states. An invalid draft refuses
+  before wiring is retried, creating no
+  dictionary file. The list is the
+  process's user dictionary — the same
+  one the suggestions panel's *Add to
+  Dictionary* feeds — not a document's;
+  the heading states its count. There is
+  no picker for where the dictionary
+  file lives: the host wires the
+  config-folder file, as before.
 - **Editing toggles**: *Typing replaces
   selected text* (off, typed text lands in
   front of the selection), *Overtype mode*
@@ -276,6 +354,13 @@ persists the record between runs (batch
   does not follow the setting; the
   panel states that rather than
   dressing the setting as Open's too.
+  The heading and the Save section state
+  one label for the folder (batch 49, Dot
+  PR #65 P3): unset reads *default save
+  folder not set* in both — never "the
+  working folder" in the heading beside
+  "none set" in Save — and a folder that
+  cannot start Save As says so in both.
   While balloons stand on Revisions,
   the warning that tracked deletions
   stand hidden paints on every section
@@ -296,7 +381,7 @@ persists the record between runs (batch
   named and never dressed as saved.
 - **The save trigger covers every
   preference act this frontend offers**
-  (batches 44–48): Options toggles,
+  (batches 44–49): Options toggles,
   choices, and the save folder, the Insert key switch, the
   toolbar Spellcheck toggle, Print Markup
   in the Print panel, and the word-count
@@ -331,7 +416,11 @@ persists the record between runs (batch
   values still ride the record whole),
   and the
   dictionaries / custom-dictionary /
-  user-templates folders. There are no language or
+  user-templates folders (the custom
+  dictionary's *words* stand in Proofing
+  since batch 49; where its file lives is
+  still the host's wiring, not a picker).
+  There are no language or
   dictionary-folder pickers in this panel:
   the proofing language itself is the
   toolbar Language menu, AutoCorrect has
@@ -354,7 +443,7 @@ persists the record between runs (batch
   (IME) unchanged. The screenshot fixtures
   (`WC_DEMO_BATCH44`, `WC_DEMO_BATCH45`,
   `WC_DEMO_BATCH46`, `WC_DEMO_BATCH47`,
-  `WC_DEMO_BATCH48`)
+  `WC_DEMO_BATCH48`, `WC_DEMO_BATCH49`)
   open the panel on Proofing over a
   scripted misspelling, on View over
   warm-cream paper with spaces and
@@ -365,7 +454,12 @@ persists the record between runs (batch
   with the changed-lines bar on the left,
   on Tracking's Colours page over a
   tracked insertion and deletion in
-  chosen colours, and on Save over the
+  chosen colours, on Save over the
   temp folder standing as the default
-  file location, session-only: they
-  read and write no real preferences.
+  file location, and on Proofing with a
+  nonsense word typed in the dictionary
+  field over that word squiggling in the
+  text, session-only: they
+  read and write no real preferences,
+  and the batch-49 fixture adds no
+  dictionary word.

@@ -1468,3 +1468,996 @@ fn save_folder_home_prefix_expands_as_the_engine_stores_it() {
     );
     assert_eq!(v.default_file_location_dir(), Some(home));
 }
+
+#[test]
+fn dictionary_add_remove_live_and_move_alone() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
+    // Batch 49: the custom dictionary
+    // editor's acts — a typed word joins
+    // the list as stored (trimmed,
+    // lower-cased) and stops squiggling
+    // at once; removing it flags again.
+    // Exactly that word moves: the whole
+    // options state and the preferences
+    // record beside the act stand, no
+    // document edit or undo step stands,
+    // and the content revision does not
+    // move. Unwired, persistence is
+    // honestly session-only.
+    let word = "zxqdictfortyninezz";
+    let mut v = view(&format!("A {word} word."));
+    assert!(squiggles(&mut v) >= 1, "nonsense word flagged");
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == word),
+        "word not standing yet"
+    );
+    let state_before = v.options_state().unwrap();
+    let record_before = v.preferences_snapshot();
+    let revision = v.content_revision();
+    let paint = v.paint_generation();
+
+    let report = v
+        .add_custom_dictionary_word(&format!("  {}  ", word.to_uppercase()))
+        .unwrap();
+    assert_eq!(
+        report,
+        DictionaryWordReport {
+            word: word.to_string(),
+            changed: true,
+            persistence: DictionaryPersistence::SessionOnly,
+        },
+        "stored as the engine keys it, session-only unwired"
+    );
+    assert_eq!(squiggles(&mut v), 0, "added word accepted at once");
+    assert!(v.paint_generation() > paint, "scenes refreshed");
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == word),
+        "word stands in the list"
+    );
+    // Sorted as the engine keeps them.
+    let words = v.custom_dictionary_words();
+    let mut sorted = words.clone();
+    sorted.sort();
+    assert_eq!(words, sorted, "dictionary list stands sorted");
+
+    // Adding what stands changes nothing
+    // and says so.
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert!(!report.changed, "already standing adds nothing");
+    assert_eq!(squiggles(&mut v), 0);
+
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert_eq!(
+        report,
+        DictionaryWordReport {
+            word: word.to_string(),
+            changed: true,
+            persistence: DictionaryPersistence::SessionOnly,
+        }
+    );
+    assert!(squiggles(&mut v) >= 1, "removed word flags again");
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == word),
+        "word left the list"
+    );
+
+    // Removing what does not stand
+    // changes nothing and says so.
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert!(!report.changed, "not standing removes nothing");
+
+    assert_eq!(v.options_state().unwrap(), state_before);
+    assert_eq!(v.preferences_snapshot(), record_before);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), format!("A {word} word."));
+}
+
+#[test]
+fn dictionary_refusals_change_nothing() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
+    // Batch 49: a word the engine's rule
+    // refuses — empty, two words,
+    // overlong, control-carrying —
+    // refuses before any command runs,
+    // for add and remove alike, and the
+    // list, options, and record stand
+    // exactly as they stood.
+    let mut v = view("Body text");
+    let words_before = v.custom_dictionary_words();
+    let state_before = v.options_state().unwrap();
+    let record_before = v.preferences_snapshot();
+    let revision = v.content_revision();
+    for typed in ["", "   ", "two words", "zxq\u{7}bellzz", &"z".repeat(65)] {
+        assert!(
+            v.add_custom_dictionary_word(typed).is_err(),
+            "{typed:?} refuses to add"
+        );
+        assert!(
+            v.remove_custom_dictionary_word(typed).is_err(),
+            "{typed:?} refuses to remove"
+        );
+    }
+    // The refusal names the rule, never a
+    // bare failure.
+    let err = v.add_custom_dictionary_word("two words").unwrap_err();
+    assert!(err.contains("one word of at most 64"), "{err}");
+    assert_eq!(v.custom_dictionary_words(), words_before);
+    assert_eq!(v.options_state().unwrap(), state_before);
+    assert_eq!(v.preferences_snapshot(), record_before);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+}
+
+#[test]
+fn dictionary_word_stores_composed() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
+    // Batch 49: a decomposed typed word
+    // stands composed, as the engine
+    // keys it, so the list, the answer,
+    // and the file all name the same
+    // entry.
+    let decomposed = "zxqcafe\u{301}zz";
+    let composed = "zxqcaf\u{e9}zz";
+    let mut v = view("Body text");
+    let report = v.add_custom_dictionary_word(decomposed).unwrap();
+    assert_eq!(report.word, composed);
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == composed),
+        "composed entry stands"
+    );
+    let report = v.remove_custom_dictionary_word(decomposed).unwrap();
+    assert_eq!(report.word, composed);
+    assert!(report.changed);
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == composed),
+        "composed entry removed"
+    );
+}
+
+#[test]
+fn dictionary_answer_oracle_refuses_a_lying_answer() {
+    // Batch 49: the answer oracle itself
+    // — an answer naming no dictionary,
+    // an entry not as stored, the list
+    // out of order, or the acted word
+    // standing against the act refuses,
+    // so a broken engine answer can
+    // never dress the intent as landed.
+    let word = "zxqoraclezz";
+    let good = serde_json::json!({ "dictionary": ["apple", word] });
+    assert!(DocumentView::verified_dictionary_answer(&good, word, true).is_ok());
+    assert!(DocumentView::verified_dictionary_answer(&good, word, false).is_err());
+    for bad in [
+        serde_json::json!({}),
+        serde_json::json!({ "dictionary": "apple" }),
+        serde_json::json!({ "dictionary": [42] }),
+        serde_json::json!({ "dictionary": ["Apple", word] }),
+        serde_json::json!({ "dictionary": [word, "apple"] }),
+        serde_json::json!({ "dictionary": [word, word] }),
+        serde_json::json!({ "dictionary": ["apple"] }),
+    ] {
+        assert!(
+            DocumentView::verified_dictionary_answer(&bad, word, true).is_err(),
+            "{bad} refuses"
+        );
+    }
+}
+
+#[test]
+fn protected_document_dictionary_still_changes() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
+    // Batch 49: the dictionary is the
+    // user's, not the document's — the
+    // command is pure and protection
+    // bars none of it.
+    let word = "zxqprotecteddictzz";
+    let mut v = view(&format!("A {word} word."));
+    v.session.doc.settings.protection = Some("readOnly".into());
+    assert!(squiggles(&mut v) >= 1);
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert!(report.changed);
+    assert_eq!(squiggles(&mut v), 0, "added under protection");
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert!(report.changed);
+    assert!(squiggles(&mut v) >= 1, "removed under protection");
+}
+
+#[test]
+fn dictionary_wired_add_remove_persist_and_reload() {
+    // Batch 49: wired to a dictionary
+    // file, an add persists as an exact
+    // entry and a fresh view wiring the
+    // same file accepts the word; a
+    // removal persists too, and after it
+    // the reloaded word flags again. The
+    // preferences record beside both
+    // acts stands — persistence here is
+    // the dictionary file's, never the
+    // record's.
+    let _guard = dictionary_wire_guard();
+    let word = "zxqwiredictzz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-dict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let dict = dir.join("custom-dictionary.txt");
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert!(squiggles(&mut v) >= 1, "flagged before adding");
+    let record_before = v.preferences_snapshot();
+
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert!(report.changed, "{report:?}");
+    assert_eq!(squiggles(&mut v), 0);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        saved.lines().any(|line| line == word),
+        "exact entry in the file: {saved:?}"
+    );
+    assert_eq!(v.preferences_snapshot(), record_before);
+
+    let mut reopened = view(&format!("A {word} again."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut reopened), 0, "dictionary reloads");
+
+    let report = reopened.remove_custom_dictionary_word(word).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert!(report.changed, "{report:?}");
+    assert!(squiggles(&mut reopened) >= 1, "flags again at once");
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == word),
+        "entry left the file: {saved:?}"
+    );
+    assert_eq!(reopened.preferences_snapshot(), record_before);
+
+    let mut reloaded = view(&format!("A {word} once more."));
+    reloaded.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        squiggles(&mut reloaded) >= 1,
+        "removal reloads: the word flags again"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dictionary_remove_forced_save_failure_not_persisted() {
+    // Batch 49: the engine swallows a
+    // dictionary save failure, so a
+    // removal whose save cannot land —
+    // the file corrupted after wiring —
+    // reports not-persisted, leaves the
+    // file byte-identical, and still
+    // removes the word in memory; a
+    // reload then brings it back,
+    // exactly as the report stated.
+    let _guard = dictionary_wire_guard();
+    let word = "zxqdictsavefailzz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-fail-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    let mut v = view(&format!("A {word} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert!(report.changed, "{report:?}");
+    assert_eq!(squiggles(&mut v), 0);
+
+    let mut corrupt = std::fs::read(&dict).unwrap();
+    corrupt.push(0xff);
+    std::fs::write(&dict, &corrupt).unwrap();
+
+    let report = v.remove_custom_dictionary_word(word).unwrap();
+    assert!(report.changed, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "forced save failure is not persistence, and not session-only either: {report:?}"
+    );
+    assert!(squiggles(&mut v) >= 1, "removed in memory at once");
+    assert_eq!(
+        std::fs::read(&dict).unwrap(),
+        corrupt,
+        "failed save left the file byte-identical"
+    );
+
+    // Reload from the word's exact entry
+    // restored: it stands again, as the
+    // not-persisted report promised.
+    std::fs::write(&dict, format!("{word}\n")).unwrap();
+    let mut reopened = view(&format!("A {word} again."));
+    reopened.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut reopened), 0, "word reloads");
+    reopened.remove_custom_dictionary_word(word).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dictionary_removal_survives_another_instances_add() {
+    // Batch 49 (Dot PR #66 P2): two
+    // instances share the dictionary
+    // file. Both load "alpha"; instance
+    // A removes it (the file no longer
+    // holds it); instance B, whose
+    // memory still holds "alpha", adds
+    // an unrelated word. B's act syncs
+    // to the latest file first, so its
+    // save cannot resurrect "alpha" —
+    // a fresh load holds B's word and
+    // not A's removal. Simulated at the
+    // file level, as the two processes
+    // share nothing but the file.
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqalphadictzz";
+    let beta = "zxqbetadictzz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+
+    // Instance B loads the file as it
+    // stands, alpha included.
+    let mut b = view(&format!("A {alpha} and {beta} here."));
+    b.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        b.custom_dictionary_words().iter().any(|w| w == alpha),
+        "B loaded alpha"
+    );
+
+    // Instance A removes alpha: its
+    // confirmed act leaves the file
+    // without it. B's memory is stale.
+    std::fs::write(&dict, "").unwrap();
+    assert!(
+        b.custom_dictionary_words().iter().any(|w| w == alpha),
+        "B's memory still holds alpha"
+    );
+
+    // B adds beta. The act syncs to the
+    // latest file plus its own delta.
+    let report = b.add_custom_dictionary_word(beta).unwrap();
+    assert!(report.changed, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        saved.lines().any(|line| line == beta),
+        "beta saved: {saved:?}"
+    );
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha not resurrected: {saved:?}"
+    );
+    assert!(
+        !b.custom_dictionary_words().iter().any(|w| w == alpha),
+        "alpha left B's memory too"
+    );
+
+    // A fresh load holds beta, not alpha.
+    let mut fresh = view(&format!("A {alpha} and {beta} again."));
+    fresh.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        !fresh.custom_dictionary_words().iter().any(|w| w == alpha),
+        "fresh load: alpha stays removed"
+    );
+    assert!(
+        fresh.custom_dictionary_words().iter().any(|w| w == beta),
+        "fresh load: beta stands"
+    );
+    fresh.remove_custom_dictionary_word(beta).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dictionary_readd_by_another_instance_survives_unrelated_add() {
+    // Batch 49 (Dot PR #66 P2, opposite
+    // ordering): A removes alpha, B's
+    // unrelated add syncs it away, then
+    // A re-adds alpha and verifies it
+    // saved. B's next unrelated add must
+    // not treat alpha as stale cleanup:
+    // the baseline moved with B's last
+    // verified file, the re-add is an
+    // external change, and the merge
+    // keeps it.
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqreaddalphazz";
+    let beta = "zxqreaddbetazz";
+    let gamma = "zxqreaddgammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-readd-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    let mut b = view("Body text");
+    b.wire_custom_dictionary(&dict).unwrap();
+
+    // A removes alpha; B adds beta and
+    // alpha stays removed.
+    std::fs::write(&dict, "").unwrap();
+    b.add_custom_dictionary_word(beta).unwrap();
+    assert_eq!(std::fs::read_to_string(&dict).unwrap(), format!("{beta}\n"));
+
+    // A re-adds alpha, verified saved.
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+
+    // B adds gamma: alpha stands.
+    let report = b.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    for word in [alpha, beta, gamma] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} stands in the file: {saved:?}"
+        );
+        assert!(
+            b.custom_dictionary_words().iter().any(|w| w == word),
+            "{word} stands in memory"
+        );
+    }
+    for word in [alpha, beta, gamma] {
+        b.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dictionary_unsaved_word_survives_unrelated_add_and_retry() {
+    // Batch 49 (Dot PR #66 P2): a
+    // readable dictionary file that
+    // cannot currently accept writes.
+    // Adding alpha reports NotSaved and
+    // alpha stands for this session;
+    // adding unrelated beta must not
+    // classify alpha as another
+    // instance's deletion — the file
+    // never moved from the baseline, so
+    // alpha is a local unsaved delta and
+    // is kept. Once writes recover, the
+    // next act saves all three.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqunsavedalphazz";
+    let beta = "zxqunsavedbetazz";
+    let gamma = "zxqunsavedgammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-unsaved-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, "").unwrap();
+    let mut v = view(&format!("A {alpha} and {beta} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert!(squiggles(&mut v) >= 1, "both words flagged");
+
+    // Writes cannot land: folder and
+    // file read-only. The lock file
+    // cannot be created either, so the
+    // act proceeds unlocked and reports
+    // not saved.
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let report = v.add_custom_dictionary_word(alpha).unwrap();
+    assert!(report.changed, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    let report = v.add_custom_dictionary_word(beta).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == alpha),
+        "alpha kept for this session"
+    );
+    assert_eq!(squiggles(&mut v), 0, "both stand in this session");
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        "",
+        "nothing reached the file"
+    );
+
+    // Writes recover: the next act saves
+    // the unsaved deltas with its own.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    for word in [alpha, beta, gamma] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved on retry: {saved:?}"
+        );
+    }
+    for word in [alpha, beta, gamma] {
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dictionary_act_refuses_while_another_instance_holds_the_lock() {
+    // Batch 49 (Dot PR #66 P2): the
+    // coordinated write — while another
+    // instance holds the dictionary
+    // lock, an act waits, then refuses
+    // by name changing nothing, rather
+    // than reading and saving around it.
+    let _guard = dictionary_wire_guard();
+    let word = "zxqlockbusydictzz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-lock-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, "").unwrap();
+    let mut v = view("Body text");
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    let held = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    held.try_lock().unwrap();
+
+    let err = v.add_custom_dictionary_word(word).unwrap_err();
+    assert!(err.contains("busy in another window"), "{err}");
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == word),
+        "nothing added while locked"
+    );
+    assert_eq!(std::fs::read_to_string(&dict).unwrap(), "");
+
+    drop(held);
+    let report = v.add_custom_dictionary_word(word).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    v.remove_custom_dictionary_word(word).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dictionary_unwritable_lock_sidecar_is_memory_only_no_disk_change() {
+    // Batch 49 (Dot PR #66 P2): a wired
+    // dictionary that is writable while
+    // its lock sidecar is not. The act
+    // must not save uncoordinated: it
+    // is strictly memory-only, reports
+    // NotSaved, and the file is
+    // byte-identical. Once the sidecar
+    // is writable again, the next
+    // coordinated act carries the delta.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqsidecaralphazz";
+    let beta = "zxqsidecarbetazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-sidecar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, "").unwrap();
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut v = view("Body text");
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    let report = v.add_custom_dictionary_word(alpha).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(v.custom_dictionary_words().iter().any(|w| w == alpha));
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        "",
+        "no uncoordinated disk change"
+    );
+
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let report = v.add_custom_dictionary_word(beta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    for word in [alpha, beta] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} carried by the coordinated act: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dictionary_failed_remove_survives_external_add_and_recovery() {
+    // Batch 49 (Dot PR #66 P2): pending
+    // removals are deltas too. Removing
+    // alpha while writes cannot land
+    // leaves alpha on disk and out of
+    // memory; an unrelated add in the
+    // same state must not restore it,
+    // and after another editor adds beta
+    // and writes recover, the next act
+    // saves beta+gamma without alpha.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqpendremovealphazz";
+    let beta = "zxqpendremovebetazz";
+    let gamma = "zxqpendremovegammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-pendrm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    let mut v = view(&format!("A {alpha} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut v), 0, "alpha stands from the file");
+
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let report = v.remove_custom_dictionary_word(alpha).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(!v.custom_dictionary_words().iter().any(|w| w == alpha));
+    let report = v.add_custom_dictionary_word(beta).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == alpha),
+        "unrelated add does not restore the pending removal"
+    );
+    assert!(v.custom_dictionary_words().iter().any(|w| w == beta));
+
+    // Writes recover; another editor has
+    // added beta to the file meanwhile.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha stays removed after recovery: {saved:?}"
+    );
+    for word in [beta, gamma] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    assert!(squiggles(&mut v) >= 1, "alpha flagged again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dictionary_pending_remove_survives_external_add_while_write_fails() {
+    // Batch 49 (Dot PR #66 P2): the
+    // external edit becomes visible
+    // before this editor's write failure
+    // lifts. Sync's intermediate saves
+    // merge alpha back into memory on
+    // their way to failing; pending
+    // intent is held independently and
+    // reconciled after, so alpha stays
+    // removed in-session and after
+    // recovery.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqpendvisalphazz";
+    let beta = "zxqpendvisbetazz";
+    let gamma = "zxqpendvisgammazz";
+    let delta = "zxqpendvisdeltazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-pendvis-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    // The lock sidecar exists and stays
+    // writable, so acts are coordinated;
+    // only the dictionary write fails.
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
+    let mut v = view(&format!("A {alpha} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let report = v.remove_custom_dictionary_word(alpha).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::NotSaved);
+
+    // Another editor adds beta; this
+    // editor still cannot write.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == alpha),
+        "alpha stays removed in-session"
+    );
+    for word in [beta, gamma] {
+        assert!(
+            v.custom_dictionary_words().iter().any(|w| w == word),
+            "{word} stands in-session"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{alpha}\n{beta}\n"),
+        "file untouched while writes fail"
+    );
+
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let report = v.add_custom_dictionary_word(delta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha stays removed after recovery: {saved:?}"
+    );
+    for word in [beta, gamma, delta] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dictionary_deleted_file_is_external_reset_not_stale_resurrection() {
+    // Batch 49 (Dot PR #66 P2): the
+    // user resets the dictionary by
+    // moving the wired file aside while
+    // the editor stays open. The next
+    // unrelated add must preserve the
+    // reset — latest file (absent) plus
+    // the explicit delta — not recreate
+    // every old word from stale memory.
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqresetalphazz";
+    let beta = "zxqresetbetazz";
+    let gamma = "zxqresetgammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    let mut v = view(&format!("A {alpha} and {gamma} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert!(v.custom_dictionary_words().iter().any(|w| w == alpha));
+
+    std::fs::rename(&dict, dir.join("custom-dictionary.txt.bak")).unwrap();
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{gamma}\n"),
+        "only the explicit delta stands"
+    );
+    assert_eq!(v.custom_dictionary_words(), vec![gamma.to_string()]);
+    assert!(squiggles(&mut v) >= 1, "alpha flagged again after reset");
+
+    // A fresh reload sees the same.
+    let mut fresh = view(&format!("A {alpha} and {gamma} here."));
+    fresh.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(fresh.custom_dictionary_words(), vec![gamma.to_string()]);
+    fresh.remove_custom_dictionary_word(gamma).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dictionary_unreadable_file_is_unknown_not_external_reset() {
+    // Batch 49 (Dot PR #66 P2): only a
+    // positively identified NotFound is
+    // an external reset. A standing file
+    // that cannot be read is unknown:
+    // sync applies no reset cleanup, the
+    // verified words and baseline stand,
+    // and a later valid read sees the
+    // same words.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqunknownalphazz";
+    let gamma = "zxqunknowngammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-unknown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
+    let mut v = view(&format!("A {alpha} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(
+        v.dictionary_disk_words,
+        Some([alpha.to_string()].into_iter().collect())
+    );
+    assert_eq!(
+        DocumentView::dictionary_disk_state(&dir.join("absent.txt")),
+        Some(std::collections::HashSet::new()),
+        "positively absent is empty"
+    );
+
+    // Standing but unreadable: metadata
+    // answers, the read cannot.
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        DocumentView::dictionary_disk_state(&dict),
+        None,
+        "unreadable is unknown, never empty"
+    );
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == alpha),
+        "verified word not cleared by a failed probe"
+    );
+    assert!(
+        v.dictionary_disk_words
+            .as_ref()
+            .is_some_and(|words| words.contains(alpha)),
+        "baseline not cleared by a failed probe"
+    );
+    let _ = report;
+
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        DocumentView::dictionary_disk_state(&dict).map(|words| words.contains(alpha)),
+        Some(true),
+        "valid read sees the same words"
+    );
+    for word in [alpha, gamma] {
+        let _ = v.remove_custom_dictionary_word(word);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dictionary_unknown_disk_state_act_writes_nothing() {
+    // Batch 49 (Dot PR #66 P2): editor A
+    // removed alpha and saved; editor B
+    // still holds alpha and its
+    // reconciliation read fails. B's act
+    // is strictly memory-only — no
+    // persistence command runs — so even
+    // if a later engine read would
+    // succeed, alpha is not written back.
+    // Once reads recover, the next act
+    // reconciles and saves without alpha.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqunknownwritealphazz";
+    let beta = "zxqunknownwritebetazz";
+    let gamma = "zxqunknownwritegammazz";
+    let delta = "zxqunknownwritedeltazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-unknownwr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
+    let mut v = view("Body text");
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    // A removes alpha and saves; B's
+    // read then fails.
+    std::fs::write(&dict, format!("{beta}\n")).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == gamma),
+        "gamma stands for this session"
+    );
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{beta}\n"),
+        "the unknown-state act wrote nothing"
+    );
+
+    // Reads recovered: reconcile and save.
+    let report = v.add_custom_dictionary_word(delta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha stays removed: {saved:?}"
+    );
+    for word in [beta, gamma, delta] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
