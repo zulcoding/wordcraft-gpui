@@ -566,9 +566,12 @@ stands at the click.
   on the caret section stands beside a
   style or width act there. The themes
   rows stand at a tighter gap from this
-  batch so the section style/width row
-  fits the window with Reload and the
-  footer painted.
+  batch, and the panel footer states
+  its limits more shortly, so the
+  section style/width row fits the
+  window with Reload and the footer
+  painted (CI dispatch failures at the
+  first head, fixed at the next).
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is

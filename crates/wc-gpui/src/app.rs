@@ -23158,8 +23158,9 @@ impl Render for Shell {
                     // the document carries matches no
                     // button. Reload re-reads as it now
                     // stands. The rows stand at the
-                    // tighter gap: at the wider one
-                    // the section style/width row
+                    // tighter gap, within and between
+                    // rows: at the wider one the
+                    // section style/width row
                     // (batch 61) pushed Reload and
                     // the footer past the window's
                     // foot, as a row of their own did
@@ -23181,7 +23182,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child("Apply a theme:"));
                             for (index, theme) in state.themes.iter().enumerate() {
                                 let current = *theme == state.current;
@@ -23225,7 +23226,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child("Theme colours:"));
                             for (index, choice) in
                                 state.choices.iter().enumerate()
@@ -23276,7 +23277,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child("Theme fonts:"));
                             for (index, choice) in
                                 state.choices.iter().enumerate()
@@ -23338,7 +23339,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child("Style set:"));
                             for (index, set) in
                                 state.style_sets.iter().enumerate()
@@ -23380,7 +23381,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child("Paragraph spacing:"));
                             for (index, preset) in
                                 state.spacing.iter().enumerate()
@@ -23434,7 +23435,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(format!(
                                     "Font sizes ({}):",
                                     state.font_size_standing
@@ -23497,7 +23498,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(format!(
                                     "Page colour ({standing}{picture_note}):"
                                 )));
@@ -23594,7 +23595,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(
                                     "Page borders (whole document):",
                                 ));
@@ -23677,7 +23678,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(format!(
                                     "Page borders (this section, {} of {}):",
                                     state.caret_section_index + 1,
@@ -23971,7 +23972,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(format!(
                                     "Page border style and width (this section, {} \
                                      of {}; {section_border_standing}):",
@@ -24203,7 +24204,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(format!(
                                     "Page border style and width (whole document; {border_standing}):"
                                 )));
@@ -24392,7 +24393,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child("Page border colour (whole document):"));
                             {
                                 let checked = state
@@ -24541,7 +24542,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child("Page border sides (whole document):"));
                             for (index, choice) in state.border_sides.iter().enumerate() {
                                 let label = if choice.standing {
@@ -24674,7 +24675,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(format!(
                                     "Watermark ({standing}):"
                                 )));
@@ -24766,7 +24767,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_2()
+                                .gap_1()
                                 .child(div().child(
                                     "Watermark layout and colour:",
                                 ));
@@ -24869,7 +24870,7 @@ impl Render for Shell {
                             .flex_row()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
+                            .gap_1()
                             .child(
                                 entry(
                                     "themes-reload".to_string(),
@@ -24886,58 +24887,35 @@ impl Render for Shell {
                             ),
                     )
                     .child(div().text_color(rgb(palette::TEXT_DIM)).child(
-                        "These are the engine's built-in themes only — there is \
-                         no custom-theme creation or import here. Theme colours \
-                         and theme fonts apply one theme's accent or font pair \
-                         alone, leaving the theme name standing as it was; a \
-                         style set replaces the built-in style definitions \
-                         (custom styles stand) and re-applies the standing \
-                         theme fonts and accent, and no set is checked — the \
-                         document records no standing set name. Applying \
-                         one sets the heading and body theme fonts and accent \
-                         colours and rewrites the fonts the document's styles \
-                         carry (custom styles included; inheriting styles follow \
-                         the document default) and the heading styles' accent \
-                         colour to match; direct run formatting stands. The \
-                         checked theme is the exact name the document carries — \
-                         a custom or variant name matches no button until a \
-                         theme is picked — and clicking it changes nothing, so \
-                         style tweaks are never silently overwritten \
-                         (re-applying to reset is not offered). \
-                         Paragraph spacing rewrites the document defaults and \
-                         built-in paragraph styles (custom styles stand) and \
-                         is checked only where a preset stands whole. Font \
-                         sizes step every style's size at once — custom, \
-                         character, and table styles included — while direct \
-                         run formatting stands, and no step is checked. Page \
-                         colour paints the page over the screen paper tint \
-                         and clears a standing page picture; an imported \
-                         colour outside the offered tints matches no button. \
-                         Page borders apply to the whole document — the \
-                         standard box or none on every section, in an \
-                         offered style, width, and colour (or automatic, \
-                         no colour recorded) laid 24 pt from the \
-                         page edge — and each side toggles alone beside \
-                         the others' line, checked where it paints; \
-                         box, none, sides, style, and width also apply \
-                         to this section alone, whose record alone \
-                         governs them; colour is whole-document; mixed \
-                         borders check neither \
-                         whole-document box button and leave its sides \
-                         unavailable, per-side borders check neither \
-                         either, while a uniform \
-                         imported line stands in its own words and \
-                         matches no style, width, or colour it is not. A \
-                         watermark text paints under the body on \
-                         every page; applying one keeps a standing \
-                         watermark's diagonal, colour, font, \
-                         transparency, and authored size, and a \
-                         custom text matches no button. Its layout \
-                         and colour move alone beside the text — with \
-                         no watermark, or a blank one, those buttons \
-                         refuse rather than record a blank mark — and \
-                         an imported colour outside the offered \
-                         palette matches no button. Enter reloads.",
+                        "Built-in themes only — no custom-theme creation or \
+                         import here. Theme colours and fonts apply one \
+                         theme's accent or font pair alone, leaving the \
+                         theme name standing; a style set replaces the \
+                         built-in style definitions (custom styles stand) \
+                         and no set is checked — the document records no \
+                         standing set name. The checked theme is the exact \
+                         name the document carries — a custom or variant \
+                         name matches no button — and clicking it changes \
+                         nothing, so style tweaks are never silently \
+                         overwritten. Paragraph spacing is checked only \
+                         where a preset stands whole; font sizes step every \
+                         style at once and no step is checked. Page colour \
+                         paints over the screen paper tint and clears a \
+                         standing page picture. Page borders: box, none, \
+                         style, width, colour (or automatic), and sides for \
+                         the whole document, laid 24 pt from the page edge; \
+                         box, none, sides, style, and width also for this \
+                         section alone, whose record alone governs them; \
+                         colour is whole-document. Mixed borders check \
+                         neither whole-document box button and leave its \
+                         sides unavailable; a uniform imported line stands \
+                         in its own words and matches no style, width, or \
+                         colour it is not. A watermark paints under the \
+                         body; applying a text keeps its diagonal, colour, \
+                         font, transparency, and authored size, and layout \
+                         or colour with no watermark (or a blank one) \
+                         refuses rather than record a blank mark. Enter \
+                         reloads.",
                     ))
                 }
                 LinksMode::Templates => {
