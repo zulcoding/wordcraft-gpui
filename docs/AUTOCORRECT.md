@@ -99,7 +99,7 @@ as they stand when it lands.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH41=1` scripts a custom entry
   (`wc` → `WordCraft`) and exception
-  (`approx.`) beside the built-ins with
+  (`dept.`) beside the built-ins with
   *Bold* and _italic_ formatting on, the
   AutoCorrect panel open on the entries'
   last page where the custom entry stands

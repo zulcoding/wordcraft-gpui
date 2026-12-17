@@ -2749,7 +2749,7 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         // `Shell::new` on the entries' last
         // page, where the custom entry stands.
         let _ = doc.add_autocorrect_entry("wc", "WordCraft");
-        let _ = doc.add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "approx.");
+        let _ = doc.add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "dept.");
         let _ = doc.set_autocorrect_option(AutoCorrectOption::BoldItalic, true);
         let _ = doc.nav("caret.docStart", false);
     }
@@ -31908,7 +31908,7 @@ mod tests {
             state
                 .exceptions
                 .iter()
-                .any(|row| row.word == "approx." && !row.built_in)
+                .any(|row| row.word == "dept." && !row.built_in)
         );
     }
 

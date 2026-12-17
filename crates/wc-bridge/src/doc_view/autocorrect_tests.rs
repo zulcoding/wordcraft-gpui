@@ -267,9 +267,9 @@ fn exceptions_add_delete_and_restore() {
     // A new first-letter exception, stored
     // lowercased as the engine stores it.
     let report = v
-        .add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "Approx.")
+        .add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "Dept.")
         .unwrap();
-    assert_eq!(report.word, "approx.");
+    assert_eq!(report.word, "dept.");
     assert!(!report.built_in);
     assert!(!report.restored_built_in);
     assert!(!report.already_standing);
@@ -279,12 +279,12 @@ fn exceptions_add_delete_and_restore() {
         state
             .exceptions
             .iter()
-            .any(|row| row.word == "approx." && !row.built_in)
+            .any(|row| row.word == "dept." && !row.built_in)
     );
     // Adding it again changes nothing and says
     // it already stood.
     let report = v
-        .add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "approx.")
+        .add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "dept.")
         .unwrap();
     assert!(report.already_standing);
     assert_eq!(v.autocorrect_state().unwrap(), state);
@@ -292,7 +292,7 @@ fn exceptions_add_delete_and_restore() {
     let row = state
         .exceptions
         .iter()
-        .find(|row| row.word == "approx.")
+        .find(|row| row.word == "dept.")
         .unwrap()
         .clone();
     v.delete_autocorrect_exception(&row).unwrap();
@@ -487,7 +487,7 @@ fn protected_document_lists_and_options_still_change() {
     let state = v.autocorrect_state().unwrap();
     let row = entry_row(&state, "wc");
     v.delete_autocorrect_entry(&row).unwrap();
-    v.add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "approx.")
+    v.add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "dept.")
         .unwrap();
     assert_eq!(v.content_revision(), revision);
     assert!(!v.dirty());
