@@ -200,7 +200,7 @@ fn save_document_block_is_undoable_and_kept_in_the_file() {
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("Closing.docx");
     v.save_to(&path).unwrap();
-    let mut reopened = DocumentView::open_path(&path).unwrap();
+    let reopened = DocumentView::open_path(&path).unwrap();
     let state = reopened
         .building_blocks_state(BuildingBlockGallery::AutoText)
         .unwrap();
