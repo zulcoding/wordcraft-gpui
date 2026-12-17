@@ -4869,6 +4869,50 @@ fn page_border_section_colour_paints_on_the_caret_section_alone() {
         Some(0x1A_7F37),
         "the other section's colour stands beside automatic and black"
     );
+    // Automatic and recorded black stay
+    // distinct records per section through
+    // save and reopen (Dot PR #79 P3):
+    // both paint black, so only the
+    // reopened records can tell a
+    // writer/reader that collapses them
+    // on one section from one that keeps
+    // automatic automatic there beside a
+    // recorded black on the other.
+    v.nav("caret.docStart", false).unwrap();
+    assert!(v.apply_page_border_color_section(None).unwrap());
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(v.apply_page_border_color_section(Some(0x00_0000)).unwrap());
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch62-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page-border-section-automatic-black.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    reopened.nav("caret.docStart", false).unwrap();
+    let box_ = section_box(&mut reopened);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, None),
+        "automatic reopens with no colour recorded on the first section"
+    );
+    assert_eq!(
+        sides(&mut reopened, 0, LineStroke::BorderDashed, 3.0, 0x00_0000),
+        (true, true, true, true),
+        "reopened automatic paints black on the first section"
+    );
+    reopened.nav("caret.docEnd", false).unwrap();
+    let box_ = section_box(&mut reopened);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("single", 1.0, Some(0x00_0000)),
+        "recorded black reopens recorded on the second section, not automatic"
+    );
+    assert_eq!(
+        sides(&mut reopened, 1, LineStroke::Solid, 1.0, 0x00_0000),
+        (true, true, true, true),
+        "reopened black paints black on the second section"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(v.apply_page_border_color_section(Some(0x1A_7F37)).unwrap());
     v.nav("caret.docStart", false).unwrap();
     assert!(v.apply_page_border_color_section(Some(0xC0_0000)).unwrap());
 
