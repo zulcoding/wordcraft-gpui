@@ -118,7 +118,13 @@ fn a_selected_text_box_counts_the_document() {
     // clicking the box: not a text selection.
     v.set_paragraph_selection_bytes(8, 8 + wordcraft_engine::doc::para::OBJ.len_utf8());
     let stats = v.document_statistics().unwrap();
-    assert!(!stats.selection, "an object selection counts the document");
+    assert!(
+        !stats.selection,
+        "an object selection counts the document: para={:?} selected={:?} bytes={:?}",
+        v.paragraph_text(),
+        v.selected_text(),
+        v.paragraph_selection_bytes()
+    );
     assert_eq!(stats.words, 3);
 }
 
