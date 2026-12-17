@@ -30,12 +30,13 @@ use wc_bridge::doc_view::{
     FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
     IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
     LinkTargets, ListKind, ListTabLeader, MacroPreset, MacroRow, MacrosState, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, OrganizerFile,
-    OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle,
-    PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
-    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
-    StyleCopyReport, TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange,
-    TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
+    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, OptionsState,
+    OptionsToggle, OrganizerFile, OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
+    PagesPerSheet, ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange,
+    PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection,
+    SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState, ThemeState,
+    ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    load_preferences, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -388,6 +389,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Macros panel",
             "Run, record, define from preset steps, and delete this session's macros",
             Some("Alt+F8"),
+        ),
+        "Options" => (
+            "Options panel",
+            "Proofing and editing options: check spelling, grammar marking, spelling skips, typing replaces selection, overtype",
+            None,
         ),
         "Print" => (
             "Print panel",
@@ -845,8 +851,9 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// dialog, the thesaurus dialog, the themes
 /// dialog, the templates dialog, or the
 /// building blocks dialog, the AutoCorrect
-/// dialog, or the macros dialog — one panel,
-/// twenty-four
+/// dialog, the macros dialog, or the
+/// options dialog — one panel,
+/// twenty-five
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -877,6 +884,7 @@ enum LinksMode {
     Blocks,
     AutoCorrect,
     Macros,
+    Options,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -1223,6 +1231,35 @@ fn macros_heading(panel: &LinksPanel, stale_note: &str) -> String {
         }
         Some(Err(e)) => format!("Macros — macro list unavailable: {e}{stale_note}"),
         None => format!("Macros{stale_note}"),
+    }
+}
+
+/// Options heading (batch 44): how many
+/// of the proofing / editing toggles stand
+/// on, with persistence stated in the
+/// heading itself (batch 42) — saved only
+/// when the session record equals the last
+/// verified saved snapshot, will-save
+/// before the first save, unsaved changes
+/// when the session has moved past the
+/// snapshot, and session-only when there
+/// is nowhere to save or saving stands
+/// blocked. A failed read stands as its
+/// reason, never as "none".
+fn options_heading(
+    panel: &LinksPanel,
+    stale_note: &str,
+    preferences: &PreferencesStanding,
+) -> String {
+    match &panel.options_state {
+        Some(Ok(state)) => format!(
+            "Options — {} of {} proofing and editing options on; {}{stale_note}",
+            state.options.iter().filter(|(_, on)| *on).count(),
+            state.options.len(),
+            preferences.heading_phrase(),
+        ),
+        Some(Err(e)) => format!("Options — options unavailable: {e}{stale_note}"),
+        None => format!("Options{stale_note}"),
     }
 }
 
@@ -1795,6 +1832,7 @@ fn links_heading(panel: &LinksPanel, stale: bool, preferences: &PreferencesStand
         LinksMode::Blocks => blocks_heading(panel, stale_note),
         LinksMode::AutoCorrect => autocorrect_heading(panel, stale_note, preferences),
         LinksMode::Macros => macros_heading(panel, stale_note),
+        LinksMode::Options => options_heading(panel, stale_note, preferences),
     }
 }
 
@@ -2093,7 +2131,7 @@ impl PreferencesStanding {
                 ..
             } => {
                 "unsaved changes, nothing saved yet — will save on \
-                 the next AutoCorrect panel change"
+                 the next panel change"
             }
             PreferencesStanding::Unsaved { .. } => {
                 "unsaved preference changes — will save on the next \
@@ -2124,11 +2162,11 @@ impl PreferencesStanding {
                 ..
             } => format!(
                 " — unsaved changes, nothing saved yet; {subject} \
-                 will save on the next AutoCorrect panel change"
+                 will save on the next panel change"
             ),
             PreferencesStanding::Unsaved { .. } => format!(
                 " — unsaved changes; {subject} will save on the \
-                 next AutoCorrect panel change"
+                 next panel change"
             ),
             PreferencesStanding::SessionOnly { reason }
             | PreferencesStanding::Blocked { reason, .. } => {
@@ -2143,16 +2181,20 @@ impl PreferencesStanding {
     /// unsaved changes stated as standing
     /// in this session only until a panel
     /// change saves them.
-    fn panel_note(&self) -> String {
+    /// `subject` names the panel's options
+    /// — "AutoCorrect options" or "Options"
+    /// (batch 44): the record is one, the
+    /// panels stating it are two.
+    fn panel_note(&self, subject: &str) -> String {
         match self {
             PreferencesStanding::Saved { path } => format!(
-                "AutoCorrect options stand saved in your preferences \
+                "{subject} stand saved in your preferences \
                  file ({}) and in no document; changing them in \
                  this panel saves the whole record again",
                 path.display()
             ),
             PreferencesStanding::AwaitingFirstSave { path } => format!(
-                "Nothing has been saved yet: AutoCorrect options \
+                "Nothing has been saved yet: {subject} \
                  will save to your preferences file ({}) when they \
                  change in this panel, and stand in no document",
                 path.display()
@@ -2161,7 +2203,7 @@ impl PreferencesStanding {
                 path,
                 nothing_saved_yet,
             } => format!(
-                "AutoCorrect options have unsaved changes{}: they \
+                "{subject} have unsaved changes{}: they \
                  stand in this session only until the next \
                  AutoCorrect panel change saves the whole record \
                  to your preferences file ({}), and closing now \
@@ -2174,7 +2216,7 @@ impl PreferencesStanding {
                 path.display()
             ),
             PreferencesStanding::SessionOnly { reason } => format!(
-                "AutoCorrect options are this session's preferences \
+                "{subject} are this session's preferences \
                  only ({reason}): they are gone when the session \
                  ends and stand in no file and not in the document"
             ),
@@ -2182,7 +2224,7 @@ impl PreferencesStanding {
                 reason,
                 verified_before,
             } => format!(
-                "AutoCorrect options could not be saved ({reason}): \
+                "{subject} could not be saved ({reason}): \
                  the changes stand in this session only and are \
                  gone when it ends, in no file and not in the \
                  document{}; fix or remove a damaged file if that \
@@ -2468,6 +2510,7 @@ struct DemoFixture {
     batch40: bool,
     batch41: bool,
     batch43: bool,
+    batch44: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2514,6 +2557,7 @@ fn demo_fixture(
     demo_batch40: bool,
     demo_batch41: bool,
     demo_batch43: bool,
+    demo_batch44: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2550,7 +2594,8 @@ fn demo_fixture(
             || demo_batch39
             || demo_batch40
             || demo_batch41
-            || demo_batch43)
+            || demo_batch43
+            || demo_batch44)
     {
         return None;
     }
@@ -2589,6 +2634,7 @@ fn demo_fixture(
         batch40: demo_batch40,
         batch41: demo_batch41,
         batch43: demo_batch43,
+        batch44: demo_batch44,
     })
 }
 
@@ -3193,6 +3239,20 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.docEnd", false);
         let _ = doc.insert_text("Macros fixture greeting.");
         let _ = doc.stop_recording_macro();
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch44 {
+        // Scripted evidence (screenshot): a
+        // misspelled closing paragraph with
+        // the Internet-address skip switched
+        // off — the Options panel opens over
+        // it in `Shell::new` on Proofing,
+        // session-only (the fixture saves no
+        // preferences).
+        let _ = doc.set_options_toggle(OptionsToggle::IgnoreInternet, false);
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Options fixture: the quik fox writes to zxq@mail.example.com.");
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -4856,6 +4916,19 @@ struct LinksPanel {
     /// the name field paints only in the
     /// section that uses it.
     macros_section: u8,
+    /// Options mode (batch 44): the
+    /// proofing / editing toggles as
+    /// captured, or the read's refusal.
+    /// `None` in every other mode. The
+    /// section survives a refresh like the
+    /// other modes' choices; the panel
+    /// paints no text field in either
+    /// section.
+    options_state: Option<Result<OptionsState, String>>,
+    /// Which options section paints
+    /// (batch 44): 0 proofing, 1 editing —
+    /// one at a time, like AutoCorrect.
+    options_section: u8,
 }
 
 impl LinksPanel {
@@ -4905,6 +4978,10 @@ impl LinksPanel {
             LinksMode::Blocks => LinksField::BlockName,
             LinksMode::AutoCorrect => LinksField::AcFrom,
             LinksMode::Macros => LinksField::MacroName,
+            // Options paints no field; the
+            // parked field never takes typing
+            // (see `active_field_visible`).
+            LinksMode::Options => LinksField::Text,
         };
         let text = if matches!(
             mode,
@@ -4925,6 +5002,7 @@ impl LinksPanel {
                 | LinksMode::Blocks
                 | LinksMode::AutoCorrect
                 | LinksMode::Macros
+                | LinksMode::Options
         ) {
             String::new()
         } else {
@@ -5047,6 +5125,14 @@ impl LinksPanel {
         // options.
         let macros_state = if mode == LinksMode::Macros {
             Some(doc.macros_state())
+        } else {
+            None
+        };
+        // The proofing / editing options read
+        // only for their own panel (batch
+        // 44), like the AutoCorrect options.
+        let options_state = if mode == LinksMode::Options {
+            Some(doc.options_state())
         } else {
             None
         };
@@ -5178,6 +5264,8 @@ impl LinksPanel {
             macro_draft: Vec::new(),
             macros_page: 0,
             macros_section: 0,
+            options_state,
+            options_section: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -5344,6 +5432,7 @@ impl LinksPanel {
         let macro_draft = self.macro_draft.clone();
         let macros_page = self.macros_page;
         let macros_section = self.macros_section;
+        let options_section = self.options_section;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -5452,6 +5541,7 @@ impl LinksPanel {
         self.macro_name = macro_name;
         self.macro_draft = macro_draft;
         self.macros_section = macros_section;
+        self.options_section = options_section;
         self.macros_page = nav_clamped_page(
             macros_page,
             self.macros_state
@@ -5610,7 +5700,8 @@ impl LinksPanel {
     /// paints no field and record / create
     /// paints the name — so a field from a
     /// hidden section must never take typing,
-    /// Tab, or Enter. Every other mode paints
+    /// Tab, or Enter. Options paints no
+    /// field at all. Every other mode paints
     /// its fields whole.
     fn active_field_visible(&self) -> bool {
         match self.mode {
@@ -5626,6 +5717,11 @@ impl LinksPanel {
             // there can never take typing, Tab,
             // or Enter from behind the list.
             LinksMode::Macros => self.macros_section == 1 && self.field == LinksField::MacroName,
+            // Options paints no field in
+            // either section (batch 44): the
+            // parked field must never take
+            // typing, Tab, or Enter.
+            LinksMode::Options => false,
             _ => true,
         }
     }
@@ -6056,6 +6152,8 @@ impl Shell {
             Some(panel)
         } else if fixture.is_some_and(|f| f.batch43) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Macros))
+        } else if fixture.is_some_and(|f| f.batch44) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Options))
         } else {
             None
         };
@@ -9127,6 +9225,9 @@ impl Shell {
     /// choice with it — later exports and jobs start
     /// from it, as in Word. It acts on the session,
     /// so a stale panel refuses like any apply.
+    /// The preferences save after the act (batch
+    /// 44), like an Options toggle, and the status
+    /// states whether they persisted.
     fn print_markup_click(&mut self) {
         if !self.links_pin_current() {
             return;
@@ -9135,12 +9236,17 @@ impl Shell {
             return;
         };
         let want = !panel.print_settings.markup;
-        let result = self.doc.borrow_mut().set_print_markup(want).map(|now| {
-            if now {
-                "Print Markup on — comments and tracked changes print".to_string()
-            } else {
-                "Print Markup off — comments and tracked changes do not print".to_string()
-            }
+        let outcome = self.doc.borrow_mut().set_print_markup(want);
+        let result = outcome.map(|now| {
+            format!(
+                "{}{}",
+                if now {
+                    "Print Markup on — comments and tracked changes print"
+                } else {
+                    "Print Markup off — comments and tracked changes do not print"
+                },
+                self.persist_preferences("options")
+            )
         });
         let applied = result.is_ok();
         self.apply_print(result);
@@ -9976,23 +10082,24 @@ impl Shell {
             self.status = "Count unavailable — Recount first".into();
             return;
         };
-        let result = self
+        let outcome = self
             .doc
             .borrow_mut()
-            .set_statistics_include_text_boxes(include)
-            .map(|stats| {
-                format!(
-                    "{} text boxes, footnotes and endnotes — {} word{} in the {}; the status-bar count follows this choice",
-                    if include { "Including" } else { "Excluding" },
-                    stats.words,
-                    if stats.words == 1 { "" } else { "s" },
-                    if stats.selection {
-                        "selection"
-                    } else {
-                        "document"
-                    }
-                )
-            });
+            .set_statistics_include_text_boxes(include);
+        let result = outcome.map(|stats| {
+            format!(
+                "{} text boxes, footnotes and endnotes — {} word{} in the {}; the status-bar count follows this choice{}",
+                if include { "Including" } else { "Excluding" },
+                stats.words,
+                if stats.words == 1 { "" } else { "s" },
+                if stats.selection {
+                    "selection"
+                } else {
+                    "document"
+                },
+                self.persist_preferences("options")
+            )
+        });
         self.apply_links(result, true, true, true);
     }
 
@@ -10739,9 +10846,12 @@ impl Shell {
             .standing(&self.doc.borrow().preferences_snapshot())
     }
 
-    /// Save the standing preferences after an
-    /// AutoCorrect act that changed them
-    /// (batch 42) and return the status suffix
+    /// Save the standing preferences after a
+    /// preference act that changed them
+    /// (batch 42; Options, Statistics, Print
+    /// Markup, toolbar spellcheck, and the
+    /// Insert key joined batch 44) and
+    /// return the status suffix
     /// stating what actually happened: saved
     /// (and the snapshot becomes the last
     /// verified saved record), session-only
@@ -10758,7 +10868,7 @@ impl Shell {
     /// again is the explicit recovery.
     /// `subject` is the plural noun the
     /// status names.
-    fn persist_autocorrect(&mut self, subject: &str) -> String {
+    fn persist_preferences(&mut self, subject: &str) -> String {
         let (path, saved_before) = match &self.preferences {
             PreferencesPersistence::Active { path, saved }
             | PreferencesPersistence::Blocked { path, saved, .. } => (path.clone(), saved.clone()),
@@ -10863,7 +10973,7 @@ impl Shell {
                 "{} {}{}",
                 option.label(),
                 if on { "on" } else { "off" },
-                self.persist_autocorrect("options")
+                self.persist_preferences("options")
             )
         });
         self.apply_links(result, true, true, true);
@@ -10906,7 +11016,7 @@ impl Shell {
                 } else {
                     &report.to
                 },
-                self.persist_autocorrect("entries")
+                self.persist_preferences("entries")
             )
         });
         let added = result.is_ok();
@@ -10937,7 +11047,7 @@ impl Shell {
                          below to restore it{}",
                     report.from,
                     row.to,
-                    self.persist_autocorrect("entries")
+                    self.persist_preferences("entries")
                 )
             } else if report.shadowed_built_in {
                 format!(
@@ -10945,13 +11055,13 @@ impl Shell {
                          is deleted too; add it again below to restore \
                          it{}",
                     report.from,
-                    self.persist_autocorrect("entries")
+                    self.persist_preferences("entries")
                 )
             } else {
                 format!(
                     "Deleted “{}”{}",
                     report.from,
-                    self.persist_autocorrect("entries")
+                    self.persist_preferences("entries")
                 )
             }
         });
@@ -11006,14 +11116,14 @@ impl Shell {
                     "Restored built-in “{}” in the {}{}",
                     report.word,
                     kind.label(),
-                    self.persist_autocorrect("exceptions")
+                    self.persist_preferences("exceptions")
                 )
             } else {
                 format!(
                     "Added “{}” to the {}{}",
                     report.word,
                     kind.label(),
-                    self.persist_autocorrect("exceptions")
+                    self.persist_preferences("exceptions")
                 )
             }
         });
@@ -11044,7 +11154,7 @@ impl Shell {
                 } else {
                     ""
                 },
-                self.persist_autocorrect("exceptions")
+                self.persist_preferences("exceptions")
             )
         });
         self.apply_links(result, true, true, true);
@@ -11132,6 +11242,101 @@ impl Shell {
             *page + 1,
             nav_page_count(total, AUTOCORRECT_PAGE_ROWS)
         );
+        self.caret_on.set(true);
+    }
+
+    /// Reload (batch 44): re-snapshot the
+    /// proofing / editing options as they
+    /// now stand, keeping the section.
+    /// Deliberately not pin-gated — it is
+    /// how a stale panel recovers without
+    /// closing, like Reload in the
+    /// AutoCorrect panel — and it edits
+    /// nothing and saves nothing, so the
+    /// status states the standing as it is.
+    fn options_reload_click(&mut self) {
+        let standing = {
+            let Some(panel) = &mut self.links_panel else {
+                self.caret_on.set(true);
+                return;
+            };
+            panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            panel
+                .options_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map(|state| {
+                    (
+                        state.options.iter().filter(|(_, on)| *on).count(),
+                        state.options.len(),
+                    )
+                })
+        };
+        self.status = match standing {
+            Some((on, total)) => format!(
+                "Options: {on} of {total} proofing and editing options on{}",
+                self.preferences_standing().standing_suffix("options")
+            ),
+            None => "Options unavailable — see the panel heading".into(),
+        };
+        self.caret_on.set(true);
+    }
+
+    /// Toggle one proofing / editing option
+    /// (batch 44): pin-gated like every
+    /// panel act, and the bridge verifies
+    /// exactly that toggle flipped with the
+    /// record beside it standing. No
+    /// document edit and no undo step; the
+    /// preferences save after the act
+    /// (batch 42) and the status states
+    /// whether they actually persisted.
+    fn options_toggle_click(&mut self, toggle: OptionsToggle) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(on) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.options_state.as_ref())
+            .and_then(|state| state.as_ref().ok())
+            .map(|state| state.is_on(toggle))
+        else {
+            self.status = "Options unavailable — see the panel heading".into();
+            return;
+        };
+        let outcome = self.doc.borrow_mut().set_options_toggle(toggle, !on);
+        let result = outcome.map(|on| {
+            format!(
+                "{} {}{}",
+                toggle.label(),
+                if on { "on" } else { "off" },
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Switch the options section shown
+    /// (batch 44): panel state only —
+    /// proofing or editing, one at a time
+    /// so every control stays reachable
+    /// inside the window. Pin-gated like
+    /// the AutoCorrect section switch.
+    /// Neither section paints a field, so
+    /// no draft can submit from behind
+    /// either.
+    fn options_section_click(&mut self, section: u8) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.options_section = section;
+            self.status = match section {
+                1 => "Editing options".into(),
+                _ => "Proofing options".into(),
+            };
+        }
         self.caret_on.set(true);
     }
 
@@ -12221,6 +12426,12 @@ impl Shell {
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
                     Some(LinksMode::Thesaurus) => self.thesaurus_recheck_click(),
                     Some(LinksMode::Themes) => self.themes_reload_click(),
+                    // Enter reloads (batch 44):
+                    // the panel paints no field,
+                    // so Enter submits nothing
+                    // and re-reads the options as
+                    // they stand, like Themes.
+                    Some(LinksMode::Options) => self.options_reload_click(),
                     Some(LinksMode::Blocks) => {
                         // Enter in the name field saves
                         // the selection into this
@@ -12358,6 +12569,18 @@ impl Shell {
                     cx.notify();
                     return;
                 }
+                // Options Tab does nothing
+                // (batch 44): neither section
+                // paints a field, so Tab never
+                // lands in the parked field.
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Options)
+                {
+                    cx.notify();
+                    return;
+                }
                 if self
                     .links_panel
                     .as_ref()
@@ -12427,6 +12650,9 @@ impl Shell {
                         // Macros Tab is handled
                         // above, by visible section.
                         (LinksMode::Macros, _) => LinksField::MacroName,
+                        // Options Tab is handled
+                        // above: no field paints.
+                        (LinksMode::Options, _) => LinksField::Text,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
                         (LinksMode::Compare, _) => LinksField::VersionLabel,
@@ -13301,6 +13527,38 @@ impl Shell {
         // the macros panel.
         if ks.key == "f8" && !extend && ks.modifiers.alt && !cmd_mod {
             self.open_links_panel(LinksMode::Macros, window, cx);
+            return;
+        }
+        // Insert (batch 44): switch overtype,
+        // only while the Insert-key preference
+        // stands on and the document itself
+        // holds focus with no panel open —
+        // behind a panel or a toolbar control
+        // the key does nothing, and with the
+        // preference off it does nothing
+        // anywhere, as in Word. The record
+        // saves after the switch and the
+        // status states the mode and whether
+        // it persisted.
+        if ks.key == "insert"
+            && !extend
+            && !cmd_mod
+            && !ks.modifiers.alt
+            && doc_focused
+            && self.links_panel.is_none()
+        {
+            match self.doc.borrow_mut().toggle_overtype_insert_key() {
+                Ok(Some(on)) => {
+                    self.status = format!(
+                        "Overtype mode {}{}",
+                        if on { "on" } else { "off" },
+                        self.persist_preferences("options")
+                    );
+                }
+                Ok(None) => {}
+                Err(e) => self.status = e,
+            }
+            cx.notify();
             return;
         }
         // Field keys (Word, batch 31): F9 updates the
@@ -22141,8 +22399,153 @@ LinksMode::AutoCorrect => {
                          Exceptions, and submits nothing from \
                          Options; PageUp / PageDown page the \
                          entries in Entries.",
-                        preferences.panel_note()
+                        preferences.panel_note("AutoCorrect options")
                     )))
+                }
+                LinksMode::Options => {
+                    // Options (batch 44): the
+                    // proofing and editing toggles
+                    // with a live consumer in this
+                    // frontend, one section at a
+                    // time like AutoCorrect, and
+                    // no text field in either.
+                    // Persistence stands as it is
+                    // (batch 42): the standing is
+                    // computed at paint from the
+                    // session record against the
+                    // last verified saved snapshot
+                    // — saved, will-save, unsaved
+                    // changes, or session-only
+                    // with the reason — and the
+                    // heading, the line above the
+                    // sections, and the note all
+                    // state it.
+                    let mut body = div().flex().flex_col().gap_2();
+                    let state = panel
+                        .options_state
+                        .as_ref()
+                        .and_then(|state| state.as_ref().ok());
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child(preferences.panel_line()))
+                            .child(
+                                entry(
+                                    "options-reload".to_string(),
+                                    "Reload".to_string(),
+                                    "Re-read the proofing and editing options as they now stand"
+                                        .to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.options_reload_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    );
+                    if let Some(Err(e)) = &panel.options_state {
+                        body = body.child(div().child(e.clone()));
+                    }
+                    // Section switch: proofing or
+                    // editing, one at a time
+                    // inside the window.
+                    let section = panel.options_section;
+                    let mut section_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Show:"));
+                    for (value, name, selector) in [
+                        (0u8, "Proofing", "options-section-proofing"),
+                        (1, "Editing", "options-section-editing"),
+                    ] {
+                        section_row = section_row.child(
+                            entry(
+                                selector.to_string(),
+                                format!(
+                                    "{} {name}",
+                                    if section == value { "✓" } else { "○" }
+                                ),
+                                format!("Show the {name} options section"),
+                                true,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.options_section_click(value);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    body = body.child(section_row);
+                    let toggles: &[OptionsToggle] = if section == 1 {
+                        &OptionsToggle::EDITING
+                    } else {
+                        &OptionsToggle::PROOFING
+                    };
+                    let mut row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child(if section == 1 {
+                            "Editing:"
+                        } else {
+                            "Proofing:"
+                        }));
+                    for toggle in toggles {
+                        let toggle = *toggle;
+                        let on = state.is_some_and(|state| state.is_on(toggle));
+                        row = row.child(
+                            entry(
+                                format!("options-opt-{}", toggle.key()),
+                                format!("{} {}", if on { "✓" } else { "○" }, toggle.label()),
+                                format!(
+                                    "Turn {} {} — {}",
+                                    toggle.label(),
+                                    if on { "off" } else { "on" },
+                                    preferences.heading_phrase()
+                                ),
+                                state.is_some(),
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.options_toggle_click(toggle);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    body = body.child(row);
+                    body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                        format!(
+                            "{}. Every toggle here takes effect as it stands: \
+                             check spelling and grammar marking paint or clear \
+                             the squiggles, the three skips leave uppercase \
+                             words, words with numbers, and Internet addresses \
+                             unflagged, typing replaces the selection or lands \
+                             in front of it, overtype replaces the characters \
+                             after the caret, and the Insert key switches \
+                             overtype only while its option stands on. There \
+                             are no language, dictionary-folder, units, region, \
+                             paper-colour, text-smoothing, or formatting-mark \
+                             settings here — nothing in this frontend would \
+                             honour them yet, so no dead toggle stands in \
+                             their place; the proofing language itself is the \
+                             toolbar Language menu, AutoCorrect has its own \
+                             panel, Print Markup stands in the Print panel, \
+                             and the word-count scope in Statistics. Enter \
+                             reloads; Tab does nothing — neither section \
+                             paints a field.",
+                            preferences.panel_note("Options")
+                        ),
+                    ))
                 }
                 LinksMode::Macros => {
                     // Macros (batch 43): this
@@ -23799,6 +24202,9 @@ LinksMode::AutoCorrect => {
                     .child(toggle("Macros", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Macros), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Macros, window, cx);
                     })))
+                    .child(toggle("Options", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Options), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Options, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -23810,9 +24216,21 @@ LinksMode::AutoCorrect => {
                         }
                     })))
                     .child(toggle("Spellcheck", proofing.enabled, true).on_click(cx.listener(|s, _, _, cx| {
+                        // The toolbar toggle is the
+                        // same preference the Options
+                        // panel sets (batch 44): the
+                        // record saves after the act
+                        // and the status states
+                        // whether it persisted.
                         let current = s.doc.borrow().spellcheck_enabled();
                         match s.doc.borrow_mut().set_spellcheck(!current) {
-                            Ok(_) => {}
+                            Ok(on) => {
+                                s.status = format!(
+                                    "Check spelling as you type {}{}",
+                                    if on { "on" } else { "off" },
+                                    s.persist_preferences("options")
+                                );
+                            }
                             Err(e) => s.status = e,
                         }
                         cx.notify();
@@ -24387,6 +24805,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH40"),
         env_flag_named("WC_DEMO_BATCH41"),
         env_flag_named("WC_DEMO_BATCH43"),
+        env_flag_named("WC_DEMO_BATCH44"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -24421,7 +24840,9 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH38")
             || env_flag_named("WC_DEMO_BATCH39")
             || env_flag_named("WC_DEMO_BATCH40")
-            || env_flag_named("WC_DEMO_BATCH41"))
+            || env_flag_named("WC_DEMO_BATCH41")
+            || env_flag_named("WC_DEMO_BATCH43")
+            || env_flag_named("WC_DEMO_BATCH44"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -25672,7 +26093,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -25681,7 +26102,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -25691,6 +26112,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             None
         );
@@ -25700,6 +26122,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -25736,6 +26159,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             })
         );
         assert_eq!(
@@ -25743,6 +26167,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -25779,6 +26204,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             })
         );
         assert_eq!(
@@ -25786,6 +26212,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -25822,6 +26249,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             })
         );
         assert_eq!(
@@ -25829,6 +26257,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -25865,6 +26294,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             })
         );
         assert_eq!(
@@ -25872,6 +26302,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -25908,6 +26339,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             })
         );
     }
@@ -26013,6 +26445,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -26065,6 +26498,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -26155,6 +26589,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -26569,6 +27004,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             },
         );
         assert_eq!(
@@ -27504,6 +27940,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27540,6 +27977,7 @@ mod tests {
                 batch40: false,
                 batch41: false,
                 batch43: false,
+                batch44: false,
             })
         );
     }
@@ -27992,6 +28430,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -28028,6 +28467,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -28406,6 +28846,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -28845,6 +29286,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -29145,6 +29587,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -29299,6 +29742,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -29517,6 +29961,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -30020,6 +30465,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -30263,6 +30709,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -30493,6 +30940,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -30658,6 +31106,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -30835,6 +31284,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -31013,6 +31463,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -31178,6 +31629,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -31405,6 +31857,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -31540,6 +31993,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -31680,6 +32134,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -31826,6 +32281,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -32176,6 +32632,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -32527,6 +32984,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -32702,6 +33160,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
+            false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -32950,6 +33409,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
+            false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -33105,6 +33565,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
+            false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -33280,6 +33741,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
+            false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -33480,6 +33942,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
+            false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -33669,10 +34132,10 @@ mod tests {
         );
         assert!(
             saved
-                .panel_note()
+                .panel_note("AutoCorrect options")
                 .contains("stand saved in your preferences file (/tmp/preferences.json)"),
             "{}",
-            saved.panel_note()
+            saved.panel_note("AutoCorrect options")
         );
         assert_eq!(saved.standing_suffix("options"), " — saved to preferences");
 
@@ -33693,9 +34156,11 @@ mod tests {
         assert!(!heading.contains("options saved"), "{heading}");
         assert!(awaiting.panel_line().contains("nothing saved yet"));
         assert!(
-            awaiting.panel_note().contains("Nothing has been saved yet"),
+            awaiting
+                .panel_note("AutoCorrect options")
+                .contains("Nothing has been saved yet"),
             "{}",
-            awaiting.panel_note()
+            awaiting.panel_note("AutoCorrect options")
         );
         let suffix = awaiting.standing_suffix("options");
         assert!(suffix.contains("nothing saved yet"), "{suffix}");
@@ -33718,10 +34183,14 @@ mod tests {
         assert!(!heading.contains("options saved"), "{heading}");
         assert!(unsaved.panel_line().contains("Unsaved preference changes"));
         assert!(
-            unsaved.panel_note().contains("unsaved changes")
-                && unsaved.panel_note().contains("closing now loses them"),
+            unsaved
+                .panel_note("AutoCorrect options")
+                .contains("unsaved changes")
+                && unsaved
+                    .panel_note("AutoCorrect options")
+                    .contains("closing now loses them"),
             "{}",
-            unsaved.panel_note()
+            unsaved.panel_note("AutoCorrect options")
         );
         assert!(
             unsaved
@@ -33738,10 +34207,10 @@ mod tests {
         );
         assert!(
             unsaved_first
-                .panel_note()
+                .panel_note("AutoCorrect options")
                 .contains("nothing has been saved yet"),
             "{}",
-            unsaved_first.panel_note()
+            unsaved_first.panel_note("AutoCorrect options")
         );
 
         // Blocked (unusable file or failed
@@ -33760,15 +34229,17 @@ mod tests {
         );
         assert!(
             blocked
-                .panel_note()
+                .panel_note("AutoCorrect options")
                 .contains("could not be saved (disk full)"),
             "{}",
-            blocked.panel_note()
+            blocked.panel_note("AutoCorrect options")
         );
         assert!(
-            blocked.panel_note().contains("never overwritten"),
+            blocked
+                .panel_note("AutoCorrect options")
+                .contains("never overwritten"),
             "{}",
-            blocked.panel_note()
+            blocked.panel_note("AutoCorrect options")
         );
         assert!(
             blocked
@@ -33841,6 +34312,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
+            false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -34775,6 +35247,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
+            false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -35043,5 +35516,148 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert_eq!(draft(cx).4, 3, "deliberate Enter defines the macro");
+    }
+
+    #[test]
+    fn batch44_options_heading_and_labels() {
+        let mut doc = DocumentView::sample();
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+        let standing = PreferencesPersistence::SessionOnly {
+            reason: "test".into(),
+        }
+        .standing(&Preferences::default());
+        // Defaults: six of eight on, and the
+        // heading states session-only rather
+        // than claiming saved.
+        assert_eq!(
+            links_heading(&panel, false, &standing),
+            "Options — 6 of 8 proofing and editing options on; \
+             options live in this session only, not saved"
+        );
+        doc.set_options_toggle(OptionsToggle::IgnoreInternet, false)
+            .unwrap();
+        panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+        assert!(
+            links_heading(&panel, false, &standing).contains("5 of 8"),
+            "{}",
+            links_heading(&panel, false, &standing)
+        );
+        panel.options_state = Some(Err("options refused".into()));
+        assert_eq!(
+            links_heading(&panel, false, &standing),
+            "Options — options unavailable: options refused"
+        );
+        assert_eq!(control_spec("Options").0, "Options panel");
+        assert_eq!(control_spec("Options").2, None);
+        // No field paints in either section.
+        panel.options_section = 0;
+        assert!(!panel.active_field_visible());
+        panel.options_section = 1;
+        assert!(!panel.active_field_visible());
+    }
+
+    #[test]
+    fn batch44_fixture_arms_options_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            true,
+        )
+        .expect("batch44 fixture");
+        assert!(fixture.batch44);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.options_state().unwrap();
+        assert!(!state.is_on(OptionsToggle::IgnoreInternet));
+        assert!(state.is_on(OptionsToggle::CheckSpelling));
+    }
+
+    /// Batch 44 options through real GPUI
+    /// dispatch: the fixture panel toggles a
+    /// proofing skip back on, switches to
+    /// Editing, toggles overtype, Enter
+    /// reloads, Tab and typing submit
+    /// nothing (no field paints), and the
+    /// toolbar toggle closes and reopens
+    /// it. The fixture saves no
+    /// preferences, so every status states
+    /// session-only.
+    #[gpui::test]
+    fn gpui_dispatch_options_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch44: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("options-reload").is_some(),
+            "fixture opens the options panel"
+        );
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+            })
+        };
+        assert!(!state(cx).is_on(OptionsToggle::IgnoreInternet));
+
+        // Toggle the skip back on; the status
+        // states session-only, never saved.
+        click(cx, "options-opt-ignoreInternet");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Ignore Internet and file addresses on"),
+            "{status}"
+        );
+        assert!(status.contains("this session only"), "{status}");
+        assert!(state(cx).is_on(OptionsToggle::IgnoreInternet));
+
+        // Editing section: overtype on.
+        click(cx, "options-section-editing");
+        click(cx, "options-opt-overtype");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Overtype mode on"), "{status}");
+        assert!(state(cx).is_on(OptionsToggle::Overtype));
+
+        // Tab and typing submit nothing; Enter
+        // reloads and states the standing.
+        for keys in ["tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert!(state(cx).is_on(OptionsToggle::Overtype));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Options:"), "{status}");
+        assert!(status.contains("this session only"), "{status}");
+
+        // Toolbar toggle closes and reopens.
+        click(cx, "toolbar-Options");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggle closes the panel"
+        );
+        click(cx, "toolbar-Options");
+        assert!(
+            cx.debug_bounds("options-reload").is_some(),
+            "toolbar toggle reopens the panel"
+        );
+        assert!(state(cx).is_on(OptionsToggle::Overtype));
     }
 }
