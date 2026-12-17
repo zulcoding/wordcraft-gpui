@@ -18226,7 +18226,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
+                false, false,
             ),
             None
         );
@@ -18235,7 +18235,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
+                false, false,
             ),
             None
         );
@@ -18244,7 +18244,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             None
         );
@@ -18253,7 +18253,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18280,13 +18280,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -18313,13 +18314,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18346,13 +18348,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18379,13 +18382,14 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18412,6 +18416,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
     }
@@ -18507,6 +18512,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -18549,6 +18555,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -18629,6 +18636,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -19033,6 +19041,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             },
         );
         assert_eq!(
@@ -19967,7 +19976,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19994,6 +20003,7 @@ mod tests {
                 batch30: false,
                 batch31: false,
                 batch32: false,
+                batch33: false,
             })
         );
     }
@@ -20445,7 +20455,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -20481,7 +20491,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -20859,7 +20869,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -21292,7 +21302,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -21592,7 +21602,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -21746,7 +21756,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -21964,7 +21974,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -22446,7 +22456,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -22682,7 +22692,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -22912,7 +22922,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -23077,7 +23087,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -23254,7 +23264,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -23432,7 +23442,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -23597,7 +23607,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -23824,7 +23834,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false,
+            false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -23959,7 +23969,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false,
+            true, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
