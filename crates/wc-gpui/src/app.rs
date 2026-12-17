@@ -23643,7 +23643,6 @@ impl Render for Shell {
                                      — neither button claims them)",
                                 ));
                             }
-                            body = body.child(row);
                             // Page border sides on
                             // the caret's section
                             // alone (batch 60): the
@@ -23682,17 +23681,15 @@ impl Render for Shell {
                             // and then refused —
                             // and the bridge
                             // refuses all the same.
-                            let mut row = div()
-                                .flex()
-                                .flex_row()
-                                .flex_wrap()
-                                .items_center()
-                                .gap_2()
-                                .child(div().child(format!(
-                                    "Page border sides (this section, {} of {}):",
-                                    state.caret_section_index + 1,
-                                    state.caret_section_count
-                                )));
+                            // The sides stand in
+                            // the section row
+                            // itself, beside Box
+                            // and None: a row of
+                            // their own pushed
+                            // Reload and the
+                            // footer past the
+                            // window's foot.
+                            row = row.child(div().child("Sides:"));
                             for (index, choice) in
                                 state.section_border_sides.iter().enumerate()
                             {
@@ -24577,10 +24574,8 @@ impl Render for Shell {
                          no colour recorded) laid 24 pt from the \
                          page edge — and each side toggles alone beside \
                          the others' line, checked where it paints; \
-                         the box, none, and each side also apply to \
-                         this section alone, the row stating which \
-                         section of how many, every other section \
-                         standing exactly as it stood; \
+                         box, none, and sides also apply to this \
+                         section alone; \
                          mixed borders check neither box button and \
                          leave the sides unavailable, per-side borders \
                          check neither box button either, while a uniform \
