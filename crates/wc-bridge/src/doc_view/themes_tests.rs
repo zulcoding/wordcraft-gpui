@@ -2471,6 +2471,45 @@ fn page_border_colour_paints_on_every_section() {
     v.redo().unwrap();
     assert_eq!(standing(&mut v).color, None);
 
+    // Automatic and recorded black stay
+    // distinct records through save and
+    // reopen (Dot PR #74 P3): both paint
+    // black, so only the reopened record
+    // can tell a writer/reader that
+    // collapses them from one that keeps
+    // automatic automatic.
+    let automatic_path = dir.join("page-border-automatic.docx");
+    v.save_to(&automatic_path).unwrap();
+    let mut automatic = DocumentView::open_path(&automatic_path).unwrap();
+    let box_ = standing(&mut automatic);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, None),
+        "automatic reopens with no colour recorded"
+    );
+    assert_eq!(
+        sides(&mut automatic, 0, LineStroke::BorderDashed, 3.0, 0x00_0000),
+        (true, true, true, true),
+        "reopened automatic paints black"
+    );
+    assert!(v.apply_page_border_color(Some(0x00_0000)).unwrap());
+    let black_path = dir.join("page-border-black.docx");
+    v.save_to(&black_path).unwrap();
+    let mut black = DocumentView::open_path(&black_path).unwrap();
+    let box_ = standing(&mut black);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, Some(0x00_0000)),
+        "recorded black reopens recorded, not automatic"
+    );
+    assert_eq!(
+        sides(&mut black, 0, LineStroke::BorderDashed, 3.0, 0x00_0000),
+        (true, true, true, true),
+        "reopened black paints black"
+    );
+    assert!(v.apply_page_border_color(None).unwrap());
+    assert_eq!(standing(&mut v).color, None);
+
     // A colour the panel does not offer
     // refuses with nothing changed,
     // however plausible — the engine
