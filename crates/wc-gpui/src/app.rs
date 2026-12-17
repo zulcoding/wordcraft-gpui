@@ -1893,10 +1893,8 @@ impl PreferencesPersistence {
     fn standing_suffix(&self, subject: &str) -> String {
         match self {
             PreferencesPersistence::Active { .. } => " — saved to preferences".into(),
-            PreferencesPersistence::SessionOnly { reason } => {
-                format!(" — {subject} live in this session only, not saved ({reason})")
-            }
-            PreferencesPersistence::SaveFailed { reason, .. } => {
+            PreferencesPersistence::SessionOnly { reason }
+            | PreferencesPersistence::SaveFailed { reason, .. } => {
                 format!(" — {subject} live in this session only, not saved ({reason})")
             }
         }
