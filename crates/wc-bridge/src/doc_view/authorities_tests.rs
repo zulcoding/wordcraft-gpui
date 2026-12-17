@@ -1141,7 +1141,7 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
                 // into the margin.
                 para: ParaProps {
                     space_after: Some(4.0),
-                    indent_right: Some(28.35),
+                    indent_right: Some(6.0),
                     ..Default::default()
                 },
                 hidden: true,
