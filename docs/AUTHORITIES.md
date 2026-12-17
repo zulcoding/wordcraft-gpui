@@ -63,8 +63,9 @@ for it.
   its fixed "Table of Authorities" heading, so no
   title is offered. A selection is never deleted —
   it collapses to its end first, the table lands
-  after the selected text, and a refused insert
-  restores the exact selection. A caret outside the
+  after the selected text, the caret lands after
+  the table at the text the insert split from, and
+  a refused insert restores the exact selection. A caret outside the
   main text (table, header, footer, note) or inside
   a generated list's entries refuses. Inserting
   again adds another table and the heading/status
@@ -76,7 +77,25 @@ for it.
   bridge guards it as an exact no-op besides). An
   imported table held as a range field counts as
   present: an update converts and rebuilds it,
-  keeping the text after its field end.
+  keeping the text after its field end. The selection
+  stands on the same text after the rebuild however
+  the entries above it grew or shrank, backward
+  selections included; a caret inside the entries
+  moves to the text after the table, so typing
+  cannot land in an entry the next update deletes.
+- **Page numbers after repagination**: the engine
+  reads a list's page numbers from a layout without
+  that list's entries, so a table inserted or grown
+  above a mark would list the page the mark stood
+  on before the entries pushed it on. Insert and
+  update therefore rebuild each table with its
+  entries held in place as placeholders of the same
+  height, one table at a time with corrected tables
+  held still, until the entry texts stop changing —
+  the listed pages are the pages the marks stand on
+  in the rebuilt document. Placeholders and probes
+  are gone before the action returns, and the whole
+  insert or update is one undo step.
 - **Generated-list honesty**: insert and update
   rebuild *every* generated list in the main text —
   table of figures, index, bibliography, table of

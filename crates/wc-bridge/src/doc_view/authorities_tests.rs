@@ -412,3 +412,399 @@ fn blockers_wrapped_ranges_and_imported_marks() {
         "one entry across categories: {text:?}"
     );
 }
+
+fn block_of(v: &DocumentView, prefix: &str) -> usize {
+    v.session
+        .doc
+        .body
+        .iter()
+        .position(|block| {
+            block
+                .as_para()
+                .is_some_and(|para| para.plain_text().starts_with(prefix))
+        })
+        .unwrap_or_else(|| panic!("no block starting {prefix:?}: {:?}", body_text(v)))
+}
+
+fn para_text(v: &DocumentView, block: usize) -> String {
+    v.session.doc.body[block]
+        .as_para()
+        .map(|para| para.plain_text())
+        .unwrap_or_default()
+}
+
+/// The 1-based page the block starting `prefix`
+/// actually stands on, from the layout.
+fn actual_page(v: &mut DocumentView, prefix: &str) -> usize {
+    let block = block_of(v, prefix);
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(block),
+        off: 0,
+    });
+    v.caret_rect().expect("caret rect").0 + 1
+}
+
+fn assert_no_probes(v: &DocumentView) {
+    assert!(
+        v.session
+            .doc
+            .bookmarks()
+            .iter()
+            .all(|(name, _)| !name.starts_with("_Bridge")),
+        "no probe bookmark left: {:?}",
+        v.session.doc.bookmarks()
+    );
+    assert!(
+        v.session.doc.styles.get("_BridgeAuthPlaceholder").is_none(),
+        "no placeholder style left"
+    );
+    assert!(
+        v.session.doc.body.iter().all(|block| {
+            block.as_para().is_none_or(|para| {
+                para.props.style.as_deref() != Some("_BridgeAuthPlaceholder")
+                    && para.objects.iter().all(|object| {
+                        !matches!(object, InlineObject::Field { instr, .. }
+                            if instr.contains("_BridgeFrozenTOA"))
+                    })
+            })
+        }),
+        "no placeholder or frozen table left"
+    );
+}
+
+#[test]
+fn page_numbers_follow_repagnation_on_insert_and_update() {
+    // Filler calibrated so the marked paragraph sits
+    // low on page 1: a table inserted above it, and
+    // entries added by a later update, each push it
+    // across a page boundary. The engine alone lists
+    // the page from a layout without the entries, so
+    // both assertions fail without the fixpoint.
+    let mut filler = 10;
+    loop {
+        let text = (0..filler)
+            .map(|i| format!("Filler {i:02}"))
+            .chain(["Smith v. Jones held it.".to_string(), "Tail".to_string()])
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut probe = view(&text);
+        let smith = block_of(&probe, "Smith v. Jones held");
+        probe.session.sel = Selection::caret(Pos {
+            story: StoryRef::Body,
+            path: Path::top(smith),
+            off: 0,
+        });
+        let (page, rect) = probe.caret_rect().expect("caret rect");
+        let (_, page_height) = probe.page_size(page);
+        if page == 0 && rect.y > page_height * 0.72 {
+            break;
+        }
+        filler += 1;
+        assert!(filler < 80, "fixture never nears the page foot");
+    }
+    let text = (0..filler)
+        .map(|i| format!("Filler {i:02}"))
+        .chain(["Smith v. Jones held it.".to_string(), "Tail".to_string()])
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut v = view(&text);
+    let smith = block_of(&v, "Smith v. Jones held");
+    append_object(&mut v, smith, field("TA \\l \"Smith v. Jones\""));
+    assert_eq!(actual_page(&mut v, "Smith v. Jones held"), 1);
+
+    // Insert above the mark: heading and entry push
+    // it on, and the entry lists the page it lands
+    // on, not the page it stood on.
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.insert_authorities().unwrap(), 0);
+    let page = actual_page(&mut v, "Smith v. Jones held");
+    assert!(page > 1, "insert repaginated the mark to page {page}");
+    assert!(
+        body_text(&v).contains(&format!("Smith v. Jones\t{page}")),
+        "entry lists actual page {page}: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+
+    // One undo takes the whole insert back, probes
+    // and placeholders in neither direction; redo
+    // restores the corrected page number.
+    v.undo().unwrap();
+    assert_eq!(v.authorities_state().present, 0);
+    assert_no_probes(&v);
+    v.redo().unwrap();
+    assert_eq!(v.authorities_state().present, 1);
+    assert!(
+        body_text(&v).contains(&format!("Smith v. Jones\t{page}")),
+        "redo restores corrected entry: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+
+    // Mark thirty more authorities above the mark
+    // and update: the grown table repaginates it
+    // again, and the entry follows. A second table
+    // inserted above the mark is corrected too —
+    // neither table's pass may undo the other's.
+    for i in 0..30 {
+        let block = block_of(&v, &format!("Filler {i:02}"));
+        append_object(
+            &mut v,
+            block,
+            field(&format!("TA \\l \"Authority {i:02} v. Case\"")),
+        );
+    }
+    let smith = block_of(&v, "Smith v. Jones held");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(smith),
+        off: 0,
+    });
+    assert_eq!(v.insert_authorities().unwrap(), 1, "second table added");
+    assert!(v.update_authorities().unwrap());
+    let page = actual_page(&mut v, "Smith v. Jones held");
+    assert!(page > 2, "grown tables repaginated the mark to page {page}");
+    assert_eq!(
+        body_text(&v)
+            .matches(&format!("Smith v. Jones\t{page}"))
+            .count(),
+        2,
+        "both tables list actual page {page}: {:?}",
+        body_text(&v)
+    );
+    assert_eq!(
+        body_text(&v).matches("Authority 00 v. Case\t").count(),
+        2,
+        "one entry per table, no placeholders left: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+}
+
+#[test]
+fn selection_survives_grow_shrink_and_insert_rebuilds() {
+    // Grow: a backward selection below the table
+    // stays on its text, backward, when an update
+    // adds entries above it; typing replaces exactly
+    // the selected words.
+    let mut v = view("Smith v. Jones held it.\nDoe v. Roe agreed.\nTail target words here");
+    v.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+    v.mark_authority_citation("Smith v. Jones").unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_authorities().unwrap();
+    // Caret after the inserted table, at the text it
+    // split from; typing there lands in that text.
+    assert_eq!(
+        v.session.sel.focus.path,
+        Path::top(block_of(&v, "Smith v. Jones held")),
+        "caret after table at split text: {:?}",
+        body_text(&v)
+    );
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(0, "Doe v. Roe".len());
+    v.mark_authority_citation("Doe v. Roe").unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.mark_authority_citation("Adams v. Bell").unwrap();
+    let tail = block_of(&v, "Tail target");
+    let target = para_text(&v, tail).find("target").unwrap();
+    v.session.sel = Selection {
+        anchor: Pos {
+            story: StoryRef::Body,
+            path: Path::top(tail),
+            off: target + "target".len(),
+        },
+        focus: Pos {
+            story: StoryRef::Body,
+            path: Path::top(tail),
+            off: target,
+        },
+    };
+    assert!(
+        v.update_authorities().unwrap(),
+        "table grows by two entries"
+    );
+    assert_eq!(v.selected_text(), "target", "selection kept its text");
+    assert!(
+        v.session.sel.anchor.off > v.session.sel.focus.off
+            && v.session.sel.anchor.path == v.session.sel.focus.path,
+        "backward selection stays backward: {:?}",
+        v.session.sel
+    );
+    assert_no_probes(&v);
+    v.insert_text("REPLACED").unwrap();
+    assert_eq!(
+        para_text(&v, block_of(&v, "Tail")),
+        "Tail REPLACED words here",
+        "typing replaced exactly the selection"
+    );
+    assert!(
+        !body_text(&v).contains("REPLACED\t"),
+        "typed text did not land in an entry: {:?}",
+        body_text(&v)
+    );
+
+    // Shrink: removing two marks and updating pulls
+    // the tail up; the backward selection follows.
+    for prefix in ["Doe v. Roe agreed", "Smith v. Jones held"] {
+        let block = block_of(&v, prefix);
+        let para = v
+            .session
+            .doc
+            .para_mut(StoryRef::Body, &Path::top(block))
+            .unwrap();
+        let offsets: Vec<usize> = para
+            .objects_with_offsets()
+            .filter(|(_, object)| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if instr.trim_start().starts_with("TA"))
+            })
+            .map(|(off, _)| off)
+            .collect();
+        for off in offsets.into_iter().rev() {
+            para.delete(off, off + wordcraft_engine::doc::para::OBJ.len_utf8())
+                .unwrap();
+        }
+    }
+    let tail = block_of(&v, "Tail REPLACED");
+    let words = para_text(&v, tail).find("words").unwrap();
+    v.session.sel = Selection {
+        anchor: Pos {
+            story: StoryRef::Body,
+            path: Path::top(tail),
+            off: words + "words".len(),
+        },
+        focus: Pos {
+            story: StoryRef::Body,
+            path: Path::top(tail),
+            off: words,
+        },
+    };
+    assert!(
+        v.update_authorities().unwrap(),
+        "table shrinks by two entries"
+    );
+    assert_eq!(v.selected_text(), "words", "selection kept its text");
+    assert!(
+        v.session.sel.anchor.off > v.session.sel.focus.off,
+        "backward selection stays backward after shrink"
+    );
+    assert_no_probes(&v);
+    v.insert_text("terms").unwrap();
+    assert_eq!(
+        para_text(&v, block_of(&v, "Tail")),
+        "Tail REPLACED terms here"
+    );
+
+    // Insert rebuild: a second table inserted at a
+    // backward selection's end, while the first
+    // table above grows in the same rebuild, leaves
+    // the caret at the split text after the new
+    // table; typing lands there, not in an entry.
+    let tail = block_of(&v, "Tail REPLACED");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(tail),
+        off: para_text(&v, tail).len(),
+    });
+    v.mark_authority_citation("Zebra v. Yak").unwrap();
+    v.session.sel = Selection {
+        anchor: Pos {
+            story: StoryRef::Body,
+            path: Path::top(tail),
+            off: 4,
+        },
+        focus: Pos {
+            story: StoryRef::Body,
+            path: Path::top(tail),
+            off: 0,
+        },
+    };
+    assert_eq!(v.insert_authorities().unwrap(), 1);
+    assert_eq!(
+        v.session.sel.anchor, v.session.sel.focus,
+        "insert collapses to a caret"
+    );
+    assert_no_probes(&v);
+    v.insert_text("MARKER ").unwrap();
+    assert!(
+        body_text(&v).contains("MARKER  REPLACED terms here"),
+        "typing lands at the split text after the new table: {:?}",
+        body_text(&v)
+    );
+    assert!(
+        !body_text(&v).contains("MARKER\t"),
+        "typed text did not land in an entry: {:?}",
+        body_text(&v)
+    );
+
+    // A caret inside the entries moves to the text
+    // after the table on update, so typing cannot
+    // land in an entry the next update deletes.
+    let mut v = view("Smith v. Jones held it.\nTail");
+    v.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+    v.mark_authority_citation("Smith v. Jones").unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_authorities().unwrap();
+    let entry = block_of(&v, "Smith v. Jones\t");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(entry),
+        off: 3,
+    });
+    assert!(v.update_authorities().unwrap());
+    v.insert_text("MARKER ").unwrap();
+    assert!(
+        para_text(&v, block_of(&v, "Smith v. Jones held")).starts_with("MARKER Smith"),
+        "typing after entry-caret update lands after the table: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+
+    // Inserting into an empty paragraph leaves no
+    // extra empty paragraph above the heading, and
+    // the caret stands in the paragraph after the
+    // entries.
+    let mut v = view("Smith v. Jones held it.\n\nTail");
+    v.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+    v.mark_authority_citation("Smith v. Jones").unwrap();
+    let empty = block_of(&v, "Tail") - 1;
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(empty),
+        off: 0,
+    });
+    let empties_before = v
+        .session
+        .doc
+        .body
+        .iter()
+        .filter(|block| block.as_para().is_some_and(|para| para.is_empty()))
+        .count();
+    v.insert_authorities().unwrap();
+    let empties_after = v
+        .session
+        .doc
+        .body
+        .iter()
+        .filter(|block| block.as_para().is_some_and(|para| para.is_empty()))
+        .count();
+    assert_eq!(
+        empties_after,
+        empties_before,
+        "no extra empty paragraph: {:?}",
+        body_text(&v)
+    );
+    v.insert_text("MARKER").unwrap();
+    assert!(
+        body_text(&v).contains("MARKER"),
+        "typing lands after the table: {:?}",
+        body_text(&v)
+    );
+    assert!(
+        !para_text(&v, block_of(&v, "Table of Authorities")).contains("MARKER"),
+        "typing did not land in the heading: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+}
