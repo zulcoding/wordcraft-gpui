@@ -6057,7 +6057,7 @@ impl DocumentView {
                         .take_while(|block| {
                             block
                                 .as_para()
-                                .is_some_and(|para| Self::is_generated_entry(para))
+                                .is_some_and(Self::is_generated_entry)
                         })
                         .count();
                     for index in carrier + 1..=carrier + entry_count {
@@ -6134,7 +6134,7 @@ impl DocumentView {
                         while self.session.doc.body.get(index).is_some_and(|block| {
                             block
                                 .as_para()
-                                .is_some_and(|para| Self::is_generated_entry(para))
+                                .is_some_and(Self::is_generated_entry)
                         }) {
                             let para = self
                                 .session
