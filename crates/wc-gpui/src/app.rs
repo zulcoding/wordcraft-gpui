@@ -20858,7 +20858,6 @@ mod tests {
                 batch35: false,
                 batch36: false,
             },
-            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -20905,7 +20904,6 @@ mod tests {
                 batch35: false,
                 batch36: false,
             },
-            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -20990,7 +20988,6 @@ mod tests {
                 batch35: false,
                 batch36: false,
             },
-            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -21399,7 +21396,6 @@ mod tests {
                 batch35: false,
                 batch36: false,
             },
-            false,
         );
         assert_eq!(
             doc.table_state(),
