@@ -243,13 +243,22 @@ pub struct ThemeState {
     /// list stands as stored and matches no
     /// button.
     pub border_widths: Vec<BorderWidthChoice>,
+    /// The page border colours the panel
+    /// offers (batch 57): name and
+    /// `0xRRGGBB`. Automatic — no recorded
+    /// colour — is the separate `None` act,
+    /// distinct from a recorded black. A
+    /// standing colour outside this palette
+    /// stands as stored in `border_standing`
+    /// and matches no button.
+    pub border_colors: Vec<PageColorChoice>,
     /// The uniform page border box as it stands
     /// on every section (batch 55), or `None`
     /// where no such box stands — none, mixed,
     /// partial, or per-side borders. The row
-    /// states it whole, because a style or
-    /// width act keeps the other field and the
-    /// colour where they are offered or
+    /// states it whole, because a style,
+    /// width, or colour act keeps the other
+    /// fields where they are offered or
     /// recorded, and lays the box 24 pt from
     /// the page edge.
     pub border_standing: Option<BorderStanding>,
@@ -576,6 +585,27 @@ const BORDER_WIDTHS: &[(u32, &str)] = &[
     (24, "3 pt"),
     (36, "4.5 pt"),
     (48, "6 pt"),
+];
+
+/// The page border colours the panel offers
+/// (batch 57, the engine `design.pageBorders`
+/// colour form): line colours that stay
+/// legible as a box on the page, each shown
+/// with its `#RRGGBB`. Automatic — no
+/// recorded colour — is the separate `None`
+/// act, never dressed as the recorded black
+/// beside it. The engine command takes any
+/// `RRGGBB`; a colour the panel does not
+/// offer refuses with nothing changed, and
+/// a standing colour outside this palette
+/// stands as stored and matches no button.
+const BORDER_COLORS: &[(&str, u32)] = &[
+    ("Black", 0x00_0000),
+    ("Gray", 0x80_8080),
+    ("Blue", 0x2E_75B6),
+    ("Red", 0xC0_0000),
+    ("Green", 0x1A_7F37),
+    ("Purple", 0x70_30A0),
 ];
 
 /// One style as the Organizer lists it (batch 39,
@@ -15894,6 +15924,13 @@ impl DocumentView {
                     enabled: !(thick_standing && *eighths < 12),
                 })
                 .collect(),
+            border_colors: BORDER_COLORS
+                .iter()
+                .map(|(name, rgb)| PageColorChoice {
+                    name: name.to_string(),
+                    rgb: *rgb,
+                })
+                .collect(),
             border_standing,
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
                 text: wm.text.clone(),
@@ -16596,7 +16633,7 @@ impl DocumentView {
                  nothing changed"
             ));
         }
-        self.apply_page_border_format(Some(style), None)
+        self.apply_page_border_format(Some(style), None, None)
     }
 
     /// Set the page border box to one
@@ -16643,24 +16680,76 @@ impl DocumentView {
                  1.5 pt or wider, or another style first; nothing changed"
                 .into());
         }
-        self.apply_page_border_format(None, Some(eighths))
+        self.apply_page_border_format(None, Some(eighths), None)
     }
 
-    /// One page border style/width act
-    /// (batch 55): the moved field at its
-    /// offered value, the other field and
-    /// the recorded colour kept where a
-    /// uniform box stands with them offered
-    /// or recorded, the standard field
-    /// where it does not — and after the
-    /// act the whole box stands exactly as
-    /// left on every section, or the act
-    /// reports instead of claiming a line
-    /// the page does not draw.
+    /// Colour the page border box one
+    /// offered colour, or automatic
+    /// (batch 57, engine `design.pageBorders`
+    /// colour form), whole document: the
+    /// colour alone moves where a uniform
+    /// box stands in an offered style at an
+    /// offered width — that style and width
+    /// stand beside it (a Thick box under
+    /// its painted floor laid at 1.5 pt),
+    /// the box laid 24 pt from the page
+    /// edge. Automatic records no colour,
+    /// distinct from the recorded black
+    /// beside it. With no border or a mixed
+    /// one standing, the act applies the
+    /// box whole in Single at 1 pt in the
+    /// picked colour; a standing style or
+    /// width the panel does not offer
+    /// falls back to Single or 1 pt alone,
+    /// the offered field beside it kept,
+    /// as the row states; an imported colour
+    /// outside the palette matches no
+    /// button until one is picked. A colour
+    /// the panel does not offer refuses
+    /// with nothing changed: the engine
+    /// alone would record any `RRGGBB`, and
+    /// an unparseable one as automatic.
+    /// The standing whole is an honest
+    /// no-op keeping redo; one undo step,
+    /// held after the act as the style act
+    /// is. The layout draws the box in the
+    /// colour on every page, so the scene
+    /// lines stand in it.
+    pub fn apply_page_border_color(&mut self, color: Option<u32>) -> Result<bool, String> {
+        if let Some(rgb) = color
+            && !BORDER_COLORS.iter().any(|(_, offered)| *offered == rgb)
+        {
+            return Err(format!(
+                "#{rgb:06X} is not a page border colour the panel offers — \
+                 nothing changed"
+            ));
+        }
+        self.apply_page_border_format(None, None, Some(color))
+    }
+
+    /// One page border style/width/colour
+    /// act (batches 55 and 57): the moved
+    /// field at its offered value, the
+    /// other fields and the recorded
+    /// colour kept where a uniform box
+    /// stands with them offered or
+    /// recorded, the standard field where
+    /// it does not — and after the act the
+    /// whole box stands exactly as left on
+    /// every section, or the act reports
+    /// instead of claiming a line the page
+    /// does not draw.
     fn apply_page_border_format(
         &mut self,
         style: Option<&str>,
         eighths: Option<u32>,
+        // The picked colour, where the act
+        // is a colour act (batch 57):
+        // `Some(None)` is automatic, no
+        // recorded colour; `None` keeps the
+        // recorded colour beside a style or
+        // width act.
+        color: Option<Option<u32>>,
     ) -> Result<bool, String> {
         let state = self.themes()?;
         let standing = state.border_standing.clone();
@@ -16694,7 +16783,10 @@ impl DocumentView {
         } else {
             eighths
         };
-        let color = standing.as_ref().and_then(|b| b.color);
+        let color = match color {
+            Some(picked) => picked,
+            None => standing.as_ref().and_then(|b| b.color),
+        };
         let mut params = serde_json::json!({
             "kind": "box",
             "style": style,
@@ -16726,9 +16818,9 @@ impl DocumentView {
             || now.body_font != state.body_font
             || now.accent != state.accent
         {
-            return Err("the engine applied the page border style or width but \
-                 it does not stand across every section as the act left it, \
-                 or the theme moved beside it — reload the panel"
+            return Err("the engine applied the page border style, width, or \
+                 colour but it does not stand across every section as the \
+                 act left it, or the theme moved beside it — reload the panel"
                 .into());
         }
         Ok(changed)
