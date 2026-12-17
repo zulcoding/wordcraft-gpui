@@ -776,7 +776,7 @@ mod tests {
         };
         let mut painter = Painter::new();
         let rasterized = std::cell::Cell::new(0usize);
-        let mut slot = |painter: &mut Painter, doc: &DocumentView| {
+        let slot = |painter: &mut Painter, doc: &DocumentView| {
             let key = (
                 doc.id(),
                 doc.paint_generation(),
