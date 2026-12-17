@@ -4432,6 +4432,80 @@ fn page_border_section_style_and_width_paint_on_the_caret_section_alone() {
         "an unoffered width falls back to 1 pt, the colour stands"
     );
 
+    // Dot PR #78 P2: a checked chip
+    // re-clicked preserves the imported
+    // box whole, both directions — a
+    // dashed 2 pt red box at a 10 pt
+    // inset stands checked for Dashed,
+    // and clicking Dashed must not
+    // canonicalize its unoffered width or
+    // inset; a compound 3 pt box stands
+    // checked for 3 pt, and clicking 3 pt
+    // must not replace its style. History
+    // stands: each is a no-op keeping a
+    // seeded redo, record exact.
+    let end = v.session.doc.sections()[0].0;
+    let imported = Borders::box_(Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 10.0,
+    });
+    v.session.doc.section_mut(end).page_borders = Some(imported);
+    assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the checked re-click");
+    let revision = v.content_revision();
+    assert!(
+        !v.apply_page_border_style_section("dashed").unwrap(),
+        "the checked style re-clicked is a no-op"
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the checked re-click keeps the seeded redo");
+    assert_eq!(
+        v.session.doc.sections()[0].1.page_borders,
+        Some(imported),
+        "the imported width and inset stand exactly"
+    );
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, Some(0xDE_EAF6));
+    let compound = Borders::box_(Border {
+        style: BorderStyle::ThinThickSmallGap,
+        width: 3.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 10.0,
+    });
+    v.session.doc.section_mut(end).page_borders = Some(compound);
+    assert!(v.apply_page_color(Some(0xFC_E4EC)).unwrap());
+    v.undo().unwrap();
+    let revision = v.content_revision();
+    assert!(
+        !v.apply_page_border_width_section(24).unwrap(),
+        "the checked width re-clicked is a no-op"
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the checked width keeps the seeded redo");
+    assert_eq!(
+        v.session.doc.sections()[0].1.page_borders,
+        Some(compound),
+        "the compound style and inset stand exactly"
+    );
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, Some(0xFC_E4EC));
+    // The whole-document chips preserve a
+    // checked imported box the same way.
+    let end2 = v.session.doc.sections()[1].0;
+    v.session.doc.section_mut(end).page_borders = Some(imported);
+    v.session.doc.section_mut(end2).page_borders = Some(imported);
+    assert!(!v.apply_page_border_style("dashed").unwrap());
+    assert_eq!(v.session.doc.sections()[0].1.page_borders, Some(imported));
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, Some(imported));
+    v.session.doc.section_mut(end).page_borders = Some(compound);
+    v.session.doc.section_mut(end2).page_borders = Some(compound);
+    assert!(!v.apply_page_border_width(24).unwrap());
+    assert_eq!(v.session.doc.sections()[0].1.page_borders, Some(compound));
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, Some(compound));
+
     // Dot PR #76 P2: a standing section
     // style is a no-op even where another
     // section carries an unchanged

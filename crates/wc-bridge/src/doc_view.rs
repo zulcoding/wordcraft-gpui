@@ -17266,6 +17266,26 @@ impl DocumentView {
                  nothing changed"
             ));
         }
+        // A checked style re-clicked
+        // preserves the standing box whole
+        // (Dot PR #78 P2): an imported box
+        // in that style at an unoffered
+        // width or inset stands checked for
+        // its style, and clicking the
+        // checked chip must not silently
+        // canonicalize the width or inset
+        // beside it. A protected document
+        // still dispatches, so its refusal
+        // stands as the engine guard gives
+        // it.
+        if self.session.doc.settings.protection.is_none()
+            && self
+                .themes()?
+                .border_standing
+                .is_some_and(|border| border.visible && border.style == style)
+        {
+            return Ok(false);
+        }
         self.apply_page_border_format(Some(style), None, None)
     }
 
@@ -17312,6 +17332,23 @@ impl DocumentView {
             return Err("a Thick page border paints at least 1.5 pt — pick \
                  1.5 pt or wider, or another style first; nothing changed"
                 .into());
+        }
+        // A checked width re-clicked
+        // preserves the standing box whole
+        // (Dot PR #78 P2), as the checked
+        // style does: a compound imported
+        // box at that width stands checked
+        // for its width, and clicking the
+        // checked chip must not silently
+        // replace its style or inset.
+        if self.session.doc.settings.protection.is_none()
+            && self.themes()?.border_standing.is_some_and(|border| {
+                border.visible
+                    && border.width == eighths as f32 / 8.0
+                    && border.effective_width == border.width
+            })
+        {
+            return Ok(false);
         }
         self.apply_page_border_format(None, Some(eighths), None)
     }
@@ -17832,6 +17869,28 @@ impl DocumentView {
                  nothing changed"
             ));
         }
+        // A checked style re-clicked
+        // preserves this section's box
+        // whole (Dot PR #78 P2): an
+        // imported box there in that style
+        // at an unoffered width or inset
+        // stands checked for its style, and
+        // clicking the checked chip must
+        // not silently canonicalize the
+        // width or inset beside it — the
+        // standing whole is a no-op keeping
+        // redo, record exact. A protected
+        // document still dispatches, so its
+        // refusal stands as the engine
+        // guard gives it.
+        if self.session.doc.settings.protection.is_none()
+            && self
+                .themes()?
+                .section_border_standing
+                .is_some_and(|border| border.visible && border.style == style)
+        {
+            return Ok(false);
+        }
         self.apply_page_border_format_section(Some(style), None)
     }
 
@@ -17889,6 +17948,27 @@ impl DocumentView {
                  least 1.5 pt — pick 1.5 pt or wider, or another style \
                  first; nothing changed"
                 .into());
+        }
+        // A checked width re-clicked
+        // preserves this section's box
+        // whole (Dot PR #78 P2), as the
+        // checked style does: a compound
+        // imported box there at that width
+        // stands checked for its width, and
+        // clicking the checked chip must
+        // not silently replace its style or
+        // inset.
+        if self.session.doc.settings.protection.is_none()
+            && self
+                .themes()?
+                .section_border_standing
+                .is_some_and(|border| {
+                    border.visible
+                        && border.width == eighths as f32 / 8.0
+                        && border.effective_width == border.width
+                })
+        {
+            return Ok(false);
         }
         self.apply_page_border_format_section(None, Some(eighths))
     }

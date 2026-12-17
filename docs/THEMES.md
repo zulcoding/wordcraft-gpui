@@ -550,7 +550,15 @@ stands at the click.
   does not move it. The standing whole
   on that section is a no-op keeping
   redo — judged bit for bit before
-  dispatch, as the section box act is —
+  dispatch, as the section box act is,
+  and a checked style or width chip
+  re-clicked preserves an imported box
+  whole — its unoffered width, compound
+  style, or inset beside the checked
+  field stands exactly, never silently
+  canonicalized (Dot PR #78 P2; the
+  whole-document chips preserve theirs
+  the same way) —
   a refusal keeps a seeded redo entry
   standing and reappliable, each real
   act is one undo step, and the scene
