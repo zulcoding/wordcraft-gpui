@@ -511,6 +511,22 @@ fn design_choices_the_panel_does_not_offer_are_refused() {
         assert!(err.contains("no watermark stands"), "{err}");
     }
     assert_eq!(v.themes().unwrap().watermark, None);
+    // A page border style or width outside
+    // the offered lists refuses (batch 55):
+    // a case variant and a compound line
+    // the engine knows alike — the engine
+    // alone would read an unknown style as
+    // Single and clamp any width.
+    for style in ["Dashed", "thinThickSmallGap", "", " dashed", "none"] {
+        let err = v.apply_page_border_style(style).unwrap_err();
+        assert!(err.contains("nothing changed"), "{style:?}: {err}");
+    }
+    for eighths in [0, 1, 7, 49, 100] {
+        let err = v.apply_page_border_width(eighths).unwrap_err();
+        assert!(err.contains("nothing changed"), "{eighths}: {err}");
+    }
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
+    assert_eq!(v.themes().unwrap().border_standing, None);
     // A font-size step outside the offered
     // steps refuses (batch 53), zero and
     // larger steps alike — the engine would
@@ -540,6 +556,8 @@ fn protected_document_refuses_design_acts() {
         v.apply_page_color(None).unwrap_err(),
         v.apply_page_borders(true).unwrap_err(),
         v.apply_page_borders(false).unwrap_err(),
+        v.apply_page_border_style("dashed").unwrap_err(),
+        v.apply_page_border_width(24).unwrap_err(),
         v.apply_watermark(Some("DRAFT")).unwrap_err(),
         v.apply_watermark(None).unwrap_err(),
         v.apply_font_scale(2).unwrap_err(),
@@ -1677,6 +1695,476 @@ fn watermark_layout_and_colour_paint_under_the_body() {
         "blank record stands as stored"
     );
     assert!(!blank.can_undo(), "blank refusals add no undo step");
+}
+
+#[test]
+fn page_border_style_and_width_paint_on_every_section() {
+    // Batch 55 (engine `design.pageBorders`
+    // style/width forms, whole document):
+    // the standing box takes an offered
+    // style or width, each act moving that
+    // field alone where the other stands
+    // offered — and the consumer is the
+    // page: the scene lines at the 24 pt
+    // inset stand in the style's stroke at
+    // the width, on every section's page,
+    // never a row claiming a line the page
+    // does not draw.
+    use crate::page_scene::LineStroke;
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(2, 2);
+    let selection = v.paragraph_selection_bytes();
+    assert_eq!(v.session.doc.sections().len(), 2);
+    let state = v.themes().unwrap();
+    assert_eq!(state.page_borders, PageBordersStanding::None);
+    assert_eq!(state.border_standing, None);
+    assert_eq!(
+        state
+            .border_styles
+            .iter()
+            .map(|c| (c.id.as_str(), c.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("single", "Single"),
+            ("double", "Double"),
+            ("dotted", "Dotted"),
+            ("dashed", "Dashed"),
+            ("thick", "Thick"),
+            ("triple", "Triple"),
+            ("dotDash", "Dot-dash"),
+            ("wave", "Wave"),
+        ]
+    );
+    assert_eq!(
+        state
+            .border_widths
+            .iter()
+            .map(|c| (c.eighths, c.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (2, "0.25 pt"),
+            (4, "0.5 pt"),
+            (6, "0.75 pt"),
+            (8, "1 pt"),
+            (12, "1.5 pt"),
+            (18, "2.25 pt"),
+            (24, "3 pt"),
+            (36, "4.5 pt"),
+            (48, "6 pt"),
+        ]
+    );
+    // The four sides as they paint on a
+    // page: lines at the 24 pt inset, in
+    // this stroke at this width — bound to
+    // each side's own span, so a box
+    // painting one side, or in the old
+    // style, cannot pass.
+    let sides = |v: &mut DocumentView, page: usize, stroke: LineStroke, width: f32| {
+        let (page_w, page_h) = v.page_size(page);
+        let scene = v.scene(page).expect("page scene");
+        let tol = 2.0 + width / 2.0;
+        let vertical = |x: f32| {
+            scene.lines().any(|line| {
+                line.stroke == stroke
+                    && (line.width - width).abs() < 0.01
+                    && (line.x0 - x).abs() < tol
+                    && (line.x1 - x).abs() < tol
+                    && (line.y0.min(line.y1) - 24.0).abs() < tol
+                    && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < tol
+            })
+        };
+        let horizontal = |y: f32| {
+            scene.lines().any(|line| {
+                line.stroke == stroke
+                    && (line.width - width).abs() < 0.01
+                    && (line.y0 - y).abs() < tol
+                    && (line.y1 - y).abs() < tol
+                    && (line.x0.min(line.x1) - 24.0).abs() < tol
+                    && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < tol
+            })
+        };
+        (
+            vertical(24.0),
+            vertical(page_w - 24.0),
+            horizontal(24.0),
+            horizontal(page_h - 24.0),
+        )
+    };
+    let standing = |v: &mut DocumentView| v.themes().unwrap().border_standing.expect("box stands");
+
+    // A style with no border standing
+    // applies the box whole at 1 pt.
+    assert!(v.apply_page_border_style("dashed").unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!(box_.style, "dashed");
+    assert_eq!(box_.width, 1.0);
+    assert_eq!(box_.color, None);
+    assert_eq!(box_.space, 24.0);
+    assert!(box_.visible);
+    assert_eq!(
+        v.themes().unwrap().page_borders,
+        PageBordersStanding::Uniform
+    );
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "border style does not move the selection"
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::BorderDashed, 1.0),
+        (true, true, true, true),
+        "dashed box draws on the first section's page"
+    );
+    assert_eq!(
+        sides(&mut v, 1, LineStroke::BorderDashed, 1.0),
+        (true, true, true, true),
+        "dashed box draws on the second section's page"
+    );
+
+    // A width moves alone: the dashed
+    // style stands beside 3 pt, and the
+    // lines thicken in the same stroke.
+    assert!(v.apply_page_border_width(24).unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!((box_.style.as_str(), box_.width), ("dashed", 3.0));
+    assert_eq!(
+        sides(&mut v, 1, LineStroke::BorderDashed, 3.0),
+        (true, true, true, true),
+        "3 pt dashed lines draw on the second page"
+    );
+
+    // A style moves alone: 3 pt stands
+    // beside the double line.
+    assert!(v.apply_page_border_style("double").unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!((box_.style.as_str(), box_.width), ("double", 3.0));
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Double, 3.0),
+        (true, true, true, true),
+        "double lines draw at 3 pt"
+    );
+
+    // Standing whole is a no-op keeping
+    // redo, over the redo the undo left.
+    v.undo().unwrap();
+    assert_eq!(standing(&mut v).style, "dashed");
+    assert!(!v.apply_page_border_style("dashed").unwrap());
+    assert!(!v.apply_page_border_width(24).unwrap());
+    assert!(v.can_redo(), "standing style and width keep redo");
+    v.redo().unwrap();
+    assert_eq!(standing(&mut v).style, "double");
+    // Undo walks the acts back one field
+    // at a time; redo replays them.
+    v.undo().unwrap();
+    v.undo().unwrap();
+    let box_ = standing(&mut v);
+    assert_eq!((box_.style.as_str(), box_.width), ("dashed", 1.0));
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::BorderDashed, 1.0),
+        (true, true, true, true),
+        "undo repaints the 1 pt dashed box"
+    );
+    v.redo().unwrap();
+    assert_eq!(standing(&mut v).width, 3.0);
+
+    // Save/reopen: the styled box is
+    // document state, standing whole and
+    // painting on reopen.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch55-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page-border-style.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    let box_ = standing(&mut reopened);
+    assert_eq!((box_.style.as_str(), box_.width), ("dashed", 3.0));
+    assert_eq!(box_.space, 24.0);
+    assert_eq!(
+        sides(&mut reopened, 0, LineStroke::BorderDashed, 3.0),
+        (true, true, true, true),
+        "the reopened box paints dashed at 3 pt"
+    );
+
+    // An imported uniform box outside the
+    // offered lists stands whole and
+    // unmatched — a compound line at
+    // 1.3 pt in red, 10 pt from the edge.
+    // A style act keeps the recorded
+    // colour, lays the box at 24 pt, and
+    // takes 1 pt where the standing width
+    // is unoffered, as the row states; a
+    // width act then keeps the style and
+    // colour beside it.
+    use wordcraft_engine::doc::props::{Border, BorderStyle, Borders, Rgb};
+    let mut imported = view("Body text");
+    let end = imported.session.doc.sections()[0].0;
+    imported.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::ThinThickSmallGap,
+        width: 1.3,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 10.0,
+    }));
+    let state = imported.themes().unwrap();
+    assert_eq!(state.page_borders, PageBordersStanding::Uniform);
+    let box_ = state.border_standing.expect("uniform box stands");
+    assert_eq!(box_.style, "thinThickSmallGap");
+    assert_eq!(box_.width, 1.3);
+    assert_eq!(box_.color, Some(0xC0_0000));
+    assert_eq!(box_.space, 10.0);
+    assert!(
+        !state.border_styles.iter().any(|c| c.id == box_.style),
+        "compound style matches no button"
+    );
+    assert!(imported.apply_page_border_style("dotted").unwrap());
+    let box_ = standing(&mut imported);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("dotted", 1.0, Some(0xC0_0000), 24.0)
+    );
+    let scene = imported.scene(0).expect("page scene");
+    assert!(
+        scene.lines().any(|line| {
+            line.stroke == LineStroke::BorderDotted
+                && (line.x0 - 24.0).abs() < 2.0
+                && line.color.r == 0xC0
+                && line.color.g == 0
+                && line.color.b == 0
+        }),
+        "the kept red paints in the dotted line"
+    );
+    assert!(imported.apply_page_border_width(12).unwrap());
+    let box_ = standing(&mut imported);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dotted", 1.5, Some(0xC0_0000))
+    );
+    // Undo restores the imported box whole.
+    imported.undo().unwrap();
+    imported.undo().unwrap();
+    let box_ = standing(&mut imported);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.space),
+        ("thinThickSmallGap", 1.3, 10.0)
+    );
+
+    // A recorded line that paints nothing
+    // stands uniform and invisible; a
+    // style act replaces it whole.
+    let mut nil = view("Body text");
+    let end = nil.session.doc.sections()[0].0;
+    nil.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::None,
+        width: 1.0,
+        color: None,
+        space: 24.0,
+    }));
+    let state = nil.themes().unwrap();
+    assert_eq!(state.page_borders, PageBordersStanding::Uniform);
+    assert!(!state.border_standing.expect("stands").visible);
+    assert!(nil.apply_page_border_style("single").unwrap());
+    assert_eq!(nil.themes().unwrap().page_borders, PageBordersStanding::Box);
+
+    // Inner borders beside the box are
+    // mixed, never uniform — an act would
+    // drop them, so the row must not
+    // claim the box stands whole. A width
+    // act replaces the mixed record whole
+    // in Single, as the row states.
+    let mut mixed = view("Body text");
+    let end = mixed.session.doc.sections()[0].0;
+    let line = Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: None,
+        space: 24.0,
+    };
+    mixed.session.doc.section_mut(end).page_borders = Some(Borders {
+        between: Some(line),
+        ..Borders::box_(line)
+    });
+    let state = mixed.themes().unwrap();
+    assert_eq!(state.page_borders, PageBordersStanding::Mixed);
+    assert_eq!(state.border_standing, None);
+    assert!(mixed.apply_page_border_width(36).unwrap());
+    let box_ = standing(&mut mixed);
+    assert_eq!((box_.style.as_str(), box_.width), ("single", 4.5));
+}
+
+#[test]
+fn watermark_authored_size_stands_beside_every_act() {
+    // Batch 55 (Dot PR #71 P3): an authored
+    // watermark size — the box the text is
+    // stretched to fill, not the engine's
+    // default frame — stands in the record
+    // the panel states, and survives a
+    // text, layout, and colour act and
+    // their undos whole. Every earlier
+    // watermark test carried the default
+    // frame, so a size reset beside an act
+    // would have passed them all. The
+    // consumer is the page: the slot the
+    // ink paints in stands at the authored
+    // box, level and turned.
+    use crate::page_scene::{OpKind, SlotKind};
+    let slot_rect = |v: &mut DocumentView| {
+        let scene = v.scene(0).expect("page scene");
+        match scene.ops.first().map(|op| &op.kind) {
+            Some(OpKind::RasterSlot(slot)) if slot.kind == SlotKind::Watermark => {
+                slot.rect.expect("watermark rect")
+            }
+            _ => panic!("watermark slot at z-index 0"),
+        }
+    };
+    let mut v = view("Body text\nMore body");
+    v.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "Custom".into(),
+        font: "Georgia".into(),
+        color: wordcraft_engine::doc::props::Rgb(0x12, 0x3A, 0xBC),
+        diagonal: false,
+        semitransparent: false,
+        size: Some([240.0, 60.0]),
+    });
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    let rect = slot_rect(&mut v);
+    assert!(
+        (rect.w - 240.0).abs() < 1.0 && (rect.h - 60.0).abs() < 1.0,
+        "the slot stands at the authored box, not the default frame: {rect:?}"
+    );
+
+    // A gallery text over it: the size
+    // stands, and the longer text still
+    // fills the authored box.
+    assert!(v.apply_watermark(Some("CONFIDENTIAL")).unwrap());
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.text, "CONFIDENTIAL");
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    let rect = slot_rect(&mut v);
+    assert!(
+        (rect.w - 240.0).abs() < 1.0 && (rect.h - 60.0).abs() < 1.0,
+        "the longer text fills the authored box: {rect:?}"
+    );
+
+    // Layout and colour move alone beside
+    // it; turned, the slot stands at the
+    // authored box's diagonal extent.
+    assert!(v.apply_watermark_layout(true).unwrap());
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert!(standing.diagonal);
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    let rect = slot_rect(&mut v);
+    let extent = (240.0 + 60.0) * std::f32::consts::FRAC_1_SQRT_2;
+    assert!(
+        (rect.w - extent).abs() < 1.0 && (rect.h - extent).abs() < 1.0,
+        "the turned slot stands at the authored extent: {rect:?} vs {extent}"
+    );
+    assert!(v.apply_watermark_color(0xC0_0000).unwrap());
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.color, 0xC0_0000);
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+
+    // Undo walks each act back with the
+    // size standing at every step; redo
+    // replays them the same.
+    v.undo().unwrap();
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.color, 0x12_3ABC);
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    v.undo().unwrap();
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert!(!standing.diagonal);
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    v.undo().unwrap();
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.text, "Custom");
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    v.redo().unwrap();
+    v.redo().unwrap();
+    v.redo().unwrap();
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.text, "CONFIDENTIAL");
+    assert!(standing.diagonal && standing.color == 0xC0_0000);
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+
+    // Remove, then Undo restores it whole,
+    // size included.
+    assert!(v.apply_watermark(None).unwrap());
+    assert_eq!(v.themes().unwrap().watermark, None);
+    v.undo().unwrap();
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+
+    // Save/reopen: the authored size is
+    // document state, standing whole.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch55-wm-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("watermark-size.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    let standing = reopened.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    let rect = slot_rect(&mut reopened);
+    let extent = (240.0 + 60.0) * std::f32::consts::FRAC_1_SQRT_2;
+    assert!(
+        (rect.w - extent).abs() < 1.0,
+        "the reopened slot stands at the authored extent: {rect:?}"
+    );
+
+    // A protected document refuses every
+    // watermark act with the authored
+    // record unmoved whole.
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let revision = v.content_revision();
+    for err in [
+        v.apply_watermark(Some("DRAFT")).unwrap_err(),
+        v.apply_watermark(None).unwrap_err(),
+        v.apply_watermark_layout(false).unwrap_err(),
+        v.apply_watermark_color(0x2E_75B6).unwrap_err(),
+    ] {
+        assert!(err.contains("protected"), "{err}");
+    }
+    assert_eq!(v.content_revision(), revision);
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.size, Some([240.0, 60.0]));
+    v.session.doc.settings.protection = None;
+
+    // A hostile size the frame ignores —
+    // NaN across, negative down — stands
+    // as stored beside each act, bit for
+    // bit, and the page paints the
+    // default frame meanwhile.
+    let mut hostile = view("Body text");
+    hostile.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "Custom".into(),
+        diagonal: false,
+        size: Some([f32::NAN, -5.0]),
+        ..Default::default()
+    });
+    let size_bits = |v: &mut DocumentView| {
+        v.themes()
+            .unwrap()
+            .watermark
+            .expect("stands")
+            .size
+            .map(|size| size.map(f32::to_bits))
+    };
+    let before = size_bits(&mut hostile);
+    assert!(hostile.apply_watermark(Some("DRAFT")).unwrap());
+    assert_eq!(size_bits(&mut hostile), before);
+    assert!(hostile.apply_watermark_layout(true).unwrap());
+    assert_eq!(size_bits(&mut hostile), before);
+    assert!(hostile.apply_watermark_color(0xC0_0000).unwrap());
+    assert_eq!(size_bits(&mut hostile), before);
+    hostile.undo().unwrap();
+    assert_eq!(size_bits(&mut hostile), before);
+    let rect = slot_rect(&mut hostile);
+    assert!(
+        rect.w > 100.0 && rect.h > 100.0,
+        "the default frame paints meanwhile: {rect:?}"
+    );
 }
 
 #[test]
