@@ -967,7 +967,31 @@ fn salvage_autocorrect(raw: &serde_json::Value) -> serde_json::Value {
 /// or marks sub-record, a wrong-typed
 /// option) is likewise refused whole and
 /// preserved, rather than partially
-/// projected and overwritten.
+/// projected and overwritten. The legacy
+/// `units` key migrates as the engine
+/// states it (batch 43, Dot PR #59 P3): an
+/// older value other than inches — the old
+/// default — carries over into the session
+/// as `measurementUnits` when the record
+/// carries no `measurementUnits` of its
+/// own, so a standing choice is honoured
+/// instead of merely retained in the file
+/// while the session follows the region.
+/// Inches itself was the old default, not a
+/// choice, so it projects as no choice
+/// (follow the region) exactly as the
+/// engine's record states. The raw legacy
+/// key itself stands in the file until the
+/// session actually sets measurement
+/// units, which supersede it (see
+/// [`merge_standing_preferences`]); a
+/// legacy value this version cannot read
+/// migrates nothing and stands retained
+/// the same way, and a record carrying
+/// `measurementUnits` — even null, follow
+/// the region chosen in the new key — is
+/// the newer record and the legacy key
+/// beside it migrates nothing.
 fn project_preferences(
     path: &Path,
     raw: &serde_json::Map<String, serde_json::Value>,
@@ -993,6 +1017,26 @@ fn project_preferences(
     serde_json::from_value::<Preferences>(serde_json::Value::Object(input))
         .map(|mut prefs| {
             prefs.autocorrect = prefs.autocorrect.cleaned();
+            // Legacy `units` migration (batch
+            // 43): only where the newer key
+            // does not stand at all, and only
+            // a value other than the old
+            // inches default. The unit itself
+            // is read through the engine
+            // record, so the names accepted
+            // are exactly the engine's; a
+            // value it cannot read migrates
+            // nothing and stands in the raw
+            // record for a save to retain.
+            if !raw.contains_key("measurementUnits")
+                && let Some(legacy) = raw.get("units")
+                && legacy.as_str() != Some("inches")
+                && let Ok(probe) = serde_json::from_value::<Preferences>(
+                    serde_json::json!({ "measurementUnits": legacy }),
+                )
+            {
+                prefs.units = probe.units;
+            }
             prefs
         })
         .map_err(|e| {
