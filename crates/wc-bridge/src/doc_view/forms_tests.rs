@@ -445,3 +445,225 @@ fn forms_round_trip_docx() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+fn pos(block: usize, off: usize) -> Pos {
+    Pos {
+        story: StoryRef::Body,
+        path: wordcraft_engine::doc::Path::top(block),
+        off,
+    }
+}
+
+#[test]
+fn insert_in_toc_entries_refuses() {
+    // A plain TOC is no batch-25/26/27 generated
+    // list, so the generated-regions guard alone let
+    // a control into its entries, where the next TOC
+    // update deletes it with the old entries (Dot
+    // PR #49 P2). The guard is by location over the
+    // list-entry regions, TOC included: a caret in
+    // an entry and a selection crossing out of the
+    // entries refuse, the main text after them does
+    // not.
+    let mut v = view("Alpha\nBody text.\nBeta\nMore text.");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading2).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_toc(3).unwrap();
+    assert!(v.has_toc());
+    let entry = v
+        .session
+        .doc
+        .body
+        .iter()
+        .position(|block| {
+            block.as_para().is_some_and(|para| {
+                para.props
+                    .style
+                    .as_deref()
+                    .is_some_and(|style| style.starts_with("TOC") && style != "TOCHeading")
+            })
+        })
+        .expect("a TOC entry paragraph");
+    let content = v.content_revision();
+    let before = body_text(&v);
+
+    v.session.sel = Selection::caret(pos(entry, 2));
+    let err = v
+        .insert_form_control(FormControlKind::PlainText, "", "", &[], None)
+        .unwrap_err();
+    assert!(err.contains("generated list"), "why: {err}");
+
+    // A selection starting in an entry and ending in
+    // the main text crosses the entries: replacing
+    // or wrapping it would take part of the list.
+    v.nav("caret.docEnd", false).unwrap();
+    let end = v.session.sel.focus.clone();
+    v.session.sel = Selection {
+        anchor: pos(entry, 2),
+        focus: end,
+    };
+    assert!(
+        v.insert_form_control(FormControlKind::RichText, "", "", &[], None)
+            .is_err(),
+        "crossing out of the entries refuses"
+    );
+    assert_eq!(body_text(&v), before, "refusals mutate nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.forms_state().body_controls, 0);
+    assert!(v.has_toc(), "the table stands");
+
+    // The main text after the entries inserts freely.
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_form_control(FormControlKind::CheckBox, "", "", &[], None)
+        .unwrap();
+    assert_eq!(v.forms_state().body_controls, 1);
+
+    // An imported TOC range field's result is entries
+    // too, end marker included: a caret inside the
+    // entry text and one at its end marker refuse.
+    use wordcraft_engine::doc::props::CharProps;
+    use wordcraft_engine::doc::{InlineObject, Path};
+    let mut doc = wordcraft_engine::doc::Document::from_text("Contents\nOld entry\t9\nAlpha");
+    {
+        let entry = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+        entry.props.style = Some("TOC1".into());
+        let n = entry.len();
+        entry
+            .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+            .unwrap();
+        entry
+            .insert_object(
+                0,
+                InlineObject::FieldStart {
+                    instr: "TOC \\o \"1-3\" \\h".into(),
+                    locked: false,
+                    dirty: false,
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+    }
+    let mut v = DocumentView::from_session(Session::new(doc), "b32".into());
+    let content = v.content_revision();
+    let before = body_text(&v);
+    let entry_len = v.session.doc.body[1].as_para().unwrap().len();
+    for off in [5, entry_len - 3] {
+        v.session.sel = Selection::caret(pos(1, off));
+        assert!(
+            v.insert_form_control(FormControlKind::PlainText, "", "", &[], None)
+                .is_err(),
+            "imported entry at {off} refuses"
+        );
+    }
+    assert_eq!(body_text(&v), before, "refusals mutate nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.forms_state().body_controls, 0);
+    v.session.sel = Selection::caret(pos(2, 0));
+    v.insert_form_control(FormControlKind::CheckBox, "", "", &[], None)
+        .unwrap();
+    assert_eq!(v.forms_state().body_controls, 1);
+}
+
+/// A plain-text control wrapping "inside" in
+/// "Before inside after.", with its start and end
+/// marker offsets in the paragraph.
+fn with_control() -> (DocumentView, usize, usize) {
+    let mut v = view("Before inside after.");
+    v.set_paragraph_selection_bytes(7, 13);
+    v.insert_form_control(FormControlKind::PlainText, "", "", &[], None)
+        .unwrap();
+    let range = &v.session.doc.control_ranges(StoryRef::Body)[0];
+    let (start, end) = (range.start.off, range.end.off);
+    (v, start, end)
+}
+
+fn select(v: &mut DocumentView, from: usize, to: usize) {
+    v.session.sel = Selection {
+        anchor: pos(0, from),
+        focus: pos(0, to),
+    };
+}
+
+#[test]
+fn insert_partially_overlapping_a_control_refuses() {
+    // A selection holding part of an existing
+    // control but not all of it crosses its
+    // boundary: wrapping nests the new markers
+    // across that boundary and replacing deletes
+    // one marker and orphans the other, splitting
+    // the control behind a success claim (Dot
+    // PR #49 P2). Every partial overlap refuses
+    // whole; wholly inside, wholly around, exact,
+    // adjacent, and caret inserts stand.
+    let marker = wordcraft_engine::doc::para::OBJ.len_utf8();
+    let (mut v, start, end) = with_control();
+    let content_start = start + marker;
+    let whole_end = end + marker;
+    let content = v.content_revision();
+    let before = body_text(&v);
+    for (from, to, kind) in [
+        // Crossing the end boundary, wrapping.
+        (content_start + 2, whole_end + 3, FormControlKind::RichText),
+        // Crossing the start boundary, replacing.
+        (start - 3, content_start + 2, FormControlKind::CheckBox),
+        // The start marker without the end marker.
+        (start, content_start + 2, FormControlKind::RichText),
+        // The end marker without the start marker.
+        (content_start + 2, whole_end, FormControlKind::RichText),
+        // Both markers' span short of the end marker.
+        (start, end, FormControlKind::RichText),
+    ] {
+        select(&mut v, from, to);
+        let err = v.insert_form_control(kind, "", "", &[], None).unwrap_err();
+        assert!(err.contains("boundary"), "{from}..{to}: {err}");
+    }
+    assert_eq!(body_text(&v), before, "refusals mutate nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.forms_state().body_controls, 1);
+    assert!(!v.session.doc.has_unbalanced_controls());
+
+    // Wholly inside the content nests, exact content
+    // included.
+    for (from, to) in [(content_start + 1, content_start + 4), (content_start, end)] {
+        let (mut v, start, end) = with_control();
+        select(&mut v, from, to);
+        let _ = (start, end);
+        v.insert_form_control(FormControlKind::RichText, "", "", &[], None)
+            .unwrap();
+        assert_eq!(v.forms_state().body_controls, 2, "{from}..{to} nests");
+        assert!(!v.session.doc.has_unbalanced_controls());
+    }
+
+    // Wholly around the control, markers included —
+    // exact whole and wider — wraps it whole.
+    for (from, to) in [(start, whole_end), (start - 3, whole_end + 3)] {
+        let (mut v, _, _) = with_control();
+        select(&mut v, from, to);
+        v.insert_form_control(FormControlKind::RichText, "", "", &[], None)
+            .unwrap();
+        assert_eq!(v.forms_state().body_controls, 2, "{from}..{to} wraps");
+        assert!(!v.session.doc.has_unbalanced_controls());
+    }
+
+    // Hard against a marker on either side is
+    // outside, not partial.
+    for (from, to) in [(0, start), (whole_end, whole_end + 6)] {
+        let (mut v, _, _) = with_control();
+        select(&mut v, from, to);
+        v.insert_form_control(FormControlKind::RichText, "", "", &[], None)
+            .unwrap();
+        assert_eq!(v.forms_state().body_controls, 2, "{from}..{to} adjacent");
+        assert!(!v.session.doc.has_unbalanced_controls());
+    }
+
+    // A caret inside inserts nested, as before.
+    let (mut v, start, _) = with_control();
+    v.session.sel = Selection::caret(pos(0, start + marker + 2));
+    v.insert_form_control(FormControlKind::CheckBox, "", "", &[], None)
+        .unwrap();
+    assert_eq!(v.forms_state().body_controls, 2);
+    assert!(!v.session.doc.has_unbalanced_controls());
+}

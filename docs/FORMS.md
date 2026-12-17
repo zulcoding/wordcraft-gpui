@@ -59,10 +59,15 @@ of dressing a content control up as one.
   them, and its insert deletes the selection before
   it parses the date, so an impossible date refused
   there would already have cost the selected text.
-  Inserting inside a generated list's entries, or
-  with a selection crossing one, refuses — the next
-  rebuild would delete the control with the old
-  entries. A repeating-section item is never inserted
+  Inserting inside a generated list's entries — a
+  table of contents' entries included — or with a
+  selection crossing one, refuses: the next rebuild
+  would delete the control with the old entries. A
+  selection holding part of an existing control but
+  not all of it refuses too, rather than splitting
+  that control across its boundary; wholly inside,
+  wholly around, and adjacent selections insert as
+  before. A repeating-section item is never inserted
   on its own; its section makes it.
 - **Apply properties** (Enter when a control stands
   at the caret): title, tag, lock-deletion,

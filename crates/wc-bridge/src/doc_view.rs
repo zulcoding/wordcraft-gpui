@@ -5733,17 +5733,44 @@ impl DocumentView {
     /// stands inside a generated list's own span (see
     /// [`DocumentView::generated_regions`]), if any.
     fn generated_span_blocker(&self, what: &str) -> Option<String> {
+        self.span_blocker(what, &self.generated_regions())
+    }
+
+    /// [`DocumentView::generated_span_blocker`] over
+    /// given regions: the forms insert passes
+    /// [`DocumentView::list_entry_regions`], whose
+    /// spans also hold a table of contents' entries —
+    /// a plain `TOC` is no batch-25/26/27 generated
+    /// list, so the generated regions alone let a
+    /// control into its entries, where the next TOC
+    /// update deletes it with the old entries (Dot
+    /// PR #49 P2).
+    fn span_blocker(
+        &self,
+        what: &str,
+        regions: &[(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )],
+    ) -> Option<String> {
         let (_, end) = self.session.sel.ordered();
         if end.story != StoryRef::Body {
             return None;
         }
-        self.generated_regions()
+        regions
             .iter()
             .any(|(start_path, start_off, end_path, end_off)| {
                 (end.path.0.as_slice(), end.off) > (start_path.0.as_slice(), *start_off)
                     && (end.path.0.as_slice(), end.off) < (end_path.0.as_slice(), *end_off)
                     || end.path == *start_path && *start_off == 0
                     || end.path == *end_path && end.off <= *end_off && start_path != end_path
+                    // At a single-paragraph range's end
+                    // marker the insert still lands
+                    // inside its result, before the
+                    // marker.
+                    || end.path == *end_path && end.off == *end_off && start_path == end_path
             })
             .then(|| {
                 format!(
@@ -5775,13 +5802,31 @@ impl DocumentView {
     /// or mark at its end do not replace it and keep the
     /// point check only.
     fn generated_replace_blocker(&self, what: &str) -> Option<String> {
+        self.replace_blocker(what, &self.generated_regions())
+    }
+
+    /// [`DocumentView::generated_replace_blocker`]
+    /// over given regions (see
+    /// [`DocumentView::span_blocker`] for why the
+    /// forms insert passes the wider list-entry
+    /// regions, table of contents included).
+    fn replace_blocker(
+        &self,
+        what: &str,
+        regions: &[(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )],
+    ) -> Option<String> {
         let (start, end) = self.session.sel.ordered();
         if start == end || start.story != StoryRef::Body || end.story != StoryRef::Body {
             return None;
         }
         let sel_start = (start.path.0.as_slice(), start.off);
         let sel_end = (end.path.0.as_slice(), end.off);
-        self.generated_regions()
+        regions
             .iter()
             .any(|(start_path, start_off, end_path, end_off)| {
                 let region_start = (start_path.0.as_slice(), *start_off);
@@ -13272,6 +13317,55 @@ impl DocumentView {
         Ok(())
     }
 
+    /// The reason inserting a content control must
+    /// refuse because the selection partially
+    /// overlaps an existing control — it holds part
+    /// of that control but not all of it, crossing
+    /// one of its boundaries (Dot PR #49 P2).
+    /// Wrapping such a selection nests the new
+    /// markers across the old control's boundary, and
+    /// replacing it deletes one of its markers and
+    /// orphans the other; either way the existing
+    /// control is split behind a success claim. A
+    /// selection wholly inside a control's content
+    /// (nesting), wholly around it including both
+    /// markers, wholly outside it — hard against a
+    /// marker included — and a caret anywhere pass.
+    /// Read-only.
+    fn form_control_boundary_blocker(&self) -> Option<String> {
+        let (start, end) = self.session.sel.ordered();
+        if start == end || start.story != end.story {
+            return None;
+        }
+        let marker = wordcraft_engine::doc::para::OBJ.len_utf8();
+        let sel_start = (start.path.0.as_slice(), start.off);
+        let sel_end = (end.path.0.as_slice(), end.off);
+        self.session
+            .doc
+            .control_ranges(start.story)
+            .iter()
+            .any(|range| {
+                // The control whole, markers included,
+                // and its content between them.
+                let whole_start = (range.start.path.0.as_slice(), range.start.off);
+                let whole_end = (range.end.path.0.as_slice(), range.end.off + marker);
+                let content_start = (range.start.path.0.as_slice(), range.start.off + marker);
+                let content_end = (range.end.path.0.as_slice(), range.end.off);
+                let intersects = sel_start < whole_end && sel_end > whole_start;
+                let inside_content = sel_start >= content_start && sel_end <= content_end;
+                let around_whole = sel_start <= whole_start && sel_end >= whole_end;
+                intersects && !inside_content && !around_whole
+            })
+            .then(|| {
+                "insert a content control with a selection that does not cross \
+                 an existing control's boundary — this selection holds part of \
+                 a control but not all of it, and inserting here would split \
+                 that control; select text wholly inside or wholly outside it, \
+                 or the whole control, first"
+                    .to_string()
+            })
+    }
+
     /// Insert a content control at the caret (batch
     /// 32, the engine's `developer.*` inserts), with
     /// the title and tag given (empty leaves them
@@ -13284,9 +13378,13 @@ impl DocumentView {
     /// control where the engine has it so. Entries or
     /// a date for a kind that holds neither refuse
     /// instead of being silently dropped. Inside a
-    /// generated list's entries, or a selection
-    /// crossing one, refuses — the next rebuild would
-    /// delete the control with the old entries.
+    /// generated list's entries — a table of
+    /// contents' entries included — or a selection
+    /// crossing one, refuses: the next rebuild would
+    /// delete the control with the old entries. A
+    /// selection partially overlapping an existing
+    /// control refuses too (see
+    /// [`DocumentView::form_control_boundary_blocker`]).
     /// Returns the control now at the caret.
     /// Undoable; a protected document, and a control
     /// locked against editing around the caret, refuse
@@ -13327,10 +13425,17 @@ impl DocumentView {
             }
             (_, None) => {}
         }
-        if let Some(blocker) = self.generated_span_blocker("insert a content control") {
+        // The list-entry regions, not only the
+        // generated ones: a table of contents' entries
+        // refuse too (Dot PR #49 P2).
+        let regions = self.list_entry_regions();
+        if let Some(blocker) = self.span_blocker("insert a content control", &regions) {
             return Err(blocker);
         }
-        if let Some(blocker) = self.generated_replace_blocker("insert a content control") {
+        if let Some(blocker) = self.replace_blocker("insert a content control", &regions) {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.form_control_boundary_blocker() {
             return Err(blocker);
         }
         let mut params = serde_json::json!({});
