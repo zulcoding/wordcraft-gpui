@@ -14,8 +14,9 @@ list that is not records with a non-empty id, a
 name, a known kind, and a built-in flag, no id
 twice, is an error the panel shows), and every
 button captures the whole row it shows and is
-re-verified against the list as it stands at the
-click.
+re-verified against the list it was shown in —
+for a file listing, against the snapshot bytes
+that listing stands on.
 
 ## What shipped
 
@@ -68,12 +69,17 @@ click.
   that style in with the bases it needs and its
   linked half, replacing a same-name style of
   the same kind and skipping a kind mismatch;
-  the report names all of them. The row is
-  re-verified against the file as read at the
-  click — a style that no longer stands as
-  shown refuses with nothing changed. One undo
-  step; the listed file and typed path survive
-  the copy, ready for the next.
+  the report names all of them. Listing
+  snapshots the file's exact bytes and the
+  copy runs from that snapshot, so what
+  copies is exactly what was listed — a file
+  changed or deleted since listing cannot
+  slip a different definition under a shown
+  row, and List styles again is how a changed
+  file is picked up. A row that does not stand
+  in its listing refuses with nothing changed.
+  One undo step; the listed file and typed
+  path survive the copy, ready for the next.
 - **Organizer — document styles**: this
   document's styles paged the same way
   (PageUp / PageDown). Select beside a custom
@@ -136,11 +142,18 @@ click.
 - Copy and update replace style definitions
   wholesale, locked flags included, as the
   engine copies them; direct run formatting
-  in the document stands. A file that changes
-  between listing and copying is read as it
-  stands at the copy — the row check catches a
-  style that no longer stands as shown, not a
-  same-named style whose formatting changed.
+  in the document stands. An Organizer copy
+  copies from the listing's snapshot bytes,
+  never a re-read of the file. A copied style
+  whose base's name this document already
+  carries as another kind (a paragraph style
+  based on "Box" where this document's "Box"
+  is a character style) refuses the whole
+  copy or update with nothing changed —
+  rename or delete the conflicting style
+  first — rather than standing based on the
+  wrong-kind style with its real base never
+  brought along.
 - Screenshot is Xvfb/lavapipe, not real-display
   proof. Alpha HOLD #6 (real display/GPU) and
   #11 (IME) unchanged.

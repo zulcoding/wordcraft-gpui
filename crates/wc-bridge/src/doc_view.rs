@@ -210,14 +210,32 @@ pub struct TemplateState {
 }
 
 /// Another file's styles for the Organizer
-/// (batch 39): the path exactly as asked for and
-/// the styles the engine read from that file, in
-/// its order. Listing reads the file; it changes
+/// (batch 39): the path exactly as asked for, the
+/// styles the engine read from that file in its
+/// order, and the exact bytes they were read
+/// from. The snapshot stands with the listing so
+/// a copy copies the styles as shown, from the
+/// same bytes — the file is never re-read at the
+/// click, so a file changed (or deleted) since
+/// listing cannot slip a different definition
+/// under a shown row; listing again is how a
+/// changed file is picked up. Listing changes
 /// nothing in this document.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct OrganizerFile {
     pub path: String,
     pub styles: Vec<OrganizerStyle>,
+    snapshot: Arc<Vec<u8>>,
+}
+
+impl std::fmt::Debug for OrganizerFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OrganizerFile")
+            .field("path", &self.path)
+            .field("styles", &self.styles)
+            .field("snapshot", &format_args!("{} bytes", self.snapshot.len()))
+            .finish()
+    }
 }
 
 /// What a style copy did (batch 39, engine
@@ -12500,9 +12518,10 @@ impl DocumentView {
     /// Parse a style-copy report strictly
     /// (batch 39): the three name lists the engine
     /// reports, each an array of names. A report
-    /// that does not stand as that is an error
-    /// saying the copy ran — the document did
-    /// change, so it must never read as a refusal.
+    /// that does not stand as that refuses, and
+    /// the caller restores the snapshot it ran
+    /// under, so the refusal's "nothing changed"
+    /// stands.
     fn parse_style_copy_report(value: &serde_json::Value) -> Result<StyleCopyReport, String> {
         let names = |key: &str| {
             value
@@ -12510,15 +12529,15 @@ impl DocumentView {
                 .and_then(serde_json::Value::as_array)
                 .ok_or_else(|| {
                     format!(
-                        "the engine copied styles but its report had no {key:?} \
-                         list — reload the panel"
+                        "the engine's copy report had no {key:?} list — \
+                         reload the panel; nothing changed"
                     )
                 })?
                 .iter()
                 .map(|name| {
                     name.as_str().map(str::to_string).ok_or_else(|| {
-                        "the engine copied styles but its report named a \
-                         non-text style — reload the panel"
+                        "the engine's copy report named a non-text style — \
+                         reload the panel; nothing changed"
                             .to_string()
                     })
                 })
@@ -12583,17 +12602,47 @@ impl DocumentView {
     }
 
     /// List another file's styles (batch 39,
-    /// engine `styles.organizer` with a path): the
-    /// one read that opens the named file, on the
-    /// user's explicit ask. A missing, unreadable,
-    /// non-local, or style-less file is the
-    /// engine's refusal, unchanged, and this
-    /// document is untouched either way — no
-    /// revision, dirty flag, undo step, or
-    /// selection move.
+    /// engine `styles.organizer`): the one read
+    /// that opens the named file, on the user's
+    /// explicit ask. The bridge reads the file's
+    /// bytes once — resolved by the engine's own
+    /// local-path rule, so a relative reference
+    /// stands against this document's folder and
+    /// a network or non-local reference refuses
+    /// exactly as the engine refuses it — and the
+    /// engine lists the styles from those bytes
+    /// (its `data` parameter), which stand with
+    /// the listing as its snapshot. A missing,
+    /// unreadable, non-local, or style-less file
+    /// refuses, and this document is untouched
+    /// either way — no revision, dirty flag, undo
+    /// step, or selection move.
     pub fn organizer_file(&mut self, path: &str) -> Result<OrganizerFile, String> {
         let path = Self::checked_template_path(path)?;
-        let value = self.run("styles.organizer", serde_json::json!({ "path": path }))?;
+        let resolved =
+            wordcraft_engine::cmd::templates::local_path(path, self.session.path.as_deref())
+                .ok_or_else(|| format!("`{path}` is not a local file"))?;
+        // The engine's own extension rule, checked
+        // before the read so a typed text file is
+        // refused without being read whole.
+        let ext = resolved
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if matches!(ext.as_str(), "" | "txt" | "text") {
+            return Err(format!(
+                "`{path}` is not a document or template with styles"
+            ));
+        }
+        let snapshot = std::fs::read(&resolved)
+            .map_err(|e| format!("could not read {path:?}: {e} — nothing changed"))?;
+        let value = self.run(
+            "styles.organizer",
+            serde_json::json!({
+                "path": path,
+                "data": wordcraft_engine::cmd::insert::base64_encode(&snapshot),
+            }),
+        )?;
         let file = value
             .get("file")
             .ok_or_else(|| "engine organizer listed no file".to_string())?;
@@ -12609,6 +12658,7 @@ impl DocumentView {
         Ok(OrganizerFile {
             path: path.to_string(),
             styles: Self::parse_organizer_styles(file.get("styles"), "file")?,
+            snapshot: Arc::new(snapshot),
         })
     }
 
@@ -12695,25 +12745,31 @@ impl DocumentView {
     /// No template attached refuses here, before
     /// anything is read. A template that cannot
     /// be read is the engine's refusal with
-    /// nothing changed. One undo step; selection
-    /// unmoved; a protected document refuses
-    /// through the engine guard.
+    /// nothing changed, and a copied style whose
+    /// base's name this document carries as
+    /// another kind refuses the whole update the
+    /// same way (see `run_style_copy`). One undo
+    /// step; selection unmoved; a protected
+    /// document refuses through the engine guard.
     pub fn update_styles_from_template(&mut self) -> Result<StyleCopyReport, String> {
         if self.templates_state()?.attached.is_none() {
             return Err("no template is attached — attach one first; nothing changed".into());
         }
-        let value = self.run("tools.updateStyles", serde_json::json!({}))?;
-        Self::parse_style_copy_report(&value)
+        self.run_style_copy("tools.updateStyles", serde_json::json!({}))
     }
 
-    /// Copy one style from another file into this
-    /// document (batch 39, engine
+    /// Copy one style from a listed file into
+    /// this document (batch 39, engine
     /// `styles.copyFrom`): `style` is the whole
-    /// row the panel showed, re-verified against
-    /// the file's list as read now — a style that
-    /// no longer stands exactly as shown refuses
-    /// with nothing changed, so a stale row can
-    /// never copy a different style. The copy
+    /// row the panel showed, verified against
+    /// the listing it was shown in, and the copy
+    /// runs from that listing's snapshot bytes —
+    /// the file itself is not re-read, so what
+    /// copies is exactly what was listed, even
+    /// if the file has changed or gone since;
+    /// listing again picks up a changed file. A
+    /// row that does not stand in the listing
+    /// refuses with nothing changed. The copy
     /// replaces this document's same-name style
     /// of the same kind or adds it; the bases it
     /// needs and its linked half come along, and
@@ -12721,23 +12777,127 @@ impl DocumentView {
     /// step; selection unmoved.
     pub fn copy_style_from(
         &mut self,
-        path: &str,
+        file: &OrganizerFile,
         style: &OrganizerStyle,
     ) -> Result<StyleCopyReport, String> {
-        let path = Self::checked_template_path(path)?;
-        let file = self.organizer_file(path)?;
         if !file.styles.iter().any(|listed| listed == style) {
             return Err(format!(
-                "style {:?} no longer stands in {path:?} as shown — \
+                "style {:?} does not stand in {:?} as shown — \
                  reload the panel; nothing changed",
-                style.name
+                style.name, file.path
             ));
         }
-        let value = self.run(
+        let path = Self::checked_template_path(&file.path)?;
+        self.run_style_copy(
             "styles.copyFrom",
-            serde_json::json!({ "path": path, "styles": [style.id] }),
-        )?;
-        Self::parse_style_copy_report(&value)
+            serde_json::json!({
+                "path": path,
+                "data": wordcraft_engine::cmd::insert::base64_encode(&file.snapshot),
+                "styles": [style.id],
+            }),
+        )
+    }
+
+    /// Run one style-copy command (batch 39,
+    /// `styles.copyFrom` / `tools.updateStyles`)
+    /// and hold it to its report: the command
+    /// runs on the session directly under a
+    /// snapshot, and a report that does not
+    /// stand as the three name lists — or a copy
+    /// that leaves a copied style based on a
+    /// style of another kind — restores the
+    /// exact document, selection, and history
+    /// and refuses with nothing changed. That
+    /// base-kind conflict is the dependency the
+    /// engine's report cannot name: a copied
+    /// style whose base's name this document
+    /// already carries as another kind (a
+    /// paragraph "Callout" based on "Box" where
+    /// this document's "Box" is a character
+    /// style) would otherwise stand based on
+    /// that wrong-kind style, unreported, its
+    /// real base never brought along. Refusing
+    /// whole — rename or delete the conflicting
+    /// style first — keeps the report honest.
+    /// A standing copy is one undo step, booked
+    /// once on its final state.
+    fn run_style_copy(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+    ) -> Result<StyleCopyReport, String> {
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let value = match self.session.run(id, &params) {
+            Ok(value) => value,
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                return Err(e.to_string());
+            }
+        };
+        let report = match Self::parse_style_copy_report(&value) {
+            Ok(report) => report,
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                return Err(e);
+            }
+        };
+        if let Some(conflict) = self.base_kind_conflict(&report) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(conflict);
+        }
+        self.change_target = None;
+        self.finish_mutation();
+        Ok(report)
+    }
+
+    /// The first copied style (batch 39) the
+    /// report names as added or replaced that
+    /// now stands based on a style of another
+    /// kind, as the refusal that names both —
+    /// `None` when every copied style's base
+    /// stands as its own kind or not at all.
+    /// Only the styles this copy touched are
+    /// judged; a base conflict the document
+    /// already carried elsewhere is not this
+    /// copy's to refuse.
+    fn base_kind_conflict(&self, report: &StyleCopyReport) -> Option<String> {
+        let kind_name = |kind: wordcraft_engine::doc::StyleKind| match kind {
+            wordcraft_engine::doc::StyleKind::Paragraph => "paragraph",
+            wordcraft_engine::doc::StyleKind::Character => "character",
+            wordcraft_engine::doc::StyleKind::Table => "table",
+            wordcraft_engine::doc::StyleKind::Numbering => "numbering",
+        };
+        let styles = &self.session.doc.styles.styles;
+        report
+            .added
+            .iter()
+            .chain(&report.replaced)
+            .filter_map(|name| {
+                styles
+                    .iter()
+                    .find(|style| style.name.eq_ignore_ascii_case(name))
+            })
+            .find_map(|style| {
+                let base = style
+                    .based_on
+                    .as_deref()
+                    .and_then(|id| self.session.doc.styles.get(id))?;
+                (base.kind != style.kind).then(|| {
+                    format!(
+                        "style {:?} is based on {:?}, but this document's \
+                         {:?} is a {} style — nothing changed; rename or \
+                         delete that style first, then try again",
+                        style.name,
+                        base.name,
+                        base.name,
+                        kind_name(base.kind)
+                    )
+                })
+            })
     }
 
     /// The document style a panel row names, as

@@ -202,7 +202,7 @@ fn organizer_lists_and_copies_from_a_template_file() {
     assert!(!v.can_undo());
     // Copy brings the missing base along, named
     // in the report.
-    let report = v.copy_style_from(&path, &callout).unwrap();
+    let report = v.copy_style_from(&file, &callout).unwrap();
     assert_eq!(report.added, ["Box", "Callout"]);
     assert!(report.replaced.is_empty(), "{report:?}");
     assert!(report.skipped.is_empty(), "{report:?}");
@@ -219,7 +219,7 @@ fn organizer_lists_and_copies_from_a_template_file() {
     // A same-name style of the same kind is
     // replaced: Heading 1 takes the template's.
     let heading = row(&file.styles, "Heading 1").clone();
-    let report = v.copy_style_from(&path, &heading).unwrap();
+    let report = v.copy_style_from(&file, &heading).unwrap();
     assert!(
         report
             .replaced
@@ -234,7 +234,7 @@ fn organizer_lists_and_copies_from_a_template_file() {
     // A same-name style of another kind is
     // skipped, and this document's stands.
     let quote = row(&file.styles, "Sidebar").clone();
-    let report = v.copy_style_from(&path, &quote).unwrap();
+    let report = v.copy_style_from(&file, &quote).unwrap();
     assert_eq!(report.skipped, ["Sidebar"]);
     assert_eq!(
         v.session.doc.styles.get("SidebarChar").unwrap().kind,
@@ -245,7 +245,7 @@ fn organizer_lists_and_copies_from_a_template_file() {
     let mut stale = callout.clone();
     stale.name = "Not Callout".into();
     let revision = v.content_revision();
-    let err = v.copy_style_from(&path, &stale).unwrap_err();
+    let err = v.copy_style_from(&file, &stale).unwrap_err();
     assert!(err.contains("nothing changed"), "{err}");
     assert_eq!(v.content_revision(), revision);
     // Missing and style-less files refuse the
@@ -254,6 +254,116 @@ fn organizer_lists_and_copies_from_a_template_file() {
         assert!(v.organizer_file(bad).is_err(), "{bad}");
     }
     assert_eq!(v.content_revision(), revision);
+    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
+}
+
+#[test]
+fn organizer_copy_uses_the_listed_snapshot_bytes() {
+    let path = template_file("snapshot");
+    let path = path.to_string_lossy().into_owned();
+    let mut v = view("Body text");
+    let file = v.organizer_file(&path).unwrap();
+    let heading = row(&file.styles, "Heading 1").clone();
+    let callout = row(&file.styles, "Callout").clone();
+    // The file changes under the listing: its
+    // Heading 1 now stands at another size and
+    // Callout is gone from it. The copy must
+    // still bring the styles as listed, from
+    // the snapshot bytes — never the changed
+    // definitions under the shown rows.
+    let mut changed = view("Changed body");
+    std::sync::Arc::make_mut(&mut changed.session.doc.styles)
+        .get_mut("Heading1")
+        .unwrap()
+        .chr
+        .size = Some(99.0);
+    let docx = Path::new(&path).with_file_name("Report.docx");
+    changed.save_to(&docx).unwrap();
+    std::fs::copy(&docx, &path).unwrap();
+    let report = v.copy_style_from(&file, &heading).unwrap();
+    assert!(
+        report
+            .replaced
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("heading 1")),
+        "{report:?}"
+    );
+    assert_eq!(
+        v.session.doc.styles.get("Heading1").unwrap().chr.size,
+        Some(31.0),
+        "the listed definition copies, not the changed file's"
+    );
+    // Even with the file gone, the listing's
+    // snapshot still copies what it showed;
+    // listing again is how a changed file is
+    // picked up.
+    std::fs::remove_file(&path).unwrap();
+    let report = v.copy_style_from(&file, &callout).unwrap();
+    assert_eq!(report.added, ["Box", "Callout"]);
+    assert!(v.organizer_file(&path).is_err(), "the file is gone");
+    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
+}
+
+#[test]
+fn base_kind_conflict_refuses_copy_and_update() {
+    let path = template_file("basekind");
+    let path = path.to_string_lossy().into_owned();
+    // This document's "Box" is a character
+    // style; the template's Callout is based on
+    // its paragraph "Box". Copying Callout must
+    // not leave it based on the character style
+    // with the real base silently unbrought —
+    // the whole copy refuses, nothing changed.
+    let mut v = view("Body text");
+    add_style(
+        &mut v,
+        "BoxChar",
+        "Box",
+        wordcraft_engine::doc::StyleKind::Character,
+        None,
+    );
+    let file = v.organizer_file(&path).unwrap();
+    let callout = row(&file.styles, "Callout").clone();
+    let revision = v.content_revision();
+    let err = v.copy_style_from(&file, &callout).unwrap_err();
+    assert!(err.contains("based on \"Box\""), "{err}");
+    assert!(err.contains("character"), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    assert_eq!(
+        v.session.doc.styles.get("BoxChar").unwrap().kind,
+        wordcraft_engine::doc::StyleKind::Character
+    );
+    // Update from the attached template meets
+    // the same dependency and refuses whole:
+    // no style, default, or revision moves, and
+    // the attachment itself stands.
+    let mut v = view("Body text");
+    add_style(
+        &mut v,
+        "BoxChar",
+        "Box",
+        wordcraft_engine::doc::StyleKind::Character,
+        None,
+    );
+    assert!(v.attach_template(&path).unwrap());
+    let revision = v.content_revision();
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(err.contains("based on \"Box\""), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    assert_ne!(
+        v.session.doc.styles.get("Heading1").unwrap().chr.size,
+        Some(31.0)
+    );
+    assert_eq!(
+        v.templates_state().unwrap().attached.as_deref(),
+        Some(path.as_str())
+    );
     let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
 
@@ -401,7 +511,7 @@ fn protected_document_refuses_edits_but_reads() {
         v.detach_template().unwrap_err(),
         v.set_link_styles(true).unwrap_err(),
         v.update_styles_from_template().unwrap_err(),
-        v.copy_style_from(&path, &heading).unwrap_err(),
+        v.copy_style_from(&file, &heading).unwrap_err(),
         v.rename_style(&callout, "Aside").unwrap_err(),
         v.delete_style(&callout).unwrap_err(),
     ] {
@@ -437,7 +547,7 @@ fn formatting_limited_document_blocks_style_imports() {
     v.session.doc.settings.protection = Some("none".into());
     v.session.doc.settings.protect_formatting = true;
     let revision = v.content_revision();
-    assert!(v.copy_style_from(&path, &heading).is_err());
+    assert!(v.copy_style_from(&file, &heading).is_err());
     assert!(v.update_styles_from_template().is_err());
     assert!(v.delete_style(&callout).is_err());
     assert_eq!(v.content_revision(), revision);

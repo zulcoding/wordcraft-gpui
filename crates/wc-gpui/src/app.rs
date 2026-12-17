@@ -9359,18 +9359,20 @@ impl Shell {
 
     /// Copy one listed style into this document
     /// (batch 39): the button captures the whole
-    /// shown row and the file it was listed from,
-    /// and the bridge re-verifies the row against
-    /// the file as read now, so a stale row can
-    /// never copy a different style.
-    fn template_copy_click(&mut self, path: String, style: OrganizerStyle) {
+    /// shown row and the listing it was shown in,
+    /// and the bridge copies from that listing's
+    /// snapshot bytes — the file is not re-read,
+    /// so a file changed since listing cannot
+    /// slip a different definition under the row;
+    /// List styles again picks up a changed file.
+    fn template_copy_click(&mut self, file: OrganizerFile, style: OrganizerStyle) {
         if !self.links_pin_current() {
             return;
         }
         let result = self
             .doc
             .borrow_mut()
-            .copy_style_from(&path, &style)
+            .copy_style_from(&file, &style)
             .map(|report| style_copy_status(&format!("Copied “{}”", style.name), &report));
         self.apply_links(result, true, true, true);
     }
@@ -18773,7 +18775,7 @@ impl Render for Shell {
                             {
                                 let index = page * ORGANIZER_PAGE_ROWS + offset;
                                 let row = style.clone();
-                                let path = file.path.clone();
+                                let listed = file.clone();
                                 list = list.child(
                                     div()
                                         .flex()
@@ -18795,7 +18797,7 @@ impl Render for Shell {
                                             .on_click(cx.listener(
                                                 move |s, _, window, cx| {
                                                     s.template_copy_click(
-                                                        path.clone(),
+                                                        listed.clone(),
                                                         row.clone(),
                                                     );
                                                     window.focus(&s.links_focus, cx);
