@@ -10,7 +10,7 @@ over the engine's own `tools.templates`,
 template or style table is reimplemented in the
 bridge or shell — the bridge runs the engine's
 commands, parses their answers strictly (a style
-list that is not records with a non-empty id, a
+list that is not records with a non-empty id and
 name, a known kind, and a built-in flag, no id
 twice, is an error the panel shows), and every
 button captures the whole row it shows and is
@@ -60,12 +60,17 @@ that listing stands on.
   One undo step.
 - **Organizer — file styles**: List styles
   (Enter in the path field) reads the typed
-  `.dotx` / `.docx` and lists its styles paged
-  six to a page, name · kind · built-in/custom;
+  `.dotx` / `.docx` — a relative path against
+  this document's folder, a `file:` URL as the
+  local file it names, through the engine's
+  capped document read (a regular file of at
+  most 2 GB, never a pipe or device) — and
+  lists its styles paged six to a page,
+  name · kind · built-in/custom;
   listing changes nothing in this document, and
-  a missing, unreadable, non-local, or
-  style-less file stands as its refusal where
-  the list would be. Copy beside a row brings
+  a missing, unreadable, oversize, non-local,
+  or style-less file stands as its refusal
+  where the list would be. Copy beside a row brings
   that style in with the bases it needs and its
   linked half, replacing a same-name style of
   the same kind and skipping a kind mismatch;

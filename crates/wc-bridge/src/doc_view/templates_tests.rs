@@ -555,3 +555,116 @@ fn formatting_limited_document_blocks_style_imports() {
     assert_eq!(v.session.doc.styles.get("Callout").unwrap().name, "Aside");
     let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
+
+#[test]
+fn organizer_parser_rejects_empty_name_and_malformed_rows() {
+    // The strict parser the panel stands on: a
+    // well-formed list parses as shown, and any
+    // row without a non-empty id and name, a
+    // known kind, and a built-in flag — or an id
+    // named twice, or no list at all — refuses
+    // instead of standing repaired.
+    let good = serde_json::json!([
+        { "id": "Callout", "name": "Callout", "type": "paragraph", "builtIn": false },
+        { "id": "Normal", "name": "Normal", "type": "paragraph", "builtIn": true },
+    ]);
+    let styles = DocumentView::parse_organizer_styles(Some(&good), "file").unwrap();
+    assert_eq!(styles.len(), 2);
+    assert_eq!(styles[0].name, "Callout");
+    assert!(!styles[0].built_in);
+    for bad in [
+        serde_json::json!([{ "id": "X", "name": "", "type": "paragraph", "builtIn": false }]),
+        serde_json::json!([{ "id": "X", "name": "   ", "type": "paragraph", "builtIn": false }]),
+        serde_json::json!([{ "id": "X", "type": "paragraph", "builtIn": false }]),
+        serde_json::json!([{ "id": "", "name": "X", "type": "paragraph", "builtIn": false }]),
+        serde_json::json!([{ "name": "X", "type": "paragraph", "builtIn": false }]),
+        serde_json::json!([{ "id": "X", "name": "X", "type": "sidebar", "builtIn": false }]),
+        serde_json::json!([{ "id": "X", "name": "X", "builtIn": false }]),
+        serde_json::json!([{ "id": "X", "name": "X", "type": "paragraph" }]),
+        serde_json::json!([
+            { "id": "X", "name": "X", "type": "paragraph", "builtIn": false },
+            { "id": "X", "name": "Y", "type": "character", "builtIn": false },
+        ]),
+        serde_json::json!({ "id": "X", "name": "X", "type": "paragraph", "builtIn": false }),
+    ] {
+        assert!(
+            DocumentView::parse_organizer_styles(Some(&bad), "file").is_err(),
+            "{bad}"
+        );
+    }
+    assert!(DocumentView::parse_organizer_styles(None, "file").is_err());
+}
+
+#[test]
+fn organizer_listing_resolves_relative_and_file_url_paths() {
+    let path = template_file("resolved");
+    let dir = path.parent().unwrap().to_path_buf();
+    let mut v = view("Body text");
+    // A relative reference stands against this
+    // document's folder, exactly as the engine
+    // resolves it; the typed path is what the
+    // listing names, and the copy runs from the
+    // resolved file's snapshot.
+    v.session.path = Some(dir.join("Doc.docx"));
+    let revision = v.content_revision();
+    let file = v.organizer_file("Report.dotx").unwrap();
+    assert_eq!(file.path, "Report.dotx");
+    let callout = row(&file.styles, "Callout").clone();
+    assert_eq!(v.content_revision(), revision, "listing mutates nothing");
+    let report = v.copy_style_from(&file, &callout).unwrap();
+    assert_eq!(report.added, ["Box", "Callout"]);
+    // A percent-encoded file: URL names the
+    // local file it resolves to, spaces and all.
+    let spaced = dir.join("Report & Co.dotx");
+    std::fs::copy(&path, &spaced).unwrap();
+    let url = format!("file://{}/Report%20%26%20Co.dotx", dir.display());
+    let file = v.organizer_file(&url).unwrap();
+    assert_eq!(file.path, url);
+    assert_eq!(row(&file.styles, "Callout").kind, "paragraph");
+    // Another machine is never followed: a
+    // network share and a non-local URL refuse
+    // before any read, nothing changed.
+    let revision = v.content_revision();
+    for bad in [
+        "\\\\host\\share\\Report.dotx",
+        "//host/share/Report.dotx",
+        "https://example.com/Report.dotx",
+    ] {
+        let err = v.organizer_file(bad).unwrap_err();
+        assert!(err.contains("not a local file"), "{bad}: {err}");
+    }
+    assert_eq!(v.content_revision(), revision);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn organizer_listing_refuses_oversize_and_non_regular_files() {
+    // The listing read is the engine's capped
+    // document read, not a raw uncapped one: a
+    // file over the engine's 2 GB cap and a
+    // non-regular file (here a folder wearing a
+    // .dotx name; a pipe or device likewise)
+    // refuse before their bytes are read whole,
+    // and this document stands untouched.
+    let path = template_file("capped");
+    let dir = path.parent().unwrap().to_path_buf();
+    let mut v = view("Body text");
+    let revision = v.content_revision();
+    let big = dir.join("Big.dotx");
+    std::fs::File::create(&big)
+        .unwrap()
+        .set_len((2u64 << 30) + 1)
+        .unwrap();
+    let err = v.organizer_file(&big.to_string_lossy()).unwrap_err();
+    assert!(err.contains("larger than 2 GB"), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    let folder = dir.join("Folder.dotx");
+    std::fs::create_dir(&folder).unwrap();
+    let err = v.organizer_file(&folder.to_string_lossy()).unwrap_err();
+    assert!(err.contains("not a file"), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -12463,7 +12463,7 @@ impl DocumentView {
 
     /// Parse one Organizer style list strictly
     /// (batch 39): an array of records with a
-    /// non-empty id, a name, one of the engine's
+    /// non-empty id and name, one of the engine's
     /// four kinds, and a built-in flag, no id
     /// twice. Anything else is an error the panel
     /// shows, never a list repaired in the bridge.
@@ -12491,8 +12491,9 @@ impl DocumentView {
                     "engine {whose} style list named style {id:?} twice"
                 ));
             }
-            let name =
-                text("name").ok_or_else(|| format!("engine {whose} style {id:?} had no name"))?;
+            let name = text("name")
+                .filter(|name| !name.trim().is_empty())
+                .ok_or_else(|| format!("engine {whose} style {id:?} had no name"))?;
             let kind = text("type")
                 .filter(|kind| {
                     matches!(
@@ -12609,14 +12610,19 @@ impl DocumentView {
     /// local-path rule, so a relative reference
     /// stands against this document's folder and
     /// a network or non-local reference refuses
-    /// exactly as the engine refuses it — and the
+    /// exactly as the engine refuses it, and read
+    /// through the engine's own capped document
+    /// read (`io::read_document`: a regular file
+    /// of at most 2 GB inside the automation read
+    /// root, never a raw uncapped read a pipe or
+    /// device could block or outgrow) — and the
     /// engine lists the styles from those bytes
     /// (its `data` parameter), which stand with
     /// the listing as its snapshot. A missing,
-    /// unreadable, non-local, or style-less file
-    /// refuses, and this document is untouched
-    /// either way — no revision, dirty flag, undo
-    /// step, or selection move.
+    /// unreadable, oversize, non-local, or
+    /// style-less file refuses, and this document
+    /// is untouched either way — no revision,
+    /// dirty flag, undo step, or selection move.
     pub fn organizer_file(&mut self, path: &str) -> Result<OrganizerFile, String> {
         let path = Self::checked_template_path(path)?;
         let resolved =
@@ -12634,7 +12640,7 @@ impl DocumentView {
                 "`{path}` is not a document or template with styles"
             ));
         }
-        let snapshot = std::fs::read(&resolved)
+        let snapshot = wordcraft_engine::io::read_document(&resolved)
             .map_err(|e| format!("could not read {path:?}: {e} — nothing changed"))?;
         let value = self.run(
             "styles.organizer",
