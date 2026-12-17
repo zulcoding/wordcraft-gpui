@@ -82,8 +82,17 @@ list travels with the file.
   Next / Last, and Find recipient by record text.
   Preview rewrites field results in the document, so
   it is an edit the engine checkpoints — undo steps
-  back through it, and a protected document refuses
-  it, navigation, find, insert, and finish alike.
+  back through it and restores the preview record
+  standing then (the engine's snapshots hold the
+  document only, so the bridge mirrors the record
+  per history position; redo restores it again, an
+  ordinary edit's undo keeps the record it was made
+  under, and undoing across a recipients reload
+  re-shows the restored record from the list that
+  stands), so the body, the heading, and a
+  current-record Finish always name one recipient.
+  A protected document refuses it, navigation,
+  find, insert, and finish alike.
   Navigation clamps at the ends and reports the
   record that stands; a find with no match changes
   nothing.

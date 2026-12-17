@@ -1076,6 +1076,29 @@ pub struct MailMergeState {
     pub has_merge_fields: bool,
 }
 
+/// The preview standing at one undo-history
+/// position (batch 29, Dot PR #46): whether Preview
+/// Results was on, the current record (0-based, as
+/// the engine holds it), and which recipient list
+/// stood then (a generation the bridge bumps on
+/// every load, since loading recipients is session
+/// state with no undo step of its own). The engine's
+/// undo snapshots hold the document and selection
+/// only, so without this mirror undoing a record
+/// navigation restored the earlier record's field
+/// results in the body while the heading and a
+/// current-record Finish kept naming the later
+/// record. Keyed by the engine's undo mark in
+/// [`DocumentView`]; restored on undo/redo, and
+/// re-shown from the standing list when the list
+/// has been reloaded since.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct MergePreviewAt {
+    preview: bool,
+    record: usize,
+    recipients_generation: u64,
+}
+
 /// What selecting recipients did (batch 29): the list
 /// loaded (its fields, record count, and the sheet it
 /// came from for a workbook), or a workbook with
@@ -1913,6 +1936,20 @@ pub struct DocumentView {
     /// Navigated tracked-change identity (batch 22, Dot
     /// PR #39 P2): see [`ChangeTarget`].
     change_target: Option<ChangeTarget>,
+    /// Preview record at each undo-history position
+    /// (batch 29, Dot PR #46): see [`MergePreviewAt`].
+    /// Noted before and after every command the
+    /// bridge runs and at every finished mutation, so
+    /// the position undo/redo lands on names the
+    /// record its document shows; a branched history
+    /// overwrites the positions it revisits before
+    /// redo can reach them.
+    merge_preview_history: HashMap<u64, MergePreviewAt>,
+    /// Recipient-list generation (batch 29): bumped
+    /// on every loaded list, so a preview restored
+    /// across a reload knows its shown results came
+    /// from a list that no longer stands.
+    merge_recipients_generation: u64,
 }
 
 /// What [`DocumentView::generated_scan`] found: the
@@ -1999,6 +2036,8 @@ impl DocumentView {
             find_content_revision: 0,
             custom_dictionary: None,
             change_target: None,
+            merge_preview_history: HashMap::new(),
+            merge_recipients_generation: 0,
         }
     }
 
@@ -2455,6 +2494,14 @@ impl DocumentView {
             .map(|spec| spec.mutates)
             .unwrap_or(true);
         let before_sel = self.session.sel.clone();
+        // The preview record standing at this history
+        // position, before the command moves either:
+        // undo back to here restores it (batch 29,
+        // Dot PR #46). Noted for pure commands too —
+        // a recipients load or a preview flip that
+        // changes no field result still changes what
+        // this position's document shows.
+        self.note_merge_preview_history();
         let out = match self.session.run(id, &params) {
             Ok(out) => out,
             Err(e) => {
@@ -2489,6 +2536,22 @@ impl DocumentView {
         if mutates {
             self.finish_mutation();
         }
+        // Undo/redo swapped the document; the preview
+        // record standing at the position landed on
+        // swaps with it, so body, heading, and a
+        // current-record Finish name one recipient
+        // (batch 29, Dot PR #46). The bridge's own
+        // undo/redo finish the mutation after this,
+        // noting the restored record at its position.
+        if matches!(id, "edit.undo" | "edit.redo") {
+            self.restore_merge_preview_history();
+        } else if id.starts_with("mailings.") {
+            // Pure mailings commands (start, recipients
+            // by this route, check) move no history
+            // position but can move the record standing
+            // at it.
+            self.note_merge_preview_history();
+        }
         Ok(out)
     }
 
@@ -2513,6 +2576,10 @@ impl DocumentView {
         self.content_revision += 1;
         self.edits_since_save += 1;
         self.edits_since_autosave += 1;
+        // The preview record standing at the history
+        // position this mutation landed on (batch 29,
+        // Dot PR #46): redo back to here restores it.
+        self.note_merge_preview_history();
     }
 
     // --- Editing (#11): every mutation is an engine command, so
@@ -7428,6 +7495,12 @@ impl DocumentView {
         // The shown merge-field results are document
         // content the load may have rewritten: layout
         // and revision-keyed state must describe them.
+        // The generation moves first, so the preview
+        // noted at this position names the new list:
+        // a preview restored across this reload is
+        // re-shown from it instead of resurrecting
+        // the old list's values (Dot PR #46).
+        self.merge_recipients_generation += 1;
         self.change_target = None;
         self.finish_mutation();
         let state = self.mail_merge_state();
@@ -7595,9 +7668,10 @@ impl DocumentView {
     /// their `«Field»` placeholders again. This
     /// rewrites field results in the document, so it
     /// is an edit the engine checkpoints — undo
-    /// steps back through it, and a protected
-    /// document refuses it. No recipients refuses
-    /// before any command runs.
+    /// steps back through it and restores the
+    /// preview record standing then (Dot PR #46),
+    /// and a protected document refuses it. No
+    /// recipients refuses before any command runs.
     pub fn set_mail_merge_preview(&mut self, preview: bool) -> Result<MailMergeState, String> {
         if self.session.merge.rows.is_empty() {
             return Err("select recipients first — there is no record to preview".into());
@@ -11560,6 +11634,94 @@ impl DocumentView {
         true
     }
 
+    /// Note the preview record standing at the
+    /// current undo-history position (batch 29, Dot
+    /// PR #46; see [`MergePreviewAt`]). Called before
+    /// and after commands and at every finished
+    /// mutation, so each position the history can
+    /// land on names the record its document shows,
+    /// and a branched history overwrites revisited
+    /// positions before redo can reach a stale one.
+    /// Positions the engine has evicted past its
+    /// undo limit are pruned once the mirror grows
+    /// past twice that limit; redo positions ahead
+    /// of the current mark are kept.
+    fn note_merge_preview_history(&mut self) {
+        let mark = self.session.undo_mark();
+        self.merge_preview_history.insert(
+            mark,
+            MergePreviewAt {
+                preview: self.session.merge.preview,
+                record: self.session.merge.record,
+                recipients_generation: self.merge_recipients_generation,
+            },
+        );
+        if self.merge_preview_history.len() > 1024 {
+            let evicted = mark.saturating_sub(self.session.undo_depth() as u64);
+            self.merge_preview_history
+                .retain(|position, _| *position >= evicted);
+        }
+    }
+
+    /// Restore the preview record noted at the
+    /// history position undo/redo just landed on
+    /// (batch 29, Dot PR #46), clamped to the list
+    /// that stands. When the recipient list was
+    /// reloaded since that position was noted, the
+    /// restored document's shown results came from
+    /// the old list, so they are re-shown from the
+    /// standing one at the restored record — the
+    /// body never resurrects a replaced list's
+    /// values under the new list's heading. A
+    /// position with no note (a step taken outside
+    /// the bridge's command routes) keeps the
+    /// standing record and re-shows the body from
+    /// it, so body, heading, and current-record
+    /// Finish still name one recipient.
+    fn restore_merge_preview_history(&mut self) {
+        let mark = self.session.undo_mark();
+        match self.merge_preview_history.get(&mark).copied() {
+            Some(at) => {
+                self.session.merge.preview = at.preview;
+                let rows = self.session.merge.rows.len();
+                self.session.merge.record = if rows == 0 {
+                    0
+                } else {
+                    at.record.min(rows - 1)
+                };
+                if at.recipients_generation != self.merge_recipients_generation {
+                    self.reshow_merge_fields();
+                }
+            }
+            None => self.reshow_merge_fields(),
+        }
+    }
+
+    /// Re-show the merge fields from the standing
+    /// preview record and recipient list, through
+    /// the engine's own refresh — the same rewrite
+    /// Preview Results performs, without a history
+    /// step of its own, so the redo stack the
+    /// undo just made survives it. A protected
+    /// document's shown results stay as the engine
+    /// leaves them there, as with a recipients load;
+    /// a document with no merge fields has nothing
+    /// to re-show. Refresh that changes nothing
+    /// leaves the dirty flag as undo/redo left it.
+    fn reshow_merge_fields(&mut self) {
+        if self.session.doc.settings.protection.is_some()
+            || !self.mail_merge_state().has_merge_fields
+        {
+            return;
+        }
+        let dirty_before = self.session.dirty;
+        let doc_before = self.session.doc.clone();
+        wordcraft_engine::cmd::mailings::refresh(&mut self.session);
+        if self.session.doc.same_content(&doc_before) {
+            self.session.dirty = dirty_before;
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
         self.session.can_undo()
     }
@@ -11573,6 +11735,11 @@ impl DocumentView {
         if !self.can_undo() {
             return Ok(());
         }
+        // `run` restores the preview record standing
+        // at the position landed on (batch 29, Dot
+        // PR #46), so the heading and a
+        // current-record Finish name the recipient
+        // the restored body shows.
         self.run("edit.undo", serde_json::json!({}))?;
         // The engine marks undo/redo `.pure()` (no new undo
         // step), but they swap the whole document: without
