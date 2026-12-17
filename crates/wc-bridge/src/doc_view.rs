@@ -1380,6 +1380,108 @@ pub struct PrintOutcome {
     pub bytes: usize,
 }
 
+/// A field the fields panel inserts with one click
+/// (batch 31): exactly the engine `insert.field`
+/// instruction, never a string the panel could
+/// mistype. The result is the engine's — inserting
+/// updates the caret story's fields, so a PAGE field
+/// shows its page and an AUTHOR field the document
+/// author, not a placeholder this bridge invents.
+/// Anything else is the custom-code field, validated
+/// the same way.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldKind {
+    Page,
+    NumPages,
+    Date,
+    Time,
+    Author,
+    Title,
+    FileName,
+    SectionPages,
+}
+
+impl FieldKind {
+    pub const ALL: [FieldKind; 8] = [
+        FieldKind::Page,
+        FieldKind::NumPages,
+        FieldKind::Date,
+        FieldKind::Time,
+        FieldKind::Author,
+        FieldKind::Title,
+        FieldKind::FileName,
+        FieldKind::SectionPages,
+    ];
+
+    /// The engine field instruction this kind inserts.
+    pub fn instr(self) -> &'static str {
+        match self {
+            FieldKind::Page => "PAGE",
+            FieldKind::NumPages => "NUMPAGES",
+            FieldKind::Date => "DATE",
+            FieldKind::Time => "TIME",
+            FieldKind::Author => "AUTHOR",
+            FieldKind::Title => "TITLE",
+            FieldKind::FileName => "FILENAME",
+            FieldKind::SectionPages => "SECTIONPAGES",
+        }
+    }
+
+    /// The panel button's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            FieldKind::Page => "Page number",
+            FieldKind::NumPages => "Page count",
+            FieldKind::Date => "Date",
+            FieldKind::Time => "Time",
+            FieldKind::Author => "Author",
+            FieldKind::Title => "Title",
+            FieldKind::FileName => "File name",
+            FieldKind::SectionPages => "Section pages",
+        }
+    }
+}
+
+/// One field the selection holds (batch 31), from
+/// the engine's pure `fields.selected`: its
+/// instruction, whether updates leave its result
+/// alone (`locked`), whether it is a range field
+/// (start/end markers around ordinary content, as a
+/// citation is) rather than a simple field, and —
+/// simple fields only — whether it currently shows
+/// its code instead of its result. The engine's
+/// selection rule is its own: fields starting inside
+/// a selection, else the simple field beside the
+/// caret, else the innermost range field around it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SelectedField {
+    pub instr: String,
+    pub locked: bool,
+    pub range: bool,
+    pub code: bool,
+}
+
+/// What the fields panel shows (batch 31): how many
+/// fields stand in the body and how many of those
+/// are locked — counted from the body itself,
+/// generated lists, captions, and cross-references
+/// included, because they are fields too and the
+/// heading must not claim a smaller document — the
+/// fields the selection holds, and whether every
+/// simple field is showing its code (the session's
+/// View › Field Codes, a view preference, not part
+/// of the document). Fields in headers, footers,
+/// notes, and text boxes are not in the body count;
+/// the selected list still names one the caret
+/// stands in there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FieldsState {
+    pub body_fields: usize,
+    pub body_locked: usize,
+    pub selected: Vec<SelectedField>,
+    pub field_codes: bool,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -12412,6 +12514,279 @@ impl DocumentView {
         })
     }
 
+    // --- Fields (batch 31): the engine's `insert.field`,
+    // `fields.selected` / `next` / `previous` /
+    // `toggleCode` / `setCode` / `lock` / `unlock` /
+    // `unlink`, and `view.fieldCodes`. Field results,
+    // update semantics, the selection rule, range
+    // fields, and the protected guard are the engine's;
+    // this bridge validates the typed code, refuses the
+    // generated lists their own panels own, and keeps
+    // the paint-only code view honest.
+
+    /// Fields panel state (batch 31, see
+    /// [`FieldsState`]). Read-only: the body count is
+    /// read from the document and the selected list
+    /// from the engine's pure `fields.selected`, so
+    /// the session, selection, dirty flag, and
+    /// revisions stand exactly as they were.
+    pub fn fields_state(&mut self) -> FieldsState {
+        use wordcraft_engine::doc::InlineObject;
+        let mut body_fields = 0usize;
+        let mut body_locked = 0usize;
+        for path in self.session.doc.para_paths(StoryRef::Body) {
+            let Some(para) = self.session.doc.para(StoryRef::Body, &path) else {
+                continue;
+            };
+            for object in &para.objects {
+                let locked = match object {
+                    InlineObject::Field { locked, .. } => Some(*locked),
+                    InlineObject::FieldStart { locked, .. } => Some(*locked),
+                    _ => None,
+                };
+                if let Some(locked) = locked {
+                    body_fields += 1;
+                    body_locked += usize::from(locked);
+                }
+            }
+        }
+        let selected = self
+            .run("fields.selected", serde_json::json!({}))
+            .ok()
+            .and_then(|out| out.as_array().cloned())
+            .unwrap_or_default()
+            .iter()
+            .map(|field| SelectedField {
+                instr: field
+                    .get("instr")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string(),
+                locked: field
+                    .get("locked")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                range: field
+                    .get("range")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+                code: field
+                    .get("code")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false),
+            })
+            .collect();
+        FieldsState {
+            body_fields,
+            body_locked,
+            selected,
+            field_codes: self.session.view.field_codes,
+        }
+    }
+
+    /// Whether `instr` is a generated list's field —
+    /// the table of contents, or one of the batch-25/26/27
+    /// lists — whose insert, update, and removal their
+    /// own panels own, with the preflight a bare field
+    /// edit would skip. The fields panel refuses to
+    /// create, re-code, or unlink one rather than
+    /// dressing that up as an ordinary field edit;
+    /// locking, unlocking, code view, and walking to
+    /// one stay available, as in Word.
+    fn is_list_instr(instr: &str) -> bool {
+        Self::is_generated_instr(instr)
+            || wordcraft_engine::cmd::references::FieldCode::parse(instr).name == "TOC"
+    }
+
+    /// A typed field code, validated before any command
+    /// runs: trimmed, non-empty, at most 4096 bytes (the
+    /// engine's own cap), no control characters and no
+    /// object markers, and not a generated list's code.
+    /// A refusal changes nothing.
+    fn field_code(code: &str) -> Result<String, String> {
+        let code = code.trim();
+        if code.is_empty() {
+            return Err("type a field code first — for example PAGE".into());
+        }
+        if code.len() > 4096 {
+            return Err("a field code here is at most 4096 bytes".into());
+        }
+        if code.chars().any(|c| c.is_control() || c == '\u{fffc}') {
+            return Err("the field code holds control characters".into());
+        }
+        if Self::is_list_instr(code) {
+            return Err(
+                "that code makes a generated list — use its own panel (TOC, Figures, \
+                 Index, Sources, or Authorities) so its entries stay honest"
+                    .into(),
+            );
+        }
+        Ok(code.to_string())
+    }
+
+    /// Insert a field at the caret (batch 31, engine
+    /// `insert.field`), replacing the selection as Word
+    /// does, and return the instruction inserted. The
+    /// engine updates the caret story's fields as it
+    /// inserts, so the result stands computed, not as a
+    /// placeholder. Inside a generated list's entries,
+    /// or a selection crossing one, refuses — the next
+    /// rebuild would delete the field with the old
+    /// entries. Undoable; a protected document refuses
+    /// through the engine guard.
+    pub fn insert_field(&mut self, kind: FieldKind) -> Result<String, String> {
+        self.insert_field_code(kind.instr())
+    }
+
+    /// Insert a typed field code (batch 31): the custom
+    /// half of [`Self::insert_field`], validated by
+    /// [`Self::field_code`] before anything runs.
+    pub fn insert_field_code(&mut self, code: &str) -> Result<String, String> {
+        let code = Self::field_code(code)?;
+        if let Some(blocker) = self.generated_span_blocker("insert a field") {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_replace_blocker("insert a field") {
+            return Err(blocker);
+        }
+        self.run("insert.field", serde_json::json!({ "instr": code }))?;
+        Ok(code)
+    }
+
+    /// Re-code the first field the selection holds
+    /// (batch 31, engine `fields.setCode`): the engine
+    /// edits that one field and updates the story, so
+    /// its result follows the new code. A generated
+    /// list's field refuses — its panel owns it — as
+    /// does a code that would make one. No field in
+    /// the selection refuses with the engine's reason.
+    /// Undoable; protected guard applies.
+    pub fn set_field_code(&mut self, code: &str) -> Result<String, String> {
+        let code = Self::field_code(code)?;
+        if let Some(field) = self.fields_state().selected.first()
+            && Self::is_list_instr(&field.instr)
+        {
+            return Err(
+                "that field is a generated list — change it from its own panel, \
+                 not by re-coding it here"
+                    .into(),
+            );
+        }
+        self.run("fields.setCode", serde_json::json!({ "code": code }))?;
+        Ok(code)
+    }
+
+    /// Show the selected simple fields' codes instead of
+    /// their results, or back (batch 31, engine
+    /// `fields.toggleCode`, Word's Shift+F9). Range
+    /// fields keep showing their content, as the engine
+    /// has it; a selection holding only range fields
+    /// refuses instead of claiming a flip that cannot
+    /// show. The code flag is a view state the file
+    /// never carries, but the engine records the flip
+    /// as an undo step, and so does this bridge — undo
+    /// brings the result view back. Returns how many
+    /// fields flipped.
+    pub fn toggle_selected_field_code(&mut self) -> Result<usize, String> {
+        let out = self.run("fields.toggleCode", serde_json::json!({}))?;
+        Ok(out
+            .get("fields")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize)
+    }
+
+    /// Lock or unlock the fields the selection holds
+    /// (batch 31, engine `fields.lock` / `unlock`): a
+    /// locked field keeps its result when fields
+    /// update. Returns how many fields the engine
+    /// acted on. Undoable; protected guard applies.
+    pub fn set_selected_fields_locked(&mut self, locked: bool) -> Result<usize, String> {
+        let id = if locked {
+            "fields.lock"
+        } else {
+            "fields.unlock"
+        };
+        let out = self.run(id, serde_json::json!({}))?;
+        Ok(out
+            .get("fields")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize)
+    }
+
+    /// Unlink the fields the selection holds (batch 31,
+    /// engine `fields.unlink`, Word's Ctrl+Shift+F9): a
+    /// simple field becomes the text it shows, a range
+    /// field loses its markers and keeps its content.
+    /// A generated list among them refuses whole —
+    /// unlinking it here would bypass its panel's
+    /// removal preflight — and nothing changes.
+    /// Returns how many fields unlinked. Undoable;
+    /// protected guard applies.
+    pub fn unlink_selected_fields(&mut self) -> Result<usize, String> {
+        if self
+            .fields_state()
+            .selected
+            .iter()
+            .any(|field| Self::is_list_instr(&field.instr))
+        {
+            return Err(
+                "a generated list is in the selection — remove it from its own \
+                 panel, not by unlinking it here; nothing was unlinked"
+                    .into(),
+            );
+        }
+        let out = self.run("fields.unlink", serde_json::json!({}))?;
+        Ok(out
+            .get("fields")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0) as usize)
+    }
+
+    /// Select the next or previous field in the caret
+    /// story, wrapping around (batch 31, engine
+    /// `fields.next` / `previous`, Word's Alt+F1 /
+    /// Alt+Shift+F1), and return it as the selection
+    /// now holds it. Pure navigation: no dirty flag,
+    /// no content revision, no undo step. A story with
+    /// no fields refuses with the engine's reason and
+    /// the selection stands.
+    pub fn go_to_field(&mut self, forward: bool) -> Result<SelectedField, String> {
+        let id = if forward {
+            "fields.next"
+        } else {
+            "fields.previous"
+        };
+        self.run(id, serde_json::json!({}))?;
+        self.fields_state()
+            .selected
+            .into_iter()
+            .next()
+            .ok_or_else(|| "the document has no fields".to_string())
+    }
+
+    /// Show every simple field's code instead of its
+    /// result, or back (batch 31, engine
+    /// `view.fieldCodes`, Word's Alt+F9). A view
+    /// preference, not a document edit — no undo step,
+    /// no dirty flag, no content revision — but the
+    /// scenes change, so the layout refreshes and the
+    /// paint generation bumps, like the spellcheck
+    /// toggle; setting the value it already has is a
+    /// no-op. Returns the state as it now stands.
+    pub fn set_field_codes(&mut self, value: bool) -> Result<bool, String> {
+        if self.session.view.field_codes == value {
+            return Ok(value);
+        }
+        let out = self.run("view.fieldCodes", serde_json::json!({ "value": value }))?;
+        let value = out
+            .get("value")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.session.view.field_codes);
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+        Ok(value)
+    }
+
     /// Recovery file beside the document (never the document
     /// itself): autosave must never silently overwrite the
     /// user's file. Untitled/sample docs recover from temp dir.
@@ -12844,6 +13219,12 @@ mod mail_merge_tests;
 /// and the not-a-save atomic write.
 #[cfg(test)]
 mod print_tests;
+
+/// Batch 31 fields tests: insert and update, walking,
+/// code view, lock honesty, unlink, generated-list
+/// and protected refusals, `.docx` round-trip.
+#[cfg(test)]
+mod fields_tests;
 
 #[cfg(test)]
 mod tests {

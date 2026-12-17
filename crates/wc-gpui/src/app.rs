@@ -22,14 +22,14 @@ use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, AuthoritiesState, BibliographyState, CaptionFormat, CaptionOptions, CitationStyle,
     CommentEntry, CrossRefKind, CrossRefShow, DocFormat, DocumentView, EQUATION_BUILTINS,
-    EquationFormat, EquationState, FONT_SIZES, FiguresOptions, FiguresState, FindStatus, FontColor,
-    FontFamilies, FontState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState,
-    IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS,
-    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
-    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
-    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
+    FiguresState, FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind,
+    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
+    LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
+    MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
+    PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
+    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -322,6 +322,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Mail merge panel",
             "Start mail merge, select recipients, insert merge fields, preview records, finish to a file",
             None,
+        ),
+        "Fields" => (
+            "Fields panel",
+            "Insert a field, update fields, show field codes, lock or unlink the selected field",
+            Some("Ctrl+F9"),
         ),
         "Print" => (
             "Print panel",
@@ -759,13 +764,15 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// and cross-reference batch 24, table of figures and
 /// index batch 25, sources and bibliography batch 26,
 /// table of authorities batch 27, equations batch
-/// 28, mail merge batch 29, print batch 30): the hyperlink dialog,
+/// 28, mail merge batch 29, print batch 30, fields
+/// batch 31): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
 /// dialog, the source manager, the authorities
 /// dialog, the equations dialog, the mail merge
-/// dialog, or the print dialog — one panel, twelve
+/// dialog, the print dialog, or the fields dialog —
+/// one panel, thirteen
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -784,6 +791,7 @@ enum LinksMode {
     Equations,
     MailMerge,
     Print,
+    Fields,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -1076,6 +1084,40 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                 state.caret_page,
             )
         }
+        LinksMode::Fields => {
+            let state = &panel.fields_state;
+            let count = match (state.body_fields, state.body_locked) {
+                (0, _) => "no fields in the body yet".to_string(),
+                (1, 0) => "1 field in the body".to_string(),
+                (1, _) => "1 field in the body (locked)".to_string(),
+                (n, 0) => format!("{n} fields in the body"),
+                (n, l) => format!("{n} fields in the body ({l} locked)"),
+            };
+            let selected = match state.selected.len() {
+                0 => "none at the selection".to_string(),
+                1 => {
+                    let field = &state.selected[0];
+                    let instr: String = field.instr.chars().take(60).collect();
+                    format!(
+                        "at the selection: {{ {instr}{} }}{}{}",
+                        if field.instr.chars().count() > 60 {
+                            "…"
+                        } else {
+                            ""
+                        },
+                        if field.range { " (range field)" } else { "" },
+                        if field.locked { ", locked" } else { "" },
+                    )
+                }
+                n => format!("{n} fields in the selection"),
+            };
+            let codes = if state.field_codes {
+                "; field codes shown"
+            } else {
+                ""
+            };
+            format!("Fields — {count}; {selected}{codes}{stale_note}")
+        }
     }
 }
 
@@ -1338,6 +1380,7 @@ struct DemoFixture {
     batch28: bool,
     batch29: bool,
     batch30: bool,
+    batch31: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1372,6 +1415,7 @@ fn demo_fixture(
     demo_batch28: bool,
     demo_batch29: bool,
     demo_batch30: bool,
+    demo_batch31: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1396,7 +1440,8 @@ fn demo_fixture(
             || demo_batch27
             || demo_batch28
             || demo_batch29
-            || demo_batch30)
+            || demo_batch30
+            || demo_batch31)
     {
         return None;
     }
@@ -1423,6 +1468,7 @@ fn demo_fixture(
         batch28: demo_batch28,
         batch29: demo_batch29,
         batch30: demo_batch30,
+        batch31: demo_batch31,
     })
 }
 
@@ -1831,6 +1877,23 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.insert_text("Third fixture page.");
         let _ = doc.nav("caret.docStart", false);
         let _ = doc.set_print_markup(true);
+    }
+    if fixture.batch31 {
+        // Scripted evidence (screenshot): a line with
+        // author and page fields, the author field
+        // selected — the fields panel opens over it in
+        // `Shell::new` with the count, the selected
+        // field, and its code prefilled.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_text("Fields panel fixture. Written by ");
+        let _ = doc.insert_field(FieldKind::Author);
+        let _ = doc.insert_text(", page ");
+        let _ = doc.insert_field(FieldKind::Page);
+        let _ = doc.insert_text(" of ");
+        let _ = doc.insert_field(FieldKind::NumPages);
+        let _ = doc.insert_text(".");
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.go_to_field(true);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3266,6 +3329,14 @@ struct LinksPanel {
     /// Print Markup as the preference stands.
     print_state: PrintState,
     print_settings: PrintSettings,
+    /// Fields mode (batch 31): the fields that stand
+    /// and the ones the selection holds. The code
+    /// rides in `text`: prefilled with the selected
+    /// field's instruction so Set code starts from
+    /// what stands, empty when none is selected —
+    /// a selection's text is not a field code, and
+    /// prefill would claim it is.
+    fields_state: FieldsState,
 }
 
 impl LinksPanel {
@@ -3303,6 +3374,7 @@ impl LinksPanel {
             LinksMode::Equations => LinksField::Text,
             LinksMode::MailMerge => LinksField::Text,
             LinksMode::Print => LinksField::Text,
+            LinksMode::Fields => LinksField::Text,
         };
         let text = if matches!(
             mode,
@@ -3311,6 +3383,7 @@ impl LinksPanel {
                 | LinksMode::Sources
                 | LinksMode::MailMerge
                 | LinksMode::Print
+                | LinksMode::Fields
         ) {
             String::new()
         } else {
@@ -3323,6 +3396,16 @@ impl LinksPanel {
             && !at.linear.chars().any(|c| c.is_control())
         {
             at.linear.clone()
+        } else {
+            text
+        };
+        let fields_state = doc.fields_state();
+        let text = if mode == LinksMode::Fields
+            && let Some(field) = fields_state.selected.first()
+            && field.instr.len() <= 4096
+            && !field.instr.chars().any(|c| c.is_control())
+        {
+            field.instr.clone()
         } else {
             text
         };
@@ -3382,6 +3465,7 @@ impl LinksPanel {
                 markup: print_state.print_markup,
                 ..PrintSettings::default()
             },
+            fields_state,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3835,6 +3919,8 @@ impl Shell {
             panel.print_settings.copies = 2;
             panel.text = TextField::new("1-2".to_string());
             Some(panel)
+        } else if fixture.is_some_and(|f| f.batch31) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Fields))
         } else {
             None
         };
@@ -6990,6 +7076,163 @@ impl Shell {
         self.apply_print(result);
     }
 
+    /// Whether a fields action may run (batch 31):
+    /// with the panel open its pin must be current,
+    /// like every panel control; from a document
+    /// shortcut (F9, Alt+F9, Shift+F9, Alt+F1) there
+    /// is no snapshot to go stale.
+    fn fields_pin_ok(&mut self) -> bool {
+        self.links_panel.is_none() || self.links_pin_current()
+    }
+
+    /// Insert a field (batch 31): one of the panel's
+    /// kinds, or the typed code when `kind` is `None`
+    /// — replacing the selection, result computed by
+    /// the engine. Refresh re-prefills the code
+    /// field from the field now at the caret, so it
+    /// always names what stands.
+    fn field_insert_click(&mut self, kind: Option<FieldKind>) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let result = match kind {
+            Some(kind) => self
+                .doc
+                .borrow_mut()
+                .insert_field(kind)
+                .map(|instr| format!("Inserted {{ {instr} }} field")),
+            None => {
+                let code = self
+                    .links_panel
+                    .as_ref()
+                    .map(|panel| panel.text.text.clone())
+                    .unwrap_or_default();
+                self.doc
+                    .borrow_mut()
+                    .insert_field_code(&code)
+                    .map(|instr| format!("Inserted {{ {instr} }} field"))
+            }
+        };
+        self.apply_links(result, false, true, true);
+    }
+
+    /// Re-code the selected field from the code field
+    /// (batch 31; Enter in the fields panel when a
+    /// field is selected, as Replace is in equations).
+    fn field_set_code_click(&mut self) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let code = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.text.text.clone())
+            .unwrap_or_default();
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_field_code(&code)
+            .map(|instr| format!("Field code set to {{ {instr} }} — result updated"));
+        self.apply_links(result, false, true, true);
+    }
+
+    /// Toggle the selected fields' code view (batch
+    /// 31, Shift+F9) or every field's (Alt+F9): the
+    /// status says which, never one dressed as the
+    /// other.
+    fn field_toggle_code_click(&mut self) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let result = self.doc.borrow_mut().toggle_selected_field_code().map(|n| {
+            format!(
+                "Toggled code view for {n} selected field{} (Shift+F9)",
+                if n == 1 { "" } else { "s" }
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn field_codes_click(&mut self) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let want = !self.doc.borrow_mut().fields_state().field_codes;
+        let result = self.doc.borrow_mut().set_field_codes(want).map(|now| {
+            if now {
+                "Field codes shown (Alt+F9)".to_string()
+            } else {
+                "Field results shown (Alt+F9)".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Lock the selected fields, or unlock them when
+    /// every one already stands locked (batch 31):
+    /// the button label names the direction, and the
+    /// status reports the count the engine acted on.
+    fn field_lock_click(&mut self) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let selected = self.doc.borrow_mut().fields_state().selected;
+        let locked = !selected.is_empty() && selected.iter().all(|field| field.locked);
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_selected_fields_locked(!locked)
+            .map(|n| {
+                format!(
+                    "{} {n} field{} — {}",
+                    if locked { "Unlocked" } else { "Locked" },
+                    if n == 1 { "" } else { "s" },
+                    if locked {
+                        "updates refresh the result again"
+                    } else {
+                        "updates keep the result as it stands"
+                    },
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Unlink the selected fields to plain text
+    /// (batch 31, Ctrl+Shift+F9 in Word; the panel
+    /// button here): undo brings the field back, and
+    /// the status says so instead of implying the
+    /// text was always plain.
+    fn field_unlink_click(&mut self) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let result = self.doc.borrow_mut().unlink_selected_fields().map(|n| {
+            format!(
+                "Unlinked {n} field{} to plain text — Undo restores the field",
+                if n == 1 { "" } else { "s" }
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Walk to the previous/next field (batch 31,
+    /// Alt+Shift+F1 / Alt+F1): pure navigation, the
+    /// panel re-pins on the field landed on and its
+    /// code pre-fills the field.
+    fn field_go_click(&mut self, forward: bool) {
+        if !self.fields_pin_ok() {
+            return;
+        }
+        let result = self.doc.borrow_mut().go_to_field(forward).map(|field| {
+            format!(
+                "{} field: {{ {} }}",
+                if forward { "Next" } else { "Previous" },
+                field.instr
+            )
+        });
+        self.apply_links(result, false, true, true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -7211,7 +7454,7 @@ impl Shell {
     /// lists (table of figures, index) keep their own
     /// Update buttons; this never claims them.
     fn update_fields_click(&mut self) {
-        if !self.links_pin_current() {
+        if self.links_panel.is_some() && !self.links_pin_current() {
             return;
         }
         let result = self.doc.borrow_mut().update_fields().map(|()| {
@@ -7249,6 +7492,26 @@ impl Shell {
             self.open_links_panel(LinksMode::Equations, window, cx);
             return;
         }
+        // Field keys (Word, batch 31) act in the panel
+        // too: F9 updates, Alt+F9 shows every code,
+        // Shift+F9 flips the selected field's, Alt+F1 /
+        // Alt+Shift+F1 walk the fields.
+        if ks.key == "f9" && !cmd_mod {
+            if ks.modifiers.alt && !extend {
+                self.field_codes_click();
+            } else if extend && !ks.modifiers.alt {
+                self.field_toggle_code_click();
+            } else if !extend && !ks.modifiers.alt {
+                self.update_fields_click();
+            }
+            cx.notify();
+            return;
+        }
+        if ks.key == "f1" && ks.modifiers.alt && !cmd_mod {
+            self.field_go_click(!extend);
+            cx.notify();
+            return;
+        }
         if cmd_mod {
             match ks.key.as_str() {
                 "s" if extend => self.save_as_dialog(cx),
@@ -7259,6 +7522,12 @@ impl Shell {
                 }
                 "p" if !extend && !ks.modifiers.alt => {
                     self.open_links_panel(LinksMode::Print, window, cx);
+                    return;
+                }
+                // Field (Word: Ctrl+F9, batch 31) switches
+                // to the fields mode likewise.
+                "f9" if !extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Fields, window, cx);
                     return;
                 }
                 "f5" if extend && !ks.modifiers.alt => {
@@ -7356,6 +7625,17 @@ impl Shell {
                     }
                     Some(LinksMode::MailMerge) => self.merge_insert_field_click(None),
                     Some(LinksMode::Print) => self.print_dialog(cx),
+                    Some(LinksMode::Fields) => {
+                        if self
+                            .links_panel
+                            .as_ref()
+                            .is_some_and(|panel| !panel.fields_state.selected.is_empty())
+                        {
+                            self.field_set_code_click();
+                        } else {
+                            self.field_insert_click(None);
+                        }
+                    }
                     None => {}
                 }
                 cx.notify();
@@ -7393,6 +7673,7 @@ impl Shell {
                         (LinksMode::Equations, _) => LinksField::Text,
                         (LinksMode::MailMerge, _) => LinksField::Text,
                         (LinksMode::Print, _) => LinksField::Text,
+                        (LinksMode::Fields, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
@@ -8008,6 +8289,16 @@ impl Shell {
                 "p" if (ks.modifiers.control || ks.modifiers.platform)
                     && !ks.modifiers.shift
                     && !ks.modifiers.alt => {}
+                // Field keys (Word, batch 31): Ctrl+F9
+                // opens the fields panel; F9 / Alt+F9 /
+                // Shift+F9 / Alt+F1 act on fields, like
+                // F7 above — none types into the document
+                // behind the toolbar.
+                "f9" if !ks.modifiers.control || ks.modifiers.alt => {}
+                "f9" if (ks.modifiers.control || ks.modifiers.platform)
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
+                "f1" if ks.modifiers.alt && !ks.modifiers.control && !ks.modifiers.platform => {}
                 "f5" if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.modifiers.shift
                     && !ks.modifiers.alt => {}
@@ -8058,7 +8349,7 @@ impl Shell {
             let panel_key = if cmd_mod {
                 matches!(
                     ks.key.as_str(),
-                    "a" | "c" | "x" | "v" | "k" | "p" | "f5" | "s" | "z" | "y"
+                    "a" | "c" | "x" | "v" | "k" | "p" | "f5" | "f9" | "s" | "z" | "y"
                 )
             } else {
                 ordinary_key_text(
@@ -8080,6 +8371,8 @@ impl Shell {
                             | "right"
                             | "home"
                             | "end"
+                            | "f9"
+                            | "f1"
                     )
             };
             if panel_key {
@@ -8110,6 +8403,28 @@ impl Shell {
         // equations panel over the selection.
         if ks.key == "=" && !extend && ks.modifiers.alt && !cmd_mod {
             self.open_links_panel(LinksMode::Equations, window, cx);
+            return;
+        }
+        // Field keys (Word, batch 31): F9 updates the
+        // fields, Alt+F9 shows every code, Shift+F9
+        // flips the selected field's, Alt+F1 /
+        // Alt+Shift+F1 walk the fields. Ctrl+F9 below
+        // opens the fields panel.
+        if ks.key == "f9" && !cmd_mod {
+            if ks.modifiers.alt && !extend {
+                self.field_codes_click();
+            } else if extend && !ks.modifiers.alt {
+                self.field_toggle_code_click();
+            } else if !extend && !ks.modifiers.alt {
+                self.update_fields_click();
+            }
+            cx.notify();
+            return;
+        }
+        if ks.key == "f1" && ks.modifiers.alt && !cmd_mod {
+            self.field_go_click(!extend);
+            self.scroll_to_caret();
+            cx.notify();
             return;
         }
         if ks.key == "f10" && extend && !cmd_mod && !ks.modifiers.alt {
@@ -8334,6 +8649,11 @@ impl Shell {
                 // print to PDF, no printer wired yet.
                 "p" if !extend && !ks.modifiers.alt => {
                     self.open_links_panel(LinksMode::Print, window, cx);
+                    return;
+                }
+                // Fields panel (Word: Ctrl+F9, batch 31).
+                "f9" if !extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Fields, window, cx);
                     return;
                 }
                 // Track Changes (Word: Ctrl+Shift+E); plain
@@ -11135,7 +11455,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, ten modes. Link: display
+        // open: one panel, thirteen modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -13737,6 +14057,224 @@ impl Render for Shell {
                              status reports the pages the engine chose.",
                         ))
                 }
+                LinksMode::Fields => {
+                    // Fields (batch 31): one-click kinds,
+                    // the code field (prefilled from the
+                    // selected field), update / walk /
+                    // code-view / lock / unlink for the
+                    // selection. Generated lists keep
+                    // their own panels — the note says
+                    // so, and the bridge refuses.
+                    let state = &panel.fields_state;
+                    let has_selected = !state.selected.is_empty();
+                    let all_locked = has_selected
+                        && state.selected.iter().all(|field| field.locked);
+                    let mut insert_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Insert:"));
+                    for kind in FieldKind::ALL {
+                        insert_row = insert_row.child(
+                            entry(
+                                format!("fields-insert-{}", kind.instr().to_lowercase()),
+                                kind.label().to_string(),
+                                format!(
+                                    "Insert a {{ {} }} field at the caret, replacing the selection",
+                                    kind.instr()
+                                ),
+                                true,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.field_insert_click(Some(kind));
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let code_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.text,
+                                "Field code (e.g. PAGE)",
+                                panel.field == LinksField::Text,
+                                "fields-code",
+                                300.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::Text;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-insert-code".to_string(),
+                                "Insert code".to_string(),
+                                "Insert the typed field code at the caret".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_insert_click(None);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-set-code".to_string(),
+                                "Set code".to_string(),
+                                "Re-code the selected field and update its result (Enter)"
+                                    .to_string(),
+                                has_selected,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_set_code_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let action_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "fields-previous".to_string(),
+                                "Previous field".to_string(),
+                                "Select the previous field (Alt+Shift+F1)".to_string(),
+                                state.body_fields > 0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_go_click(false);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-next".to_string(),
+                                "Next field".to_string(),
+                                "Select the next field (Alt+F1)".to_string(),
+                                state.body_fields > 0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_go_click(true);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-update".to_string(),
+                                "Update fields".to_string(),
+                                "Update every field result (F9)".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.update_fields_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-toggle-code".to_string(),
+                                "Toggle code".to_string(),
+                                "Show the selected field's code or result (Shift+F9)"
+                                    .to_string(),
+                                has_selected,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_toggle_code_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-codes".to_string(),
+                                if state.field_codes {
+                                    "✓ Field codes".to_string()
+                                } else {
+                                    "Field codes".to_string()
+                                },
+                                "Show every field's code instead of its result (Alt+F9)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_codes_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-lock".to_string(),
+                                if all_locked {
+                                    "Unlock".to_string()
+                                } else {
+                                    "Lock".to_string()
+                                },
+                                if all_locked {
+                                    "Unlock the selected fields so updates refresh them"
+                                        .to_string()
+                                } else {
+                                    "Lock the selected fields so updates keep their results"
+                                        .to_string()
+                                },
+                                has_selected,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_lock_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "fields-unlink".to_string(),
+                                "Unlink".to_string(),
+                                "Replace the selected fields with plain text (Undo restores)"
+                                    .to_string(),
+                                has_selected,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.field_unlink_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(insert_row)
+                        .child(code_row)
+                        .child(action_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Insert replaces the selection; Enter re-codes the \
+                             selected field, or inserts the typed code when none \
+                             is selected. A locked field keeps its result through \
+                             Update fields. The table of contents, figures, index, \
+                             bibliography, and authorities are fields with their \
+                             own panels — this panel walks to and locks them, but \
+                             will not re-code or unlink them. Form content \
+                             controls (check boxes, drop-downs) are not wired yet.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -14543,6 +15081,9 @@ impl Render for Shell {
                     .child(toggle("Print", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Print), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Print, window, cx);
                     })))
+                    .child(toggle("Fields", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Fields), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Fields, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -15094,6 +15635,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH28"),
         env_flag_named("WC_DEMO_BATCH29"),
         env_flag_named("WC_DEMO_BATCH30"),
+        env_flag_named("WC_DEMO_BATCH31"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -15117,7 +15659,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH27")
             || env_flag_named("WC_DEMO_BATCH28")
             || env_flag_named("WC_DEMO_BATCH29")
-            || env_flag_named("WC_DEMO_BATCH30"))
+            || env_flag_named("WC_DEMO_BATCH30")
+            || env_flag_named("WC_DEMO_BATCH31"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -16359,7 +16902,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -16367,7 +16910,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -16375,7 +16918,8 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             None
         );
@@ -16383,7 +16927,8 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -16408,12 +16953,14 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -16438,12 +16985,14 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -16468,12 +17017,14 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -16498,12 +17049,14 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -16528,6 +17081,7 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             })
         );
     }
@@ -16621,6 +17175,7 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -16661,6 +17216,7 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -16739,6 +17295,7 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -17141,6 +17698,7 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             },
         );
         assert_eq!(
@@ -18074,7 +18632,8 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18099,6 +18658,7 @@ mod tests {
                 batch28: false,
                 batch29: false,
                 batch30: false,
+                batch31: false,
             })
         );
     }
@@ -18550,6 +19110,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -18585,6 +19146,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -18962,6 +19524,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -19394,6 +19957,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -19693,6 +20257,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -19846,6 +20411,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -20063,6 +20629,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -20544,6 +21111,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
+            false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -20779,6 +21347,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
+            false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -21008,6 +21577,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
+            false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -21172,6 +21742,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
+            false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -21348,6 +21919,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
+            false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -21525,6 +22097,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
+            false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -21689,6 +22262,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
+            false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -21915,6 +22489,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
+            false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -22042,5 +22617,146 @@ mod tests {
             "toolbar toggles the print panel closed"
         );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn batch31_fixture_arms_fields_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            true,
+        )
+        .expect("batch31 fixture");
+        assert!(fixture.batch31);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.fields_state();
+        assert_eq!(state.body_fields, 3, "fixture fields: {state:?}");
+        assert_eq!(state.selected.len(), 1, "author selected: {state:?}");
+        assert_eq!(state.selected[0].instr, "AUTHOR");
+        assert_eq!(control_spec("Fields").0, "Fields panel");
+        assert_eq!(control_spec("Fields").2, Some("Ctrl+F9"));
+    }
+
+    /// Batch 31 fields through real GPUI dispatch:
+    /// toolbar opens it, insert/walk/lock/code-view
+    /// clicks land, typing stays in the code field,
+    /// Enter re-codes the selected field, and a
+    /// stale-pin click refuses.
+    #[gpui::test]
+    fn gpui_dispatch_fields_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("By  page ").unwrap();
+            doc.set_paragraph_selection_bytes(3, 3);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Fields");
+        assert!(
+            cx.debug_bounds("fields-insert-page").is_some(),
+            "toolbar opens the fields panel"
+        );
+        click(cx, "fields-insert-author");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Inserted { AUTHOR } field"),
+            "insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .map(|panel| panel.text.text.clone())
+                    .unwrap_or_default()
+            }),
+            "AUTHOR",
+            "code field prefilled from the inserted field"
+        );
+
+        // Typing edits the code field, never the
+        // document; Enter re-codes the selected field.
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("T I T L E");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Field code set to { TITLE }"),
+            "set-code status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        click(cx, "fields-lock");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Locked 1 field"),
+            "lock status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "fields-codes");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Field codes shown"),
+            "codes status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "fields-codes");
+        click(cx, "fields-next");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Next field: { TITLE }"),
+            "walk wraps to the one field: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, an insert click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "fields-insert-page");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel insert changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Fields");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the fields panel closed"
+        );
     }
 }
