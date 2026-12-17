@@ -20,14 +20,14 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    Alignment, BibliographyState, CaptionFormat, CaptionOptions, CitationStyle, CommentEntry,
-    CrossRefKind, CrossRefShow, DocFormat, DocumentView, FONT_SIZES, FiguresOptions, FiguresState,
-    FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind, IndexEntryOptions,
-    IndexOptions, IndexState, IndexType, LinkDestination, LinkState, LinkTargets, ListKind,
-    ListTabLeader, MarginPreset, NoteKind, PROOFING_LANGUAGES, PageSetupState, ParaStyle,
-    PictureState, ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind,
-    SourceOptions, TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
-    autosave_due,
+    Alignment, AuthoritiesState, BibliographyState, CaptionFormat, CaptionOptions, CitationStyle,
+    CommentEntry, CrossRefKind, CrossRefShow, DocFormat, DocumentView, FONT_SIZES, FiguresOptions,
+    FiguresState, FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind,
+    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
+    LinkTargets, ListKind, ListTabLeader, MarginPreset, NoteKind, PROOFING_LANGUAGES,
+    PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind, ProofingState,
+    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -305,6 +305,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Sources panel",
             "Manage bibliography sources, insert citations, insert or update the bibliography",
             None,
+        ),
+        "Authorities" => (
+            "Table of authorities panel",
+            "Mark citations and insert or update the table of authorities",
+            Some("Alt+Shift+I"),
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -735,12 +740,13 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 
 /// Which links-panel mode is open (batch 23, caption
 /// and cross-reference batch 24, table of figures and
-/// index batch 25, sources and bibliography batch 26):
-/// the hyperlink dialog, the bookmark dialog, the
-/// table of contents controls, the caption dialog, the
-/// cross-reference dialog, the table of figures
-/// controls, the index dialog, or the source manager —
-/// one panel, eight toolbar buttons, like Word's
+/// index batch 25, sources and bibliography batch 26,
+/// table of authorities batch 27): the hyperlink
+/// dialog, the bookmark dialog, the table of contents
+/// controls, the caption dialog, the cross-reference
+/// dialog, the table of figures controls, the index
+/// dialog, the source manager, or the authorities
+/// dialog — one panel, nine toolbar buttons, like Word's
 /// Insert Link / Bookmark / Caption / Cross-reference
 /// dialogs and References controls sharing a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -753,6 +759,7 @@ enum LinksMode {
     Figures,
     Index,
     Sources,
+    Authorities,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -893,6 +900,36 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                     state.sources.len(),
                     if state.sources.len() == 1 { "" } else { "s" },
                     state.style.name()
+                )
+            }
+        }
+        LinksMode::Authorities => {
+            let state = &panel.auth_state;
+            let table = match state.present {
+                0 => "no table yet".to_string(),
+                1 => "table present".to_string(),
+                n => format!("{n} tables present"),
+            };
+            // Marking is not a rebuild and still works
+            // beside a blocked list; only insert/update
+            // wait for the unlock/move.
+            let blocker = if state.locked {
+                "; a generated list is locked, unlock it before inserting or updating the table"
+            } else if state.unreachable {
+                "; a generated list stands where it can't be updated, move it into the main text in its own paragraph before inserting or updating the table"
+            } else {
+                ""
+            };
+            if state.marked == 0 {
+                format!(
+                    "Authorities — no marked citations yet, {table}; select a citation and mark it below{blocker}{stale_note}"
+                )
+            } else {
+                format!(
+                    "Authorities — {} marked citation{} ({} distinct), {table}{blocker}{stale_note}",
+                    state.marked,
+                    if state.marked == 1 { "" } else { "s" },
+                    state.entries.len()
                 )
             }
         }
@@ -1154,6 +1191,7 @@ struct DemoFixture {
     batch24: bool,
     batch25: bool,
     batch26: bool,
+    batch27: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1184,6 +1222,7 @@ fn demo_fixture(
     demo_batch24: bool,
     demo_batch25: bool,
     demo_batch26: bool,
+    demo_batch27: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1204,7 +1243,8 @@ fn demo_fixture(
             || demo_batch23
             || demo_batch24
             || demo_batch25
-            || demo_batch26)
+            || demo_batch26
+            || demo_batch27)
     {
         return None;
     }
@@ -1227,6 +1267,7 @@ fn demo_fixture(
         batch24: demo_batch24,
         batch25: demo_batch25,
         batch26: demo_batch26,
+        batch27: demo_batch27,
     })
 }
 
@@ -1554,6 +1595,31 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.docEnd", false);
         let _ = doc.insert_bibliography("");
         let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch27 {
+        // Scripted evidence (screenshot): two legal
+        // citations marked in a sentence at the top and
+        // a table of authorities inserted at the end —
+        // the authorities panel opens over it in
+        // `Shell::new` with the marked count, both
+        // entries, and the first citation prefilled.
+        let _ = doc.nav("caret.docStart", false);
+        let sentence = "Smith v. Jones, 123 U.S. 456, and Doe v. Roe, 78 F.3d 90, agree. ";
+        let _ = doc.insert_text(sentence);
+        doc.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+        let _ = doc.mark_authority_citation("Smith v. Jones, 123 U.S. 456");
+        let doe = sentence.find("Doe v. Roe").unwrap_or(0);
+        doc.set_paragraph_selection_bytes(doe, doe + "Doe v. Roe".len());
+        let _ = doc.mark_authority_citation("Doe v. Roe, 78 F.3d 90");
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_authorities();
+        // Heading + two entries now stand above the
+        // sentence paragraph.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        doc.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -2951,6 +3017,11 @@ struct LinksPanel {
     src_url: TextField,
     cite_pages: TextField,
     bib_title: TextField,
+    /// Authorities mode (batch 27): the table that
+    /// stands and its marked citations. The citation
+    /// entry rides in `text`, prefilled from a one-line
+    /// selection, as Word's Mark Citation dialog.
+    auth_state: AuthoritiesState,
 }
 
 impl LinksPanel {
@@ -2984,6 +3055,7 @@ impl LinksPanel {
             LinksMode::Figures => LinksField::Name,
             LinksMode::Index => LinksField::Text,
             LinksMode::Sources => LinksField::SrcAuthor,
+            LinksMode::Authorities => LinksField::Text,
         };
         let text = if matches!(
             mode,
@@ -3036,6 +3108,7 @@ impl LinksPanel {
             index_italic: false,
             index_all: false,
             bib_state: doc.bibliography_state(),
+            auth_state: doc.authorities_state(),
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3464,6 +3537,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Index))
         } else if fixture.is_some_and(|f| f.batch26) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Sources))
+        } else if fixture.is_some_and(|f| f.batch27) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Authorities))
         } else {
             None
         };
@@ -3522,7 +3597,7 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
-            } else if fixture.is_some_and(|f| f.batch24 || f.batch25 || f.batch26) {
+            } else if fixture.is_some_and(|f| f.batch24 || f.batch25 || f.batch26 || f.batch27) {
                 // Batch 24/25 screenshot: 60% so both
                 // scripted captions are in frame under
                 // the panel.
@@ -5753,6 +5828,92 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Mark a citation for the table of authorities
+    /// (batch 27): the entry field, prefilled from the
+    /// selection. The status is the entry's mark count
+    /// read back from the document, and says when a
+    /// standing table needs Update to list the new
+    /// mark — marking rebuilds nothing. The field
+    /// survives for the next mark, as Word's dialog
+    /// stays open.
+    fn authority_mark_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let entry = panel.text.text.trim().to_string();
+        if entry.is_empty() {
+            self.status = "Type the citation to mark, or select it first".into();
+            return;
+        }
+        let present = panel.auth_state.present;
+        let result = self
+            .doc
+            .borrow_mut()
+            .mark_authority_citation(&entry)
+            .map(|count| {
+                let marked = if count > 1 {
+                    format!("Citation marked: {entry} ({count} marks)")
+                } else {
+                    format!("Citation marked: {entry}")
+                };
+                if present > 0 {
+                    format!("{marked} — Update table to list it")
+                } else {
+                    marked
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Insert a table of authorities at the caret
+    /// (batch 27). The status says when no citation is
+    /// marked yet, so an empty table is never dressed
+    /// as a populated one, and counts a table that
+    /// already stood — inserting adds another.
+    fn authorities_insert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let marked = panel.auth_state.marked;
+        let result = self.doc.borrow_mut().insert_authorities().map(|present| {
+            if present > 0 {
+                format!(
+                    "Table of authorities inserted — {present} already stood, now {}",
+                    present + 1
+                )
+            } else if marked == 0 {
+                "Table of authorities inserted — no marked citations yet, so it is empty"
+                    .to_string()
+            } else {
+                format!(
+                    "Table of authorities inserted ({marked} marked citation{})",
+                    if marked == 1 { "" } else { "s" }
+                )
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn authorities_update_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().update_authorities().map(|updated| {
+            if updated {
+                "Table of authorities updated".to_string()
+            } else {
+                "No table of authorities to update".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -6000,6 +6161,12 @@ impl Shell {
             self.open_links_panel(LinksMode::Index, window, cx);
             return;
         }
+        // Mark Citation (Word: Alt+Shift+I) switches to
+        // the authorities mode likewise.
+        if ks.key == "i" && ks.modifiers.alt && extend && !cmd_mod {
+            self.open_links_panel(LinksMode::Authorities, window, cx);
+            return;
+        }
         if cmd_mod {
             match ks.key.as_str() {
                 "s" if extend => self.save_as_dialog(cx),
@@ -6086,6 +6253,7 @@ impl Shell {
                     Some(LinksMode::Figures) => self.figures_insert_click(),
                     Some(LinksMode::Index) => self.index_mark_click(),
                     Some(LinksMode::Sources) => self.source_save_click(),
+                    Some(LinksMode::Authorities) => self.authority_mark_click(),
                     None => {}
                 }
                 cx.notify();
@@ -6119,6 +6287,7 @@ impl Shell {
                         (LinksMode::Sources, LinksField::SrcUrl) => LinksField::CitePages,
                         (LinksMode::Sources, LinksField::CitePages) => LinksField::BibTitle,
                         (LinksMode::Sources, _) => LinksField::SrcAuthor,
+                        (LinksMode::Authorities, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
@@ -6733,6 +6902,12 @@ impl Shell {
                     && ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Alt+Shift+I mark citation (batch 27)
+                // opens the authorities panel, not an edit.
+                "i" if ks.modifiers.alt
+                    && ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 "f10" if ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt => {}
                 _ => return,
             }
@@ -6802,6 +6977,12 @@ impl Shell {
         // the index panel over the selection.
         if ks.key == "x" && extend && ks.modifiers.alt && !cmd_mod {
             self.open_links_panel(LinksMode::Index, window, cx);
+            return;
+        }
+        // Mark Citation (Word: Alt+Shift+I, batch 27)
+        // opens the authorities panel over the selection.
+        if ks.key == "i" && extend && ks.modifiers.alt && !cmd_mod {
+            self.open_links_panel(LinksMode::Authorities, window, cx);
             return;
         }
         if ks.key == "f10" && extend && !cmd_mod && !ks.modifiers.alt {
@@ -11405,6 +11586,136 @@ impl Render for Shell {
                              use Update index.",
                         ))
                 }
+                LinksMode::Authorities => {
+                    // Table of authorities (batch 27): the
+                    // citation entry field (prefilled from
+                    // the selection), Mark citation, the
+                    // distinct marked entries with their
+                    // counts, and Insert/Update table. A
+                    // locked or unreachable generated list
+                    // disables insert/update — the heading
+                    // says why — while marking, which
+                    // rebuilds nothing, stays available.
+                    let blocked = panel.auth_state.locked || panel.auth_state.unreachable;
+                    let fields_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.text,
+                                "Citation (long form)",
+                                panel.field == LinksField::Text,
+                                "authorities-entry-field",
+                                340.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::Text;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "authorities-mark".to_string(),
+                                "Mark citation".to_string(),
+                                "Mark this citation at the selection (Enter)".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.authority_mark_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let mut entries_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Marked:"));
+                    if panel.auth_state.entries.is_empty() {
+                        entries_row = entries_row.child(
+                            div()
+                                .text_color(rgb(palette::TEXT_DIM))
+                                .child("none yet"),
+                        );
+                    }
+                    const MAX_AUTHORITY_ENTRIES: usize = 10;
+                    for (entry_text, count) in
+                        panel.auth_state.entries.iter().take(MAX_AUTHORITY_ENTRIES)
+                    {
+                        let label = if entry_text.is_empty() {
+                            "(empty entry)".to_string()
+                        } else {
+                            entry_text.clone()
+                        };
+                        entries_row = entries_row.child(div().child(if *count > 1 {
+                            format!("{label} ×{count}")
+                        } else {
+                            label
+                        }));
+                    }
+                    if panel.auth_state.entries.len() > MAX_AUTHORITY_ENTRIES {
+                        entries_row =
+                            entries_row.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                format!(
+                                    "… and {} more entries (first {MAX_AUTHORITY_ENTRIES} shown)",
+                                    panel.auth_state.entries.len() - MAX_AUTHORITY_ENTRIES
+                                ),
+                            ));
+                    }
+                    let actions_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "authorities-insert".to_string(),
+                                "Insert table".to_string(),
+                                "Insert a table of authorities at the caret".to_string(),
+                                !blocked,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.authorities_insert_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "authorities-update".to_string(),
+                                "Update table".to_string(),
+                                "Rebuild table of authorities entries and page numbers"
+                                    .to_string(),
+                                !blocked && panel.auth_state.present > 0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.authorities_update_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(fields_row)
+                        .child(entries_row)
+                        .child(actions_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Marking keeps the selection; marks in the body are \
+                             collected, categories are not grouped. Update fields \
+                             does not rebuild the table — use Update table.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -12199,6 +12510,9 @@ impl Render for Shell {
                     .child(toggle("Sources", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Sources), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Sources, window, cx);
                     })))
+                    .child(toggle("Authorities", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Authorities), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Authorities, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -12746,6 +13060,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH24"),
         env_flag_named("WC_DEMO_BATCH25"),
         env_flag_named("WC_DEMO_BATCH26"),
+        env_flag_named("WC_DEMO_BATCH27"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -12765,7 +13080,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH23")
             || env_flag_named("WC_DEMO_BATCH24")
             || env_flag_named("WC_DEMO_BATCH25")
-            || env_flag_named("WC_DEMO_BATCH26"))
+            || env_flag_named("WC_DEMO_BATCH26")
+            || env_flag_named("WC_DEMO_BATCH27"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -14007,7 +14323,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14015,7 +14331,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14023,7 +14339,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14031,7 +14347,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14052,12 +14368,13 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -14078,12 +14395,13 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14104,12 +14422,13 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14130,12 +14449,13 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14156,6 +14476,7 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             })
         );
     }
@@ -14245,6 +14566,7 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -14281,6 +14603,7 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -14355,6 +14678,7 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -14753,6 +15077,7 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             },
         );
         assert_eq!(
@@ -15686,7 +16011,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -15707,6 +16032,7 @@ mod tests {
                 batch24: false,
                 batch25: false,
                 batch26: false,
+                batch27: false,
             })
         );
     }
@@ -16157,7 +16483,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -16192,7 +16518,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -16569,7 +16895,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -17001,7 +17327,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -17300,7 +17626,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false, false,
+            false, true, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -17453,7 +17779,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false, false,
+            false, false, true, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -17670,7 +17996,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false, false,
+            false, false, false, true, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -18151,7 +18477,7 @@ mod tests {
     fn batch23_fixture_arms_links_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false, false,
+            false, false, false, false, true, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -18386,7 +18712,7 @@ mod tests {
     fn batch24_fixture_arms_xref_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false, false,
+            false, false, false, false, false, true, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -18615,7 +18941,7 @@ mod tests {
     fn batch25_fixture_arms_index_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true, false,
+            false, false, false, false, false, false, true, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -18779,7 +19105,7 @@ mod tests {
     fn batch26_fixture_arms_sources_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, true,
+            false, false, false, false, false, false, false, true, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -18948,6 +19274,183 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the sources panel closed"
+        );
+    }
+
+    #[test]
+    fn batch27_fixture_arms_authorities_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch27 fixture");
+        assert!(fixture.batch27);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.authorities_state();
+        assert_eq!(state.present, 1, "fixture table stands: {state:?}");
+        assert_eq!(state.marked, 2, "both fixture citations marked: {state:?}");
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(
+            doc.selected_text(),
+            "Smith v. Jones",
+            "entry prefill selection"
+        );
+        assert_eq!(control_spec("Authorities").0, "Table of authorities panel");
+        assert_eq!(control_spec("Authorities").2, Some("Alt+Shift+I"));
+    }
+
+    /// Batch 27 table of authorities through real GPUI
+    /// dispatch: Alt+Shift+I opens it over the selection
+    /// (entry prefilled, typing stays in the field,
+    /// Enter marks), Insert table lists the mark, a
+    /// second mark says Update is needed, Update lists
+    /// it, and a stale-pin click refuses and changes
+    /// nothing.
+    #[gpui::test]
+    fn gpui_dispatch_authorities_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Smith v. Jones, 123 U.S. 456, held it. ")
+                .unwrap();
+            doc.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Authorities");
+        assert!(
+            cx.debug_bounds("authorities-mark").is_some(),
+            "toolbar opens the authorities panel"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-i");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("authorities-mark").is_some(),
+            "alt-shift-i opens the authorities panel"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .map(|panel| panel.text.text.clone())
+                    .unwrap_or_default()
+            }),
+            "Smith v. Jones",
+            "entry prefilled from the selection"
+        );
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("123");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Citation marked: Smith v. Jones123"),
+            "mark status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Insert the table at the document end through a
+        // fresh panel, as a user clicking the page would.
+        view.update(cx, |shell, cx| {
+            shell.links_panel = None;
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Authorities");
+        click(cx, "authorities-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of authorities inserted (1 marked citation)"),
+            "insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .authorities_state()
+                .present),
+            1
+        );
+
+        // A second mark beside the standing table says
+        // Update is needed; Update then lists it.
+        view.update(cx, |shell, cx| {
+            shell.links_panel = None;
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Authorities");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("doe");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Citation marked: doe — Update table to list it"),
+            "second mark status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "authorities-update");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of authorities updated"),
+            "update status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, an update click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "authorities-update");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel update changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Authorities");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the authorities panel closed"
         );
     }
 }

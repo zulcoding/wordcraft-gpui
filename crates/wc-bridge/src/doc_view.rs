@@ -899,6 +899,29 @@ pub struct IndexEntryOptions {
     pub all: bool,
 }
 
+/// The table of authorities the document holds
+/// (batch 27): how many stand in the main text where
+/// the rebuild reaches them, the same locked /
+/// unreachable blockers as the other generated lists
+/// (see [`FiguresState`]), and the marked citations
+/// the table collects — distinct `TA` entries in the
+/// body in first-marked order, each with its mark
+/// count, parsed exactly as the engine's rebuild
+/// parses them (the first quoted string of a `TA…`
+/// field; category and short-form switches are not
+/// grouped or shown separately, because the engine
+/// does not group by them). Marks in headers,
+/// footers, and notes are not collected and not
+/// counted; marks in table cells are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuthoritiesState {
+    pub present: usize,
+    pub unreachable: bool,
+    pub locked: bool,
+    pub marked: usize,
+    pub entries: Vec<(String, usize)>,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -1699,6 +1722,7 @@ struct GeneratedScan {
     figures: Vec<String>,
     index_present: bool,
     bibliography: usize,
+    authorities: usize,
     unreachable: bool,
     locked: bool,
 }
@@ -4700,6 +4724,7 @@ impl DocumentView {
         let mut figures: Vec<(usize, usize, String)> = Vec::new();
         let mut index_present = false;
         let mut bibliography = 0usize;
+        let mut authorities = 0usize;
         let mut unreachable = false;
         let mut locked = false;
         for story in doc.shown_stories() {
@@ -4802,6 +4827,9 @@ impl DocumentView {
                         if instr.trim_start().starts_with("BIBLIOGRAPHY") {
                             bibliography += 1;
                         }
+                        if instr.trim_start().starts_with("TOA") {
+                            authorities += 1;
+                        }
                     } else if !*field_locked {
                         unreachable = true;
                     }
@@ -4813,6 +4841,7 @@ impl DocumentView {
             figures: figures.into_iter().map(|(_, _, label)| label).collect(),
             index_present,
             bibliography,
+            authorities,
             unreachable,
             locked,
         }
@@ -5403,6 +5432,184 @@ impl DocumentView {
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
         if let Err(e) = self.run("references.updateIndex", serde_json::json!({})) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        Ok(true)
+    }
+
+    /// The entry a `TA` mark field carries, parsed
+    /// exactly as the engine's table-of-authorities
+    /// rebuild parses it: a field whose instruction,
+    /// trimmed, starts with `TA`, and its first quoted
+    /// string (empty when it has none — the rebuild
+    /// lists that as an empty entry, so the state
+    /// counts it too instead of hiding it). `None`
+    /// for any other field, range fields included:
+    /// the rebuild collects inline `TA` fields only.
+    fn ta_entry(instr: &str) -> Option<String> {
+        let trimmed = instr.trim_start();
+        trimmed
+            .starts_with("TA")
+            .then(|| trimmed.split('"').nth(1).unwrap_or("").to_string())
+    }
+
+    /// The table of authorities the document holds
+    /// and its marked citations (see
+    /// [`AuthoritiesState`]). Read-only.
+    pub fn authorities_state(&self) -> AuthoritiesState {
+        use wordcraft_engine::doc::InlineObject;
+        let scan = self.generated_scan();
+        let mut entries: Vec<(String, usize)> = Vec::new();
+        let mut marked = 0usize;
+        for path in self.session.doc.para_paths(StoryRef::Body) {
+            let Some(para) = self.session.doc.para(StoryRef::Body, &path) else {
+                continue;
+            };
+            for object in &para.objects {
+                if let InlineObject::Field { instr, .. } = object
+                    && let Some(entry) = Self::ta_entry(instr)
+                {
+                    marked += 1;
+                    match entries.iter_mut().find(|(existing, _)| *existing == entry) {
+                        Some((_, count)) => *count += 1,
+                        None => entries.push((entry, 1)),
+                    }
+                }
+            }
+        }
+        AuthoritiesState {
+            present: scan.authorities,
+            unreachable: scan.unreachable,
+            locked: scan.locked,
+            marked,
+            entries,
+        }
+    }
+
+    /// Mark a citation for the table of authorities
+    /// at the selection (engine
+    /// `references.markCitation`, batch 27), returning
+    /// how many marks of this entry now stand in the
+    /// body — marking the same authority again is how
+    /// its page list grows, so the count is reported,
+    /// never refused as a duplicate. The selection's
+    /// text is kept; the hidden `TA` mark stands at
+    /// its end, as Word's. A caret outside the body
+    /// is refused: the table collects body marks
+    /// only, so a header/note mark would never be
+    /// listed (marking in a table cell works and is
+    /// collected). Entry text the engine would
+    /// silently rewrite — quotes it strips, a
+    /// backslash its field parse would read as a
+    /// switch, control characters, over 200
+    /// characters — refuses before any command runs.
+    /// Marking rebuilds nothing, so it still works
+    /// beside a locked or unreachable generated list;
+    /// a standing table lists the new mark only after
+    /// Update, and the panel says so.
+    pub fn mark_authority_citation(&mut self, entry: &str) -> Result<usize, String> {
+        if self.session.sel.focus.story != StoryRef::Body
+            || self.session.sel.anchor.story != StoryRef::Body
+        {
+            return Err("mark a citation from the body text — marks in headers, \
+                 footers, and notes are not collected into the table of \
+                 authorities"
+                .into());
+        }
+        if let Some(blocker) = self.generated_span_blocker("mark a citation") {
+            return Err(blocker);
+        }
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return Err("type the citation to mark, or select it first".into());
+        }
+        if entry.chars().count() > 200
+            || entry
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err("citation entry must be at most 200 characters without \
+                 quotes, backslashes, or control characters"
+                .into());
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if let Err(e) = self.run(
+            "references.markCitation",
+            serde_json::json!({ "entry": entry }),
+        ) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        Ok(self
+            .authorities_state()
+            .entries
+            .into_iter()
+            .find(|(existing, _)| existing == entry)
+            .map(|(_, count)| count)
+            .unwrap_or(0))
+    }
+
+    /// Insert a table of authorities at the caret
+    /// (engine `references.tableOfAuthorities`,
+    /// batch 27), returning how many already stood —
+    /// inserting again adds another, as with the
+    /// bibliography, and the heading/status count
+    /// them. The engine writes its fixed
+    /// "Table of Authorities" heading, so no title is
+    /// offered. A selection is never deleted by the
+    /// insert: it collapses to its end first, and a
+    /// refusal restores it exactly. The insert
+    /// rebuilds every generated list, so a locked or
+    /// unreachable one refuses it.
+    pub fn insert_authorities(&mut self) -> Result<usize, String> {
+        if !self.selection_in_main_text() {
+            return Err("insert a table of authorities in the main text — a \
+                 list in a table, header, footer, or note cannot be updated"
+                .into());
+        }
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert a table of authorities") {
+            return Err(blocker);
+        }
+        let present = self.authorities_state().present;
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let (_, end) = self.session.sel.ordered();
+        self.session.sel = Selection::caret(end);
+        if let Err(e) = self.run("references.tableOfAuthorities", serde_json::json!({})) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(present)
+    }
+
+    /// Rebuild the table of authorities' entries and
+    /// page numbers (engine
+    /// `references.updateAuthorities`, batch 27),
+    /// wherever the caret is. With no table this is
+    /// `Ok(false)` and changes nothing. The rebuild
+    /// covers every generated list, so a locked or
+    /// unreachable one refuses and mutates nothing.
+    pub fn update_authorities(&mut self) -> Result<bool, String> {
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if self.authorities_state().present == 0 {
+            return Ok(false);
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if let Err(e) = self.run("references.updateAuthorities", serde_json::json!({})) {
             self.session.restore(snapshot);
             self.change_target = change_target;
             return Err(e);
@@ -9861,6 +10068,13 @@ mod figures_index_tests;
 /// refusals, protected honesty, `.docx` round-trips.
 #[cfg(test)]
 mod bibliography_tests;
+
+/// Batch 27 table-of-authorities tests: citation
+/// marking, table insert/update, wrapped-range
+/// conversion, locked/unreachable generated-list
+/// refusals, protected honesty, `.docx` round-trips.
+#[cfg(test)]
+mod authorities_tests;
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,127 @@
+# Table of authorities (batch 27)
+
+A table of authorities in the GPUI frontend, on the
+engine's own commands (`references.markCitation` /
+`references.tableOfAuthorities` /
+`references.updateAuthorities`). No entry sorting,
+page-number, undo grouping, protected guard, or
+`.docx` round-trip logic is reimplemented in the
+bridge or shell: those are the engine's.
+
+This is the generated list batches 25–26 deferred
+(the bibliography shipped in batch 26,
+`docs/BIBLIOGRAPHY.md`). It follows the same panel
+and honesty pattern, so no new surface was invented
+for it.
+
+## What shipped
+
+- **Authorities panel** (toolbar Authorities,
+  Alt+Shift+I — Word's Mark Citation shortcut), a
+  ninth mode of the batch-23 links panel with the
+  same pin honesty (document + content revision +
+  selection at open, re-pinned after each apply; a
+  stale apply refuses with the reason and changes
+  nothing; typing edits the field, never the
+  document behind it; Enter marks, Esc closes; Save
+  and undo/redo still act). The heading counts the
+  marked citations and distinct entries and says
+  whether a table stands, or why insert/update would
+  refuse (below).
+- **Mark citation**: the Citation (long form) field,
+  prefilled from a one-line selection as Word's
+  dialog. Marking keeps the selection; the hidden
+  `TA` mark stands at its end. Marking the same
+  authority again is how its page list grows, so the
+  status reports the entry's mark count instead of
+  refusing a duplicate. A caret outside the body
+  refuses (the table collects body marks only, so a
+  header/footer/note mark would never be listed;
+  marking in a table cell works and is collected),
+  as does marking inside a generated list's entries
+  (the next rebuild deletes them, new mark
+  included). Entry text the engine would silently
+  rewrite — quotes it strips, a backslash its field
+  parse would read as a switch, control characters,
+  over 200 characters — refuses before any command
+  runs. Marking rebuilds nothing, so it still works
+  beside a locked or unreachable generated list; a
+  standing table lists the new mark only after
+  Update table, and the mark status says so.
+- **Marked entries** (first 10, remainder counted):
+  distinct entries in first-marked order with their
+  mark counts, parsed exactly as the engine's
+  rebuild parses them (the first quoted string of a
+  `TA…` field). An imported mark's category (`\c`)
+  does not group and its short form (`\s`) does not
+  rename — the engine does neither, and the panel
+  note says categories are not grouped. A mark with
+  no quoted entry counts as the empty entry the
+  rebuild lists, shown as `(empty entry)`, never
+  hidden.
+- **Insert table** at the caret: the engine writes
+  its fixed "Table of Authorities" heading, so no
+  title is offered. A selection is never deleted —
+  it collapses to its end first, the table lands
+  after the selected text, and a refused insert
+  restores the exact selection. A caret outside the
+  main text (table, header, footer, note) or inside
+  a generated list's entries refuses. Inserting
+  again adds another table and the heading/status
+  count them; with no marked citations the status
+  says the table is empty, never dressed as a
+  populated one.
+- **Update table** rebuilds entries and page numbers
+  wherever the caret is, disabled with no table (the
+  bridge guards it as an exact no-op besides). An
+  imported table held as a range field counts as
+  present: an update converts and rebuilds it,
+  keeping the text after its field end.
+- **Generated-list honesty**: insert and update
+  rebuild *every* generated list in the main text —
+  table of figures, index, bibliography, table of
+  authorities — because that is the engine's
+  rebuild, and the panel does not claim otherwise.
+  So a locked list in the main text, or one the
+  rebuild cannot reach (in a table, text box,
+  header, footer, or note, nested in another list,
+  sharing a paragraph with one, a range field
+  following text in its paragraph, an unbalanced
+  range start, or a range closed beyond the
+  engine's 10,000-block search), blocks
+  insert/update with the reason in the heading and
+  the buttons disabled; the bridge refuses besides,
+  mutating nothing. Marking is not a rebuild and
+  still works beside them. A protected document
+  refuses marking, insert, and update alike,
+  mutating nothing. Update Fields (batch 24) does
+  not rebuild this table — the engine's field update
+  regenerates the table of contents only — and the
+  panel says to use Update table instead.
+- **Screenshot fixture**: `WC_SHOT=1
+  WC_DEMO_BATCH27=1` scripts two marked legal
+  citations in the sample and a table of authorities
+  above them, with the authorities panel open showing
+  the marked count, both entries, and the first
+  citation prefilled (fixture-only harness, same
+  guards as every demo flag).
+
+## Known gaps
+
+- No category (`\c`) or short-form (`\s`) marking,
+  no passim / page-range / formatting options, and
+  no category headings in the table — the engine
+  marks and lists the long form only, and the panel
+  does not claim more. No Mark All (the engine has
+  none for citations), and no remove for a table of
+  authorities or a mark (the engine has no remove
+  command; delete the field paragraph and its
+  entries, or the hidden mark, by hand).
+- A generated list sharing a paragraph with another
+  generated list, or nested in one, must be moved
+  into its own paragraph before insert/update (see
+  above); the panel heading says so instead of
+  updating only the first list it finds.
+- Screenshot is Xvfb/lavapipe, not real-display
+  proof. Alpha HOLD #6 (real display/GPU) and #11
+  (IME) unchanged.
