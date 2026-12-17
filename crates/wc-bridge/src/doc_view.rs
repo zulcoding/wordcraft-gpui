@@ -5802,25 +5802,45 @@ impl DocumentView {
 
     /// Whether `para` is a generated list's entry: a
     /// `ListEntry` paragraph carrying no list field of
-    /// its own, exactly the engine rebuild's own test
-    /// — a following list's carrier styled `ListEntry`
-    /// is that list's heading, never this list's entry
-    /// to placeholder or remove.
-    fn is_generated_entry(para: &wordcraft_engine::doc::Paragraph) -> bool {
+    /// its own — a following list's carrier styled
+    /// `ListEntry` (an imported table of figures or
+    /// index standing immediately after this list's
+    /// entries) is that list's heading, never this
+    /// list's entry to placeholder or remove. A
+    /// *frozen* carrier counts too: its prefixed
+    /// instruction is no longer a generated list's
+    /// field by [`DocumentView::is_generated_instr`],
+    /// so without the frozen check this scan would
+    /// run straight through the carrier and its
+    /// entries, placeholdering them and stripping the
+    /// frozen field with the placeholders (Dot PR #44
+    /// P2, frozen-carrier round). The engine rebuild
+    /// has the same blind spot — its entry test is
+    /// `ListEntry` with no recognized list field — so
+    /// freezing also restyles such a carrier (see
+    /// [`DocumentView::freeze_generated_except`]); the
+    /// boundary must hold on both sides.
+    fn is_generated_entry(para: &wordcraft_engine::doc::Paragraph, frozen_prefix: &str) -> bool {
         use wordcraft_engine::doc::InlineObject;
         para.props.style.as_deref() == Some("ListEntry")
             && !para.objects.iter().any(|object| {
                 matches!(object, InlineObject::Field { instr, .. }
-                    if Self::is_generated_instr(instr))
+                    if Self::is_generated_instr(instr)
+                        || (!frozen_prefix.is_empty()
+                            && instr
+                                .strip_prefix(frozen_prefix)
+                                .is_some_and(Self::is_generated_instr)))
             })
     }
 
     /// The entry texts of every generated list, list by
     /// list: the consecutive `ListEntry` paragraphs
     /// after each carrier, exactly the paragraphs the
-    /// engine rebuild removes and rewrites.
-    fn generated_entry_texts(&self) -> Vec<Vec<String>> {
-        self.generated_carriers("")
+    /// engine rebuild removes and rewrites. Frozen
+    /// carriers are carriers here too, so the lists
+    /// line up whether or not a pass has frozen them.
+    fn generated_entry_texts(&self, frozen_prefix: &str) -> Vec<Vec<String>> {
+        self.generated_carriers(frozen_prefix)
             .into_iter()
             .map(|carrier| {
                 self.session.doc.body[carrier + 1..]
@@ -5828,7 +5848,7 @@ impl DocumentView {
                     .map_while(|block| {
                         block
                             .as_para()
-                            .filter(|para| Self::is_generated_entry(para))
+                            .filter(|para| Self::is_generated_entry(para, frozen_prefix))
                     })
                     .map(|para| para.text.clone())
                     .collect()
@@ -5848,7 +5868,32 @@ impl DocumentView {
     /// placeholders and rebuild nothing in their
     /// place. Lists already frozen keep their single
     /// prefix.
-    fn freeze_generated_except(&mut self, prefix: &str, except: Option<usize>) {
+    ///
+    /// A frozen carrier styled `ListEntry` — an
+    /// imported table of figures or index standing
+    /// immediately after the entries of the list a
+    /// pass is correcting — is also restyled to
+    /// `carrier_style`, a temporary clone of
+    /// `ListEntry` at exactly the same height. The
+    /// frozen instruction is unrecognized, so to the
+    /// engine rebuild that carrier is
+    /// indistinguishable from the preceding list's
+    /// next entry, and the engine would delete it —
+    /// field, heading, and the entries after it that
+    /// the deletion runs on through — as part of
+    /// removing that list's old entries. Restyling
+    /// holds the boundary on the engine side, as the
+    /// frozen check in
+    /// [`DocumentView::is_generated_entry`] holds it
+    /// on the bridge side; unfreezing (or excepting
+    /// the carrier for its own pass) restores
+    /// `ListEntry` exactly.
+    fn freeze_generated_except(
+        &mut self,
+        prefix: &str,
+        carrier_style: &str,
+        except: Option<usize>,
+    ) {
         use wordcraft_engine::doc::InlineObject;
         for index in 0..self.session.doc.body.len() {
             let Ok(para) = self
@@ -5873,6 +5918,19 @@ impl DocumentView {
                     changed = true;
                 }
             }
+            let frozen = para.objects.iter().any(|object| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if instr
+                        .strip_prefix(prefix)
+                        .is_some_and(Self::is_generated_instr))
+            });
+            if frozen && para.props.style.as_deref() == Some("ListEntry") {
+                para.props.style = Some(carrier_style.to_string());
+                changed = true;
+            } else if !frozen && para.props.style.as_deref() == Some(carrier_style) {
+                para.props.style = Some("ListEntry".to_string());
+                changed = true;
+            }
             if changed {
                 para.touch();
             }
@@ -5881,8 +5939,11 @@ impl DocumentView {
     }
 
     /// Unfreeze every generated list exactly as it
-    /// stood before [`DocumentView::freeze_generated_except`].
-    fn unfreeze_generated(&mut self, prefix: &str) {
+    /// stood before
+    /// [`DocumentView::freeze_generated_except`]:
+    /// instruction restored, and a carrier restyled
+    /// while frozen back to `ListEntry`.
+    fn unfreeze_generated(&mut self, prefix: &str, carrier_style: &str) {
         use wordcraft_engine::doc::InlineObject;
         for index in 0..self.session.doc.body.len() {
             let Ok(para) = self
@@ -5900,6 +5961,10 @@ impl DocumentView {
                     *instr = rest.to_string();
                     changed = true;
                 }
+            }
+            if para.props.style.as_deref() == Some(carrier_style) {
+                para.props.style = Some("ListEntry".to_string());
+                changed = true;
             }
             if changed {
                 para.touch();
@@ -5952,13 +6017,18 @@ impl DocumentView {
     /// insert/update refuses with the caller's snapshot
     /// restored rather than leaving a stale label
     /// standing. Placeholders, frozen instructions,
-    /// and the temporary style are all gone before
+    /// and the temporary styles are all gone before
     /// this returns, and every engine pass joins the
-    /// caller's undo step.
+    /// caller's undo step. A frozen carrier styled
+    /// `ListEntry` standing immediately after the
+    /// corrected list's entries is a boundary on both
+    /// sides of the pass, never an entry of that
+    /// list (see [`DocumentView::is_generated_entry`]
+    /// and [`DocumentView::freeze_generated_except`]).
     fn rebuild_generated_fixpoint(&mut self) -> Result<(), String> {
         use wordcraft_engine::doc::InlineObject;
         if self
-            .generated_entry_texts()
+            .generated_entry_texts("")
             .iter()
             .all(|entries| entries.is_empty())
         {
@@ -5992,6 +6062,24 @@ impl DocumentView {
             n += 1;
             placeholder_style = format!("_BridgeListPlaceholder{n}");
         }
+        // The style a frozen `ListEntry` carrier wears
+        // while frozen (see
+        // `freeze_generated_except`): a second clone of
+        // the entry style, distinct from the
+        // placeholder style so placeholder cleanup can
+        // never take a carrier with it.
+        let mut carrier_style = "_BridgeFrozenCarrier".to_string();
+        let mut n = 0;
+        while self.session.doc.styles.get(&carrier_style).is_some()
+            || self.session.doc.body.iter().any(|block| {
+                block
+                    .as_para()
+                    .is_some_and(|para| para.props.style.as_deref() == Some(&carrier_style))
+            })
+        {
+            n += 1;
+            carrier_style = format!("_BridgeFrozenCarrier{n}");
+        }
         let Some(entry_style) = self.session.doc.styles.get("ListEntry").cloned() else {
             // Entries stand under a style the document
             // does not define; there is no formatting
@@ -6000,17 +6088,23 @@ impl DocumentView {
             // it stands rather than guess.
             return Ok(());
         };
-        let mut placeholder = entry_style;
+        let mut placeholder = entry_style.clone();
         placeholder.id = placeholder_style.clone();
         placeholder.name = placeholder_style.clone();
         placeholder.next = None;
         placeholder.linked = None;
         std::sync::Arc::make_mut(&mut self.session.doc.styles).upsert(placeholder);
+        let mut frozen_carrier = entry_style;
+        frozen_carrier.id = carrier_style.clone();
+        frozen_carrier.name = carrier_style.clone();
+        frozen_carrier.next = None;
+        frozen_carrier.linked = None;
+        std::sync::Arc::make_mut(&mut self.session.doc.styles).upsert(frozen_carrier);
         let lists = self.generated_carriers("").len();
         let max_sequences = (lists + 4).clamp(4, 12);
         let attempt = (|| -> Result<(), String> {
             for _sequence in 0..max_sequences {
-                let before = self.generated_entry_texts();
+                let before = self.generated_entry_texts(&frozen_prefix);
                 for list in 0..lists {
                     let carriers = self.generated_carriers(&frozen_prefix);
                     let Some(&carrier) = carriers.get(list) else {
@@ -6024,7 +6118,7 @@ impl DocumentView {
                     // lists included, so no pass counts
                     // another list's entries twice or
                     // rebuilds it entry-less again.
-                    self.freeze_generated_except(&frozen_prefix, Some(carrier));
+                    self.freeze_generated_except(&frozen_prefix, &carrier_style, Some(carrier));
                     let is_index = self.session.doc.body[carrier]
                         .as_para()
                         .is_some_and(|para| {
@@ -6046,7 +6140,7 @@ impl DocumentView {
                         .map_while(|block| {
                             block
                                 .as_para()
-                                .filter(|para| Self::is_generated_entry(para))
+                                .filter(|para| Self::is_generated_entry(para, &frozen_prefix))
                         })
                         .find_map(|para| {
                             para.props
@@ -6055,16 +6149,25 @@ impl DocumentView {
                                 .and_then(|tabs| tabs.last().map(|tab| tab.leader))
                         });
                     // Hold this list's entries as
-                    // placeholders. Their inline objects
-                    // go with them: a mark or bookmark
-                    // inside an entry is deleted with
-                    // the old entries by the rebuild,
-                    // and counting it in this pass
-                    // would list a mark whose text no
-                    // longer stands.
+                    // placeholders. The scan stops at a
+                    // frozen carrier styled `ListEntry`
+                    // standing immediately after them:
+                    // placeholdering it would strip its
+                    // frozen field and delete that list
+                    // with the placeholders. Their
+                    // inline objects go with them: a mark
+                    // or bookmark inside an entry is
+                    // deleted with the old entries by
+                    // the rebuild, and counting it in
+                    // this pass would list a mark whose
+                    // text no longer stands.
                     let entry_count = self.session.doc.body[carrier + 1..]
                         .iter()
-                        .take_while(|block| block.as_para().is_some_and(Self::is_generated_entry))
+                        .take_while(|block| {
+                            block
+                                .as_para()
+                                .is_some_and(|para| Self::is_generated_entry(para, &frozen_prefix))
+                        })
                         .count();
                     for index in carrier + 1..=carrier + entry_count {
                         let para = self
@@ -6138,7 +6241,9 @@ impl DocumentView {
                     if let Some(leader) = leader {
                         let mut index = carrier + 1;
                         while self.session.doc.body.get(index).is_some_and(|block| {
-                            block.as_para().is_some_and(Self::is_generated_entry)
+                            block
+                                .as_para()
+                                .is_some_and(|para| Self::is_generated_entry(para, &frozen_prefix))
                         }) {
                             let para = self
                                 .session
@@ -6155,15 +6260,15 @@ impl DocumentView {
                         }
                         self.session.touch();
                     }
-                    self.freeze_generated_except(&frozen_prefix, None);
+                    self.freeze_generated_except(&frozen_prefix, &carrier_style, None);
                 }
                 // Unfreeze every list exactly as it
                 // stood, then judge stability on all
                 // the entry texts the sequence
                 // produced, not only the table of
                 // authorities'.
-                self.unfreeze_generated(&frozen_prefix);
-                if self.generated_entry_texts() == before {
+                self.unfreeze_generated(&frozen_prefix, &carrier_style);
+                if self.generated_entry_texts(&frozen_prefix) == before {
                     return Ok(());
                 }
             }
@@ -6171,8 +6276,9 @@ impl DocumentView {
                  nothing was changed"
                 .into())
         })();
-        self.unfreeze_generated(&frozen_prefix);
+        self.unfreeze_generated(&frozen_prefix, &carrier_style);
         std::sync::Arc::make_mut(&mut self.session.doc.styles).remove(&placeholder_style);
+        std::sync::Arc::make_mut(&mut self.session.doc.styles).remove(&carrier_style);
         self.session.touch();
         attempt
     }

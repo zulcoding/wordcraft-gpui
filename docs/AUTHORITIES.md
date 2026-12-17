@@ -120,9 +120,17 @@ for it.
   the heading and
   rebuilds every list on that final structure, so
   no label counts a paragraph the document no
-  longer has. Placeholders and probes are gone
-  before the action returns, and the whole insert
-  or update is one undo step.
+  longer has. An imported table of figures or
+  index whose carrier paragraph is styled as an
+  entry and stands immediately after this table's
+  entries is a boundary, not another entry: while
+  it stands held still during this table's pass it
+  is neither taken for an entry here nor deleted
+  as one by the engine rebuild, and it survives
+  with its style, field, and recomputed labels.
+  Placeholders, probes, and held-still markers are
+  gone before the action returns, and the whole
+  insert or update is one undo step.
 - **Generated-list honesty**: insert and update
   rebuild *every* generated list in the main text —
   table of figures, index, bibliography, table of

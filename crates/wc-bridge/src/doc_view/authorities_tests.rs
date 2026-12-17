@@ -456,13 +456,15 @@ fn assert_no_probes(v: &DocumentView) {
         v.session.doc.bookmarks()
     );
     assert!(
-        v.session.doc.styles.get("_BridgeListPlaceholder").is_none(),
-        "no placeholder style left"
+        v.session.doc.styles.get("_BridgeListPlaceholder").is_none()
+            && v.session.doc.styles.get("_BridgeFrozenCarrier").is_none(),
+        "no placeholder or frozen-carrier style left"
     );
     assert!(
         v.session.doc.body.iter().all(|block| {
             block.as_para().is_none_or(|para| {
                 para.props.style.as_deref() != Some("_BridgeListPlaceholder")
+                    && para.props.style.as_deref() != Some("_BridgeFrozenCarrier")
                     && para.objects.iter().all(|object| {
                         !matches!(object, InlineObject::Field { instr, .. }
                             if instr.contains("_BridgeFrozen"))
@@ -1421,4 +1423,172 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
         "redo restores recomputed labels: {text:?}"
     );
     assert_no_probes(&v);
+}
+
+#[test]
+fn adjacent_listentry_carrier_survives_the_fixpoint() {
+    // Dot PR #44 P2, frozen-carrier round: an imported
+    // table of figures or index whose carrier
+    // paragraph is styled `ListEntry` and stands
+    // immediately after the table of authorities'
+    // entries. While the authorities pass corrects
+    // its list, the other list stands frozen under a
+    // prefixed instruction neither boundary
+    // recognizes: the bridge entry scan ran through
+    // the carrier and its entries, placeholdering
+    // them and stripping the frozen field, and the
+    // engine rebuild — whose entry test is likewise
+    // `ListEntry` with no recognized list field —
+    // would delete the carrier as the authorities'
+    // next entry. Both variants must survive with
+    // their carrier style and field exact, their
+    // labels recomputed to the final page, and the
+    // whole update one undo step.
+    use wordcraft_engine::doc::props::ParaProps;
+    use wordcraft_engine::doc::{Style, StyleKind};
+
+    for (heading, instr, stale_entry, final_entry) in [
+        (
+            "List of Figures",
+            "TOC \\c \"Figure\"",
+            "Figure 1: The bridge\t9",
+            "Figure 1: The bridge\t1",
+        ),
+        ("Index", "INDEX", "Bridge case, 9", "Bridge case, 1"),
+    ] {
+        let mut v = view(&format!(
+            "Table of Authorities\n\
+             Smith v. Jones\t9\n\
+             {heading}\n\
+             {stale_entry}\n\
+             Smith v. Jones held it.\n\
+             Figure 1: The bridge\n\
+             Tail"
+        ));
+        if v.session.doc.styles.get("ListEntry").is_none() {
+            std::sync::Arc::make_mut(&mut v.session.doc.styles).upsert(Style {
+                id: "ListEntry".into(),
+                name: "List Entry".into(),
+                kind: StyleKind::Paragraph,
+                based_on: Some("Normal".into()),
+                para: ParaProps {
+                    space_after: Some(4.0),
+                    ..Default::default()
+                },
+                hidden: true,
+                ..Default::default()
+            });
+        }
+        for index in 0..v.session.doc.body.len() {
+            let Some(text) = v
+                .session
+                .doc
+                .para(StoryRef::Body, &Path::top(index))
+                .map(|para| para.plain_text())
+            else {
+                continue;
+            };
+            let Ok(para) = v.session.doc.para_mut(StoryRef::Body, &Path::top(index)) else {
+                continue;
+            };
+            if text == "Table of Authorities" {
+                para.props.style = Some("Heading1".into());
+            } else if text.starts_with("Smith v. Jones\t") || text == heading || text == stale_entry
+            {
+                // The carrier takes the entry style, as
+                // an imported list's heading can: that
+                // is the boundary under test, and it
+                // stands immediately after the
+                // authorities entry with nothing
+                // between.
+                para.props.style = Some("ListEntry".into());
+            } else if text == "Figure 1: The bridge" {
+                para.props.style = Some("Caption".into());
+            }
+            para.touch();
+        }
+        append_object(&mut v, 0, field("TOA"));
+        let carrier = block_of(&v, heading);
+        assert_eq!(
+            carrier,
+            block_of(&v, "Smith v. Jones\t9") + 1,
+            "{heading} carrier stands immediately after the authorities entry"
+        );
+        append_object(&mut v, carrier, field(instr));
+        let held = block_of(&v, "Smith v. Jones held");
+        append_object(&mut v, held, field("TA \\l \"Smith v. Jones\""));
+        if instr == "INDEX" {
+            append_object(&mut v, held, field("XE \"Bridge case\""));
+        }
+        v.session.touch();
+        v.nav("caret.docStart", false).unwrap();
+
+        let carrier_intact = |v: &DocumentView| {
+            let carrier = block_of(v, heading);
+            let para = v.session.doc.body[carrier].as_para().unwrap();
+            para.props.style.as_deref() == Some("ListEntry")
+                && para.objects.iter().any(|object| {
+                    matches!(object, InlineObject::Field { instr: field_instr, .. }
+                        if field_instr == instr)
+                })
+        };
+        assert!(carrier_intact(&v), "{heading} carrier stands as imported");
+        let standing = body_text(&v);
+        assert!(
+            standing.contains("Smith v. Jones\t9") && standing.contains(stale_entry),
+            "standing labels are the stale page 9: {standing:?}"
+        );
+
+        assert!(v.update_authorities().unwrap(), "table updated");
+        let text = body_text(&v);
+        assert!(
+            text.contains("Smith v. Jones\t1")
+                && text.contains(final_entry)
+                && !text.contains("\t9")
+                && !text.contains(", 9"),
+            "both lists recomputed to the final literal page 1: {text:?}"
+        );
+        assert!(
+            carrier_intact(&v),
+            "{heading} carrier survives with style and field exact: {text:?}"
+        );
+        let carrier = block_of(&v, heading);
+        assert_eq!(
+            carrier,
+            block_of(&v, "Smith v. Jones\t1") + 1,
+            "{heading} carrier still stands immediately after the authorities entry"
+        );
+        assert_eq!(
+            para_text(&v, carrier + 1),
+            final_entry,
+            "{heading} entry stands after its carrier"
+        );
+        assert_eq!(v.authorities_state().present, 1);
+        if instr == "INDEX" {
+            assert!(v.index_state().present, "index still present");
+        } else {
+            assert_eq!(v.figures_state().labels, ["Figure"]);
+        }
+        assert_no_probes(&v);
+
+        // One undo restores the standing stale labels
+        // with the carrier intact; redo restores the
+        // final labels, carrier still intact.
+        v.undo().unwrap();
+        let text = body_text(&v);
+        assert!(
+            text.contains("Smith v. Jones\t9") && text.contains(stale_entry),
+            "one undo restores the standing labels: {text:?}"
+        );
+        assert!(carrier_intact(&v), "{heading} carrier intact after undo");
+        assert_no_probes(&v);
+        v.redo().unwrap();
+        let text = body_text(&v);
+        assert!(
+            text.contains("Smith v. Jones\t1") && text.contains(final_entry),
+            "redo restores the final labels: {text:?}"
+        );
+        assert!(carrier_intact(&v), "{heading} carrier intact after redo");
+        assert_no_probes(&v);
+    }
 }
