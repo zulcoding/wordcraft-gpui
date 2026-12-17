@@ -1,0 +1,445 @@
+//! Batch 39 tests: templates / styles organizer
+//! (engine `tools.templates`, `tools.attachTemplate`,
+//! `tools.detachTemplate`, `tools.linkStyles`,
+//! `tools.updateStyles`, `styles.organizer`,
+//! `styles.copyFrom`, `styles.rename`,
+//! `styles.delete`) through the bridge API the
+//! shell uses. Read honesty (the stored reference
+//! and flag, reading never opening the named
+//! file), attach/detach/link no-ops, update and
+//! copy from a real template file (added /
+//! replaced / skipped, bases along, one undo
+//! step), and rename / delete with stale-row,
+//! built-in, duplicate, and protected refusals
+//! are all pinned here.
+
+use super::*;
+
+fn view(text: &str) -> DocumentView {
+    let mut v = DocumentView::from_session(
+        Session::new(wordcraft_engine::doc::Document::from_text(text)),
+        "b39".into(),
+    );
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+fn add_style(
+    v: &mut DocumentView,
+    id: &str,
+    name: &str,
+    kind: wordcraft_engine::doc::StyleKind,
+    based_on: Option<&str>,
+) {
+    let style = wordcraft_engine::doc::Style {
+        id: id.into(),
+        name: name.into(),
+        kind,
+        based_on: based_on.map(str::to_string),
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut v.session.doc.styles)
+        .styles
+        .push(style);
+}
+
+/// A real template file on disk: a changed
+/// Heading 1, a custom "Callout" based on a
+/// custom "Box", and a paragraph "Quote" — the
+/// kind-mismatch case against a character
+/// "Quote" in the document. Saved as .docx
+/// bytes under a .dotx name, as a template file
+/// stands.
+fn template_file(tag: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("wc-bridge-templates-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut t = view("Template body");
+    std::sync::Arc::make_mut(&mut t.session.doc.styles)
+        .get_mut("Heading1")
+        .unwrap()
+        .chr
+        .size = Some(31.0);
+    add_style(
+        &mut t,
+        "Box",
+        "Box",
+        wordcraft_engine::doc::StyleKind::Paragraph,
+        Some("Normal"),
+    );
+    add_style(
+        &mut t,
+        "Callout",
+        "Callout",
+        wordcraft_engine::doc::StyleKind::Paragraph,
+        Some("Box"),
+    );
+    add_style(
+        &mut t,
+        "QuotePara",
+        "Quote",
+        wordcraft_engine::doc::StyleKind::Paragraph,
+        Some("Normal"),
+    );
+    let docx = dir.join("Report.docx");
+    t.save_to(&docx).unwrap();
+    let dotx = dir.join("Report.dotx");
+    std::fs::copy(&docx, &dotx).unwrap();
+    dotx
+}
+
+fn row<'a>(styles: &'a [OrganizerStyle], name: &str) -> &'a OrganizerStyle {
+    styles
+        .iter()
+        .find(|style| style.name.eq_ignore_ascii_case(name))
+        .unwrap_or_else(|| panic!("no style {name:?} in {styles:?}"))
+}
+
+#[test]
+fn read_reports_stored_state_without_mutating() {
+    let mut v = view("Body text");
+    v.set_paragraph_selection_bytes(2, 2);
+    let revision = v.content_revision();
+    let selection = v.paragraph_selection_bytes();
+    let state = v.templates_state().unwrap();
+    assert_eq!(state.attached, None);
+    assert!(!state.link_styles);
+    let normal = row(&state.document_styles, "Normal");
+    assert!(normal.built_in);
+    assert_eq!(normal.kind, "paragraph");
+    assert!(row(&state.document_styles, "Heading 1").built_in);
+    // Reading is pure: no revision, dirty, undo,
+    // or selection move.
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    // A stored reference stands exactly as stored,
+    // and reading it does not read the file: the
+    // path names nothing on disk, yet the read
+    // succeeds and changes nothing.
+    v.session.doc.settings.attached_template = Some("file:///C:/Templates/Report & Co.dotx".into());
+    v.session.doc.settings.link_styles = true;
+    let state = v.templates_state().unwrap();
+    assert_eq!(
+        state.attached.as_deref(),
+        Some("file:///C:/Templates/Report & Co.dotx")
+    );
+    assert!(state.link_styles);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+}
+
+#[test]
+fn attach_link_detach_are_honest_no_ops_when_standing() {
+    let mut v = view("Body text");
+    // Empty paths refuse before anything runs.
+    assert!(v.attach_template("   ").is_err());
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    // Attaching records the reference only: the
+    // file need not exist, and no style moves.
+    assert!(v.attach_template("  Missing.dotx  ").unwrap());
+    assert_eq!(
+        v.templates_state().unwrap().attached.as_deref(),
+        Some("Missing.dotx"),
+        "the reference is trimmed"
+    );
+    assert!(v.dirty());
+    let revision = v.content_revision();
+    assert!(!v.attach_template("Missing.dotx").unwrap());
+    assert_eq!(v.content_revision(), revision, "already attached: no-op");
+    // The auto-update flag, likewise.
+    assert!(v.set_link_styles(true).unwrap());
+    let revision = v.content_revision();
+    assert!(!v.set_link_styles(true).unwrap());
+    assert_eq!(v.content_revision(), revision);
+    // Detach takes the reference and the flag;
+    // detaching again is a no-op.
+    assert!(v.detach_template().unwrap());
+    let state = v.templates_state().unwrap();
+    assert_eq!(state.attached, None);
+    assert!(!state.link_styles);
+    let revision = v.content_revision();
+    assert!(!v.detach_template().unwrap());
+    assert_eq!(v.content_revision(), revision);
+    // Each real act was one undo step.
+    v.undo().unwrap();
+    let state = v.templates_state().unwrap();
+    assert_eq!(state.attached.as_deref(), Some("Missing.dotx"));
+    assert!(state.link_styles);
+    v.undo().unwrap();
+    assert!(!v.templates_state().unwrap().link_styles);
+    v.undo().unwrap();
+    assert_eq!(v.templates_state().unwrap().attached, None);
+    assert!(!v.can_undo());
+}
+
+#[test]
+fn organizer_lists_and_copies_from_a_template_file() {
+    let path = template_file("copy");
+    let path = path.to_string_lossy().into_owned();
+    let mut v = view("Body text");
+    add_style(
+        &mut v,
+        "QuoteChar",
+        "Quote",
+        wordcraft_engine::doc::StyleKind::Character,
+        None,
+    );
+    let revision = v.content_revision();
+    let file = v.organizer_file(&path).unwrap();
+    assert_eq!(file.path, path);
+    let callout = row(&file.styles, "Callout").clone();
+    assert!(!callout.built_in);
+    assert_eq!(callout.kind, "paragraph");
+    // Listing reads the file and changes nothing.
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    // Copy brings the missing base along, named
+    // in the report.
+    let report = v.copy_style_from(&path, &callout).unwrap();
+    assert_eq!(report.added, ["Box", "Callout"]);
+    assert!(report.replaced.is_empty(), "{report:?}");
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert_eq!(
+        v.session
+            .doc
+            .styles
+            .get("Callout")
+            .unwrap()
+            .based_on
+            .as_deref(),
+        Some("Box")
+    );
+    // A same-name style of the same kind is
+    // replaced: Heading 1 takes the template's.
+    let heading = row(&file.styles, "Heading 1").clone();
+    let report = v.copy_style_from(&path, &heading).unwrap();
+    assert!(
+        report
+            .replaced
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("heading 1")),
+        "{report:?}"
+    );
+    assert_eq!(
+        v.session.doc.styles.get("Heading1").unwrap().chr.size,
+        Some(31.0)
+    );
+    // A same-name style of another kind is
+    // skipped, and this document's stands.
+    let quote = row(&file.styles, "Quote").clone();
+    let report = v.copy_style_from(&path, &quote).unwrap();
+    assert_eq!(report.skipped, ["Quote"]);
+    assert_eq!(
+        v.session.doc.styles.get("QuoteChar").unwrap().kind,
+        wordcraft_engine::doc::StyleKind::Character
+    );
+    // A row that no longer stands as shown
+    // refuses with nothing changed.
+    let mut stale = callout.clone();
+    stale.name = "Not Callout".into();
+    let revision = v.content_revision();
+    let err = v.copy_style_from(&path, &stale).unwrap_err();
+    assert!(err.contains("nothing changed"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    // Missing and style-less files refuse the
+    // same way.
+    for bad in ["/nonexistent/x.dotx", "notes.txt"] {
+        assert!(v.organizer_file(bad).is_err(), "{bad}");
+    }
+    assert_eq!(v.content_revision(), revision);
+    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
+}
+
+#[test]
+fn update_styles_reads_the_attached_template_once() {
+    let path = template_file("update");
+    let path = path.to_string_lossy().into_owned();
+    let mut v = view("Body text");
+    // Nothing attached: refuse before any read.
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(err.contains("no template is attached"), "{err}");
+    assert!(!v.dirty());
+    assert!(v.attach_template(&path).unwrap());
+    // Attaching alone moved no style.
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    let report = v.update_styles_from_template().unwrap();
+    assert!(
+        report.added.iter().any(|name| name == "Callout"),
+        "{report:?}"
+    );
+    assert!(
+        report
+            .replaced
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case("heading 1")),
+        "{report:?}"
+    );
+    assert_eq!(
+        v.session.doc.styles.get("Heading1").unwrap().chr.size,
+        Some(31.0)
+    );
+    // One undo step restores the styles as they
+    // stood; the attachment itself stands.
+    v.undo().unwrap();
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    assert_ne!(
+        v.session.doc.styles.get("Heading1").unwrap().chr.size,
+        Some(31.0)
+    );
+    assert_eq!(
+        v.templates_state().unwrap().attached.as_deref(),
+        Some(path.as_str())
+    );
+    // An attached file that cannot be read
+    // refuses with nothing changed.
+    assert!(v.attach_template("/nonexistent/x.dotx").unwrap());
+    let revision = v.content_revision();
+    assert!(v.update_styles_from_template().is_err());
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
+}
+
+#[test]
+fn rename_and_delete_custom_styles_only() {
+    let mut v = view("Styled paragraph");
+    add_style(
+        &mut v,
+        "Callout",
+        "Callout",
+        wordcraft_engine::doc::StyleKind::Paragraph,
+        Some("Normal"),
+    );
+    // The paragraph uses the style by id.
+    let paths = v.session.doc.para_paths(StoryRef::Body);
+    for path in &paths {
+        if let Ok(para) = v.session.doc.para_mut(StoryRef::Body, path) {
+            para.props.style = Some("Callout".into());
+        }
+    }
+    let styled = |v: &DocumentView| {
+        v.session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| v.session.doc.para(StoryRef::Body, path))
+            .any(|para| para.props.style.as_deref() == Some("Callout"))
+    };
+    let state = v.templates_state().unwrap();
+    let callout = row(&state.document_styles, "Callout").clone();
+    let normal = row(&state.document_styles, "Normal").clone();
+    // Built-in styles keep their names and stand.
+    let revision = v.content_revision();
+    assert!(v.rename_style(&normal, "Plain").is_err());
+    assert!(v.delete_style(&normal).is_err());
+    assert_eq!(v.content_revision(), revision);
+    // Empty, duplicate (any casing), and stale
+    // rows refuse; the standing name is a no-op.
+    assert!(v.rename_style(&callout, "  ").is_err());
+    assert!(v.rename_style(&callout, "normal").is_err());
+    let mut stale = callout.clone();
+    stale.kind = "character".into();
+    assert!(v.rename_style(&stale, "Aside").is_err());
+    assert!(v.delete_style(&stale).is_err());
+    assert!(!v.rename_style(&callout, "Callout").unwrap());
+    assert_eq!(v.content_revision(), revision);
+    // Rename moves the name only: the id and the
+    // paragraph using it stand.
+    assert!(v.rename_style(&callout, "  Aside  ").unwrap());
+    let state = v.templates_state().unwrap();
+    let aside = row(&state.document_styles, "Aside").clone();
+    assert_eq!(aside.id, "Callout");
+    assert!(styled(&v));
+    // Delete restyles its paragraphs to the base
+    // and reports it; one undo restores both.
+    let report = v.delete_style(&aside).unwrap();
+    assert_eq!(report.deleted, ["Callout"]);
+    assert!(report.restyled >= 1, "{report:?}");
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    assert!(!styled(&v));
+    v.undo().unwrap();
+    assert_eq!(v.session.doc.styles.get("Callout").unwrap().name, "Aside");
+    v.undo().unwrap();
+    assert_eq!(v.session.doc.styles.get("Callout").unwrap().name, "Callout");
+}
+
+#[test]
+fn protected_document_refuses_edits_but_reads() {
+    let path = template_file("protected");
+    let path = path.to_string_lossy().into_owned();
+    let mut v = view("Body text");
+    add_style(
+        &mut v,
+        "Callout",
+        "Callout",
+        wordcraft_engine::doc::StyleKind::Paragraph,
+        Some("Normal"),
+    );
+    assert!(v.attach_template(&path).unwrap());
+    let state = v.templates_state().unwrap();
+    let callout = row(&state.document_styles, "Callout").clone();
+    let file = v.organizer_file(&path).unwrap();
+    let heading = row(&file.styles, "Heading 1").clone();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    // Reading still reads: protection guards
+    // editing, not reading.
+    assert_eq!(
+        v.templates_state().unwrap().attached.as_deref(),
+        Some(path.as_str())
+    );
+    assert!(!v.organizer_file(&path).unwrap().styles.is_empty());
+    let revision = v.content_revision();
+    for err in [
+        v.attach_template("Other.dotx").unwrap_err(),
+        v.detach_template().unwrap_err(),
+        v.set_link_styles(true).unwrap_err(),
+        v.update_styles_from_template().unwrap_err(),
+        v.copy_style_from(&path, &heading).unwrap_err(),
+        v.rename_style(&callout, "Aside").unwrap_err(),
+        v.delete_style(&callout).unwrap_err(),
+    ] {
+        assert!(err.contains("protected"), "{err}");
+    }
+    assert_eq!(v.content_revision(), revision);
+    assert_eq!(v.session.doc.styles.get("Callout").unwrap().name, "Callout");
+    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
+}
+
+#[test]
+fn formatting_limited_document_blocks_style_imports() {
+    let path = template_file("formatting");
+    let path = path.to_string_lossy().into_owned();
+    let mut v = view("Body text");
+    add_style(
+        &mut v,
+        "Callout",
+        "Callout",
+        wordcraft_engine::doc::StyleKind::Paragraph,
+        Some("Normal"),
+    );
+    assert!(v.attach_template(&path).unwrap());
+    let file = v.organizer_file(&path).unwrap();
+    let heading = row(&file.styles, "Heading 1").clone();
+    let state = v.templates_state().unwrap();
+    let callout = row(&state.document_styles, "Callout").clone();
+    // Formatting limited to a selection of styles:
+    // copying styles in, updating from the
+    // template, and deleting a style are direct
+    // formatting the engine refuses; the template
+    // reference and a rename are not, and stand.
+    v.session.doc.settings.protection = Some("none".into());
+    v.session.doc.settings.protect_formatting = true;
+    let revision = v.content_revision();
+    assert!(v.copy_style_from(&path, &heading).is_err());
+    assert!(v.update_styles_from_template().is_err());
+    assert!(v.delete_style(&callout).is_err());
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.rename_style(&callout, "Aside").unwrap());
+    assert_eq!(v.session.doc.styles.get("Callout").unwrap().name, "Aside");
+    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
+}

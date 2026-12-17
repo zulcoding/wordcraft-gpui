@@ -28,10 +28,11 @@ use wc_bridge::doc_view::{
     FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
     IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
     LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
-    MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
-    PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
-    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
-    TableState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    MailMergeState, MarginPreset, NoteKind, OrganizerFile, OrganizerStyle, PRINT_PAPERS,
+    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
+    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
+    SavedSelection, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
+    ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
     autosave_due,
 };
 
@@ -364,6 +365,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Themes" => (
             "Themes panel",
             "Apply a built-in document theme: heading and body fonts and accent colours for the document's styles",
+            None,
+        ),
+        "Templates" => (
+            "Templates and styles organizer panel",
+            "Attach a template, update styles from it, copy styles from another file, rename or delete custom styles",
             None,
         ),
         "Print" => (
@@ -807,7 +813,8 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// accessibility batch 33, document properties
 /// batch 34, statistics batch 35, compare and
 /// versions batch 36, thesaurus batch 37,
-/// themes batch 38): the hyperlink dialog,
+/// themes batch 38, templates and styles
+/// organizer batch 39): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
@@ -818,8 +825,9 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// accessibility dialog, the document
 /// properties dialog, the statistics
 /// dialog, the compare and versions
-/// dialog, the thesaurus dialog, or the
-/// themes dialog — one panel, twenty
+/// dialog, the thesaurus dialog, the themes
+/// dialog, or the templates dialog — one panel,
+/// twenty-one
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -846,6 +854,7 @@ enum LinksMode {
     Compare,
     Thesaurus,
     Themes,
+    Templates,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -998,6 +1007,78 @@ fn themes_heading(panel: &LinksPanel, stale_note: &str) -> String {
         ),
         Some(Err(e)) => format!("Themes — theme list unavailable: {e}{stale_note}"),
         None => format!("Themes{stale_note}"),
+    }
+}
+
+/// Templates heading (batch 39): the attached
+/// template reference exactly as the document
+/// stores it (or honestly none), the auto-update
+/// flag as stored, and how many styles this
+/// document carries. A failed read stands as
+/// its reason, never as "no template".
+fn templates_heading(panel: &LinksPanel, stale_note: &str) -> String {
+    match &panel.templates_state {
+        Some(Ok(state)) => {
+            let attached = match &state.attached {
+                Some(path) => {
+                    let path: String = path.chars().take(64).collect();
+                    format!("attached “{path}”")
+                }
+                None => "no template attached".to_string(),
+            };
+            format!(
+                "Templates — {attached}; auto-update styles {}; {} document style{}{stale_note}",
+                if state.link_styles { "on" } else { "off" },
+                state.document_styles.len(),
+                if state.document_styles.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            )
+        }
+        Some(Err(e)) => {
+            format!("Templates — template state unavailable: {e}{stale_note}")
+        }
+        None => format!("Templates{stale_note}"),
+    }
+}
+
+/// One Organizer row's label (batch 39): the
+/// style name as it stands, its kind, and
+/// whether it is built in — the three facts the
+/// row's buttons act on.
+fn organizer_row_label(style: &OrganizerStyle) -> String {
+    let name: String = style.name.chars().take(48).collect();
+    format!(
+        "{name} · {} · {}",
+        style.kind,
+        if style.built_in { "built-in" } else { "custom" }
+    )
+}
+
+/// What a style copy did, in words (batch 39):
+/// the engine's added / replaced / skipped
+/// names, each list named only when it stands —
+/// a skipped style says why it was skipped.
+fn style_copy_status(verb: &str, report: &StyleCopyReport) -> String {
+    let mut parts = Vec::new();
+    if !report.added.is_empty() {
+        parts.push(format!("added {}", report.added.join(", ")));
+    }
+    if !report.replaced.is_empty() {
+        parts.push(format!("replaced {}", report.replaced.join(", ")));
+    }
+    if !report.skipped.is_empty() {
+        parts.push(format!(
+            "skipped {} (this document's style of that name is another kind)",
+            report.skipped.join(", ")
+        ));
+    }
+    if parts.is_empty() {
+        format!("{verb}: no styles changed")
+    } else {
+        format!("{verb}: {} (Undo restores)", parts.join("; "))
     }
 }
 
@@ -1490,6 +1571,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
         LinksMode::Compare => compare_heading(panel, stale_note),
         LinksMode::Thesaurus => thesaurus_heading(panel, stale_note),
         LinksMode::Themes => themes_heading(panel, stale_note),
+        LinksMode::Templates => templates_heading(panel, stale_note),
     }
 }
 
@@ -1518,6 +1600,12 @@ const PROPS_CUSTOM_PAGE_ROWS: usize = 10;
 /// engine keeps fifty, and every one stays
 /// reachable with its absolute index.
 const VERSIONS_PAGE_ROWS: usize = 8;
+/// Organizer style rows a page in the templates
+/// panel (batch 39), paged like the version
+/// list: a document carries dozens of styles
+/// and every one stays reachable with its
+/// absolute index.
+const ORGANIZER_PAGE_ROWS: usize = 6;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -1804,6 +1892,7 @@ struct DemoFixture {
     batch36: bool,
     batch37: bool,
     batch38: bool,
+    batch39: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1846,6 +1935,7 @@ fn demo_fixture(
     demo_batch36: bool,
     demo_batch37: bool,
     demo_batch38: bool,
+    demo_batch39: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1878,7 +1968,8 @@ fn demo_fixture(
             || demo_batch35
             || demo_batch36
             || demo_batch37
-            || demo_batch38)
+            || demo_batch38
+            || demo_batch39)
     {
         return None;
     }
@@ -1913,6 +2004,7 @@ fn demo_fixture(
         batch36: demo_batch36,
         batch37: demo_batch37,
         batch38: demo_batch38,
+        batch39: demo_batch39,
     })
 }
 
@@ -2460,6 +2552,17 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         // the themes panel opens over it in
         // `Shell::new` with Studio checked.
         let _ = doc.apply_theme("Studio");
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch39 {
+        // Scripted evidence (screenshot): a template
+        // reference attached with auto-update on —
+        // recorded only, the named file is not read
+        // — and the templates panel opens over it
+        // in `Shell::new` listing the document's
+        // styles.
+        let _ = doc.attach_template("Report.dotx");
+        let _ = doc.set_link_styles(true);
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -3787,6 +3890,10 @@ enum LinksField {
     VersionLabel,
     ComparePath,
     CompareAuthor,
+    // Templates mode (batch 39): the template /
+    // organizer file path and the rename target.
+    TemplatePath,
+    StyleName,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -4031,6 +4138,24 @@ struct LinksPanel {
     /// refusal — an error stands as an error, never
     /// as a theme list. `None` in every other mode.
     themes_state: Option<Result<ThemeState, String>>,
+    /// Templates mode (batch 39): the attached
+    /// reference, auto-update flag, and document
+    /// styles as captured, or the read's refusal.
+    /// `None` in every other mode. The path field
+    /// prefills the attached reference as stored
+    /// (or starts empty — a selection is not a
+    /// path); the listed file, the selected
+    /// document style, and the rename field
+    /// survive a refresh like the other modes'
+    /// choices, the selection re-verified against
+    /// the refreshed list by id.
+    templates_state: Option<Result<TemplateState, String>>,
+    template_path: TextField,
+    template_file: Option<Result<OrganizerFile, String>>,
+    template_selected: Option<OrganizerStyle>,
+    style_name: TextField,
+    templates_doc_page: usize,
+    templates_file_page: usize,
 }
 
 impl LinksPanel {
@@ -4076,6 +4201,7 @@ impl LinksPanel {
             LinksMode::Compare => LinksField::VersionLabel,
             LinksMode::Thesaurus => LinksField::Text,
             LinksMode::Themes => LinksField::Text,
+            LinksMode::Templates => LinksField::TemplatePath,
         };
         let text = if matches!(
             mode,
@@ -4092,6 +4218,7 @@ impl LinksPanel {
                 | LinksMode::Compare
                 | LinksMode::Thesaurus
                 | LinksMode::Themes
+                | LinksMode::Templates
         ) {
             String::new()
         } else {
@@ -4185,6 +4312,19 @@ impl LinksPanel {
         } else {
             None
         };
+        // The template state reads only for its own
+        // panel (batch 39), like the theme list.
+        // Reading it never reads the attached file.
+        let templates_state = if mode == LinksMode::Templates {
+            Some(doc.templates_state())
+        } else {
+            None
+        };
+        let template_path = templates_state
+            .as_ref()
+            .and_then(|state| state.as_ref().ok())
+            .and_then(|state| state.attached.clone())
+            .unwrap_or_default();
         let compare_author = doc.author().to_string();
         let print_state = doc.print_state();
         let caption_labels = doc.caption_labels();
@@ -4283,6 +4423,13 @@ impl LinksPanel {
             versions_page: 0,
             thesaurus_state,
             themes_state,
+            templates_state,
+            template_path: TextField::new(template_path),
+            template_file: None,
+            template_selected: None,
+            style_name: TextField::new(String::new()),
+            templates_doc_page: 0,
+            templates_file_page: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4410,6 +4557,17 @@ impl LinksPanel {
         let compare_footnotes = self.compare_footnotes;
         let compare_show_in = self.compare_show_in;
         let versions_page = self.versions_page;
+        // Templates fields and choices survive a
+        // refresh like the compare fields: listing
+        // a file, then copying from it, must not
+        // erase the typed path or the list, and a
+        // rename must not lose the selected style.
+        let template_path = self.template_path.clone();
+        let template_file = self.template_file.clone();
+        let template_selected = self.template_selected.clone();
+        let style_name = self.style_name.clone();
+        let templates_doc_page = self.templates_doc_page;
+        let templates_file_page = self.templates_file_page;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -4431,6 +4589,42 @@ impl LinksPanel {
                 .and_then(|state| state.as_ref().ok())
                 .map_or(0, |versions| versions.len()),
             VERSIONS_PAGE_ROWS,
+        );
+        self.template_path = template_path;
+        self.template_file = template_file;
+        self.style_name = style_name;
+        // The selected style survives only as it
+        // now stands: a rename updates the row, a
+        // delete (or any act that removed it)
+        // clears the selection rather than leaving
+        // buttons aimed at a style that is gone.
+        self.template_selected = template_selected.and_then(|selected| {
+            self.templates_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .and_then(|state| {
+                    state
+                        .document_styles
+                        .iter()
+                        .find(|style| style.id == selected.id)
+                        .cloned()
+                })
+        });
+        self.templates_doc_page = nav_clamped_page(
+            templates_doc_page,
+            self.templates_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map_or(0, |state| state.document_styles.len()),
+            ORGANIZER_PAGE_ROWS,
+        );
+        self.templates_file_page = nav_clamped_page(
+            templates_file_page,
+            self.template_file
+                .as_ref()
+                .and_then(|file| file.as_ref().ok())
+                .map_or(0, |file| file.styles.len()),
+            ORGANIZER_PAGE_ROWS,
         );
         self.version_label = version_label;
         self.compare_path = compare_path;
@@ -4554,6 +4748,8 @@ impl LinksPanel {
             LinksField::VersionLabel => &mut self.version_label,
             LinksField::ComparePath => &mut self.compare_path,
             LinksField::CompareAuthor => &mut self.compare_author,
+            LinksField::TemplatePath => &mut self.template_path,
+            LinksField::StyleName => &mut self.style_name,
         }
     }
 
@@ -4870,6 +5066,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Thesaurus))
         } else if fixture.is_some_and(|f| f.batch38) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
+        } else if fixture.is_some_and(|f| f.batch39) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Templates))
         } else {
             None
         };
@@ -8916,6 +9114,390 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Reload (batch 39): re-snapshot the template
+    /// state and document styles as they now
+    /// stand, keeping the typed path, the listed
+    /// file, and the selection. Deliberately not
+    /// pin-gated — it is how a stale panel
+    /// recovers without closing, like Reload in
+    /// the compare panel — and it edits nothing
+    /// and reads no template file.
+    fn templates_reload_click(&mut self) {
+        if let Some(panel) = &mut self.links_panel {
+            panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            self.status = match panel
+                .templates_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+            {
+                Some(state) => match &state.attached {
+                    Some(path) => format!(
+                        "Template “{path}” attached — auto-update styles {}; \
+                         {} document styles",
+                        if state.link_styles { "on" } else { "off" },
+                        state.document_styles.len()
+                    ),
+                    None => format!(
+                        "No template attached — {} document styles",
+                        state.document_styles.len()
+                    ),
+                },
+                None => "Template state unavailable — see the panel heading".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Attach the typed template reference
+    /// (batch 39): pin-gated, and the bridge
+    /// records the reference only — the status
+    /// says the file was not read and no style
+    /// moved, because Update styles is the act
+    /// that reads it.
+    fn template_attach_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let path = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.template_path.text.trim().to_string())
+            .unwrap_or_default();
+        if path.is_empty() {
+            self.status = "Type or browse for a template or document path first".into();
+            return;
+        }
+        let result = self.doc.borrow_mut().attach_template(&path).map(|changed| {
+            if changed {
+                format!(
+                    "Attached template “{path}” — reference recorded only; \
+                     the file was not read and no style changed (Update \
+                     styles reads it; Undo detaches)"
+                )
+            } else {
+                format!("Template “{path}” is already attached — nothing changed")
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Detach the template reference (batch 39):
+    /// the reference and auto-update flag go, the
+    /// document's styles stand.
+    fn template_detach_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().detach_template().map(|changed| {
+            if changed {
+                "Template detached — its styles in this document stand \
+                 (Undo reattaches)"
+                    .to_string()
+            } else {
+                "No template attached — nothing changed".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Flip "automatically update document
+    /// styles" (batch 39): the button captures
+    /// the value it shows, and the bridge sets
+    /// the opposite as it stands now — a stale
+    /// click refuses at the pin, never toggles
+    /// twice. The status says the flag alone
+    /// reads nothing.
+    fn template_link_click(&mut self, on: bool) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().set_link_styles(!on).map(|changed| {
+            if changed {
+                format!(
+                    "Automatically update document styles {} — the flag is \
+                     stored with the document; opening it still reads no \
+                     template, Update styles does (Undo restores)",
+                    if on { "off" } else { "on" }
+                )
+            } else {
+                "Auto-update styles already stands as shown — nothing changed".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Update styles from the attached template
+    /// (batch 39; the explicit read): pin-gated,
+    /// one undo step, and the status names what
+    /// was added, replaced, and skipped — or the
+    /// refusal, with nothing changed.
+    fn template_update_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let attached = self.links_panel.as_ref().and_then(|panel| {
+            panel
+                .templates_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .and_then(|state| state.attached.clone())
+        });
+        let result = self
+            .doc
+            .borrow_mut()
+            .update_styles_from_template()
+            .map(|report| {
+                style_copy_status(
+                    &format!(
+                        "Updated styles from {}",
+                        attached.as_deref().unwrap_or("the attached template")
+                    ),
+                    &report,
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// List the typed file's styles (batch 39;
+    /// Enter in the path field): the explicit
+    /// read of that file, pin-gated like every
+    /// panel act. Listing changes nothing in
+    /// this document; a refusal stands in the
+    /// panel where the list would be.
+    fn template_list_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let path = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.template_path.text.trim().to_string())
+            .unwrap_or_default();
+        if path.is_empty() {
+            self.status = "Type or browse for a template or document path first".into();
+            return;
+        }
+        let listed = self.doc.borrow_mut().organizer_file(&path);
+        if let Some(panel) = &mut self.links_panel {
+            panel.templates_file_page = 0;
+            self.status = match &listed {
+                Ok(file) => format!(
+                    "{} style{} in {path} — Copy brings one into this document",
+                    file.styles.len(),
+                    if file.styles.len() == 1 { "" } else { "s" }
+                ),
+                Err(e) => e.clone(),
+            };
+            panel.template_file = Some(listed);
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Browse for a template or document
+    /// (batch 39): the file picker, pinned like
+    /// the compare picker — it only fills the
+    /// path field; Attach and List styles are
+    /// the acts that run.
+    fn template_browse_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            // GPUI's prompt has no extension filter;
+            // the label states the formats and the
+            // bridge refuses anything else.
+            prompt: Some("Template or document (.dotx, .docx)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.template_browse_path(&path, &pin);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The browse landing spot (batch 39): fills
+    /// the path field only while the panel still
+    /// describes the document it snapshot.
+    fn template_browse_path(&mut self, path: &Path, pin: &ImagePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Template not chosen: the document or selection changed \
+                           while the picker was open — try again"
+                .into();
+            return;
+        }
+        let Some(path) = path.to_str() else {
+            self.status = format!(
+                "{} has a non-UTF-8 path and cannot be attached — choose a different file name",
+                path.display()
+            );
+            return;
+        };
+        if let Some(panel) = &mut self.links_panel
+            && panel.mode == LinksMode::Templates
+        {
+            panel.template_path = TextField::new(path.to_string());
+            panel.field = LinksField::TemplatePath;
+            self.status =
+                "Template chosen — Attach records it, List styles reads its styles".into();
+        } else {
+            self.status =
+                "Template chosen, but the Templates panel closed — open Templates and browse again"
+                    .into();
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Copy one listed style into this document
+    /// (batch 39): the button captures the whole
+    /// shown row and the file it was listed from,
+    /// and the bridge re-verifies the row against
+    /// the file as read now, so a stale row can
+    /// never copy a different style.
+    fn template_copy_click(&mut self, path: String, style: OrganizerStyle) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .copy_style_from(&path, &style)
+            .map(|report| style_copy_status(&format!("Copied “{}”", style.name), &report));
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Select a document style for rename /
+    /// delete (batch 39): panel state only, the
+    /// rename field starts from the name as it
+    /// stands. Pin-gated like the source form.
+    fn template_select_click(&mut self, style: OrganizerStyle) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.style_name = TextField::new(style.name.clone());
+            panel.field = LinksField::StyleName;
+            self.status = format!(
+                "Selected custom style “{}” — rename it or delete it below",
+                style.name
+            );
+            panel.template_selected = Some(style);
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Rename the selected custom style
+    /// (batch 39; Enter in the name field): the
+    /// captured row is re-verified by the bridge
+    /// as it stands now.
+    fn template_rename_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let Some(style) = panel.template_selected.clone() else {
+            self.status = "Select a custom document style first".into();
+            return;
+        };
+        let new_name = panel.style_name.text.trim().to_string();
+        let result = self
+            .doc
+            .borrow_mut()
+            .rename_style(&style, &new_name)
+            .map(|changed| {
+                if changed {
+                    format!(
+                        "Renamed style “{}” to “{new_name}” — paragraphs using \
+                         it stand (Undo restores)",
+                        style.name
+                    )
+                } else {
+                    format!("Style is already named “{new_name}” — nothing changed")
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Delete the selected custom style
+    /// (batch 39): the captured row is
+    /// re-verified by the bridge; the status
+    /// names the restyle count the engine
+    /// reports.
+    fn template_delete_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(style) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.template_selected.clone())
+        else {
+            self.status = "Select a custom document style first".into();
+            return;
+        };
+        let result = self.doc.borrow_mut().delete_style(&style).map(|report| {
+            format!(
+                "Deleted style “{}” — {} paragraph{} restyled to its base \
+                 (Undo restores)",
+                style.name,
+                report.restyled,
+                if report.restyled == 1 { "" } else { "s" }
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Page one Organizer list (batch 39),
+    /// pin-gated like the version pager.
+    fn templates_page_click(&mut self, file: bool, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let (total, page) = if file {
+            (
+                panel
+                    .template_file
+                    .as_ref()
+                    .and_then(|listed| listed.as_ref().ok())
+                    .map_or(0, |listed| listed.styles.len()),
+                &mut panel.templates_file_page,
+            )
+        } else {
+            (
+                panel
+                    .templates_state
+                    .as_ref()
+                    .and_then(|state| state.as_ref().ok())
+                    .map_or(0, |state| state.document_styles.len()),
+                &mut panel.templates_doc_page,
+            )
+        };
+        let wanted = (*page as isize + delta).max(0) as usize;
+        *page = nav_clamped_page(wanted, total, ORGANIZER_PAGE_ROWS);
+        let (first, last) = nav_page_range(*page, total, ORGANIZER_PAGE_ROWS);
+        self.status = format!(
+            "{} styles {first}–{last} of {total} (page {} of {})",
+            if file { "File" } else { "Document" },
+            *page + 1,
+            nav_page_count(total, ORGANIZER_PAGE_ROWS)
+        );
+        self.caret_on.set(true);
+    }
+
     /// Save a version snapshot (batch 36; Enter in
     /// the label field): the document as it stands,
     /// under the typed label. Session-only and not
@@ -9671,6 +10253,21 @@ impl Shell {
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
                     Some(LinksMode::Thesaurus) => self.thesaurus_recheck_click(),
                     Some(LinksMode::Themes) => self.themes_reload_click(),
+                    Some(LinksMode::Templates) => {
+                        // Enter in the name field
+                        // renames the selected style;
+                        // in the path field it lists
+                        // that file's styles.
+                        if self
+                            .links_panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.field == LinksField::StyleName)
+                        {
+                            self.template_rename_click();
+                        } else {
+                            self.template_list_click();
+                        }
+                    }
                     Some(LinksMode::Compare) => {
                         // Enter in the label field saves
                         // the version; in the path or
@@ -9748,6 +10345,8 @@ impl Shell {
                         (LinksMode::Statistics, _) => LinksField::Text,
                         (LinksMode::Thesaurus, _) => LinksField::Text,
                         (LinksMode::Themes, _) => LinksField::Text,
+                        (LinksMode::Templates, LinksField::TemplatePath) => LinksField::StyleName,
+                        (LinksMode::Templates, _) => LinksField::TemplatePath,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
                         (LinksMode::Compare, _) => LinksField::VersionLabel,
@@ -9783,6 +10382,21 @@ impl Shell {
                 // PageDown reaches version 9 and past
                 // without leaving the keyboard.
                 self.versions_page_click(if ks.key == "pagedown" { 1 } else { -1 });
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Templates) =>
+            {
+                // Page the document style list
+                // (batch 39): PageDown reaches style
+                // 7 and past without leaving the
+                // keyboard; the file list pages by
+                // its buttons.
+                self.templates_page_click(false, if ks.key == "pagedown" { 1 } else { -1 });
                 cx.notify();
                 return;
             }
@@ -13608,7 +14222,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, twenty modes. Link: display
+        // open: one panel, twenty-one modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -13640,7 +14254,8 @@ impl Render for Shell {
                             || selector == "stats-recount"
                             || selector == "compare-reload"
                             || selector == "thesaurus-recheck"
-                            || selector == "themes-reload");
+                            || selector == "themes-reload"
+                            || selector == "templates-reload");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -17962,6 +18577,504 @@ impl Render for Shell {
                          Enter reloads.",
                     ))
                 }
+                LinksMode::Templates => {
+                    // Templates & styles organizer
+                    // (batch 39): attach / detach /
+                    // auto-update / update over the
+                    // stored template reference, the
+                    // Organizer's two style lists —
+                    // this document's (select a custom
+                    // style to rename or delete it)
+                    // and a listed file's (Copy one
+                    // in). Every button captures the
+                    // whole row it shows, never an
+                    // index into a refreshed list.
+                    let mut body = div().flex().flex_col().gap_2();
+                    let state = panel
+                        .templates_state
+                        .as_ref()
+                        .and_then(|state| state.as_ref().ok());
+                    let attached = state.and_then(|state| state.attached.clone());
+                    let link_on = state.is_some_and(|state| state.link_styles);
+                    let path_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Template:"))
+                        .child(
+                            field_el(
+                                &panel.template_path,
+                                "Template or document path (.dotx or .docx)",
+                                panel.field == LinksField::TemplatePath,
+                                "template-path-field",
+                                340.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::TemplatePath;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-browse".to_string(),
+                                "Browse…".to_string(),
+                                "Browse for a template or document (.dotx or .docx); fills the path, Attach and List styles run it"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.template_browse_dialog(cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-attach".to_string(),
+                                "Attach".to_string(),
+                                "Attach this template reference — recorded only, the file is not read and no style changes"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.template_attach_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-list".to_string(),
+                                "List styles".to_string(),
+                                "Read this file and list its styles below (Enter in the path field); listing changes nothing here"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.template_list_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    body = body.child(path_row);
+                    let actions_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "templates-link".to_string(),
+                                format!(
+                                    "{} Auto-update styles",
+                                    if link_on { "✓" } else { "○" }
+                                ),
+                                format!(
+                                    "Automatically update document styles is {} — stored with the document; opening it reads no template, Update styles does",
+                                    if link_on { "on" } else { "off" }
+                                ),
+                                state.is_some(),
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.template_link_click(link_on);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-update".to_string(),
+                                "Update styles".to_string(),
+                                match &attached {
+                                    Some(path) => format!(
+                                        "Read {path} now and copy all its styles and document defaults in (one undo step)"
+                                    ),
+                                    None => {
+                                        "Update styles from the attached template — none is attached"
+                                            .to_string()
+                                    }
+                                },
+                                attached.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.template_update_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-detach".to_string(),
+                                "Detach".to_string(),
+                                "Detach the template reference and auto-update flag — this document's styles stand (one undo step)"
+                                    .to_string(),
+                                attached.is_some() || link_on,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.template_detach_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-reload".to_string(),
+                                "Reload".to_string(),
+                                "Re-read the template state and document styles as they now stand, keeping the typed path and listed file"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.templates_reload_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    body = body.child(actions_row);
+                    match &panel.templates_state {
+                        Some(Err(e)) => {
+                            body = body.child(div().child(e.clone()));
+                        }
+                        Some(Ok(_)) | None => {}
+                    }
+                    // The listed file's styles, with
+                    // Copy beside each.
+                    match &panel.template_file {
+                        Some(Ok(file)) => {
+                            let page = nav_clamped_page(
+                                panel.templates_file_page,
+                                file.styles.len(),
+                                ORGANIZER_PAGE_ROWS,
+                            );
+                            let mut list = div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().child(format!(
+                                    "Styles in {} ({}):",
+                                    file.path,
+                                    file.styles.len()
+                                )));
+                            if file.styles.is_empty() {
+                                list = list.child(
+                                    div()
+                                        .text_color(rgb(palette::TEXT_DIM))
+                                        .child("That file carries no styles."),
+                                );
+                            }
+                            for (offset, style) in file
+                                .styles
+                                .iter()
+                                .skip(page * ORGANIZER_PAGE_ROWS)
+                                .take(ORGANIZER_PAGE_ROWS)
+                                .enumerate()
+                            {
+                                let index = page * ORGANIZER_PAGE_ROWS + offset;
+                                let row = style.clone();
+                                let path = file.path.clone();
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().child(organizer_row_label(style)))
+                                        .child(
+                                            entry(
+                                                format!("templates-file-{index}"),
+                                                "Copy".to_string(),
+                                                format!(
+                                                    "Copy style {} into this document — replaces a same-name style of the same kind, brings its bases and linked half (one undo step)",
+                                                    style.name
+                                                ),
+                                                true,
+                                            )
+                                            .on_click(cx.listener(
+                                                move |s, _, window, cx| {
+                                                    s.template_copy_click(
+                                                        path.clone(),
+                                                        row.clone(),
+                                                    );
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        ),
+                                );
+                            }
+                            if file.styles.len() > ORGANIZER_PAGE_ROWS {
+                                let (first, last) = nav_page_range(
+                                    page,
+                                    file.styles.len(),
+                                    ORGANIZER_PAGE_ROWS,
+                                );
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            entry(
+                                                "templates-file-prev".to_string(),
+                                                "Previous".to_string(),
+                                                "Previous page of file styles".to_string(),
+                                                page > 0,
+                                            )
+                                            .on_click(cx.listener(
+                                                |s, _, window, cx| {
+                                                    s.templates_page_click(true, -1);
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
+                                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                            format!(
+                                                "{first}–{last} of {} (page {} of {})",
+                                                file.styles.len(),
+                                                page + 1,
+                                                nav_page_count(
+                                                    file.styles.len(),
+                                                    ORGANIZER_PAGE_ROWS
+                                                )
+                                            ),
+                                        ))
+                                        .child(
+                                            entry(
+                                                "templates-file-next".to_string(),
+                                                "Next".to_string(),
+                                                "Next page of file styles".to_string(),
+                                                page + 1
+                                                    < nav_page_count(
+                                                        file.styles.len(),
+                                                        ORGANIZER_PAGE_ROWS,
+                                                    ),
+                                            )
+                                            .on_click(cx.listener(
+                                                |s, _, window, cx| {
+                                                    s.templates_page_click(true, 1);
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        ),
+                                );
+                            }
+                            body = body.child(list);
+                        }
+                        Some(Err(e)) => {
+                            body = body.child(div().child(format!(
+                                "File styles unavailable: {e}"
+                            )));
+                        }
+                        None => {}
+                    }
+                    // This document's styles, with
+                    // Select beside each custom one.
+                    if let Some(state) = state {
+                        let page = nav_clamped_page(
+                            panel.templates_doc_page,
+                            state.document_styles.len(),
+                            ORGANIZER_PAGE_ROWS,
+                        );
+                        let mut list = div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().child(format!(
+                                "Document styles ({}):",
+                                state.document_styles.len()
+                            )));
+                        for (offset, style) in state
+                            .document_styles
+                            .iter()
+                            .skip(page * ORGANIZER_PAGE_ROWS)
+                            .take(ORGANIZER_PAGE_ROWS)
+                            .enumerate()
+                        {
+                            let index = page * ORGANIZER_PAGE_ROWS + offset;
+                            let selected = panel
+                                .template_selected
+                                .as_ref()
+                                .is_some_and(|chosen| chosen.id == style.id);
+                            let mut row = div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child(format!(
+                                    "{}{}",
+                                    if selected { "✓ " } else { "" },
+                                    organizer_row_label(style)
+                                )));
+                            if !style.built_in {
+                                let chosen = style.clone();
+                                row = row.child(
+                                    entry(
+                                        format!("templates-doc-{index}"),
+                                        "Select".to_string(),
+                                        format!(
+                                            "Select custom style {} to rename or delete it below",
+                                            style.name
+                                        ),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.template_select_click(chosen.clone());
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                );
+                            }
+                            list = list.child(row);
+                        }
+                        if state.document_styles.len() > ORGANIZER_PAGE_ROWS {
+                            let (first, last) = nav_page_range(
+                                page,
+                                state.document_styles.len(),
+                                ORGANIZER_PAGE_ROWS,
+                            );
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        entry(
+                                            "templates-doc-prev".to_string(),
+                                            "Previous".to_string(),
+                                            "Previous page of document styles (PageUp / PageDown)"
+                                                .to_string(),
+                                            page > 0,
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            s.templates_page_click(false, -1);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                        format!(
+                                            "{first}–{last} of {} (page {} of {})",
+                                            state.document_styles.len(),
+                                            page + 1,
+                                            nav_page_count(
+                                                state.document_styles.len(),
+                                                ORGANIZER_PAGE_ROWS
+                                            )
+                                        ),
+                                    ))
+                                    .child(
+                                        entry(
+                                            "templates-doc-next".to_string(),
+                                            "Next".to_string(),
+                                            "Next page of document styles (PageUp / PageDown)"
+                                                .to_string(),
+                                            page + 1
+                                                < nav_page_count(
+                                                    state.document_styles.len(),
+                                                    ORGANIZER_PAGE_ROWS,
+                                                ),
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            s.templates_page_click(false, 1);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    ),
+                            );
+                        }
+                        body = body.child(list);
+                    }
+                    let selected = panel.template_selected.clone();
+                    let rename_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child(match &selected {
+                            Some(style) => format!("Custom style “{}”: ", style.name),
+                            None => "Custom style: ".to_string(),
+                        }))
+                        .child(
+                            field_el(
+                                &panel.style_name,
+                                "New style name",
+                                panel.field == LinksField::StyleName,
+                                "style-name-field",
+                                220.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::StyleName;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-rename".to_string(),
+                                "Rename".to_string(),
+                                "Rename the selected custom style — its id and the paragraphs using it stand (Enter in the name field, one undo step)"
+                                    .to_string(),
+                                selected.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.template_rename_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "templates-delete".to_string(),
+                                "Delete".to_string(),
+                                "Delete the selected custom style — paragraphs using it fall back to its base style (one undo step)"
+                                    .to_string(),
+                                selected.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.template_delete_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    body.child(rename_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Attach records the template reference only — the \
+                             file is not read, no style changes, and a path \
+                             that does not exist yet attaches as typed. \
+                             Auto-update styles is a flag stored with the \
+                             document: opening it reads no template either; \
+                             Update styles is the explicit read, copying \
+                             every template style and the document defaults \
+                             in. List styles reads the typed file without \
+                             changing this document; Copy brings one style \
+                             in with the bases it needs and its linked half, \
+                             replacing a same-name style of the same kind \
+                             and skipping a kind mismatch — the status names \
+                             each. Rename and Delete take custom styles \
+                             only; built-in styles stand. There are no \
+                             add-ins here, and no copying styles out to \
+                             another file. Tab cycles path and name; Enter \
+                             lists in the path field and renames in the \
+                             name field; PageUp / PageDown page the \
+                             document styles.",
+                        ))
+                }
                 LinksMode::Compare => {
                     // Compare & versions (batch 36):
                     // session version snapshots with
@@ -19176,6 +20289,9 @@ impl Render for Shell {
                     .child(toggle("Themes", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Themes), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Themes, window, cx);
                     })))
+                    .child(toggle("Templates", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Templates), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Templates, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -19760,6 +20876,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH36"),
         env_flag_named("WC_DEMO_BATCH37"),
         env_flag_named("WC_DEMO_BATCH38"),
+        env_flag_named("WC_DEMO_BATCH39"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -19791,7 +20908,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH35")
             || env_flag_named("WC_DEMO_BATCH36")
             || env_flag_named("WC_DEMO_BATCH37")
-            || env_flag_named("WC_DEMO_BATCH38"))
+            || env_flag_named("WC_DEMO_BATCH38")
+            || env_flag_named("WC_DEMO_BATCH39"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -28502,6 +29620,186 @@ mod tests {
         assert!(
             cx.debug_bounds("themes-reload").is_some(),
             "toolbar toggle reopens the themes panel"
+        );
+    }
+    /// Batch 39 heading honesty: the heading names
+    /// the attached reference as stored, the
+    /// auto-update flag, and the document style
+    /// count; no template stands as none, and a
+    /// failed read stands as its reason.
+    #[test]
+    fn batch39_templates_heading_states() {
+        let mut doc = DocumentView::sample();
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::Templates);
+        let heading = templates_heading(&panel, "");
+        assert!(
+            heading.starts_with("Templates — no template attached; auto-update styles off; "),
+            "{heading}"
+        );
+        panel.templates_state = Some(Ok(TemplateState {
+            attached: Some("Report.dotx".into()),
+            link_styles: true,
+            document_styles: vec![OrganizerStyle {
+                id: "Normal".into(),
+                name: "Normal".into(),
+                kind: "paragraph".into(),
+                built_in: true,
+            }],
+        }));
+        assert_eq!(
+            templates_heading(&panel, ""),
+            "Templates — attached “Report.dotx”; auto-update styles on; \
+             1 document style"
+        );
+        panel.templates_state = Some(Err("engine organizer listed no file".into()));
+        assert_eq!(
+            templates_heading(&panel, " — changed since the panel opened"),
+            "Templates — template state unavailable: engine organizer listed \
+             no file — changed since the panel opened"
+        );
+        assert_eq!(
+            control_spec("Templates").0,
+            "Templates and styles organizer panel"
+        );
+        assert_eq!(control_spec("Templates").2, None);
+        // The copy status names each list that
+        // stands, and only those.
+        let report = StyleCopyReport {
+            added: vec!["Box".into(), "Callout".into()],
+            replaced: Vec::new(),
+            skipped: vec!["Quote".into()],
+        };
+        assert_eq!(
+            style_copy_status("Copied “Callout”", &report),
+            "Copied “Callout”: added Box, Callout; skipped Quote (this \
+             document's style of that name is another kind) (Undo restores)"
+        );
+        assert_eq!(
+            style_copy_status("Updated styles", &StyleCopyReport::default()),
+            "Updated styles: no styles changed"
+        );
+    }
+
+    #[test]
+    fn batch39_fixture_arms_templates_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch39 fixture");
+        assert!(fixture.batch39);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.templates_state().unwrap();
+        assert_eq!(state.attached.as_deref(), Some("Report.dotx"));
+        assert!(state.link_styles);
+        assert!(!state.document_styles.is_empty());
+    }
+
+    /// Batch 39 templates through real GPUI
+    /// dispatch: the fixture panel shows the
+    /// attached reference, Detach clears it and
+    /// the flag, Attach records the typed path
+    /// again without reading it, the auto-update
+    /// toggle flips the flag, a stale act
+    /// refuses, Reload recovers, and the toolbar
+    /// toggle closes and reopens it.
+    #[gpui::test]
+    fn gpui_dispatch_templates_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch39: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("templates-reload").is_some(),
+            "fixture opens the templates panel"
+        );
+        assert!(cx.debug_bounds("templates-doc-next").is_some());
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.templates_state.clone())
+                    .expect("templates captured")
+                    .expect("template state stands")
+            })
+        };
+        assert_eq!(state(cx).attached.as_deref(), Some("Report.dotx"));
+        assert!(state(cx).link_styles);
+
+        click(cx, "templates-detach");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Template detached"),
+            "detach status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(state(cx).attached, None);
+        assert!(!state(cx).link_styles);
+
+        // The path field still holds the typed
+        // reference; Attach records it again and
+        // says the file was not read.
+        click(cx, "templates-attach");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("the file was not read"),
+            "attach status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(state(cx).attached.as_deref(), Some("Report.dotx"));
+
+        click(cx, "templates-link");
+        assert!(state(cx).link_styles, "toggle turns auto-update on");
+
+        // Stale panel: an act refuses and changes
+        // nothing; Reload recovers.
+        view.update(cx, |shell, cx| {
+            shell
+                .doc
+                .borrow_mut()
+                .attach_template("Other.dotx")
+                .unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.template_detach_click());
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale detach refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "templates-reload");
+        assert_eq!(
+            state(cx).attached.as_deref(),
+            Some("Other.dotx"),
+            "reload re-reads as it stands"
+        );
+
+        // The toolbar toggle closes and reopens it.
+        click(cx, "toolbar-Templates");
+        assert!(
+            cx.debug_bounds("templates-reload").is_none(),
+            "toolbar toggle closes the panel"
+        );
+        click(cx, "toolbar-Templates");
+        assert!(
+            cx.debug_bounds("templates-reload").is_some(),
+            "toolbar toggle reopens the templates panel"
         );
     }
 }

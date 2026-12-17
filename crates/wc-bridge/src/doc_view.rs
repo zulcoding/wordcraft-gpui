@@ -178,6 +178,75 @@ pub struct ThemeState {
     pub accent: Option<u32>,
 }
 
+/// One style as the Organizer lists it (batch 39,
+/// engine `styles.organizer`): the engine's own id,
+/// name, kind (`paragraph` / `character` / `table` /
+/// `numbering`), and whether it is built in. Rows
+/// carry the whole record, never an index, so a
+/// click can be re-verified against the list as it
+/// stands when it lands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OrganizerStyle {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub built_in: bool,
+}
+
+/// Templates state for the panel (batch 39, engine
+/// `tools.templates` + `styles.organizer`):
+/// `attached` is the template reference the
+/// document itself carries, exactly as stored
+/// (`None` when it carries none — never a path
+/// invented for the panel), `link_styles` is its
+/// "automatically update document styles" flag as
+/// stored, and `document_styles` is this
+/// document's styles in the engine's order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TemplateState {
+    pub attached: Option<String>,
+    pub link_styles: bool,
+    pub document_styles: Vec<OrganizerStyle>,
+}
+
+/// Another file's styles for the Organizer
+/// (batch 39): the path exactly as asked for and
+/// the styles the engine read from that file, in
+/// its order. Listing reads the file; it changes
+/// nothing in this document.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OrganizerFile {
+    pub path: String,
+    pub styles: Vec<OrganizerStyle>,
+}
+
+/// What a style copy did (batch 39, engine
+/// `styles.copyFrom` / `tools.updateStyles`), by
+/// style name as the engine reports it: styles
+/// added, same-name styles replaced, and styles
+/// skipped because this document's style of that
+/// name is of another kind. Bases and linked
+/// halves the copy brought along stand in
+/// `added` too — the lists are the engine's,
+/// never a count dressed up as the whole story.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyleCopyReport {
+    pub added: Vec<String>,
+    pub replaced: Vec<String>,
+    pub skipped: Vec<String>,
+}
+
+/// What a style delete did (batch 39, engine
+/// `styles.delete`): the style ids removed (a
+/// linked partner goes with its style) and how
+/// many paragraphs / runs were restyled to the
+/// deleted style's base (or no style).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyleDeleteReport {
+    pub deleted: Vec<String>,
+    pub restyled: u64,
+}
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -12374,6 +12443,428 @@ impl DocumentView {
         Ok(true)
     }
 
+    /// Parse one Organizer style list strictly
+    /// (batch 39): an array of records with a
+    /// non-empty id, a name, one of the engine's
+    /// four kinds, and a built-in flag, no id
+    /// twice. Anything else is an error the panel
+    /// shows, never a list repaired in the bridge.
+    fn parse_organizer_styles(
+        value: Option<&serde_json::Value>,
+        whose: &str,
+    ) -> Result<Vec<OrganizerStyle>, String> {
+        let list = value
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| format!("engine {whose} style list was not a list"))?;
+        let mut styles = Vec::with_capacity(list.len());
+        let mut seen = HashSet::new();
+        for entry in list {
+            let text = |key: &str| {
+                entry
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            };
+            let id = text("id")
+                .filter(|id| !id.is_empty())
+                .ok_or_else(|| format!("engine {whose} style had no id"))?;
+            if !seen.insert(id.clone()) {
+                return Err(format!(
+                    "engine {whose} style list named style {id:?} twice"
+                ));
+            }
+            let name =
+                text("name").ok_or_else(|| format!("engine {whose} style {id:?} had no name"))?;
+            let kind = text("type")
+                .filter(|kind| {
+                    matches!(
+                        kind.as_str(),
+                        "paragraph" | "character" | "table" | "numbering"
+                    )
+                })
+                .ok_or_else(|| format!("engine {whose} style {id:?} had no known kind"))?;
+            let built_in = entry
+                .get("builtIn")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| format!("engine {whose} style {id:?} had no built-in flag"))?;
+            styles.push(OrganizerStyle {
+                id,
+                name,
+                kind,
+                built_in,
+            });
+        }
+        Ok(styles)
+    }
+
+    /// Parse a style-copy report strictly
+    /// (batch 39): the three name lists the engine
+    /// reports, each an array of names. A report
+    /// that does not stand as that is an error
+    /// saying the copy ran — the document did
+    /// change, so it must never read as a refusal.
+    fn parse_style_copy_report(value: &serde_json::Value) -> Result<StyleCopyReport, String> {
+        let names = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| {
+                    format!(
+                        "the engine copied styles but its report had no {key:?} \
+                         list — reload the panel"
+                    )
+                })?
+                .iter()
+                .map(|name| {
+                    name.as_str().map(str::to_string).ok_or_else(|| {
+                        "the engine copied styles but its report named a \
+                         non-text style — reload the panel"
+                            .to_string()
+                    })
+                })
+                .collect::<Result<Vec<String>, String>>()
+        };
+        Ok(StyleCopyReport {
+            added: names("added")?,
+            replaced: names("replaced")?,
+            skipped: names("skipped")?,
+        })
+    }
+
+    /// A template / organizer path as the panel
+    /// may act on it (batch 39): trimmed, non-empty,
+    /// and no longer than the engine itself takes.
+    /// Refused here, before any command runs, so a
+    /// bad path cannot dirty or checkpoint.
+    fn checked_template_path(path: &str) -> Result<&str, String> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err("type or browse for a template or document path first — \
+                 nothing changed"
+                .into());
+        }
+        if path.len() > 32 * 1024 {
+            return Err("that path is too long — nothing changed".into());
+        }
+        Ok(path)
+    }
+
+    /// Templates state for the panel (batch 39):
+    /// run the engine's pure `tools.templates` and
+    /// `styles.organizer` and parse both answers
+    /// strictly. The attached reference stands
+    /// exactly as the document stores it — reading
+    /// it never reads the file it names, and the
+    /// auto-update flag is reported as stored, not
+    /// acted on. Reading mutates nothing: no
+    /// revision bump, no dirty flag, no undo step,
+    /// selection unmoved.
+    pub fn templates_state(&mut self) -> Result<TemplateState, String> {
+        let value = self.run("tools.templates", serde_json::json!({}))?;
+        let attached = match value.get("template") {
+            Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(path)) => Some(path.clone()),
+            _ => return Err("engine template state named no template".into()),
+        };
+        let link_styles = value
+            .get("linkStyles")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or_else(|| "engine template state had no auto-update flag".to_string())?;
+        let organizer = self.run("styles.organizer", serde_json::json!({}))?;
+        let document_styles = Self::parse_organizer_styles(organizer.get("document"), "document")?;
+        if document_styles.is_empty() {
+            return Err("engine document style list was empty".into());
+        }
+        Ok(TemplateState {
+            attached,
+            link_styles,
+            document_styles,
+        })
+    }
+
+    /// List another file's styles (batch 39,
+    /// engine `styles.organizer` with a path): the
+    /// one read that opens the named file, on the
+    /// user's explicit ask. A missing, unreadable,
+    /// non-local, or style-less file is the
+    /// engine's refusal, unchanged, and this
+    /// document is untouched either way — no
+    /// revision, dirty flag, undo step, or
+    /// selection move.
+    pub fn organizer_file(&mut self, path: &str) -> Result<OrganizerFile, String> {
+        let path = Self::checked_template_path(path)?;
+        let value = self.run("styles.organizer", serde_json::json!({ "path": path }))?;
+        let file = value
+            .get("file")
+            .ok_or_else(|| "engine organizer listed no file".to_string())?;
+        let listed = file
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "engine organizer file named no path".to_string())?;
+        if listed != path {
+            return Err(format!(
+                "the engine listed {listed:?}, not {path:?} — reload the panel"
+            ));
+        }
+        Ok(OrganizerFile {
+            path: path.to_string(),
+            styles: Self::parse_organizer_styles(file.get("styles"), "file")?,
+        })
+    }
+
+    /// Attach a template reference (batch 39,
+    /// engine `tools.attachTemplate`), returning
+    /// whether anything changed. Attaching records
+    /// the reference only: the file is not read
+    /// and no style moves until Update styles
+    /// runs — so a path that does not exist yet
+    /// attaches exactly as typed, and the panel
+    /// says so. Attaching the reference that
+    /// already stands is an honest no-op. One
+    /// undo step; the selection does not move; a
+    /// protected document refuses through the
+    /// engine guard.
+    pub fn attach_template(&mut self, path: &str) -> Result<bool, String> {
+        let path = Self::checked_template_path(path)?;
+        if self.templates_state()?.attached.as_deref() == Some(path) {
+            return Ok(false);
+        }
+        self.run("tools.attachTemplate", serde_json::json!({ "path": path }))?;
+        let now = self.session.doc.settings.attached_template.clone();
+        if now.as_deref() != Some(path) {
+            return Err(format!(
+                "the engine attached a template but reports {now:?}, not \
+                 {path:?} — reload the panel"
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Detach the template reference (batch 39,
+    /// engine `tools.detachTemplate`), returning
+    /// whether anything changed: the reference
+    /// goes and the auto-update flag goes with it
+    /// (the engine's rule); the document's styles
+    /// stand exactly as they are. Nothing attached
+    /// and no flag is an honest no-op. One undo
+    /// step; selection unmoved.
+    pub fn detach_template(&mut self) -> Result<bool, String> {
+        let state = self.templates_state()?;
+        if state.attached.is_none() && !state.link_styles {
+            return Ok(false);
+        }
+        self.run("tools.detachTemplate", serde_json::json!({}))?;
+        let settings = &self.session.doc.settings;
+        if settings.attached_template.is_some() || settings.link_styles {
+            return Err("the engine detached the template but a reference or the \
+                 auto-update flag still stands — reload the panel"
+                .into());
+        }
+        Ok(true)
+    }
+
+    /// Set "automatically update document styles"
+    /// (batch 39, engine `tools.linkStyles`),
+    /// returning whether anything changed. The
+    /// flag is stored with the document; neither
+    /// setting it nor opening the document reads
+    /// the template — only Update styles does, on
+    /// the user's explicit click. Setting the
+    /// value that already stands is an honest
+    /// no-op. One undo step; selection unmoved.
+    pub fn set_link_styles(&mut self, on: bool) -> Result<bool, String> {
+        if self.templates_state()?.link_styles == on {
+            return Ok(false);
+        }
+        self.run("tools.linkStyles", serde_json::json!({ "value": on }))?;
+        if self.session.doc.settings.link_styles != on {
+            return Err("the engine set the auto-update flag but reports it the \
+                 other way — reload the panel"
+                .into());
+        }
+        Ok(true)
+    }
+
+    /// Update this document's styles from the
+    /// attached template (batch 39, engine
+    /// `tools.updateStyles`): the explicit read of
+    /// the attached file. Every template style
+    /// copies in — same-name styles replaced, new
+    /// ones added, kind mismatches skipped — and
+    /// the document defaults follow the template's.
+    /// No template attached refuses here, before
+    /// anything is read. A template that cannot
+    /// be read is the engine's refusal with
+    /// nothing changed. One undo step; selection
+    /// unmoved; a protected document refuses
+    /// through the engine guard.
+    pub fn update_styles_from_template(&mut self) -> Result<StyleCopyReport, String> {
+        if self.templates_state()?.attached.is_none() {
+            return Err("no template is attached — attach one first; nothing changed".into());
+        }
+        let value = self.run("tools.updateStyles", serde_json::json!({}))?;
+        Self::parse_style_copy_report(&value)
+    }
+
+    /// Copy one style from another file into this
+    /// document (batch 39, engine
+    /// `styles.copyFrom`): `style` is the whole
+    /// row the panel showed, re-verified against
+    /// the file's list as read now — a style that
+    /// no longer stands exactly as shown refuses
+    /// with nothing changed, so a stale row can
+    /// never copy a different style. The copy
+    /// replaces this document's same-name style
+    /// of the same kind or adds it; the bases it
+    /// needs and its linked half come along, and
+    /// the report names all of them. One undo
+    /// step; selection unmoved.
+    pub fn copy_style_from(
+        &mut self,
+        path: &str,
+        style: &OrganizerStyle,
+    ) -> Result<StyleCopyReport, String> {
+        let path = Self::checked_template_path(path)?;
+        let file = self.organizer_file(path)?;
+        if !file.styles.iter().any(|listed| listed == style) {
+            return Err(format!(
+                "style {:?} no longer stands in {path:?} as shown — \
+                 reload the panel; nothing changed",
+                style.name
+            ));
+        }
+        let value = self.run(
+            "styles.copyFrom",
+            serde_json::json!({ "path": path, "styles": [style.id] }),
+        )?;
+        Self::parse_style_copy_report(&value)
+    }
+
+    /// The document style a panel row names, as
+    /// it stands now (batch 39): the whole row
+    /// must still stand exactly — id, name, kind,
+    /// built-in flag — or the act refuses with
+    /// nothing changed. Rename and delete share
+    /// this gate so neither can land on a style
+    /// the panel did not show.
+    fn verified_document_style(&mut self, style: &OrganizerStyle, act: &str) -> Result<(), String> {
+        let state = self.templates_state()?;
+        if state.document_styles.iter().any(|listed| listed == style) {
+            Ok(())
+        } else {
+            Err(format!(
+                "style {:?} no longer stands as shown — reload the panel; \
+                 nothing {act}",
+                style.name
+            ))
+        }
+    }
+
+    /// Rename a custom style (batch 39, engine
+    /// `styles.rename`), returning whether
+    /// anything changed. The row is re-verified
+    /// as it stands now; a built-in style, an
+    /// empty or overlong name, and a name another
+    /// style already carries (any casing) refuse
+    /// with nothing changed. Renaming to the name
+    /// that already stands is an honest no-op.
+    /// The style's id — and every paragraph using
+    /// it — stands; only the name moves. One undo
+    /// step; selection unmoved.
+    pub fn rename_style(&mut self, style: &OrganizerStyle, new_name: &str) -> Result<bool, String> {
+        self.verified_document_style(style, "renamed")?;
+        if style.built_in {
+            return Err(format!(
+                "{:?} is a built-in style and can't be renamed — nothing changed",
+                style.name
+            ));
+        }
+        let new_name = new_name.trim();
+        if new_name.is_empty() || new_name.chars().count() > 253 {
+            return Err("a style name has 1 to 253 characters — nothing changed".into());
+        }
+        if new_name == style.name {
+            return Ok(false);
+        }
+        let state = self.templates_state()?;
+        if state
+            .document_styles
+            .iter()
+            .any(|other| other.id != style.id && other.name.eq_ignore_ascii_case(new_name))
+        {
+            return Err(format!(
+                "a style named {new_name:?} already exists — nothing changed"
+            ));
+        }
+        let value = self.run(
+            "styles.rename",
+            serde_json::json!({ "style": style.id, "name": new_name }),
+        )?;
+        let renamed = value.get("id").and_then(serde_json::Value::as_str);
+        let named = value.get("name").and_then(serde_json::Value::as_str);
+        if renamed != Some(style.id.as_str()) || named != Some(new_name) {
+            return Err(format!(
+                "the engine renamed a style but reports {renamed:?} as \
+                 {named:?}, not {:?} as {new_name:?} — reload the panel",
+                style.id
+            ));
+        }
+        Ok(true)
+    }
+
+    /// Delete a custom style (batch 39, engine
+    /// `styles.delete`): the row is re-verified as
+    /// it stands now and a built-in style refuses
+    /// with nothing changed. A linked partner
+    /// goes with its style; paragraphs and runs
+    /// using a deleted style fall back to its
+    /// base style of the same kind, or no style,
+    /// and the report says how many were
+    /// restyled. One undo step restores the style
+    /// and its uses; selection unmoved.
+    pub fn delete_style(&mut self, style: &OrganizerStyle) -> Result<StyleDeleteReport, String> {
+        self.verified_document_style(style, "deleted")?;
+        if style.built_in {
+            return Err(format!(
+                "{:?} is a built-in style and can't be deleted — nothing changed",
+                style.name
+            ));
+        }
+        let value = self.run("styles.delete", serde_json::json!({ "style": style.id }))?;
+        let deleted = value
+            .get("deleted")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| {
+                "the engine deleted a style but its report named none — \
+                 reload the panel"
+                    .to_string()
+            })?
+            .iter()
+            .map(|id| {
+                id.as_str().map(str::to_string).ok_or_else(|| {
+                    "the engine deleted a style but its report named a \
+                     non-text id — reload the panel"
+                        .to_string()
+                })
+            })
+            .collect::<Result<Vec<String>, String>>()?;
+        if !deleted.iter().any(|id| id == &style.id) {
+            return Err(format!(
+                "the engine deleted {deleted:?}, not {:?} — reload the panel",
+                style.id
+            ));
+        }
+        let restyled = value
+            .get("restyled")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| {
+                "the engine deleted a style but its report counted no \
+                 restyled paragraphs — reload the panel"
+                    .to_string()
+            })?;
+        Ok(StyleDeleteReport { deleted, restyled })
+    }
+
     fn checked_family(family: &str) -> Result<&str, String> {
         let family = family.trim();
         if family.is_empty() || family.len() > 128 {
@@ -15933,6 +16424,18 @@ mod thesaurus_tests;
 /// not-offered / protected refusals.
 #[cfg(test)]
 mod themes_tests;
+
+/// Batch 39 templates / organizer tests: the
+/// attached reference and auto-update flag read
+/// without reading the file they name, attach /
+/// detach / link as honest no-ops when already
+/// standing, update and copy from a real template
+/// file (added / replaced / skipped, bases along,
+/// one undo step), organizer listing, and rename
+/// / delete of custom styles with stale-row,
+/// built-in, duplicate, and protected refusals.
+#[cfg(test)]
+mod templates_tests;
 
 #[cfg(test)]
 mod tests {
