@@ -849,15 +849,340 @@ fn open_preferences(path: &Path) -> Result<std::fs::File, Box<PreferencesLoad>> 
     }
 }
 
-/// Load preferences from `path` (batch 42):
-/// the whole engine `Prefs` record as JSON,
-/// with the AutoCorrect lists passed through
-/// the engine's `cleaned()` validation, so a
+/// A standing preferences record as read
+/// from the file (batch 42, Dot PR #59 P2):
+/// the raw JSON object exactly as it stands,
+/// beside the preferences this version
+/// projects from it. The two differ exactly
+/// where the file holds something this
+/// version cannot represent — a preference
+/// a newer version added (top-level or
+/// nested inside a known object), a value
+/// of a newer kind, a damaged sub-value the
+/// lenient projection defaults, a legacy
+/// sparse record missing newer keys. The
+/// raw object is the baseline a save merges
+/// over, so none of that is silently
+/// dropped by a save this version makes;
+/// see [`merge_standing_preferences`].
+struct StandingRecord {
+    raw: serde_json::Map<String, serde_json::Value>,
+    prefs: Preferences,
+}
+
+/// What reading the standing record found:
+/// a record (raw object plus its
+/// projection), nothing standing (missing
+/// or empty), or a file that must not be
+/// used or overwritten, with the reason.
+enum StandingRead {
+    Loaded(Box<StandingRecord>),
+    Missing,
+    Unusable(String),
+}
+
+/// The top-level keys this version's
+/// preferences record serializes — the
+/// recognized keys of a standing record,
+/// taken from the engine record itself so
+/// a new engine preference is recognized
+/// here without a second list to drift.
+fn recognized_preferences_keys() -> Vec<String> {
+    match serde_json::to_value(Preferences::default()) {
+        Ok(serde_json::Value::Object(map)) => map.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The AutoCorrect sub-record with each
+/// known field held on its own (batch 42,
+/// Dot PR #59 P2): the engine's lenient
+/// reader defaults the whole sub-record
+/// when any one field is damaged, which
+/// would lose every recoverable field
+/// beside the damaged one — a newer
+/// version's entry shape must not cost the
+/// user their standing options and
+/// exceptions on a rollback. Here a field
+/// that parses as its own kind stands, a
+/// field that does not falls back to its
+/// default for this session (its raw value
+/// stays in the standing record and a save
+/// preserves it; see
+/// [`merge_standing_preferences`]), and an
+/// unknown field is left to the raw record
+/// the same way. A sub-record that is not
+/// an object at all stands as it is for
+/// the engine's lenient reader to default,
+/// and a save that would replace it
+/// refuses instead.
+fn salvage_autocorrect(raw: &serde_json::Value) -> serde_json::Value {
+    let Some(object) = raw.as_object() else {
+        return raw.clone();
+    };
+    let known = match serde_json::to_value(wordcraft_engine::cmd::tools::AutoCorrectPrefs::default())
+    {
+        Ok(serde_json::Value::Object(map)) => map,
+        _ => return raw.clone(),
+    };
+    let mut salvaged = serde_json::Map::new();
+    for key in known.keys() {
+        let Some(value) = object.get(key) else {
+            continue;
+        };
+        let mut candidate = serde_json::Map::new();
+        candidate.insert(key.clone(), value.clone());
+        if serde_json::from_value::<wordcraft_engine::cmd::tools::AutoCorrectPrefs>(
+            serde_json::Value::Object(candidate),
+        )
+        .is_ok()
+        {
+            salvaged.insert(key.clone(), value.clone());
+        }
+    }
+    serde_json::Value::Object(salvaged)
+}
+
+/// Project the preferences this version
+/// understands from a standing raw record
+/// (batch 42, Dot PR #59 P2). A record
+/// holding at least one recognized
+/// preference — or the legacy `units` key
+/// older records saved, or nothing at all
+/// (an empty object is a legacy record of
+/// pure defaults) — projects with the
+/// engine's lenient defaults for the rest,
+/// the AutoCorrect fields salvaged one by
+/// one, and the lists cleaned. A non-empty
+/// object with no recognized preference at
+/// all is refused as unrecognized: it does
+/// not look like a preferences record, and
+/// a misconfigured path must not have
+/// another program's JSON accepted as
+/// defaults and then replaced — it stands
+/// untouched for the user to check the
+/// path, fix, or remove. A recognized
+/// record whose known fields this version
+/// cannot parse at all (a damaged markup
+/// or marks sub-record, a wrong-typed
+/// option) is likewise refused whole and
+/// preserved, rather than partially
+/// projected and overwritten.
+fn project_preferences(
+    path: &Path,
+    raw: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Preferences, String> {
+    let recognized = recognized_preferences_keys();
+    if !raw.is_empty()
+        && !raw
+            .keys()
+            .any(|key| key == "units" || recognized.iter().any(|known| known == key))
+    {
+        return Err(format!(
+            "preferences file {} holds no recognized preferences — it does \
+             not look like a WordCraft preferences record, so it was not \
+             used and will not be overwritten; check the preferences path",
+            path.display()
+        ));
+    }
+    let mut input = raw.clone();
+    if let Some(autocorrect) = input.get("autocorrect") {
+        let salvaged = salvage_autocorrect(autocorrect);
+        input.insert("autocorrect".into(), salvaged);
+    }
+    serde_json::from_value::<Preferences>(serde_json::Value::Object(input))
+        .map(|mut prefs| {
+            prefs.autocorrect = prefs.autocorrect.cleaned();
+            prefs
+        })
+        .map_err(|e| {
+            format!(
+                "preferences file {} is damaged and was not used: {e}",
+                path.display()
+            )
+        })
+}
+
+/// Whether a raw value the projection
+/// altered is of the field's own kind, so
+/// the alteration is the engine's
+/// authoritative cleaning or normalization
+/// (a duplicate-laden AutoCorrect list, a
+/// language tag in another case) and a
+/// session change to that field may
+/// replace it — as opposed to a value this
+/// version cannot read at all (a newer
+/// kind, a damaged shape), which a session
+/// change must not silently destroy.
+fn cleanable_raw_value(field: &str, raw: &serde_json::Value) -> bool {
+    let string_list = |value: &serde_json::Value| {
+        value
+            .as_array()
+            .is_some_and(|rows| rows.iter().all(|row| row.is_string()))
+    };
+    match field {
+        "defaultLanguage" => raw.is_string() || raw.is_null(),
+        "autocorrect.entries" => raw.as_array().is_some_and(|rows| {
+            rows.iter().all(|row| {
+                row.as_array().is_some_and(|pair| {
+                    pair.len() == 2 && pair.iter().all(|value| value.is_string())
+                })
+            })
+        }),
+        "autocorrect.removed"
+        | "autocorrect.exceptions"
+        | "autocorrect.exceptionsRemoved"
+        | "autocorrect.initialCapsExceptions" => string_list(raw),
+        _ => false,
+    }
+}
+
+/// Merge one node of a save (batch 42, Dot
+/// PR #59 P2): `raw` is what stands in the
+/// file, `projected` is what this version
+/// made of it at read time, `session` is
+/// what the session now holds. A node the
+/// session did not move from the projection
+/// keeps its raw value exactly — unknown,
+/// newer, damaged, or legacy-sparse
+/// content this version cannot represent
+/// survives the save. A node the raw record
+/// represented faithfully takes the session
+/// value. Objects merge key by key, so an
+/// unknown key nested inside a known object
+/// (AutoCorrect, markup, marks, a colour)
+/// stands while a changed known key beside
+/// it saves, and a known key missing from a
+/// legacy record is only written once the
+/// session actually moves it. The one
+/// refusal: the session moved a node whose
+/// raw value the projection could not
+/// faithfully represent and cleaning does
+/// not explain — writing the session value
+/// would destroy content this version
+/// cannot read, so the save refuses and
+/// names the field, preserving the file.
+fn merge_preferences_value(
+    raw: &serde_json::Value,
+    projected: &serde_json::Value,
+    session: &serde_json::Value,
+    field: &str,
+) -> Result<serde_json::Value, String> {
+    if session == projected {
+        return Ok(raw.clone());
+    }
+    if raw == projected {
+        return Ok(session.clone());
+    }
+    if let (
+        serde_json::Value::Object(raw_object),
+        serde_json::Value::Object(projected_object),
+        serde_json::Value::Object(session_object),
+    ) = (raw, projected, session)
+    {
+        let mut merged = raw_object.clone();
+        for (key, session_value) in session_object {
+            let child = if field.is_empty() {
+                key.clone()
+            } else {
+                format!("{field}.{key}")
+            };
+            match (raw_object.get(key), projected_object.get(key)) {
+                (Some(raw_value), Some(projected_value)) => {
+                    merged.insert(
+                        key.clone(),
+                        merge_preferences_value(raw_value, projected_value, session_value, &child)?,
+                    );
+                }
+                (None, Some(projected_value)) => {
+                    if session_value != projected_value {
+                        merged.insert(key.clone(), session_value.clone());
+                    }
+                }
+                (Some(_), None) => return Err(child),
+                (None, None) => {
+                    merged.insert(key.clone(), session_value.clone());
+                }
+            }
+        }
+        return Ok(serde_json::Value::Object(merged));
+    }
+    if cleanable_raw_value(field, raw) {
+        return Ok(session.clone());
+    }
+    Err(field.to_string())
+}
+
+/// The record a save writes over a standing
+/// one (batch 42, Dot PR #59 P2): the
+/// session preferences merged over the raw
+/// standing object, node by node as
+/// [`merge_preferences_value`] states, so
+/// unknown and unrepresentable content —
+/// a newer version's preference, a damaged
+/// sub-value the session did not touch —
+/// survives an AutoCorrect toggle instead
+/// of being projected away, while every
+/// known preference the session changed
+/// saves. The legacy `units` key stands
+/// until the session actually sets
+/// measurement units, which supersede it.
+/// A change that would replace a value
+/// this version cannot read refuses the
+/// whole save, naming the field, with the
+/// standing file preserved.
+fn merge_standing_preferences(
+    path: &Path,
+    standing: &StandingRecord,
+    session: &Preferences,
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let could_not_write = |e: serde_json::Error| {
+        format!(
+            "preferences for {} could not be written: {e}",
+            path.display()
+        )
+    };
+    let projected = serde_json::to_value(&standing.prefs).map_err(could_not_write)?;
+    let session_value = serde_json::to_value(session).map_err(could_not_write)?;
+    let merged = merge_preferences_value(
+        &serde_json::Value::Object(standing.raw.clone()),
+        &projected,
+        &session_value,
+        "",
+    )
+    .map_err(|field| {
+        format!(
+            "preferences file {} holds a value for `{field}` this version \
+             cannot read, and the change would replace it — it was not \
+             overwritten; fix or remove it, then change an option to save \
+             again",
+            path.display()
+        )
+    })?;
+    let serde_json::Value::Object(mut map) = merged else {
+        return Err(format!(
+            "preferences for {} could not be written: the merged record \
+             is not an object",
+            path.display()
+        ));
+    };
+    if session_value.get("measurementUnits") != projected.get("measurementUnits") {
+        map.remove("units");
+    }
+    Ok(map)
+}
+
+/// Read the standing preferences record at
+/// `path` (batch 42): the raw JSON object
+/// and the preferences projected from it
+/// (see [`project_preferences`]), with the
+/// AutoCorrect lists passed through the
+/// engine's `cleaned()` validation, so a
 /// damaged or hostile saved value cannot
 /// carry duplicate, overlong, or unbounded
 /// entries into the session. A missing or
-/// empty file is `Missing` defaults; a
-/// corrupt, oversized, unreadable, or
+/// empty file is `Missing`; a corrupt,
+/// unrecognized, oversized, unreadable, or
 /// non-regular file (FIFO, device, socket,
 /// directory — see [`open_preferences`]) is
 /// `Unusable` with the reason — never a
@@ -869,11 +1194,19 @@ fn open_preferences(path: &Path) -> Result<std::fs::File, Box<PreferencesLoad>> 
 /// the read cannot pass it. A UTF-8
 /// byte-order mark is tolerated, as editors
 /// add one.
-pub fn load_preferences(path: &Path) -> PreferencesLoad {
-    let unusable = |reason: String| PreferencesLoad::Unusable(reason);
+fn read_standing_record(path: &Path) -> StandingRead {
+    let unusable = |reason: String| StandingRead::Unusable(reason);
     let mut file = match open_preferences(path) {
         Ok(file) => file,
-        Err(answer) => return *answer,
+        Err(answer) => {
+            return match *answer {
+                PreferencesLoad::Missing(_) => StandingRead::Missing,
+                PreferencesLoad::Unusable(reason) => StandingRead::Unusable(reason),
+                PreferencesLoad::Loaded(_) => {
+                    unreachable!("open_preferences never loads")
+                }
+            };
+        }
     };
     if let Ok(meta) = file.metadata()
         && meta.len() > MAX_PREFERENCES_BYTES
@@ -904,17 +1237,48 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
     }
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
     if bytes.iter().all(|b| b.is_ascii_whitespace()) {
-        return PreferencesLoad::Missing(Preferences::default());
+        return StandingRead::Missing;
     }
-    match serde_json::from_slice::<Preferences>(bytes) {
-        Ok(mut prefs) => {
-            prefs.autocorrect = prefs.autocorrect.cleaned();
-            PreferencesLoad::Loaded(prefs)
+    let value = match serde_json::from_slice::<serde_json::Value>(bytes) {
+        Ok(value) => value,
+        Err(e) => {
+            return unusable(format!(
+                "preferences file {} is damaged and was not used: {e}",
+                path.display()
+            ));
         }
-        Err(e) => unusable(format!(
-            "preferences file {} is damaged and was not used: {e}",
+    };
+    let serde_json::Value::Object(raw) = value else {
+        return unusable(format!(
+            "preferences file {} is damaged and was not used: it does not \
+             hold a preferences object",
             path.display()
-        )),
+        ));
+    };
+    match project_preferences(path, &raw) {
+        Ok(prefs) => StandingRead::Loaded(Box::new(StandingRecord { raw, prefs })),
+        Err(reason) => StandingRead::Unusable(reason),
+    }
+}
+
+/// Load preferences from `path` (batch 42):
+/// the projection of the standing record
+/// (see [`read_standing_record`]) — the
+/// known preferences, with newer, unknown,
+/// or damaged content beside them left
+/// standing in the file for the next save
+/// to preserve, never projected away by
+/// the load itself. A missing or empty
+/// file is `Missing` defaults; an
+/// unusable one is named with its reason
+/// and must not be overwritten. Loading
+/// never creates, truncates, or rewrites
+/// the file.
+pub fn load_preferences(path: &Path) -> PreferencesLoad {
+    match read_standing_record(path) {
+        StandingRead::Loaded(record) => PreferencesLoad::Loaded(record.prefs),
+        StandingRead::Missing => PreferencesLoad::Missing(Preferences::default()),
+        StandingRead::Unusable(reason) => PreferencesLoad::Unusable(reason),
     }
 }
 
@@ -1019,13 +1383,29 @@ fn target_identity(path: &Path) -> Option<TargetIdentity> {
 /// the standing bytes are preserved for
 /// repair. A target another writer
 /// replaced with a usable record stands
-/// allowed: concurrent valid saves resolve
+/// allowed: for the known preferences
+/// concurrent valid saves resolve
 /// last-writer-wins by the atomic rename,
-/// never torn and never merged. Returns
-/// the checked target's identity, so the
-/// caller can confirm it still stands
-/// unchanged immediately before renaming.
-fn check_standing_target(path: &Path, target: &Path) -> Result<Option<TargetIdentity>, String> {
+/// never torn, while unknown or
+/// unrepresentable content in that record
+/// is preserved by the merge over it (see
+/// [`merge_standing_preferences`]) — the
+/// same protection a record standing since
+/// startup gets, applied to one that
+/// appeared or changed after launch. An
+/// unrecognized object (no recognized
+/// preference at all) refuses like a
+/// corrupt one. Returns the checked
+/// target's identity, so the caller can
+/// confirm it still stands unchanged
+/// immediately before renaming, and the
+/// standing record itself as the merge
+/// baseline (`None` when nothing, or only
+/// an empty file, stands).
+fn check_standing_target(
+    path: &Path,
+    target: &Path,
+) -> Result<(Option<TargetIdentity>, Option<Box<StandingRecord>>), String> {
     let changed = || {
         format!(
             "preferences file {} changed while saving — nothing \
@@ -1043,7 +1423,7 @@ fn check_standing_target(path: &Path, target: &Path) -> Result<Option<TargetIden
             if target != path {
                 return Err(changed());
             }
-            return Ok(None);
+            return Ok((None, None));
         }
         Err(e) => {
             return Err(format!(
@@ -1079,108 +1459,32 @@ fn check_standing_target(path: &Path, target: &Path) -> Result<Option<TargetIden
     // re-checks instead of renaming over
     // content it never verified.
     let identity = target_identity(target);
-    match load_preferences(target) {
-        PreferencesLoad::Loaded(_) | PreferencesLoad::Missing(_) => Ok(identity),
-        PreferencesLoad::Unusable(reason) => Err(format!(
+    match read_standing_record(target) {
+        StandingRead::Loaded(record) => Ok((identity, Some(record))),
+        StandingRead::Missing => Ok((identity, None)),
+        StandingRead::Unusable(reason) => Err(format!(
             "{reason} — it was not overwritten; fix or remove \
              it, then change an option to save again"
         )),
     }
 }
 
-/// Save preferences to `path` (batch 42):
-/// the whole engine `Prefs` record as JSON,
-/// AutoCorrect lists cleaned first, written
-/// to a fresh temporary file beside the
-/// target (created exclusively, 0600 on
-/// Unix, so a planted name or link beside
-/// the target is never followed) and
-/// renamed over it, so a crash or a failed
-/// write never leaves a torn preferences
-/// file — the standing file is either
-/// wholly the old record or wholly the new
-/// one. Parent folders are created. A
-/// symbolic link to a regular file saves
-/// through to its target, link standing
-/// (see [`save_target`]).
-///
-/// The standing target is protected at
-/// commit time, not only at startup (Dot
-/// PR #59 P2): immediately before the
-/// rename, whatever then stands at `path`
-/// is re-checked (see
-/// [`check_standing_target`]) and its
-/// identity confirmed unchanged right
-/// before renaming, re-checking a bounded
-/// few times if it keeps changing — a file
-/// that appeared or turned corrupt,
-/// oversized, unreadable, or non-regular
-/// after launch is refused and preserved,
-/// never silently replaced. A usable
-/// record another writer saved meanwhile
-/// is replaced: concurrent valid saves are
-/// last-writer-wins, documented, never
-/// merged. The one window no portable
-/// rename can close — a swap between the
-/// final identity confirmation and the
-/// rename itself — is the same
-/// last-writer race, narrowed to that
-/// instant; it cannot tear the file.
-///
-/// A record that would pass the read cap
-/// refuses before anything is touched. The
-/// written file is read back through
-/// `path` and held against the record
-/// saved: success is claimed only for
-/// preferences that stand in the file as
-/// saved. On any failure the temporary
-/// file is removed and the reason returned
-/// — the caller must say the change was
-/// not saved, never claim it persisted.
-pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> {
-    let mut cleaned = prefs.clone();
-    cleaned.autocorrect = cleaned.autocorrect.cleaned();
-    let mut text = serde_json::to_string_pretty(&cleaned).map_err(|e| {
-        format!(
-            "preferences for {} could not be written: {e}",
-            path.display()
-        )
-    })?;
-    text.push('\n');
-    if text.len() as u64 > MAX_PREFERENCES_BYTES {
-        return Err(format!(
-            "preferences for {} would be {} bytes, larger than the \
-             {MAX_PREFERENCES_BYTES}-byte limit — nothing was written",
-            path.display(),
-            text.len()
-        ));
-    }
-    if path.file_name().is_none() {
-        return Err(format!(
-            "preferences path {} names no file — nothing was written",
-            path.display()
-        ));
-    }
-    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "preferences folder {} cannot be created: {e}",
-                parent.display()
-            )
-        })?;
-    }
-    // Resolve a link to its target before
-    // writing anything, and refuse a
-    // non-regular or dangling target as it
-    // stands now; the commit check below
-    // re-verifies whatever stands then.
-    let target = save_target(path)?;
-    let Some(file_name) = target.file_name() else {
-        return Err(format!(
-            "preferences path {} names no file — nothing was written",
-            path.display()
-        ));
-    };
+/// Write the merged record to a fresh
+/// temporary file beside the target
+/// (batch 42): created exclusively, 0600
+/// on Unix, so a planted name or link
+/// beside the target is never followed,
+/// fsynced before it may be renamed over
+/// the standing file. On any failure the
+/// temporary file is removed and the
+/// standing target stands exactly as it
+/// stood.
+fn write_preferences_temp(
+    path: &Path,
+    target: &Path,
+    file_name: &std::ffi::OsStr,
+    text: &str,
+) -> Result<PathBuf, String> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
     let mut tmp = None;
     for _ in 0..16 {
@@ -1221,40 +1525,177 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
             path.display()
         ));
     };
-    // From here, every failure removes the
-    // temporary file and leaves the standing
-    // target exactly as it stood.
-    let commit = |tmp_path: &Path| -> Result<(), String> {
-        // Protect the standing target at
-        // commit time: re-check whatever
-        // stands now, confirm its identity
-        // unchanged immediately before the
-        // rename, and re-check (bounded) if
-        // it changed under the check.
-        let mut checked = None;
-        for _ in 0..3 {
-            let identity = check_standing_target(path, &target)?;
-            if target_identity(&target) == identity
-                && (target == path || std::fs::canonicalize(path).is_ok_and(|now| now == target))
-            {
-                checked = Some(identity);
-                break;
-            }
+    let written = tmp_file
+        .write_all(text.as_bytes())
+        .and_then(|()| tmp_file.sync_all());
+    drop(tmp_file);
+    match written {
+        Ok(()) => Ok(tmp_path),
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp_path);
+            Err(format!(
+                "preferences file {} cannot be written: {e}",
+                path.display()
+            ))
         }
-        if checked.is_none() {
+    }
+}
+
+/// Save preferences to `path` (batch 42):
+/// the session record merged over whatever
+/// record then stands in the file (see
+/// [`merge_standing_preferences`]), as
+/// JSON, written to a fresh temporary file
+/// beside the target and renamed over it,
+/// so a crash or a failed write never
+/// leaves a torn preferences file — the
+/// standing file is either wholly the old
+/// record or wholly the new one. Parent
+/// folders are created. A symbolic link to
+/// a regular file saves through to its
+/// target, link standing (see
+/// [`save_target`]).
+///
+/// The standing target is protected at
+/// commit time, not only at startup (Dot
+/// PR #59 P2): before anything is written,
+/// whatever then stands at `path` is
+/// re-checked (see
+/// [`check_standing_target`]) and read as
+/// the merge baseline, its identity
+/// confirmed unchanged after the check
+/// and again immediately before renaming,
+/// re-checking a bounded few times if it
+/// keeps changing — a file that appeared
+/// or turned corrupt, unrecognized,
+/// oversized, unreadable, or non-regular
+/// after launch is refused and preserved,
+/// never silently replaced, and unknown or
+/// unrepresentable content in a record
+/// another writer saved meanwhile (a newer
+/// version's preference, a damaged
+/// sub-value) is preserved by the merge
+/// exactly as if it had stood since
+/// startup. For the known preferences a
+/// usable concurrent record resolves
+/// last-writer-wins. The one window no
+/// portable rename can close — a swap
+/// between the final identity confirmation
+/// and the rename itself — is that same
+/// last-writer race, narrowed to that
+/// instant; it cannot tear the file.
+///
+/// A merged record that would pass the
+/// read cap refuses before the standing
+/// file is touched. The written file is
+/// read back through `path` and held
+/// against the merged record saved, raw
+/// object and projection alike: success is
+/// claimed only for preferences — and
+/// preserved unknown content — that stand
+/// in the file as saved. On any failure
+/// the temporary file is removed and the
+/// reason returned — the caller must say
+/// the change was not saved, never claim
+/// it persisted.
+pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> {
+    let mut cleaned = prefs.clone();
+    cleaned.autocorrect = cleaned.autocorrect.cleaned();
+    if path.file_name().is_none() {
+        return Err(format!(
+            "preferences path {} names no file — nothing was written",
+            path.display()
+        ));
+    }
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "preferences folder {} cannot be created: {e}",
+                parent.display()
+            )
+        })?;
+    }
+    // Resolve a link to its target before
+    // writing anything, and refuse a
+    // non-regular or dangling target as it
+    // stands now; the commit check below
+    // re-verifies whatever stands then.
+    let target = save_target(path)?;
+    let Some(file_name) = target.file_name() else {
+        return Err(format!(
+            "preferences path {} names no file — nothing was written",
+            path.display()
+        ));
+    };
+    let file_name = file_name.to_os_string();
+    let link_stands = |target: &Path| {
+        target == path || std::fs::canonicalize(path).is_ok_and(|now| now == target)
+    };
+    for _ in 0..3 {
+        // Protect the standing target at
+        // commit time and read it as the
+        // merge baseline: an unusable or
+        // unrecognized target refuses here,
+        // before anything is written, with
+        // its bytes preserved.
+        let (identity, standing) = check_standing_target(path, &target)?;
+        if target_identity(&target) != identity || !link_stands(&target) {
+            continue;
+        }
+        let merged = match &standing {
+            Some(record) => merge_standing_preferences(path, record, &cleaned)?,
+            None => match serde_json::to_value(&cleaned) {
+                Ok(serde_json::Value::Object(map)) => map,
+                Ok(_) => {
+                    return Err(format!(
+                        "preferences for {} could not be written: the \
+                         record is not an object",
+                        path.display()
+                    ));
+                }
+                Err(e) => {
+                    return Err(format!(
+                        "preferences for {} could not be written: {e}",
+                        path.display()
+                    ));
+                }
+            },
+        };
+        let mut text = serde_json::to_string_pretty(&serde_json::Value::Object(merged.clone()))
+            .map_err(|e| {
+                format!(
+                    "preferences for {} could not be written: {e}",
+                    path.display()
+                )
+            })?;
+        text.push('\n');
+        if text.len() as u64 > MAX_PREFERENCES_BYTES {
             return Err(format!(
-                "preferences file {} kept changing while saving — \
-                 nothing was overwritten; change an option to \
-                 try again",
+                "preferences for {} would be {} bytes, larger than the \
+                 {MAX_PREFERENCES_BYTES}-byte limit — nothing was written",
+                path.display(),
+                text.len()
+            ));
+        }
+        let tmp_path = write_preferences_temp(path, &target, &file_name, &text)?;
+        // The standing file the merge was
+        // based on must still stand,
+        // unchanged, at the rename; if it
+        // moved under the save, start over
+        // against whatever stands now
+        // instead of renaming over content
+        // the merge never saw.
+        if target_identity(&target) != identity || !link_stands(&target) {
+            let _ = std::fs::remove_file(&tmp_path);
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&tmp_path, &target) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!(
+                "preferences file {} cannot be replaced: {e}",
                 path.display()
             ));
         }
-        std::fs::rename(tmp_path, &target).map_err(|e| {
-            format!(
-                "preferences file {} cannot be replaced: {e}",
-                path.display()
-            )
-        })?;
         // Best effort: make the rename itself
         // durable. A failure here does not
         // unsave the record that now stands,
@@ -1269,30 +1710,25 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
                 let _ = dir.sync_all();
             }
         }
-        match load_preferences(path) {
-            PreferencesLoad::Loaded(standing) if standing == cleaned => Ok(()),
+        return match read_standing_record(path) {
+            StandingRead::Loaded(standing)
+                if standing.prefs == cleaned && standing.raw == merged =>
+            {
+                Ok(())
+            }
             _ => Err(format!(
                 "preferences file {} was written but could not be read \
                  back as saved",
                 path.display()
             )),
-        }
-    };
-    let written = tmp_file
-        .write_all(text.as_bytes())
-        .and_then(|()| tmp_file.sync_all());
-    drop(tmp_file);
-    let outcome = match written {
-        Ok(()) => commit(&tmp_path),
-        Err(e) => Err(format!(
-            "preferences file {} cannot be written: {e}",
-            path.display()
-        )),
-    };
-    if outcome.is_err() {
-        let _ = std::fs::remove_file(&tmp_path);
+        };
     }
-    outcome
+    Err(format!(
+        "preferences file {} kept changing while saving — \
+         nothing was overwritten; change an option to \
+         try again",
+        path.display()
+    ))
 }
 
 /// An AutoCorrect command's answer, parsed
