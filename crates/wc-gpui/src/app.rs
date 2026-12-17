@@ -28272,25 +28272,52 @@ mod tests {
             view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
             "toolbar turns tracking on"
         );
-        cx.simulate_keystrokes("tracked space");
+        // One typed character, one tracked
+        // insertion — deliberately. The engine
+        // dates each revision to the second and
+        // reuses a revision only for the same
+        // kind, author, and instant, so typing a
+        // whole phrase keystroke by keystroke
+        // splits into two insertion revisions
+        // whenever the typing crosses a second
+        // boundary on a slow runner (the PR #58
+        // flake: 3 changes where 2 stood). A
+        // single keystroke and a single deletion
+        // command each book exactly one revision
+        // whatever the clock does; multi-
+        // character tracked typing is covered in
+        // the bridge track tests.
+        cx.simulate_keystrokes("Z");
         cx.run_until_parked();
-        // A tracked deletion beside the insertion.
+        // A tracked deletion beside the
+        // insertion: "Hell" of the sample's
+        // first word, one delete command.
         view.update(cx, |shell, cx| {
             let mut doc = shell.doc.borrow_mut();
-            doc.set_paragraph_selection_bytes(8, 12);
+            doc.set_paragraph_selection_bytes(1, 5);
             doc.delete_forward().unwrap();
             doc.nav("caret.docStart", false).unwrap();
             cx.notify();
         });
         cx.run_until_parked();
+        let changes = view.update(cx, |shell, _| shell.doc.borrow_mut().tracked_changes());
         assert_eq!(
-            view.update(cx, |shell, _| shell
-                .doc
-                .borrow_mut()
-                .tracked_changes()
-                .len()),
+            changes.len(),
             2,
-            "insertion and deletion recorded"
+            "insertion and deletion recorded: {changes:?}"
+        );
+        assert_eq!(
+            changes
+                .iter()
+                .map(|change| (change.kind.label(), change.text.as_str()))
+                .collect::<Vec<_>>(),
+            [("Inserted", "Z"), ("Deleted", "Hell")],
+            "revision identities and text: {changes:?}"
+        );
+        assert_eq!(
+            (changes[0].start.off, changes[0].end.off),
+            (0, 1),
+            "insertion range: {changes:?}"
         );
 
         click(cx, "toolbar-Changes");
@@ -28358,18 +28385,15 @@ mod tests {
                 .doc
                 .borrow()
                 .paragraph_selection_bytes()),
-            (0, 8),
+            (0, 1),
             "next selects the insertion"
         );
         click(cx, "change-accept");
+        let changes = view.update(cx, |shell, _| shell.doc.borrow_mut().tracked_changes());
         assert_eq!(
-            view.update(cx, |shell, _| shell
-                .doc
-                .borrow_mut()
-                .tracked_changes()
-                .len()),
+            changes.len(),
             1,
-            "accept resolves the insertion"
+            "accept resolves the insertion: {changes:?}"
         );
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
@@ -28377,14 +28401,11 @@ mod tests {
             "accept-and-next status"
         );
         click(cx, "change-reject");
+        let changes = view.update(cx, |shell, _| shell.doc.borrow_mut().tracked_changes());
         assert_eq!(
-            view.update(cx, |shell, _| shell
-                .doc
-                .borrow_mut()
-                .tracked_changes()
-                .len()),
+            changes.len(),
             0,
-            "reject resolves the deletion"
+            "reject resolves the deletion: {changes:?}"
         );
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
