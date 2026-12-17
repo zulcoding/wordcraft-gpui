@@ -23819,7 +23819,7 @@ LinksMode::AutoCorrect => {
                                                 tracking_toggle_aria(
                                                     toggle,
                                                     on,
-                                                    &preferences.heading_phrase(),
+                                                    preferences.heading_phrase(),
                                                 ),
                                                 state.is_some(),
                                             )
@@ -23847,7 +23847,7 @@ LinksMode::AutoCorrect => {
                                                 tracking_toggle_aria(
                                                     toggle,
                                                     on,
-                                                    &preferences.heading_phrase(),
+                                                    preferences.heading_phrase(),
                                                 ),
                                                 state.is_some(),
                                             )
