@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, and 53)
+# Themes (batches 38, 50, 51, 52, 53, and 54)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -228,7 +228,33 @@ stands at the click.
   standing scale — and a step that can move
   nothing at the clamp is a no-op keeping
   redo. The stepped sizes survive save to
-  `.docx` and reopen, pinned by test.
+  `.docx` and reopen, pinned by test. The
+  scene oracle binds each size to its line
+  and run — heading, body, and the direct
+  run beside the body run — never a bare
+  set of sizes a swap would pass (Dot
+  PR #70 P3).
+- **Watermark layout and colour** (batch 54):
+  Diagonal or Horizontal, and Silver
+  `#C0C0C0`, Gray `#808080`, Blue
+  `#2E75B6`, or Red `#C00000`, checked
+  where they stand on a watermark with
+  text. Each act moves that field alone —
+  text, the other field, font, and
+  transparency stand, custom text
+  included — and the ink under the body
+  turns or recolours with it (pinned by
+  the slot ink's bounding box and channel
+  order). The standing layout or colour
+  is a no-op keeping redo; with no
+  watermark standing, or a blank one that
+  paints nothing, either act refuses with
+  nothing changed rather than recording a
+  blank mark. An imported colour outside
+  the palette stands in the watermark row
+  and matches no button until one is
+  picked. Layout and colour survive save
+  to `.docx` and reopen, pinned by test.
 - **Reload** (Enter) re-reads the theme state as
   it now stands. Like Recount / Look again it is
   deliberately not pin-gated — it is how a stale
@@ -248,9 +274,15 @@ stands at the click.
   border box, themes panel open with those rows
   checked; `WC_DEMO_BATCH52=1` scripts the
   DRAFT watermark painting under the body,
-  themes panel open with DRAFT checked
-  (fixture-only harness, same guards as
-  every demo flag).
+  themes panel open with DRAFT checked;
+  `WC_DEMO_BATCH53=1` scripts every style
+  stepped 2 pt larger, themes panel open
+  with the stepped sizes standing;
+  `WC_DEMO_BATCH54=1` scripts the DRAFT
+  watermark horizontal in blue under the
+  body, themes panel open with Horizontal
+  and Blue checked (fixture-only harness,
+  same guards as every demo flag).
 
 ## Honest limits
 
@@ -269,11 +301,12 @@ stands at the click.
   borders the standard box or none for the whole
   document, not per-side styles or a single
   section, and the watermark the gallery texts
-  or Remove, not a custom text, orientation,
-  colour, or font picker — a custom watermark
+  or Remove with the layout and four colours
+  above, not a custom text, font, size, or
+  transparency picker — a custom watermark
   an imported document carries paints as it
   stands and keeps its record beside a gallery
-  text. Where native body glyphs antialias
+  text, layout, or colour act. Where native body glyphs antialias
   over the watermark, their fringe blends over
   the paper rather than the ink, a shade
   lighter than the engine raster's. Templates and the

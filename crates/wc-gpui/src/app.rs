@@ -2692,6 +2692,7 @@ struct DemoFixture {
     batch51: bool,
     batch52: bool,
     batch53: bool,
+    batch54: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2748,6 +2749,7 @@ fn demo_fixture(
     demo_batch51: bool,
     demo_batch52: bool,
     demo_batch53: bool,
+    demo_batch54: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2794,7 +2796,8 @@ fn demo_fixture(
             || demo_batch50
             || demo_batch51
             || demo_batch52
-            || demo_batch53)
+            || demo_batch53
+            || demo_batch54)
     {
         return None;
     }
@@ -2843,6 +2846,7 @@ fn demo_fixture(
         batch51: demo_batch51,
         batch52: demo_batch52,
         batch53: demo_batch53,
+        batch54: demo_batch54,
     })
 }
 
@@ -3584,6 +3588,18 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         // `Shell::new` with the stepped sizes
         // standing in the font-size row.
         let _ = doc.apply_font_scale(2);
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch54 {
+        // Scripted evidence (screenshot):
+        // the DRAFT watermark laid out
+        // horizontal in blue under the
+        // body — the themes panel opens
+        // over it in `Shell::new` with
+        // Horizontal and Blue checked.
+        let _ = doc.apply_watermark(Some("DRAFT"));
+        let _ = doc.apply_watermark_layout(false);
+        let _ = doc.apply_watermark_color(0x2E_75B6);
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch48 {
@@ -6777,7 +6793,9 @@ impl Shell {
             panel.options_dictionary_word = TextField::new("zxqbatchzz".to_string());
             panel.field = LinksField::DictionaryWord;
             Some(panel)
-        } else if fixture.is_some_and(|f| f.batch50 || f.batch51 || f.batch52 || f.batch53) {
+        } else if fixture
+            .is_some_and(|f| f.batch50 || f.batch51 || f.batch52 || f.batch53 || f.batch54)
+        {
             Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
         } else {
             None
@@ -11085,6 +11103,61 @@ impl Shell {
                 }
                 (None, true) => "Removed the watermark (Undo restores)".to_string(),
                 (None, false) => "No watermark stands — nothing changed".to_string(),
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Lay the standing watermark out
+    /// diagonal or horizontal (batch 54):
+    /// pin-gated; the bridge refuses with
+    /// no watermark, or a blank one,
+    /// standing. The layout alone moves —
+    /// text, colour, font, and
+    /// transparency stand — and the
+    /// standing layout is an honest
+    /// no-op.
+    fn themes_watermark_layout_click(&mut self, diagonal: bool) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let label = if diagonal { "diagonal" } else { "horizontal" };
+        let result = self
+            .doc
+            .borrow_mut()
+            .apply_watermark_layout(diagonal)
+            .map(|changed| {
+                if changed {
+                    format!("Laid the watermark out {label} (Undo restores)")
+                } else {
+                    format!("The watermark already stands {label} — nothing changed")
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Colour the standing watermark one
+    /// offered colour (batch 54):
+    /// pin-gated; the bridge re-verifies
+    /// the colour against the offered
+    /// palette and refuses with no
+    /// watermark, or a blank one,
+    /// standing. The colour alone moves;
+    /// the standing colour is an honest
+    /// no-op.
+    fn themes_watermark_color_click(&mut self, rgb: u32, label: String) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .apply_watermark_color(rgb)
+            .map(|changed| {
+                if changed {
+                    format!("Coloured the watermark {label} (Undo restores)")
+                } else {
+                    format!("The watermark already stands {label} — nothing changed")
+                }
             });
         self.apply_links(result, true, true, true);
     }
@@ -23260,6 +23333,122 @@ impl Render for Shell {
                                 );
                             }
                             body = body.child(row);
+                            // Watermark layout and
+                            // colour (batch 54): the
+                            // standing watermark laid
+                            // out diagonal or
+                            // horizontal and coloured
+                            // one offered colour,
+                            // checked where they
+                            // stand on a watermark
+                            // with text — with none,
+                            // or a blank one, neither
+                            // claims anything and a
+                            // click refuses with the
+                            // reason. An imported
+                            // colour outside the
+                            // palette matches no
+                            // button and stands in
+                            // the row above.
+                            let paintable = state.watermark.as_ref().is_some_and(|wm| {
+                                !wm.text.trim().is_empty()
+                            });
+                            let mut row = div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child(
+                                    "Watermark layout and colour:",
+                                ));
+                            for (diagonal, name) in
+                                [(true, "Diagonal"), (false, "Horizontal")]
+                            {
+                                let checked = paintable
+                                    && state
+                                        .watermark
+                                        .as_ref()
+                                        .is_some_and(|wm| wm.diagonal == diagonal);
+                                let label = if checked {
+                                    format!("✓ {name}")
+                                } else {
+                                    name.to_string()
+                                };
+                                let aria = format!(
+                                    "Lay the standing watermark out {} (one \
+                                     undo step; its text, colour, font, and \
+                                     transparency stand)",
+                                    name.to_lowercase()
+                                );
+                                row = row.child(
+                                    entry(
+                                        format!(
+                                            "themes-watermark-{}",
+                                            name.to_lowercase()
+                                        ),
+                                        label,
+                                        aria,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.themes_watermark_layout_click(
+                                                diagonal,
+                                            );
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                );
+                            }
+                            for (index, colour) in
+                                state.watermark_colors.iter().enumerate()
+                            {
+                                let checked = paintable
+                                    && state
+                                        .watermark
+                                        .as_ref()
+                                        .is_some_and(|wm| wm.color == colour.rgb);
+                                let rgb = colour.rgb;
+                                let label = if checked {
+                                    format!("✓ {} #{:06X}", colour.name, colour.rgb)
+                                } else {
+                                    format!("{} #{:06X}", colour.name, colour.rgb)
+                                };
+                                let aria = format!(
+                                    "Colour the standing watermark {} #{:06X} \
+                                     (one undo step; its text, layout, font, \
+                                     and transparency stand)",
+                                    colour.name, colour.rgb
+                                );
+                                let shown =
+                                    format!("{} #{:06X}", colour.name, colour.rgb);
+                                row = row.child(
+                                    entry(
+                                        format!("themes-watermark-color-{index}"),
+                                        label,
+                                        aria,
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.themes_watermark_color_click(
+                                                rgb,
+                                                shown.clone(),
+                                            );
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                );
+                            }
+                            if !paintable {
+                                row = row.child(div().child(
+                                    "(apply a watermark text first)",
+                                ));
+                            }
+                            body = body.child(row);
                         }
                         Some(Err(e)) => {
                             body = body.child(div().child(e.clone()));
@@ -23322,7 +23511,12 @@ impl Render for Shell {
                          text paints under the body on every page; \
                          applying one keeps a standing watermark's \
                          diagonal, colour, font, and transparency, and \
-                         a custom text matches no button. Enter reloads.",
+                         a custom text matches no button. Its layout \
+                         and colour move alone beside the text — with \
+                         no watermark, or a blank one, those buttons \
+                         refuse rather than record a blank mark — and \
+                         an imported colour outside the offered \
+                         palette matches no button. Enter reloads.",
                     ))
                 }
                 LinksMode::Templates => {
@@ -28240,6 +28434,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH51"),
         env_flag_named("WC_DEMO_BATCH52"),
         env_flag_named("WC_DEMO_BATCH53"),
+        env_flag_named("WC_DEMO_BATCH54"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -28285,7 +28480,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH50")
             || env_flag_named("WC_DEMO_BATCH51")
             || env_flag_named("WC_DEMO_BATCH52")
-            || env_flag_named("WC_DEMO_BATCH53"))
+            || env_flag_named("WC_DEMO_BATCH53")
+            || env_flag_named("WC_DEMO_BATCH54"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -29551,7 +29747,7 @@ mod tests {
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -29561,7 +29757,7 @@ mod tests {
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -29571,7 +29767,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -29581,7 +29777,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -29628,6 +29824,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             })
         );
         assert_eq!(
@@ -29635,7 +29832,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -29682,6 +29879,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             })
         );
         assert_eq!(
@@ -29689,7 +29887,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -29736,6 +29934,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             })
         );
         assert_eq!(
@@ -29743,7 +29942,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -29790,6 +29989,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             })
         );
         assert_eq!(
@@ -29797,7 +29997,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -29844,6 +30044,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             })
         );
     }
@@ -29959,6 +30160,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -30021,6 +30223,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -30121,6 +30324,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -30545,6 +30749,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             },
         );
         assert_eq!(
@@ -31480,7 +31685,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -31527,6 +31732,7 @@ mod tests {
                 batch51: false,
                 batch52: false,
                 batch53: false,
+                batch54: false,
             })
         );
     }
@@ -31979,7 +32185,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -32016,7 +32222,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -32395,7 +32601,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -32836,7 +33042,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -33167,7 +33373,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -33329,7 +33535,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -33548,7 +33754,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -34052,7 +34258,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -34296,7 +34502,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -34527,7 +34733,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -34693,7 +34899,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -34871,7 +35077,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -35050,7 +35256,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -35216,7 +35422,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -35444,7 +35650,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -35580,7 +35786,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -35721,7 +35927,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -35868,7 +36074,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -36219,7 +36425,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -36571,7 +36777,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -36747,7 +36953,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -36996,7 +37202,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -37130,6 +37336,7 @@ mod tests {
             page_borders: PageBordersStanding::None,
             watermark: None,
             watermarks: Vec::new(),
+            watermark_colors: Vec::new(),
             font_scales: Vec::new(),
             font_size_standing: String::new(),
         }));
@@ -37153,6 +37360,7 @@ mod tests {
             page_borders: PageBordersStanding::None,
             watermark: None,
             watermarks: Vec::new(),
+            watermark_colors: Vec::new(),
             font_scales: Vec::new(),
             font_size_standing: String::new(),
         }));
@@ -37176,7 +37384,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -37731,6 +37939,112 @@ mod tests {
         assert_eq!(state(cx).current, "Gallery");
     }
 
+    #[test]
+    fn batch54_fixture_arms_watermark_layout_row() {
+        let fixture = DemoFixture {
+            batch54: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.themes().unwrap();
+        let standing = state.watermark.expect("fixture watermark stands");
+        assert_eq!(standing.text, "DRAFT");
+        assert!(!standing.diagonal, "the fixture watermark lies horizontal");
+        assert_eq!(standing.color, 0x2E_75B6, "the fixture watermark is blue");
+    }
+
+    /// Batch 54 watermark layout/colour row
+    /// through real GPUI dispatch: the
+    /// fixture panel stands over the
+    /// horizontal blue DRAFT; clicking
+    /// Diagonal turns it, clicking Red
+    /// colours it, the standing colour
+    /// changes nothing, and a stale click
+    /// refuses.
+    #[gpui::test]
+    fn gpui_dispatch_watermark_layout_row(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch54: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.themes_state.clone())
+                    .expect("themes captured")
+                    .expect("theme list stands")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        let standing = state(cx).watermark.expect("watermark stands");
+        assert!(!standing.diagonal && standing.color == 0x2E_75B6);
+
+        click(cx, "themes-watermark-diagonal");
+        assert!(
+            status(cx).contains("Laid the watermark out diagonal"),
+            "layout status: {}",
+            status(cx)
+        );
+        assert!(
+            state(cx).watermark.expect("stands").diagonal,
+            "diagonal stands after the click"
+        );
+
+        // Red is the fourth offered colour.
+        click(cx, "themes-watermark-color-3");
+        assert!(
+            status(cx).contains("Coloured the watermark Red #C00000"),
+            "colour status: {}",
+            status(cx)
+        );
+        let standing = state(cx).watermark.expect("stands");
+        assert!(standing.diagonal && standing.color == 0xC0_0000);
+
+        // The standing colour whole: no-op.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "themes-watermark-color-3");
+        assert!(
+            status(cx).contains("already stands Red #C00000"),
+            "standing colour status: {}",
+            status(cx)
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            revision,
+            "standing colour mutates nothing"
+        );
+
+        // Stale panel: a layout click refuses.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().apply_theme("Gallery").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.themes_watermark_layout_click(false));
+        assert!(
+            status(cx).contains("changed since the panel opened"),
+            "stale layout refuse: {}",
+            status(cx)
+        );
+        click(cx, "themes-reload");
+        assert_eq!(state(cx).current, "Gallery");
+    }
+
     /// Batch 39 heading honesty: the heading names
     /// the attached reference as stored, the
     /// auto-update flag, and the document style
@@ -37795,7 +38109,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -37996,7 +38310,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -38377,7 +38691,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -39312,7 +39626,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -39663,7 +39977,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);
