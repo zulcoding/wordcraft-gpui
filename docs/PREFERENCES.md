@@ -8,8 +8,11 @@ the frontend to. The AutoCorrect panel
 (batch 41, `docs/AUTOCORRECT.md`) was the
 first panel whose changes persist; since
 batch 44 (`docs/OPTIONS.md`) the Options
-panel's proofing and editing toggles
-persist the same way, and every preference
+panel's proofing and editing toggles —
+and since batch 45 its view and regional
+choices (paper colour, text smoothing,
+formatting marks, measurement units,
+region) — persist the same way, and every preference
 act this frontend offers — AutoCorrect,
 Options, the Insert key switch, the toolbar
 Spellcheck toggle, Print Markup, and the
@@ -142,10 +145,11 @@ record after its act.
   add/delete, or exception add/delete (an
   already-standing exception changes
   nothing and saves nothing), an Options
-  toggle, the Insert key switch, the
-  toolbar Spellcheck toggle, Print Markup,
-  or the Statistics word-count scope
-  (batch 44). The
+  toggle or view / regional choice, the
+  Insert key switch, the toolbar
+  Spellcheck toggle, Print Markup, or the
+  Statistics word-count scope (batches
+  44–45). The
   record is written to a fresh temporary file
   beside the target (created exclusively,
   0600 on Unix, so a planted name or link
@@ -254,7 +258,7 @@ record after its act.
 ## Honest limits
 
 - Every preference act this frontend
-  offers triggers a save (batch 44). A
+  offers triggers a save (batches 44–45). A
   change no act saved — an exception the
   engine auto-adds while typing — rides
   along whole in the file when the next

@@ -15,8 +15,9 @@ use std::rc::Rc;
 use gpui::{
     AnyView, App, Bounds, ClipboardItem, Context, ElementInputHandler, EntityInputHandler,
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    PathPromptOptions, Pixels, Point, Render, Role, ScrollEvent, Toggled, UTF16Selection, Window,
-    WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb, rgba, size,
+    PathPromptOptions, Pixels, Point, Render, Role, ScrollEvent, TextRenderingMode, Toggled,
+    UTF16Selection, Window, WindowBounds, WindowOptions, div, fill, point, prelude::*, px, rgb,
+    rgba, size,
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
@@ -28,15 +29,16 @@ use wc_bridge::doc_view::{
     DocumentVersion, DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES,
     FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
     FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
-    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
-    LinkTargets, ListKind, ListTabLeader, MacroPreset, MacroRow, MacrosState, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, OptionsState,
-    OptionsToggle, OrganizerFile, OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
-    PagesPerSheet, ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange,
-    PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection,
-    SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState, ThemeState,
-    ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
-    load_preferences, save_preferences,
+    IndexEntryOptions, IndexOptions, IndexState, IndexType, LengthFormat, LinkDestination,
+    LinkState, LinkTargets, ListKind, ListTabLeader, MacroPreset, MacroRow, MacrosState,
+    MailMergeKind, MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
+    MeasurementUnit, NoteKind, OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle,
+    PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, PaperChoice, ParaStyle,
+    PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
+    SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
+    ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    autosave_due, load_preferences, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -588,43 +590,28 @@ fn suggestions_heading(issue: Option<&ProofingIssue>) -> String {
     }
 }
 
-/// Points as the shell reports them: whole points plain
-/// (`135`), fractions kept to two decimals with trailing
-/// zeros trimmed (`180.5`, `63.25`) — never rounded to a
-/// whole point the document does not hold (Dot PR #36
-/// P3: a 180.5 pt picture width reported "181 pt").
-fn pt_label(value: f32) -> String {
-    let text = format!("{value:.2}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    // A tiny negative rounds to "-0", which is not a
-    // margin the document holds.
-    if text == "-0" {
-        "0".to_string()
-    } else {
-        text.to_string()
-    }
-}
-
 /// Picture panel heading (batch 19): the targeted
 /// picture's displayed size and alt text, or honestly
 /// that no single picture is targeted and the controls
 /// are disabled. A stale panel (document, revision, or
 /// selection moved since it opened) says so instead of
-/// describing a picture its buttons would refuse.
-fn picture_heading(state: Option<&PictureState>, stale: bool) -> String {
+/// describing a picture its buttons would refuse. The
+/// size stands in the measurement unit in effect
+/// (batch 45), written the region's way.
+fn picture_heading(state: Option<&PictureState>, stale: bool, format: LengthFormat) -> String {
     match state {
         None => {
             "No single picture selected — click after a picture, or select it, then reopen".into()
         }
         Some(state) if stale => format!(
-            "Picture {} × {} pt — changed since the panel opened; close and reopen",
-            pt_label(state.width_pt),
-            pt_label(state.height_pt)
+            "Picture {} × {} — changed since the panel opened; close and reopen",
+            format.format(state.width_pt),
+            format.format(state.height_pt)
         ),
         Some(state) => format!(
-            "Picture {} × {} pt · alt: {:?}",
-            pt_label(state.width_pt),
-            pt_label(state.height_pt),
+            "Picture {} × {} · alt: {:?}",
+            format.format(state.width_pt),
+            format.format(state.height_pt),
             state.alt
         ),
     }
@@ -637,8 +624,10 @@ fn picture_heading(state: Option<&PictureState>, stale: bool) -> String {
 /// refuse; a selection spanning sections says the apply
 /// reaches all of them, because the values shown are
 /// the caret section's. Exact (negative) margins show
-/// signed, as the document holds them.
-fn page_setup_heading(state: &PageSetupState, stale: bool) -> String {
+/// signed, as the document holds them. Lengths stand
+/// in the measurement unit in effect (batch 45),
+/// written the region's way.
+fn page_setup_heading(state: &PageSetupState, stale: bool, format: LengthFormat) -> String {
     let columns = if state.columns_unequal && state.columns == 2 {
         match state.columns_narrow_left {
             Some(true) => "2 columns (Left)".to_string(),
@@ -670,18 +659,18 @@ fn page_setup_heading(state: &PageSetupState, stale: bool) -> String {
         ""
     };
     format!(
-        "Page setup — {} {} × {} pt · margins T{} B{} L{} R{} · {} · {}{}{}",
+        "Page setup — {} {} × {} · margins T{} B{} L{} R{} · {} · {}{}{}",
         if state.landscape {
             "landscape"
         } else {
             "portrait"
         },
-        pt_label(state.page_w_pt),
-        pt_label(state.page_h_pt),
-        pt_label(state.margin_top_pt),
-        pt_label(state.margin_bottom_pt),
-        pt_label(state.margin_left_pt),
-        pt_label(state.margin_right_pt),
+        format.format(state.page_w_pt),
+        format.format(state.page_h_pt),
+        format.format(state.margin_top_pt),
+        format.format(state.margin_bottom_pt),
+        format.format(state.margin_left_pt),
+        format.format(state.margin_right_pt),
         columns,
         section,
         scope,
@@ -1246,6 +1235,36 @@ fn macros_heading(panel: &LinksPanel, stale_note: &str) -> String {
 /// is nowhere to save or saving stands
 /// blocked. A failed read stands as its
 /// reason, never as "none".
+/// The region rows the Regional section
+/// offers (batch 45): follow the system,
+/// the curated regions, and — when the
+/// standing choice is none of those — the
+/// standing tag as its own row, so a saved
+/// region this list does not name is never
+/// silently replaced or hidden. Each row
+/// is the choice (`None` follows the
+/// system) and its label.
+fn region_choice_rows(state: Option<&OptionsState>) -> Vec<(Option<String>, String)> {
+    let mut rows: Vec<(Option<String>, String)> = vec![(
+        None,
+        match state {
+            Some(state) if state.region.is_none() => {
+                format!("Follow system ({})", state.effective_region)
+            }
+            _ => "Follow system".to_string(),
+        },
+    )];
+    for (tag, name) in REGION_CHOICES {
+        rows.push((Some(tag.to_string()), format!("{name} ({tag})")));
+    }
+    if let Some(tag) = state.and_then(|state| state.region.clone())
+        && !REGION_CHOICES.iter().any(|(standing, _)| *standing == tag)
+    {
+        rows.push((Some(tag.clone()), format!("{tag} (standing choice)")));
+    }
+    rows
+}
+
 fn options_heading(
     panel: &LinksPanel,
     stale_note: &str,
@@ -1253,9 +1272,12 @@ fn options_heading(
 ) -> String {
     match &panel.options_state {
         Some(Ok(state)) => format!(
-            "Options — {} of {} proofing and editing options on; {}{stale_note}",
+            "Options — {} of {} proofing and editing options on; paper {}, lengths in {} ({}); {}{stale_note}",
             state.options.iter().filter(|(_, on)| *on).count(),
             state.options.len(),
+            state.paper.label().to_lowercase(),
+            state.effective_unit.label().to_lowercase(),
+            state.effective_region,
             preferences.heading_phrase(),
         ),
         Some(Err(e)) => format!("Options — options unavailable: {e}{stale_note}"),
@@ -1652,7 +1674,7 @@ fn links_heading(panel: &LinksPanel, stale: bool, preferences: &PreferencesStand
                 ""
             };
             format!(
-                "Print to PDF — {} page{} in this layout, caret on page {}, {selection}{markup}{dirty}{stale_note}",
+                "Print to PDF — {} page{} in the print layout, caret on page {}, {selection}{markup}{dirty}{stale_note}",
                 state.pages,
                 if state.pages == 1 { "" } else { "s" },
                 state.caret_page,
@@ -1883,6 +1905,12 @@ const AUTOCORRECT_PAGE_ROWS: usize = 6;
 /// lists: every macro stays reachable
 /// with its absolute index.
 const MACROS_PAGE_ROWS: usize = 6;
+/// Region choices a page in the Options
+/// panel's Regional section (batch 45),
+/// paged like the macro list so the
+/// section stays inside the window beside
+/// the measurement units.
+const OPTIONS_REGION_PAGE_ROWS: usize = 6;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -2513,6 +2541,7 @@ struct DemoFixture {
     batch41: bool,
     batch43: bool,
     batch44: bool,
+    batch45: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2560,6 +2589,7 @@ fn demo_fixture(
     demo_batch41: bool,
     demo_batch43: bool,
     demo_batch44: bool,
+    demo_batch45: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2597,7 +2627,8 @@ fn demo_fixture(
             || demo_batch40
             || demo_batch41
             || demo_batch43
-            || demo_batch44)
+            || demo_batch44
+            || demo_batch45)
     {
         return None;
     }
@@ -2637,6 +2668,7 @@ fn demo_fixture(
         batch41: demo_batch41,
         batch43: demo_batch43,
         batch44: demo_batch44,
+        batch45: demo_batch45,
     })
 }
 
@@ -3255,6 +3287,22 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.docEnd", false);
         let _ = doc.new_paragraph();
         let _ = doc.insert_text("Options fixture: the quik fox writes to zxq@mail.example.com.");
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch45 {
+        // Scripted evidence (screenshot):
+        // warm-cream paper with spaces and
+        // paragraph marks always shown,
+        // lengths in centimetres for the
+        // Indonesian region — the Options
+        // panel opens over it in `Shell::new`
+        // on View, session-only (the fixture
+        // saves no preferences).
+        let _ = doc.set_paper_choice(PaperChoice::Cream);
+        let _ = doc.set_mark_toggle(MarkToggle::Spaces, true);
+        let _ = doc.set_mark_toggle(MarkToggle::Paragraphs, true);
+        let _ = doc.set_region(Some("id-ID"));
+        let _ = doc.set_measurement_units(Some(MeasurementUnit::Centimeters));
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -4260,21 +4308,35 @@ struct PicturePanel {
     width: TextField,
     alt: TextField,
     field: PictureField,
+    /// How lengths stand (batch 45): the
+    /// unit in effect at capture — the
+    /// panels are mode-exclusive, so the
+    /// unit cannot move under an open
+    /// panel — and the width field's
+    /// prefill as shown, so applying it
+    /// unedited keeps the exact width the
+    /// document holds instead of the
+    /// two-decimal number the field shows.
+    format: LengthFormat,
+    width_prefill: String,
 }
 
 impl PicturePanel {
     fn capture(doc: &DocumentView) -> Self {
         let state = doc.picture_state();
+        let format = doc.length_format();
         let (width, alt) = match &state {
-            Some(state) => (format!("{}", state.width_pt), state.alt.clone()),
+            Some(state) => (format.number(state.width_pt), state.alt.clone()),
             None => (String::new(), String::new()),
         };
         Self {
             pin: ImagePickerPin::capture(doc),
             state,
+            width_prefill: width.clone(),
             width: TextField::new(width),
             alt: TextField::new(alt),
             field: PictureField::Alt,
+            format,
         }
     }
 
@@ -4360,20 +4422,41 @@ struct PageSetupPanel {
     right: TextField,
     space: TextField,
     field: PageSetupField,
+    /// How lengths stand (batch 45), as in
+    /// the picture panel: the unit in
+    /// effect at capture, and each field's
+    /// prefill as shown, so applying a
+    /// field unedited keeps the exact
+    /// length the document holds instead
+    /// of the two-decimal number shown.
+    format: LengthFormat,
+    margin_prefills: [String; 4],
+    space_prefill: String,
 }
 
 impl PageSetupPanel {
     fn capture(doc: &mut DocumentView) -> Self {
         let state = doc.page_setup_state();
+        let format = doc.length_format();
+        let margin_prefills = [
+            format.number(state.margin_top_pt),
+            format.number(state.margin_bottom_pt),
+            format.number(state.margin_left_pt),
+            format.number(state.margin_right_pt),
+        ];
+        let space_prefill = format.number(state.column_space_pt);
         Self {
             pin: ImagePickerPin::capture(doc),
-            top: TextField::new(format!("{}", state.margin_top_pt)),
-            bottom: TextField::new(format!("{}", state.margin_bottom_pt)),
-            left: TextField::new(format!("{}", state.margin_left_pt)),
-            right: TextField::new(format!("{}", state.margin_right_pt)),
-            space: TextField::new(format!("{}", state.column_space_pt)),
+            top: TextField::new(margin_prefills[0].clone()),
+            bottom: TextField::new(margin_prefills[1].clone()),
+            left: TextField::new(margin_prefills[2].clone()),
+            right: TextField::new(margin_prefills[3].clone()),
+            space: TextField::new(space_prefill.clone()),
             state,
             field: PageSetupField::Top,
+            format,
+            margin_prefills,
+            space_prefill,
         }
     }
 
@@ -4930,7 +5013,13 @@ struct LinksPanel {
     /// Which options section paints
     /// (batch 44): 0 proofing, 1 editing —
     /// one at a time, like AutoCorrect.
+    /// Batch 45 adds 2 view and 3 regional.
     options_section: u8,
+    /// Which page of region choices paints
+    /// in the Regional section (batch 45),
+    /// clamped on refresh like the other
+    /// panels' pages.
+    options_region_page: usize,
 }
 
 impl LinksPanel {
@@ -5144,7 +5233,24 @@ impl LinksPanel {
             .and_then(|state| state.attached.clone())
             .unwrap_or_default();
         let compare_author = doc.author().to_string();
-        let print_state = doc.print_state();
+        // The print indication stands in the job's
+        // print layout under the Markup choice the
+        // panel opens with (the session preference),
+        // never the screen layout (Dot PR #62 P2):
+        // hidden text shown on screen moves screen
+        // pages the PDF does not hold. Read only for
+        // its own panel, like the options above: a
+        // print layout is a whole-document layout no
+        // other mode should pay for; the settings
+        // still open on the preference either way.
+        let print_state = if mode == LinksMode::Print {
+            doc.print_state(doc.print_markup_pref())
+        } else {
+            PrintState {
+                print_markup: doc.print_markup_pref(),
+                ..PrintState::default()
+            }
+        };
         let caption_labels = doc.caption_labels();
         let xref_kind = CrossRefKind::Heading;
         let xref_targets = doc.cross_ref_targets(&xref_kind);
@@ -5268,6 +5374,7 @@ impl LinksPanel {
             macros_section: 0,
             options_state,
             options_section: 0,
+            options_region_page: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -5435,6 +5542,7 @@ impl LinksPanel {
         let macros_page = self.macros_page;
         let macros_section = self.macros_section;
         let options_section = self.options_section;
+        let options_region_page = self.options_region_page;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -5544,6 +5652,16 @@ impl LinksPanel {
         self.macro_draft = macro_draft;
         self.macros_section = macros_section;
         self.options_section = options_section;
+        self.options_region_page = nav_clamped_page(
+            options_region_page,
+            region_choice_rows(
+                self.options_state
+                    .as_ref()
+                    .and_then(|state| state.as_ref().ok()),
+            )
+            .len(),
+            OPTIONS_REGION_PAGE_ROWS,
+        );
         self.macros_page = nav_clamped_page(
             macros_page,
             self.macros_state
@@ -5625,8 +5743,15 @@ impl LinksPanel {
         self.merge_sheets = merge_sheets;
         // Job settings survive an apply (a markup
         // toggle, a print) like the other modes'
-        // choices; the state snapshot re-reads.
+        // choices; the state snapshot re-reads under
+        // the surviving settings' Markup choice, so
+        // the heading never names one choice over
+        // another choice's print pagination (Dot
+        // PR #62 P2).
         self.print_settings = print_settings;
+        if mode == LinksMode::Print {
+            self.print_state = doc.print_state(self.print_settings.markup);
+        }
         self.form_title = form_title;
         self.form_tag = form_tag;
         self.form_items = form_items;
@@ -6156,6 +6281,10 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Macros))
         } else if fixture.is_some_and(|f| f.batch44) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Options))
+        } else if fixture.is_some_and(|f| f.batch45) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+            panel.options_section = 2;
+            Some(panel)
         } else {
             None
         };
@@ -6731,20 +6860,33 @@ impl Shell {
         if !self.picture_pin_current() {
             return;
         }
-        let text = self
-            .picture_panel
-            .as_ref()
-            .map(|panel| panel.width.text.trim().to_string())
-            .unwrap_or_default();
-        let Ok(width) = text.parse::<f32>() else {
-            self.status = "Picture width must be a number of points, 1–4000".into();
+        let Some((text, format, exact)) = self.picture_panel.as_ref().map(|panel| {
+            (
+                panel.width.text.trim().to_string(),
+                panel.format,
+                (panel.width.text.trim() == panel.width_prefill)
+                    .then(|| panel.state.as_ref().map(|state| state.width_pt))
+                    .flatten(),
+            )
+        }) else {
+            return;
+        };
+        // An unedited prefill keeps the exact
+        // width; a typed length parses in the
+        // unit in effect, or any unit named
+        // (batch 45).
+        let Some(width) = exact.or_else(|| format.parse(&text)) else {
+            self.status = format!(
+                "Picture width must be a length like {}",
+                format.format(180.0)
+            );
             return;
         };
         let result = self
             .doc
             .borrow_mut()
             .resize_picture_width(width)
-            .map(|()| format!("Picture width set to {} pt", pt_label(width)));
+            .map(|()| format!("Picture width set to {}", format.format(width)));
         self.apply_picture(result, false, true);
     }
 
@@ -6849,14 +6991,18 @@ impl Shell {
             return;
         }
         let [top, bottom, left, right] = preset.margins_pt();
+        let format = self
+            .page_setup_panel
+            .as_ref()
+            .map_or_else(LengthFormat::default, |panel| panel.format);
         let result = self.doc.borrow_mut().set_margin_preset(preset).map(|()| {
             format!(
-                "Margins: {} (T{} B{} L{} R{} pt{})",
+                "Margins: {} (T{} B{} L{} R{}{})",
                 preset.label(),
-                pt_label(top),
-                pt_label(bottom),
-                pt_label(left),
-                pt_label(right),
+                format.format(top),
+                format.format(bottom),
+                format.format(left),
+                format.format(right),
                 if preset == MarginPreset::Mirrored {
                     ", mirror margins on"
                 } else {
@@ -6871,21 +7017,49 @@ impl Shell {
         if !self.page_setup_pin_current() {
             return;
         }
-        let texts = self.page_setup_panel.as_ref().map(|panel| {
-            [
-                ("Top", panel.top.text.trim().to_string()),
-                ("Bottom", panel.bottom.text.trim().to_string()),
-                ("Left", panel.left.text.trim().to_string()),
-                ("Right", panel.right.text.trim().to_string()),
-            ]
-        });
-        let Some(texts) = texts else { return };
+        let Some((texts, format, exact)) = self.page_setup_panel.as_ref().map(|panel| {
+            let state = &panel.state;
+            (
+                [
+                    ("Top", panel.top.text.trim().to_string()),
+                    ("Bottom", panel.bottom.text.trim().to_string()),
+                    ("Left", panel.left.text.trim().to_string()),
+                    ("Right", panel.right.text.trim().to_string()),
+                ],
+                panel.format,
+                [
+                    state.margin_top_pt,
+                    state.margin_bottom_pt,
+                    state.margin_left_pt,
+                    state.margin_right_pt,
+                ],
+            )
+        }) else {
+            return;
+        };
+        let prefills = self
+            .page_setup_panel
+            .as_ref()
+            .map(|panel| panel.margin_prefills.clone())
+            .unwrap_or_default();
         let mut margins = [0.0_f32; 4];
         for (index, (name, text)) in texts.iter().enumerate() {
-            match text.parse::<f32>() {
-                Ok(value) => margins[index] = value,
-                Err(_) => {
-                    self.status = format!("{name} margin must be a number of points, 0 or more");
+            // An unedited prefill keeps the
+            // exact margin; a typed length
+            // parses in the unit in effect, or
+            // any unit named (batch 45).
+            let value = if *text == prefills[index] {
+                Some(exact[index])
+            } else {
+                format.parse(text)
+            };
+            match value {
+                Some(value) => margins[index] = value,
+                None => {
+                    self.status = format!(
+                        "{name} margin must be a length like {}",
+                        format.format(72.0)
+                    );
                     return;
                 }
             }
@@ -6896,11 +7070,11 @@ impl Shell {
             .set_margins(margins[0], margins[1], margins[2], margins[3])
             .map(|()| {
                 format!(
-                    "Margins set to T{} B{} L{} R{} pt",
-                    pt_label(margins[0]),
-                    pt_label(margins[1]),
-                    pt_label(margins[2]),
-                    pt_label(margins[3]),
+                    "Margins set to T{} B{} L{} R{}",
+                    format.format(margins[0]),
+                    format.format(margins[1]),
+                    format.format(margins[2]),
+                    format.format(margins[3]),
                 )
             });
         self.apply_page_setup(result, false, true);
@@ -6981,20 +7155,25 @@ impl Shell {
         if !self.page_setup_pin_current() {
             return;
         }
-        let text = self
-            .page_setup_panel
-            .as_ref()
-            .map(|panel| panel.space.text.trim().to_string())
-            .unwrap_or_default();
-        let Ok(space) = text.parse::<f32>() else {
-            self.status = "Column space must be a number of points, 0–300".into();
+        let Some((text, format, exact)) = self.page_setup_panel.as_ref().map(|panel| {
+            (
+                panel.space.text.trim().to_string(),
+                panel.format,
+                (panel.space.text.trim() == panel.space_prefill)
+                    .then_some(panel.state.column_space_pt),
+            )
+        }) else {
+            return;
+        };
+        let Some(space) = exact.or_else(|| format.parse(&text)) else {
+            self.status = format!("Column space must be a length like {}", format.format(36.0));
             return;
         };
         let result = self
             .doc
             .borrow_mut()
             .set_column_space(space)
-            .map(|()| format!("Column space set to {} pt", pt_label(space)));
+            .map(|()| format!("Column space set to {}", format.format(space)));
         self.apply_page_setup(result, true, false);
     }
 
@@ -9250,11 +9429,17 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        let applied = result.is_ok();
-        self.apply_print(result);
-        if applied && let Some(panel) = &mut self.links_panel {
+        // The job's choice moves before the apply
+        // refresh re-reads the heading, so the print
+        // indication is read under the new Markup
+        // choice, not the one just left (Dot PR #62
+        // P2). A refused toggle moves nothing.
+        if result.is_ok()
+            && let Some(panel) = &mut self.links_panel
+        {
             panel.print_settings.markup = want;
         }
+        self.apply_print(result);
     }
 
     /// Print to PDF (batch 30): the save picker,
@@ -10890,8 +11075,9 @@ impl Shell {
                 panel.autocorrect_state = Some(self.doc.borrow().autocorrect_state());
             }
             LinksMode::Print => {
-                panel.print_state = self.doc.borrow().print_state();
-                panel.print_settings.markup = panel.print_state.print_markup;
+                let markup = self.doc.borrow().print_markup_pref();
+                panel.print_settings.markup = markup;
+                panel.print_state = self.doc.borrow().print_state(markup);
             }
             LinksMode::Statistics => {
                 panel.stats_state = Some(self.doc.borrow_mut().document_statistics());
@@ -11323,12 +11509,18 @@ impl Shell {
                     (
                         state.options.iter().filter(|(_, on)| *on).count(),
                         state.options.len(),
+                        state.paper,
+                        state.effective_unit,
+                        state.effective_region.clone(),
                     )
                 })
         };
         self.status = match standing {
-            Some((on, total)) => format!(
-                "Options: {on} of {total} proofing and editing options on{}",
+            Some((on, total, paper, unit, region)) => format!(
+                "Options: {on} of {total} proofing and editing options on; paper {}, lengths in {} ({}){}",
+                paper.label().to_lowercase(),
+                unit.label().to_lowercase(),
+                region,
                 self.preferences_standing().standing_suffix("options")
             ),
             None => "Options unavailable — see the panel heading".into(),
@@ -11388,8 +11580,167 @@ impl Shell {
             panel.options_section = section;
             self.status = match section {
                 1 => "Editing options".into(),
+                2 => "View options".into(),
+                3 => "Regional options".into(),
                 _ => "Proofing options".into(),
             };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Choose the screen paper colour
+    /// (batch 45): pin-gated like every
+    /// panel act, the bridge verifies
+    /// exactly that choice moved with the
+    /// record beside it standing, and the
+    /// preferences save after the act. The
+    /// page quad repaints on the new paper
+    /// at once.
+    fn options_paper_click(&mut self, choice: PaperChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_paper_choice(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Paper colour: {}{}",
+                choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose the screen text smoothing
+    /// (batch 45): pin-gated, verified, and
+    /// saved like the paper colour. GPUI's
+    /// text rendering mode follows at the
+    /// next paint, application-wide.
+    fn options_smoothing_click(&mut self, choice: SmoothingChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_smoothing_choice(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Text smoothing: {}{}",
+                choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Toggle one formatting mark shown
+    /// while Show/Hide ¶ stands off (batch
+    /// 45): pin-gated, verified, and saved
+    /// like the proofing toggles; the marks
+    /// paint or clear at once.
+    fn options_mark_click(&mut self, mark: MarkToggle) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(on) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.options_state.as_ref())
+            .and_then(|state| state.as_ref().ok())
+            .map(|state| state.mark_on(mark))
+        else {
+            self.status = "Options unavailable — see the panel heading".into();
+            return;
+        };
+        let outcome = self.doc.borrow_mut().set_mark_toggle(mark, !on);
+        let result = outcome.map(|on| {
+            format!(
+                "{} {}{}",
+                mark.label(),
+                if on { "shown" } else { "hidden" },
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose the measurement units lengths
+    /// are shown in (batch 45), or follow
+    /// the region: pin-gated, verified, and
+    /// saved like the other choices. The
+    /// Page Setup and Picture panels show
+    /// and parse lengths in the unit in
+    /// effect from their next opening.
+    fn options_units_click(&mut self, units: Option<MeasurementUnit>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_measurement_units(units);
+        let result = outcome.map(|units| {
+            let effective = self.doc.borrow().length_format().unit;
+            format!(
+                "Measurement units: {}{}",
+                match units {
+                    Some(unit) => unit.label().to_string(),
+                    None => format!("follow the region ({})", effective.label().to_lowercase()),
+                },
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose the region (batch 45), or
+    /// follow the system: pin-gated,
+    /// verified, and saved like the other
+    /// choices. The row clicked carries its
+    /// whole choice, never an index into a
+    /// refreshed list.
+    fn options_region_click(&mut self, region: Option<String>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_region(region.as_deref());
+        let result = outcome.map(|region| {
+            let state = self.doc.borrow().options_state().ok();
+            format!(
+                "Region: {}{}",
+                match (&region, &state) {
+                    (Some(tag), _) => tag.clone(),
+                    (None, Some(state)) => {
+                        format!("follow the system ({})", state.effective_region)
+                    }
+                    (None, None) => "follow the system".to_string(),
+                },
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Page the region choices (batch 45):
+    /// panel state only, pin-gated like the
+    /// section switch, and the status
+    /// states the range shown.
+    fn options_region_page_click(&mut self, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            let total = region_choice_rows(
+                panel
+                    .options_state
+                    .as_ref()
+                    .and_then(|state| state.as_ref().ok()),
+            )
+            .len();
+            let wanted = (panel.options_region_page as isize + delta).max(0) as usize;
+            panel.options_region_page = nav_clamped_page(wanted, total, OPTIONS_REGION_PAGE_ROWS);
+            let (first, last) =
+                nav_page_range(panel.options_region_page, total, OPTIONS_REGION_PAGE_ROWS);
+            self.status = format!(
+                "Regions {first}–{last} of {total} (page {} of {})",
+                panel.options_region_page + 1,
+                nav_page_count(total, OPTIONS_REGION_PAGE_ROWS)
+            );
         }
         self.caret_on.set(true);
     }
@@ -14537,6 +14888,20 @@ impl Shell {
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Text smoothing (batch 45): the
+        // preference maps onto GPUI's text
+        // rendering mode one-to-one, applied
+        // every paint so a restored record, a
+        // panel act, and a document switch
+        // all stand as chosen. GPUI applies
+        // the mode application-wide — toolbar
+        // text follows the page text, as the
+        // panel and docs state.
+        cx.set_text_rendering_mode(match self.doc.borrow().text_smoothing() {
+            SmoothingChoice::System => TextRenderingMode::PlatformDefault,
+            SmoothingChoice::Grayscale => TextRenderingMode::Grayscale,
+            SmoothingChoice::Subpixel => TextRenderingMode::Subpixel,
+        });
         if self.painted_once && self.fixture_focus_toolbar {
             // Batch 15 screenshot evidence: real keyboard
             // focus on the first toolbar control, ring and
@@ -14730,6 +15095,22 @@ impl Render for Shell {
             self.painter.borrow().slot_cache_bytes() as f32 / 1e6,
         );
 
+        // Paper colour (batch 45): the tint
+        // under pages without a document
+        // background of their own; a document
+        // background in the scene paints over
+        // it.
+        let paper_rgb = self.doc.borrow().paper_rgb();
+        // Slot cache identity (Dot PR #62 P2): the
+        // document and paint generation the scenes
+        // below were extracted at, so a slot warmed
+        // before a paper/marks/squiggle change (or in
+        // another document) is never served after it
+        // at the same page/z/zoom.
+        let (doc_id, paint_generation) = {
+            let d = self.doc.borrow();
+            (d.id(), d.paint_generation())
+        };
         // Pre-extract scenes for visible pages (bridge cache hits on
         // repaint); painter borrows them inside the canvas closure.
         let scenes: Vec<(usize, f32, std::sync::Arc<wc_bridge::page_scene::PageScene>)> = pages
@@ -15866,7 +16247,7 @@ impl Render for Shell {
                     div()
                         .debug_selector(|| "picture-heading".to_string())
                         .text_color(rgb(palette::TEXT_HEADING))
-                        .child(picture_heading(panel.state.as_ref(), stale)),
+                        .child(picture_heading(panel.state.as_ref(), stale, panel.format)),
                 );
             for percent in [50.0_f32, 75.0, 125.0, 150.0] {
                 row = row.child(
@@ -15902,7 +16283,7 @@ impl Render for Shell {
                 .child(
                     field_el(
                         &panel.width,
-                        "Width (pt)",
+                        "Width",
                         panel.field == PictureField::Width,
                         "picture-width-field",
                         224.0,
@@ -15916,10 +16297,18 @@ impl Render for Shell {
                     })),
                 )
                 .child(
+                    div()
+                        .text_color(rgb(palette::TEXT_DIM))
+                        .child(panel.format.suffix().to_string()),
+                )
+                .child(
                     entry(
                         "picture-width-apply".to_string(),
                         "Set width".to_string(),
-                        "Set the picture width in points, proportions kept".to_string(),
+                        format!(
+                            "Set the picture width in {}, proportions kept",
+                            panel.format.unit.label().to_lowercase()
+                        ),
                     )
                     .on_click(cx.listener(|s, _, window, cx| {
                         if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
@@ -16045,12 +16434,12 @@ impl Render for Shell {
                         ),
                         preset.label().to_string(),
                         format!(
-                            "{} margins, top {} bottom {} left {} right {} points{}",
+                            "{} margins, top {} bottom {} left {} right {}{}",
                             preset.label(),
-                            pt_label(top),
-                            pt_label(bottom),
-                            pt_label(left),
-                            pt_label(right),
+                            panel.format.format(top),
+                            panel.format.format(bottom),
+                            panel.format.format(left),
+                            panel.format.format(right),
                             if preset == MarginPreset::Mirrored {
                                 ", mirror margins on"
                             } else {
@@ -16098,37 +16487,44 @@ impl Render for Shell {
                 .child(margin_field(
                     &panel.top,
                     "Top",
-                    "Top margin (pt)",
+                    "Top margin",
                     PageSetupField::Top,
                     "page-margin-top-field",
                 ))
                 .child(margin_field(
                     &panel.bottom,
                     "Bottom",
-                    "Bottom margin (pt)",
+                    "Bottom margin",
                     PageSetupField::Bottom,
                     "page-margin-bottom-field",
                 ))
                 .child(margin_field(
                     &panel.left,
                     "Left",
-                    "Left margin (pt)",
+                    "Left margin",
                     PageSetupField::Left,
                     "page-margin-left-field",
                 ))
                 .child(margin_field(
                     &panel.right,
                     "Right",
-                    "Right margin (pt)",
+                    "Right margin",
                     PageSetupField::Right,
                     "page-margin-right-field",
                 ))
-                .child(div().text_color(rgb(palette::TEXT_DIM)).child("pt"))
+                .child(
+                    div()
+                        .text_color(rgb(palette::TEXT_DIM))
+                        .child(panel.format.suffix().to_string()),
+                )
                 .child(
                     entry(
                         "page-margins-apply".to_string(),
                         "Apply margins".to_string(),
-                        "Apply the exact margins in points".to_string(),
+                        format!(
+                            "Apply the exact margins in {}",
+                            panel.format.unit.label().to_lowercase()
+                        ),
                         false,
                     )
                     .on_click(cx.listener(|s, _, window, cx| {
@@ -16229,16 +16625,23 @@ impl Render for Shell {
                 .child(margin_field(
                     &panel.space,
                     "Space",
-                    "Column space (pt)",
+                    "Column space",
                     PageSetupField::Space,
                     "page-column-space-field",
                 ))
-                .child(div().text_color(rgb(palette::TEXT_DIM)).child("pt"))
+                .child(
+                    div()
+                        .text_color(rgb(palette::TEXT_DIM))
+                        .child(panel.format.suffix().to_string()),
+                )
                 .child(
                     entry(
                         "page-column-space-apply".to_string(),
                         "Set space".to_string(),
-                        "Set the space between equal columns in points".to_string(),
+                        format!(
+                            "Set the space between equal columns in {}",
+                            panel.format.unit.label().to_lowercase()
+                        ),
                         false,
                     )
                     .on_click(cx.listener(|s, _, window, cx| {
@@ -16265,7 +16668,7 @@ impl Render for Shell {
                     div()
                         .debug_selector(|| "page-setup-heading".to_string())
                         .text_color(rgb(palette::TEXT_HEADING))
-                        .child(page_setup_heading(state, stale)),
+                        .child(page_setup_heading(state, stale, panel.format)),
                 )
                 .child(margins_row)
                 .child(exact_row)
@@ -22513,9 +22916,10 @@ LinksMode::AutoCorrect => {
                     if let Some(Err(e)) = &panel.options_state {
                         body = body.child(div().child(e.clone()));
                     }
-                    // Section switch: proofing or
-                    // editing, one at a time
-                    // inside the window.
+                    // Section switch: proofing,
+                    // editing, view, or regional,
+                    // one at a time inside the
+                    // window (batch 45).
                     let section = panel.options_section;
                     let mut section_row = div()
                         .flex()
@@ -22527,6 +22931,8 @@ LinksMode::AutoCorrect => {
                     for (value, name, selector) in [
                         (0u8, "Proofing", "options-section-proofing"),
                         (1, "Editing", "options-section-editing"),
+                        (2, "View", "options-section-view"),
+                        (3, "Regional", "options-section-regional"),
                     ] {
                         section_row = section_row.child(
                             entry(
@@ -22546,65 +22952,321 @@ LinksMode::AutoCorrect => {
                         );
                     }
                     body = body.child(section_row);
-                    let toggles: &[OptionsToggle] = if section == 1 {
-                        &OptionsToggle::EDITING
-                    } else {
-                        &OptionsToggle::PROOFING
+                    // One wrapped choice row: a
+                    // label, then a button per
+                    // choice with the standing one
+                    // checked. Every button carries
+                    // its whole choice, never an
+                    // index into a refreshed list.
+                    let choice_row = |label: &'static str| {
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child(label))
                     };
-                    let mut row = div()
-                        .flex()
-                        .flex_row()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .child(div().child(if section == 1 {
-                            "Editing:"
-                        } else {
-                            "Proofing:"
-                        }));
-                    for toggle in toggles {
-                        let toggle = *toggle;
-                        let on = state.is_some_and(|state| state.is_on(toggle));
-                        row = row.child(
-                            entry(
-                                format!("options-opt-{}", toggle.key()),
-                                format!("{} {}", if on { "✓" } else { "○" }, toggle.label()),
-                                format!(
-                                    "Turn {} {} — {}",
-                                    toggle.label(),
-                                    if on { "off" } else { "on" },
-                                    preferences.heading_phrase()
-                                ),
-                                state.is_some(),
-                            )
-                            .on_click(cx.listener(move |s, _, window, cx| {
-                                s.options_toggle_click(toggle);
-                                window.focus(&s.links_focus, cx);
-                                cx.notify();
-                            })),
-                        );
+                    match section {
+                        2 => {
+                            // View (batch 45): paper
+                            // colour, text smoothing,
+                            // and the formatting marks
+                            // always shown.
+                            let mut paper_row = choice_row("Paper colour:");
+                            for choice in PaperChoice::ALL {
+                                let standing =
+                                    state.is_some_and(|state| state.paper == choice);
+                                paper_row = paper_row.child(
+                                    entry(
+                                        format!("options-paper-{}", choice.key()),
+                                        format!(
+                                            "{} {}",
+                                            if standing { "✓" } else { "○" },
+                                            choice.label()
+                                        ),
+                                        format!(
+                                            "Paint pages on {} paper — {}",
+                                            choice.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_paper_click(choice);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(paper_row);
+                            let mut smoothing_row = choice_row("Text smoothing:");
+                            for choice in SmoothingChoice::ALL {
+                                let standing =
+                                    state.is_some_and(|state| state.smoothing == choice);
+                                smoothing_row = smoothing_row.child(
+                                    entry(
+                                        format!("options-smoothing-{}", choice.key()),
+                                        format!(
+                                            "{} {}",
+                                            if standing { "✓" } else { "○" },
+                                            choice.label()
+                                        ),
+                                        format!(
+                                            "Smooth text edges: {} — {}",
+                                            choice.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_smoothing_click(choice);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(smoothing_row);
+                            let mut marks_row =
+                                choice_row("Always show these formatting marks:");
+                            for mark in MarkToggle::ALL {
+                                let on = state.is_some_and(|state| state.mark_on(mark));
+                                marks_row = marks_row.child(
+                                    entry(
+                                        format!("options-mark-{}", mark.key()),
+                                        format!(
+                                            "{} {}",
+                                            if on { "✓" } else { "○" },
+                                            mark.label()
+                                        ),
+                                        format!(
+                                            "{} {} on the page — {}",
+                                            if on { "Hide" } else { "Show" },
+                                            mark.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_mark_click(mark);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(marks_row);
+                        }
+                        3 => {
+                            // Regional (batch 45):
+                            // measurement units, then
+                            // the region choices paged
+                            // so the section stays
+                            // inside the window.
+                            let mut units_row = choice_row("Measurement units:");
+                            let follow = state.is_some_and(|state| state.units.is_none());
+                            units_row = units_row.child(
+                                entry(
+                                    "options-units-auto".to_string(),
+                                    format!(
+                                        "{} Follow region{}",
+                                        if follow { "✓" } else { "○" },
+                                        state.map_or_else(String::new, |state| format!(
+                                            " ({})",
+                                            state.effective_unit.label().to_lowercase()
+                                        ))
+                                    ),
+                                    format!(
+                                        "Show lengths in the region's unit — {}",
+                                        preferences.heading_phrase()
+                                    ),
+                                    state.is_some(),
+                                )
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    s.options_units_click(None);
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            );
+                            for unit in MeasurementUnit::ALL {
+                                let standing =
+                                    state.is_some_and(|state| state.units == Some(unit));
+                                units_row = units_row.child(
+                                    entry(
+                                        format!("options-units-{}", unit.key()),
+                                        format!(
+                                            "{} {}",
+                                            if standing { "✓" } else { "○" },
+                                            unit.label()
+                                        ),
+                                        format!(
+                                            "Show lengths in {} — {}",
+                                            unit.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_units_click(Some(unit));
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(units_row);
+                            let rows = region_choice_rows(state);
+                            let page = nav_clamped_page(
+                                panel.options_region_page,
+                                rows.len(),
+                                OPTIONS_REGION_PAGE_ROWS,
+                            );
+                            let (first, last) =
+                                nav_page_range(page, rows.len(), OPTIONS_REGION_PAGE_ROWS);
+                            let mut region_row = choice_row("Region:");
+                            for (choice, label) in rows
+                                .into_iter()
+                                .skip(page * OPTIONS_REGION_PAGE_ROWS)
+                                .take(OPTIONS_REGION_PAGE_ROWS)
+                            {
+                                let standing = state.is_some_and(|state| {
+                                    state.region.as_deref() == choice.as_deref()
+                                });
+                                let selector = format!(
+                                    "options-region-{}",
+                                    choice.as_deref().unwrap_or("auto")
+                                );
+                                region_row = region_row.child(
+                                    entry(
+                                        selector,
+                                        format!(
+                                            "{} {label}",
+                                            if standing { "✓" } else { "○" }
+                                        ),
+                                        format!(
+                                            "Follow the {label} region — {}",
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_region_click(choice.clone());
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(region_row);
+                            body = body.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        entry(
+                                            "options-region-prev".to_string(),
+                                            "‹ Regions".to_string(),
+                                            "Show the previous page of regions".to_string(),
+                                            page > 0,
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            s.options_region_page_click(-1);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(div().child(format!(
+                                        "Regions {first}–{last} of {} (page {} of {})",
+                                        region_choice_rows(state).len(),
+                                        page + 1,
+                                        nav_page_count(
+                                            region_choice_rows(state).len(),
+                                            OPTIONS_REGION_PAGE_ROWS
+                                        )
+                                    )))
+                                    .child(
+                                        entry(
+                                            "options-region-next".to_string(),
+                                            "Regions ›".to_string(),
+                                            "Show the next page of regions".to_string(),
+                                            last < region_choice_rows(state).len(),
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            s.options_region_page_click(1);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    ),
+                            );
+                        }
+                        _ => {
+                            let toggles: &[OptionsToggle] = if section == 1 {
+                                &OptionsToggle::EDITING
+                            } else {
+                                &OptionsToggle::PROOFING
+                            };
+                            let mut row = choice_row(if section == 1 {
+                                "Editing:"
+                            } else {
+                                "Proofing:"
+                            });
+                            for toggle in toggles {
+                                let toggle = *toggle;
+                                let on = state.is_some_and(|state| state.is_on(toggle));
+                                row = row.child(
+                                    entry(
+                                        format!("options-opt-{}", toggle.key()),
+                                        format!(
+                                            "{} {}",
+                                            if on { "✓" } else { "○" },
+                                            toggle.label()
+                                        ),
+                                        format!(
+                                            "Turn {} {} — {}",
+                                            toggle.label(),
+                                            if on { "off" } else { "on" },
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_toggle_click(toggle);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(row);
+                        }
                     }
-                    body = body.child(row);
                     body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
                         format!(
-                            "{}. Every toggle here takes effect as it stands: \
+                            "{}. Every setting here takes effect as it stands: \
                              check spelling and grammar marking paint or clear \
                              the squiggles, the three skips leave uppercase \
                              words, words with numbers, and Internet addresses \
                              unflagged, typing replaces the selection or lands \
                              in front of it, overtype replaces the characters \
                              after the caret, and the Insert key switches \
-                             overtype only while its option stands on. There \
-                             are no language, dictionary-folder, units, region, \
-                             paper-colour, text-smoothing, or formatting-mark \
-                             settings here — nothing in this frontend would \
-                             honour them yet, so no dead toggle stands in \
-                             their place; the proofing language itself is the \
-                             toolbar Language menu, AutoCorrect has its own \
-                             panel, Print Markup stands in the Print panel, \
+                             overtype only while its option stands on. Paper \
+                             colour tints pages without a document background; \
+                             text smoothing sets how glyph edges are drawn \
+                             (application-wide in this frontend, toolbar text \
+                             included); the formatting marks paint on the page, \
+                             hidden text joining the layout while it stands on. \
+                             Measurement units and region decide how the Page \
+                             Setup and Picture panels show and read lengths — \
+                             the region's paper and decimal separator included \
+                             — while font sizes stay in points. There are no \
+                             detect-language, Read Mode page-colour, or \
+                             dictionary-folder settings here — nothing in this \
+                             frontend would honour them yet, so no dead toggle \
+                             stands in their place; the proofing language itself \
+                             is the toolbar Language menu, AutoCorrect has its \
+                             own panel, Print Markup stands in the Print panel, \
                              and the word-count scope in Statistics. Enter \
-                             reloads; Tab does nothing — neither section \
-                             paints a field.",
+                             reloads; Tab does nothing — no section paints a \
+                             field.",
                             preferences.panel_note("Options")
                         ),
                     ))
@@ -24545,7 +25207,12 @@ LinksMode::AutoCorrect => {
                                             / 2.0)
                                             .max(16.0));
                                     let y = bounds.origin.y + px(off - scroll_y);
-                                    // Paper + shadow.
+                                    // Paper + shadow. The
+                                    // paper stands in the
+                                    // chosen colour (batch
+                                    // 45); a document
+                                    // background in the
+                                    // scene paints over it.
                                     window.paint_quad(fill(
                                         Bounds {
                                             origin: point(x + px(3.0), y + px(3.0)),
@@ -24558,7 +25225,7 @@ LinksMode::AutoCorrect => {
                                             origin: point(x, y),
                                             size: size(px(pw * zoom), px(ph * zoom)),
                                         },
-                                        rgb(0xffffff),
+                                        rgb(paper_rgb),
                                     ));
                                     // Find highlights under the
                                     // glyphs: every match yellow,
@@ -24627,6 +25294,8 @@ LinksMode::AutoCorrect => {
                                         cx,
                                         scene,
                                         PaintTarget {
+                                            doc_id,
+                                            paint_generation,
                                             page: *page,
                                             origin: point(x, y),
                                             scale: zoom,
@@ -24878,6 +25547,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH41"),
         env_flag_named("WC_DEMO_BATCH43"),
         env_flag_named("WC_DEMO_BATCH44"),
+        env_flag_named("WC_DEMO_BATCH45"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -24914,7 +25584,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH40")
             || env_flag_named("WC_DEMO_BATCH41")
             || env_flag_named("WC_DEMO_BATCH43")
-            || env_flag_named("WC_DEMO_BATCH44"))
+            || env_flag_named("WC_DEMO_BATCH44")
+            || env_flag_named("WC_DEMO_BATCH45"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -26166,6 +26837,7 @@ mod tests {
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             None
         );
@@ -26175,6 +26847,7 @@ mod tests {
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
+                false,
             ),
             None
         );
@@ -26184,7 +26857,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             None
         );
@@ -26194,7 +26867,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -26232,6 +26905,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             })
         );
         assert_eq!(
@@ -26239,7 +26913,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -26277,6 +26951,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             })
         );
         assert_eq!(
@@ -26284,7 +26959,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -26322,6 +26997,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             })
         );
         assert_eq!(
@@ -26329,7 +27005,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -26367,6 +27043,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             })
         );
         assert_eq!(
@@ -26374,7 +27051,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -26412,6 +27089,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             })
         );
     }
@@ -26518,6 +27196,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -26571,6 +27250,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -26662,6 +27342,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -27077,6 +27758,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         assert_eq!(
@@ -28012,7 +28694,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -28050,6 +28732,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             })
         );
     }
@@ -28502,7 +29185,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -28539,7 +29222,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -28918,7 +29601,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -29358,7 +30041,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -29370,7 +30053,17 @@ mod tests {
             "resized to 150%: {state:?}"
         );
         assert_eq!(state.alt, "Teal to orange gradient");
-        assert!(picture_heading(Some(&state), false).contains("135"));
+        assert!(
+            picture_heading(
+                Some(&state),
+                false,
+                LengthFormat {
+                    unit: MeasurementUnit::Points,
+                    decimal: '.',
+                },
+            )
+            .contains("135")
+        );
         assert_eq!(control_spec("Picture").0, "Picture panel");
         assert_eq!(control_spec("Header").0, "Edit header");
         assert_eq!(control_spec("Close H/F").2, Some("Esc"));
@@ -29442,7 +30135,7 @@ mod tests {
         // Exact width field.
         click(cx, "picture-width-field");
         cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_keystrokes("180");
+        cx.simulate_keystrokes("180pt");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let width = view.read_with(cx, |shell, _| {
@@ -29463,7 +30156,7 @@ mod tests {
         });
         click(cx, "picture-width-field");
         cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_keystrokes("1");
+        cx.simulate_keystrokes("1pt");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         let (state, status) = view.read_with(cx, |shell, _| {
@@ -29632,24 +30325,44 @@ mod tests {
     }
 
     #[test]
-    fn pt_label_keeps_fractions() {
-        // Dot PR #36 P3: fractional points report as
-        // themselves, never rounded to a whole point.
-        assert_eq!(pt_label(135.0), "135");
-        assert_eq!(pt_label(180.5), "180.5");
-        assert_eq!(pt_label(63.25), "63.25");
-        assert_eq!(pt_label(0.0), "0");
-        assert_eq!(pt_label(-72.0), "-72");
-        assert_eq!(pt_label(-0.001), "0");
+    fn length_format_keeps_fractions() {
+        // Dot PR #36 P3, in the unit in
+        // effect (batch 45): fractional
+        // lengths report as themselves, never
+        // rounded to a whole unit.
+        let points = LengthFormat {
+            unit: MeasurementUnit::Points,
+            decimal: '.',
+        };
+        assert_eq!(points.number(135.0), "135");
+        assert_eq!(points.number(180.5), "180.5");
+        assert_eq!(points.number(63.25), "63.25");
+        assert_eq!(points.number(0.0), "0");
+        assert_eq!(points.number(-72.0), "-72");
+        assert_eq!(points.number(-0.001), "0");
+        assert_eq!(points.format(180.5), "180.5 pt");
         let state = PictureState {
             width_pt: 180.5,
             height_pt: 120.25,
             alt: "x".into(),
         };
         assert!(
-            picture_heading(Some(&state), false).contains("180.5 × 120.25 pt"),
+            picture_heading(Some(&state), false, points).contains("180.5 pt × 120.25 pt"),
             "{}",
-            picture_heading(Some(&state), false)
+            picture_heading(Some(&state), false, points)
+        );
+        // The region's decimal separator and
+        // unit stand in the heading as they
+        // stand in the fields.
+        let centimetres = LengthFormat {
+            unit: MeasurementUnit::Centimeters,
+            decimal: ',',
+        };
+        assert_eq!(centimetres.format(72.0), "2,54 cm");
+        assert!(
+            picture_heading(Some(&state), false, centimetres).contains("6,37 cm"),
+            "{}",
+            picture_heading(Some(&state), false, centimetres)
         );
     }
 
@@ -29659,7 +30372,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -29669,8 +30382,15 @@ mod tests {
         assert!(state.landscape, "{state:?}");
         assert_eq!(state.margin_preset(), Some(MarginPreset::Narrow));
         assert_eq!(state.columns, 2);
-        let heading = page_setup_heading(&state, false);
-        assert!(heading.contains("landscape 792 × 612 pt"), "{heading}");
+        let heading = page_setup_heading(
+            &state,
+            false,
+            LengthFormat {
+                unit: MeasurementUnit::Points,
+                decimal: '.',
+            },
+        );
+        assert!(heading.contains("landscape 792 pt × 612 pt"), "{heading}");
         assert!(heading.contains("2 columns"), "{heading}");
         assert_eq!(control_spec("Page setup").0, "Page setup panel");
     }
@@ -29713,7 +30433,7 @@ mod tests {
         let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
         click(cx, "page-margin-top-field");
         cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_keystrokes("54.5");
+        cx.simulate_keystrokes("54.5pt");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(
@@ -29723,7 +30443,7 @@ mod tests {
         );
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
-                .contains("T54.5"),
+                .contains("T0.76"),
             "status keeps the fraction"
         );
         assert_eq!(
@@ -29736,7 +30456,7 @@ mod tests {
         let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
         click(cx, "page-margin-left-field");
         cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_keystrokes("600");
+        cx.simulate_keystrokes("600pt");
         click(cx, "page-margins-apply");
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
@@ -29754,7 +30474,7 @@ mod tests {
         // unapplied margins on purpose).
         click(cx, "page-margin-left-field");
         cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_keystrokes("36");
+        cx.simulate_keystrokes("36pt");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
 
@@ -29776,7 +30496,7 @@ mod tests {
         assert_eq!(state(cx).columns, 3);
         click(cx, "page-column-space-field");
         cx.simulate_keystrokes("ctrl-a");
-        cx.simulate_keystrokes("18");
+        cx.simulate_keystrokes("18pt");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!((state(cx).column_space_pt - 18.0).abs() < 0.01);
@@ -29814,7 +30534,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -30033,7 +30753,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -30537,7 +31257,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -30781,7 +31501,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -31012,7 +31732,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -31178,7 +31898,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -31356,7 +32076,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -31535,7 +32255,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -31701,7 +32421,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -31929,13 +32649,13 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
         let mut doc = DocumentView::sample();
         apply_demo_fixture(&mut doc, fixture);
-        let state = doc.print_state();
+        let state = doc.print_state(doc.print_markup_pref());
         assert!(state.pages >= 3, "fixture pages: {state:?}");
         assert!(state.print_markup, "fixture markup on: {state:?}");
         assert_eq!(control_spec("Print").0, "Print panel");
@@ -32065,7 +32785,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -32206,7 +32926,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -32353,7 +33073,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -32704,7 +33424,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -33056,7 +33776,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -33232,7 +33952,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -33481,7 +34201,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -33637,7 +34357,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -33813,7 +34533,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -34014,7 +34734,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false,
+            false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -34395,7 +35115,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false,
+            false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -35330,7 +36050,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false,
+            false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -35614,8 +36334,9 @@ mod tests {
         // than claiming saved.
         assert_eq!(
             links_heading(&panel, false, &standing),
-            "Options — 6 of 8 proofing and editing options on; \
-             options live in this session only, not saved"
+            "Options — 6 of 8 proofing and editing options on; paper document \
+             background, lengths in inches (en-US); options live in this \
+             session only, not saved"
         );
         doc.set_options_toggle(OptionsToggle::IgnoreInternet, false)
             .unwrap();
@@ -35632,11 +36353,11 @@ mod tests {
         );
         assert_eq!(control_spec("Options").0, "Options panel");
         assert_eq!(control_spec("Options").2, None);
-        // No field paints in either section.
-        panel.options_section = 0;
-        assert!(!panel.active_field_visible());
-        panel.options_section = 1;
-        assert!(!panel.active_field_visible());
+        // No field paints in any section.
+        for section in 0..=3 {
+            panel.options_section = section;
+            assert!(!panel.active_field_visible(), "section {section}");
+        }
     }
 
     #[test]
@@ -35645,7 +36366,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true,
+            true, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);
@@ -35843,6 +36564,265 @@ mod tests {
                 .unwrap()
                 .is_on(OptionsToggle::CheckSpelling),
             "restored options stand on"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch45_fixture_arms_view_panel() {
+        let fixture = DemoFixture {
+            batch45: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.options_state().unwrap();
+        assert_eq!(state.paper, PaperChoice::Cream);
+        assert!(state.mark_on(MarkToggle::Spaces));
+        assert!(state.mark_on(MarkToggle::Paragraphs));
+        assert_eq!(state.region.as_deref(), Some("id-ID"));
+        assert_eq!(state.units, Some(MeasurementUnit::Centimeters));
+        assert_eq!(state.decimal, ',');
+        assert_eq!(doc.length_format().format(72.0), "2,54 cm");
+        // A standing region outside the
+        // curated list paints as its own row;
+        // a curated one adds no duplicate.
+        let mut custom = state.clone();
+        custom.region = Some("pl-PL".into());
+        let rows = region_choice_rows(Some(&custom));
+        assert_eq!(rows.len(), REGION_CHOICES.len() + 2);
+        assert_eq!(rows.last().unwrap().0.as_deref(), Some("pl-PL"));
+        assert_eq!(
+            region_choice_rows(Some(&state)).len(),
+            REGION_CHOICES.len() + 1
+        );
+    }
+
+    /// Batch 45 view / regional options
+    /// through real GPUI dispatch: the
+    /// fixture panel stands on View over
+    /// cream paper, choices move paper,
+    /// smoothing, and a mark, the Regional
+    /// section sets units and pages to a
+    /// region, and typing / Tab submit
+    /// nothing (no section paints a field).
+    /// The fixture saves no preferences, so
+    /// every status states session-only.
+    #[gpui::test]
+    fn gpui_dispatch_options_view_and_regional(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch45: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        assert_eq!(state(cx).paper, PaperChoice::Cream);
+        assert!(
+            cx.debug_bounds("options-paper-cream").is_some(),
+            "fixture opens the panel on View"
+        );
+
+        click(cx, "options-paper-green");
+        assert_eq!(state(cx).paper, PaperChoice::Green);
+        assert!(
+            status(cx).contains("Paper colour: Soft green"),
+            "{}",
+            status(cx)
+        );
+        assert!(status(cx).contains("this session only"), "{}", status(cx));
+        click(cx, "options-smoothing-grayscale");
+        assert_eq!(state(cx).smoothing, SmoothingChoice::Grayscale);
+        click(cx, "options-mark-tabs");
+        assert!(state(cx).mark_on(MarkToggle::Tabs));
+
+        // Regional: units, then page to the
+        // last regions and choose Japan.
+        click(cx, "options-section-regional");
+        click(cx, "options-units-points");
+        assert_eq!(state(cx).units, Some(MeasurementUnit::Points));
+        assert!(
+            status(cx).contains("Measurement units: Points"),
+            "{}",
+            status(cx)
+        );
+        click(cx, "options-region-next");
+        assert!(status(cx).contains("Regions 7–9 of 9"), "{}", status(cx));
+        click(cx, "options-region-ja-JP");
+        assert_eq!(state(cx).region.as_deref(), Some("ja-JP"));
+        assert_eq!(state(cx).region_paper, "A4");
+        // The unit choice stands over the new
+        // region; its decimal separator is a
+        // point.
+        assert_eq!(state(cx).effective_unit, MeasurementUnit::Points);
+        assert_eq!(state(cx).decimal, '.');
+
+        // Tab and typing submit nothing; Enter
+        // reloads on the same section.
+        for keys in ["tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(state(cx).region.as_deref(), Some("ja-JP"));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(status(cx).contains("Options:"), "{}", status(cx));
+        assert!(
+            cx.debug_bounds("options-units-points").is_some(),
+            "reload keeps the Regional section"
+        );
+    }
+
+    /// Batch 45 P3 oracle: a stale Options
+    /// pin stays stale through the toolbar
+    /// Spellcheck refresh. The selection and
+    /// the content revision move under the
+    /// open panel; the toolbar toggle
+    /// refreshes the preference snapshot
+    /// (batch 44) without re-pinning, so the
+    /// next Options click still refuses —
+    /// no preference state and no file bytes
+    /// move — until Reload re-snapshots on
+    /// the same section, after which the
+    /// same click lands and saves.
+    #[gpui::test]
+    fn gpui_dispatch_options_stale_pin_survives_toolbar_refresh(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-options-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                None,
+                Some(path.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+
+        click(cx, "toolbar-Options");
+        click(cx, "options-section-regional");
+        assert_eq!(state(cx).units, None);
+
+        // The document moves under the open
+        // panel: an edit bumps the content
+        // revision and moves the selection,
+        // so the pin stands stale.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            shell
+                .doc
+                .borrow_mut()
+                .insert_text(" Stale pin oracle.")
+                .unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+
+        // The toolbar Spellcheck toggle
+        // refreshes the open panel's snapshot
+        // and saves — without re-pinning it.
+        click(cx, "toolbar-Spellcheck");
+        assert!(
+            !state(cx).is_on(OptionsToggle::CheckSpelling),
+            "the snapshot followed the toolbar act"
+        );
+        assert!(
+            cx.debug_bounds("options-units-points").is_some(),
+            "the panel still stands on Regional"
+        );
+        let file_before = std::fs::read(&path).expect("toolbar act saved the record");
+        let record_before =
+            view.read_with(cx, |shell, _| shell.doc.borrow().preferences_snapshot());
+
+        // The stale click refuses: status
+        // names it, and neither the session
+        // record nor the file moves.
+        click(cx, "options-units-points");
+        assert!(
+            status(cx).contains("changed since the panel opened"),
+            "{}",
+            status(cx)
+        );
+        assert_eq!(state(cx).units, None, "the refused click chose nothing");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().preferences_snapshot()),
+            record_before,
+            "no preference state moved"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            file_before,
+            "no file bytes moved"
+        );
+
+        // Reload re-snapshots on the same
+        // section; the same click now lands
+        // and saves.
+        click(cx, "options-reload");
+        assert!(status(cx).contains("Options:"), "{}", status(cx));
+        assert!(
+            cx.debug_bounds("options-units-points").is_some(),
+            "reload keeps the Regional section"
+        );
+        click(cx, "options-units-points");
+        assert_eq!(state(cx).units, Some(MeasurementUnit::Points));
+        assert!(
+            status(cx).contains("saved to preferences"),
+            "{}",
+            status(cx)
+        );
+        let PreferencesLoad::Loaded(saved) = load_preferences(&path) else {
+            panic!("preferences file stands after the panel act");
+        };
+        let mut restarted = DocumentView::sample();
+        restarted.restore_preferences(saved);
+        assert_eq!(
+            restarted.options_state().unwrap().units,
+            Some(MeasurementUnit::Points),
+            "the file reloads with points standing"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

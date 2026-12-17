@@ -42,10 +42,10 @@ fn settings(range: PrintRange) -> PrintSettings {
 fn state_ranges_parity_copies_and_not_a_save() {
     let dir = temp_dir("ranges");
     let mut v = four_pages();
-    // State describes the screen layout: four pages,
+    // State describes the print layout: four pages,
     // caret on page 1, no selection, markup off, and
     // the fixture edits stand dirty.
-    let state = v.print_state();
+    let state = v.print_state(false);
     assert_eq!(state.pages, 4);
     assert_eq!(state.caret_page, 1);
     assert_eq!(
@@ -57,7 +57,7 @@ fn state_ranges_parity_copies_and_not_a_save() {
     assert!(state.dirty);
     // Selecting all spans every page in the state.
     v.select_all().unwrap();
-    let state = v.print_state();
+    let state = v.print_state(false);
     assert!(state.has_selection);
     assert_eq!(
         (state.selection_first_page, state.selection_last_page),
@@ -98,7 +98,7 @@ fn state_ranges_parity_copies_and_not_a_save() {
     // Current page follows the caret; selection at a
     // collapsed caret is the caret page, honestly.
     v.nav("caret.docEnd", false).unwrap();
-    assert_eq!(v.print_state().caret_page, 4);
+    assert_eq!(v.print_state(false).caret_page, 4);
     let outcome = v
         .print_to_pdf(&settings(PrintRange::Current), &dir.join("current.pdf"))
         .unwrap();
@@ -255,7 +255,8 @@ fn imposition_paper_and_markup_shape_the_pdf() {
     let content = v.content_revision();
     let dirty = v.dirty();
     assert!(v.set_print_markup(true).unwrap());
-    assert!(v.print_state().print_markup);
+    assert!(v.print_markup_pref());
+    assert!(v.print_state(true).print_markup);
     assert_eq!(v.content_revision(), content, "markup pref edits nothing");
     assert_eq!(v.dirty(), dirty);
     let mut job = settings(PrintRange::All);
@@ -271,7 +272,8 @@ fn imposition_paper_and_markup_shape_the_pdf() {
         "markup prints the comment"
     );
     assert!(!v.set_print_markup(false).unwrap());
-    assert!(!v.print_state().print_markup);
+    assert!(!v.print_markup_pref());
+    assert!(!v.print_state(false).print_markup);
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -345,7 +347,7 @@ fn current_page_is_caret_not_selection_span() {
         anchor: two.clone(),
         focus: three.clone(),
     };
-    let state = v.print_state();
+    let state = v.print_state(false);
     assert!(state.has_selection);
     assert_eq!(state.caret_page, 3, "forward caret is the focus page");
     assert_eq!(
@@ -383,7 +385,7 @@ fn current_page_is_caret_not_selection_span() {
         anchor: three.clone(),
         focus: two.clone(),
     };
-    let state = v.print_state();
+    let state = v.print_state(false);
     assert!(state.has_selection);
     assert_eq!(state.caret_page, 2, "reverse caret is the focus page");
     assert_eq!(
@@ -413,5 +415,114 @@ fn current_page_is_caret_not_selection_span() {
     );
     assert_eq!(v.session.sel.anchor, three, "printing moves no anchor");
     assert_eq!(v.session.sel.focus, two, "printing moves no caret");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// Dot PR #62 P2: hidden text shown on screen by its
+/// formatting mark moves the screen pagination, but
+/// the print panel indication and every range stand
+/// on the print layout, where the hidden text takes
+/// no space. The fixture's visible tail stands pages
+/// later on screen than in print; the heading state
+/// names the print page, Current/Selection/All export
+/// the print page's actual content (byte-identical to
+/// an explicit Custom page 1, not merely the same
+/// count), a custom page that exists only on screen
+/// refuses against the print count, and the same
+/// holds under Print Markup on — the indication is
+/// read under the job's own Markup choice.
+#[test]
+fn hidden_text_moves_screen_but_print_state_and_ranges_stand_in_print_layout() {
+    let dir = temp_dir("hidden-print-layout");
+    let mut v = DocumentView::from_session(
+        Session::new(wordcraft_engine::doc::Document::from_text("PrintAlpha")),
+        "b45-hidden".into(),
+    );
+    v.session.doc.core.created = "2026-01-01T00:00:00Z".into();
+    v.nav("caret.docEnd", false).unwrap();
+    v.new_paragraph().unwrap();
+    let hidden = "hiddenword ".repeat(1500);
+    v.insert_text(&hidden).unwrap();
+    v.set_paragraph_selection_bytes(0, hidden.len());
+    v.run("format.hidden", serde_json::json!({ "value": true }))
+        .unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    v.new_paragraph().unwrap();
+    v.insert_text("PrintBeta").unwrap();
+    // Show hidden text on screen: it joins the screen
+    // layout and pushes PrintBeta off the first page.
+    v.set_mark_toggle(MarkToggle::Hidden, true).unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(
+        v.page_count() > 1,
+        "hidden text paginates the screen: {} pages",
+        v.page_count()
+    );
+    assert!(
+        v.caret_rect().expect("caret").0 > 0,
+        "caret stands past screen page 1"
+    );
+
+    // The indication stands in the print layout under
+    // either Markup choice: one print page, caret and
+    // the whole selection on it.
+    v.select_all().unwrap();
+    for markup in [false, true] {
+        let state = v.print_state(markup);
+        assert_eq!(state.pages, 1, "print pages, markup {markup}: {state:?}");
+        assert_eq!(state.caret_page, 1, "print caret page, markup {markup}");
+        assert!(state.has_selection);
+        assert_eq!(
+            (state.selection_first_page, state.selection_last_page),
+            (1, 1),
+            "print selection span, markup {markup}"
+        );
+        assert_eq!(state.print_markup, markup);
+    }
+    assert!(
+        v.page_count() > 1,
+        "reading print state moves no screen layout"
+    );
+
+    // Content, not count: Current (caret at PrintBeta),
+    // Selection (the whole document), and All each
+    // export exactly the explicit print page 1 — the
+    // page holding PrintAlpha and PrintBeta — under
+    // the same Markup choice.
+    for markup in [false, true] {
+        let mut reference_job = settings(PrintRange::Custom);
+        reference_job.pages = "1".into();
+        reference_job.markup = markup;
+        let reference = dir.join(format!("ref-{markup}.pdf"));
+        assert_eq!(
+            v.print_to_pdf(&reference_job, &reference).unwrap().chosen,
+            1
+        );
+        let reference_bytes = std::fs::read(&reference).unwrap();
+        for range in [PrintRange::Current, PrintRange::Selection, PrintRange::All] {
+            let mut job = settings(range);
+            job.markup = markup;
+            let pdf = dir.join(format!("{range:?}-{markup}.pdf"));
+            let outcome = v.print_to_pdf(&job, &pdf).unwrap();
+            assert_eq!(outcome.chosen, 1, "{range:?} markup {markup}");
+            assert_eq!(
+                std::fs::read(&pdf).unwrap(),
+                reference_bytes,
+                "{range:?} markup {markup} exports print page 1 itself"
+            );
+        }
+    }
+
+    // A custom page that exists only on screen refuses
+    // against the print count and writes nothing.
+    let mut job = settings(PrintRange::Custom);
+    job.pages = "2".into();
+    let refused = dir.join("screen-only-page.pdf");
+    let err = v.print_to_pdf(&job, &refused).unwrap_err();
+    assert!(
+        err.contains("doesn't exist") && err.contains("1 page"),
+        "custom range validates on print pages: {err}"
+    );
+    assert!(!refused.exists(), "refusal wrote a file");
     std::fs::remove_dir_all(&dir).ok();
 }

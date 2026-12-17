@@ -623,11 +623,14 @@ impl AutoCorrectState {
 /// layout's proofing, typing-replaces and
 /// overtype feed the engine's typing path,
 /// and the Insert key switch is honoured by
-/// the shell's key handling. Preferences
-/// with no live consumer here (detect
-/// language, measurement units, region,
-/// paper colour, text smoothing, formatting
-/// marks) stand unexposed rather than as
+/// the shell's key handling. The view and
+/// regional preferences with a live
+/// consumer joined in batch 45 (paper
+/// colour, text smoothing, formatting
+/// marks, measurement units, region);
+/// preferences still without one here
+/// (detect language, Read Mode page
+/// colour) stand unexposed rather than as
 /// dead toggles; see `docs/OPTIONS.md`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum OptionsToggle {
@@ -702,13 +705,340 @@ impl OptionsToggle {
     }
 }
 
+/// Screen paper colour (batch 45, engine
+/// `view.paperColor`): the tint painted
+/// under pages without a document
+/// background of their own. Screen only —
+/// never in the document, a print, or an
+/// export; a document background still
+/// paints over it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum PaperChoice {
+    #[default]
+    Document,
+    Green,
+    Cream,
+    Gray,
+}
+
+impl PaperChoice {
+    pub const ALL: [PaperChoice; 4] = [
+        PaperChoice::Document,
+        PaperChoice::Green,
+        PaperChoice::Cream,
+        PaperChoice::Gray,
+    ];
+
+    /// The engine's own label for the choice.
+    pub fn label(self) -> &'static str {
+        match self {
+            PaperChoice::Document => "Document background",
+            PaperChoice::Green => "Soft green",
+            PaperChoice::Cream => "Warm cream",
+            PaperChoice::Gray => "Soft gray",
+        }
+    }
+
+    /// The engine command's value.
+    pub fn key(self) -> &'static str {
+        match self {
+            PaperChoice::Document => "document",
+            PaperChoice::Green => "green",
+            PaperChoice::Cream => "cream",
+            PaperChoice::Gray => "gray",
+        }
+    }
+
+    fn engine(self) -> wordcraft_engine::cmd::view::PaperColor {
+        use wordcraft_engine::cmd::view::PaperColor;
+        match self {
+            PaperChoice::Document => PaperColor::Document,
+            PaperChoice::Green => PaperColor::Green,
+            PaperChoice::Cream => PaperColor::Cream,
+            PaperChoice::Gray => PaperColor::Gray,
+        }
+    }
+
+    fn from_engine(color: wordcraft_engine::cmd::view::PaperColor) -> Self {
+        use wordcraft_engine::cmd::view::PaperColor;
+        match color {
+            PaperColor::Document => PaperChoice::Document,
+            PaperColor::Green => PaperChoice::Green,
+            PaperColor::Cream => PaperChoice::Cream,
+            PaperColor::Gray => PaperChoice::Gray,
+        }
+    }
+
+    /// The paper as `0xRRGGBB`, the engine's
+    /// own colour for the choice (white for
+    /// the document background, whose own
+    /// fill paints over it where it stands).
+    pub fn rgb(self) -> u32 {
+        let color = self.engine().color();
+        (u32::from(color.0) << 16) | (u32::from(color.1) << 8) | u32::from(color.2)
+    }
+}
+
+/// Screen text smoothing (batch 45, engine
+/// `view.textSmoothing`): how glyph edges
+/// are antialiased. The shell maps it onto
+/// GPUI's text rendering mode one-to-one
+/// (system, grayscale, subpixel); GPUI
+/// applies that mode application-wide, so
+/// the toolbar text follows the page text
+/// — stated in the panel and docs rather
+/// than dressed as page-only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SmoothingChoice {
+    #[default]
+    System,
+    Grayscale,
+    Subpixel,
+}
+
+impl SmoothingChoice {
+    pub const ALL: [SmoothingChoice; 3] = [
+        SmoothingChoice::System,
+        SmoothingChoice::Grayscale,
+        SmoothingChoice::Subpixel,
+    ];
+
+    /// The engine's own label for the choice.
+    pub fn label(self) -> &'static str {
+        match self {
+            SmoothingChoice::System => "Use system setting",
+            SmoothingChoice::Grayscale => "Grayscale",
+            SmoothingChoice::Subpixel => "Subpixel (LCD)",
+        }
+    }
+
+    /// The engine command's value.
+    pub fn key(self) -> &'static str {
+        match self {
+            SmoothingChoice::System => "system",
+            SmoothingChoice::Grayscale => "grayscale",
+            SmoothingChoice::Subpixel => "subpixel",
+        }
+    }
+
+    fn engine(self) -> wordcraft_engine::cmd::view::TextSmoothing {
+        use wordcraft_engine::cmd::view::TextSmoothing;
+        match self {
+            SmoothingChoice::System => TextSmoothing::System,
+            SmoothingChoice::Grayscale => TextSmoothing::Grayscale,
+            SmoothingChoice::Subpixel => TextSmoothing::Subpixel,
+        }
+    }
+
+    fn from_engine(smoothing: wordcraft_engine::cmd::view::TextSmoothing) -> Self {
+        use wordcraft_engine::cmd::view::TextSmoothing;
+        match smoothing {
+            TextSmoothing::System => SmoothingChoice::System,
+            TextSmoothing::Grayscale => SmoothingChoice::Grayscale,
+            TextSmoothing::Subpixel => SmoothingChoice::Subpixel,
+        }
+    }
+}
+
+/// One formatting mark shown even while
+/// Show/Hide ¶ stands off (batch 45,
+/// engine `file.options` `marks`): the
+/// painter draws the chosen marks on the
+/// page, and hidden text joins the layout
+/// while its mark stands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkToggle {
+    Tabs,
+    Spaces,
+    Paragraphs,
+    Hidden,
+}
+
+impl MarkToggle {
+    pub const ALL: [MarkToggle; 4] = [
+        MarkToggle::Tabs,
+        MarkToggle::Spaces,
+        MarkToggle::Paragraphs,
+        MarkToggle::Hidden,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MarkToggle::Tabs => "Tab characters",
+            MarkToggle::Spaces => "Spaces",
+            MarkToggle::Paragraphs => "Paragraph marks",
+            MarkToggle::Hidden => "Hidden text",
+        }
+    }
+
+    /// The engine command's `marks` key.
+    pub fn key(self) -> &'static str {
+        match self {
+            MarkToggle::Tabs => "tabs",
+            MarkToggle::Spaces => "spaces",
+            MarkToggle::Paragraphs => "paragraphs",
+            MarkToggle::Hidden => "hidden",
+        }
+    }
+}
+
+/// A measurement unit lengths are shown in
+/// (batch 45, engine `file.options`
+/// `units`): the Page Setup and Picture
+/// panels display and parse their lengths
+/// in the unit in effect. Font sizes stay
+/// in points, as in Word.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum MeasurementUnit {
+    #[default]
+    Inches,
+    Centimeters,
+    Millimeters,
+    Points,
+    Picas,
+}
+
+impl MeasurementUnit {
+    pub const ALL: [MeasurementUnit; 5] = [
+        MeasurementUnit::Inches,
+        MeasurementUnit::Centimeters,
+        MeasurementUnit::Millimeters,
+        MeasurementUnit::Points,
+        MeasurementUnit::Picas,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MeasurementUnit::Inches => "Inches",
+            MeasurementUnit::Centimeters => "Centimeters",
+            MeasurementUnit::Millimeters => "Millimeters",
+            MeasurementUnit::Points => "Points",
+            MeasurementUnit::Picas => "Picas",
+        }
+    }
+
+    /// The engine command's value.
+    pub fn key(self) -> &'static str {
+        match self {
+            MeasurementUnit::Inches => "inches",
+            MeasurementUnit::Centimeters => "centimeters",
+            MeasurementUnit::Millimeters => "millimeters",
+            MeasurementUnit::Points => "points",
+            MeasurementUnit::Picas => "picas",
+        }
+    }
+
+    fn engine(self) -> wordcraft_geom::Unit {
+        match self {
+            MeasurementUnit::Inches => wordcraft_geom::Unit::Inches,
+            MeasurementUnit::Centimeters => wordcraft_geom::Unit::Centimeters,
+            MeasurementUnit::Millimeters => wordcraft_geom::Unit::Millimeters,
+            MeasurementUnit::Points => wordcraft_geom::Unit::Points,
+            MeasurementUnit::Picas => wordcraft_geom::Unit::Picas,
+        }
+    }
+
+    fn from_engine(unit: wordcraft_geom::Unit) -> Self {
+        match unit {
+            wordcraft_geom::Unit::Inches => MeasurementUnit::Inches,
+            wordcraft_geom::Unit::Centimeters => MeasurementUnit::Centimeters,
+            wordcraft_geom::Unit::Millimeters => MeasurementUnit::Millimeters,
+            wordcraft_geom::Unit::Points => MeasurementUnit::Points,
+            wordcraft_geom::Unit::Picas => MeasurementUnit::Picas,
+        }
+    }
+}
+
+/// The regions the panel offers (batch 45):
+/// a locale tag and its name. The engine
+/// keeps any tag a saved record carries —
+/// a standing choice outside this list
+/// still paints as its own row, never
+/// silently replaced — and the region in
+/// effect decides the units a
+/// follow-the-region choice shows and the
+/// decimal separator lengths are written
+/// with here.
+pub const REGION_CHOICES: [(&str, &str); 8] = [
+    ("en-US", "United States"),
+    ("en-GB", "United Kingdom"),
+    ("id-ID", "Indonesia"),
+    ("de-DE", "Germany"),
+    ("fr-FR", "France"),
+    ("es-ES", "Spain"),
+    ("pt-BR", "Brazil"),
+    ("ja-JP", "Japan"),
+];
+
+/// How lengths stand in this session
+/// (batch 45): the unit in effect — the
+/// user's choice, else the region's — and
+/// the region's decimal separator.
+/// Formatting and parsing are the engine's
+/// own (`Unit::number` / `parse_measure`),
+/// so a typed `2,5 cm` and a shown `2,54
+/// cm` mean the same here as in the
+/// engine's dialogs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LengthFormat {
+    pub unit: MeasurementUnit,
+    pub decimal: char,
+}
+
+impl Default for LengthFormat {
+    fn default() -> Self {
+        LengthFormat {
+            unit: MeasurementUnit::Inches,
+            decimal: '.',
+        }
+    }
+}
+
+impl LengthFormat {
+    /// `pt` with its unit, written the
+    /// region's way (`2,54 cm`, `1"`).
+    pub fn format(self, pt: f32) -> String {
+        self.unit.engine().format_with(pt, self.decimal)
+    }
+
+    /// `pt` as a bare number in the unit,
+    /// for a field prefill (`2,54`).
+    pub fn number(self, pt: f32) -> String {
+        self.unit.engine().number(pt, self.decimal)
+    }
+
+    /// The unit suffix shown beside a field
+    /// (`"`, ` cm`, ` pt`, …), trimmed for
+    /// the label beside the field.
+    pub fn suffix(self) -> &'static str {
+        self.unit.engine().suffix().trim()
+    }
+
+    /// A typed length in points: a bare
+    /// number in the unit in effect, or any
+    /// unit the engine's parser names
+    /// (`2.5cm`, `72pt`, `1"`), either
+    /// decimal separator. `None` for
+    /// anything unreadable.
+    pub fn parse(self, text: &str) -> Option<f32> {
+        wordcraft_geom::parse_measure(text, self.unit.engine())
+    }
+}
+
 /// Proofing / editing options for the
-/// panel (batch 44): every toggle's state
+/// panel (batch 44), with the view and
+/// regional preferences that have a live
+/// consumer here (batch 45): every state
 /// as it stands in the session. Check
 /// spelling reads the live view flag, as
 /// the engine's own `file.options` answer
 /// does; the saved copy in the preferences
-/// record follows it. Reading mutates
+/// record follows it. `units` / `region`
+/// are the user's choices (`None` follows
+/// the region / the system); the effective
+/// unit, region tag, paper, and decimal
+/// stand beside them so the panel states
+/// what actually applies. Reading mutates
 /// nothing: no revision bump, no dirty
 /// flag, no undo step, and a protected
 /// document still lists — the options are
@@ -716,6 +1046,15 @@ impl OptionsToggle {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OptionsState {
     pub options: Vec<(OptionsToggle, bool)>,
+    pub paper: PaperChoice,
+    pub smoothing: SmoothingChoice,
+    pub marks: Vec<(MarkToggle, bool)>,
+    pub units: Option<MeasurementUnit>,
+    pub region: Option<String>,
+    pub effective_unit: MeasurementUnit,
+    pub effective_region: String,
+    pub region_paper: String,
+    pub decimal: char,
 }
 
 impl OptionsState {
@@ -725,6 +1064,22 @@ impl OptionsState {
             .iter()
             .find(|(standing, _)| *standing == toggle)
             .is_some_and(|(_, on)| *on)
+    }
+
+    /// Whether `mark` stands on.
+    pub fn mark_on(&self, mark: MarkToggle) -> bool {
+        self.marks
+            .iter()
+            .find(|(standing, _)| *standing == mark)
+            .is_some_and(|(_, on)| *on)
+    }
+
+    /// How lengths stand under this state.
+    pub fn length_format(&self) -> LengthFormat {
+        LengthFormat {
+            unit: self.effective_unit,
+            decimal: self.decimal,
+        }
     }
 }
 
@@ -3330,24 +3685,28 @@ impl Default for PrintSettings {
 }
 
 /// What the print panel shows (batch 30): the page
-/// count and the caret/selection pages in the layout
-/// on screen (1-based; `caret_page` is 0 only if
+/// count and the caret/selection pages in the job's
+/// print layout (1-based; `caret_page` is 0 only if
 /// the document somehow has no pages), whether a
-/// selection stands, the session's Print Markup
-/// preference, and whether the document is dirty —
-/// printing to PDF is not a save, so a dirty
-/// document stays dirty and the heading says so.
-/// `caret_page` is the focus end's page: with a
+/// selection stands, the Print Markup choice the
+/// counts were read under, and whether the document
+/// is dirty — printing to PDF is not a save, so a
+/// dirty document stays dirty and the heading says
+/// so. `caret_page` is the focus end's page: with a
 /// forward cross-page selection it is the span's
 /// last page, with a reverse one its first — never
 /// dressed up as the span's first page either way.
 /// `selection_first_page`/`selection_last_page` are
-/// the ordered span both directions share. Print
-/// Markup can repaginate the job (comments in
-/// balloons beside each page), so the counts here
-/// describe the screen layout, not a promise about
-/// the job's pagination; the outcome reports what
-/// the engine actually chose.
+/// the ordered span both directions share. The
+/// counts describe the print layout, not the screen
+/// (Dot PR #62 P2): hidden text shown on screen by
+/// its formatting mark, field codes, proofing, and
+/// tracked deletions the job leaves out all move the
+/// screen pagination, and a heading read there named
+/// pages the PDF does not hold — Current, Selection,
+/// and a typed custom range all resolve against the
+/// print layout, so the indication stands there too,
+/// under the same Markup choice the job will carry.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrintState {
     pub pages: usize,
@@ -5392,6 +5751,24 @@ impl DocumentView {
             .is_some_and(|object| object.is_drawing())
     }
 
+    /// How the page paints (batch 45): the
+    /// formatting marks the user chose to
+    /// always show stand in the draw list,
+    /// and Show/Hide ¶ (the view flag, no
+    /// toolbar control here yet) would show
+    /// them all. Everything else stands as
+    /// the display defaults this frontend
+    /// has always painted — markup
+    /// revisions from the saved record are
+    /// not exposed here yet.
+    fn display_options(&self) -> DisplayOptions {
+        DisplayOptions {
+            marks: self.session.view.marks,
+            always: self.session.prefs.marks,
+            ..DisplayOptions::default()
+        }
+    }
+
     /// Extracted scene for a page (Arc-cached per paint
     /// generation; every mutating command and every paint-only
     /// view change bumps it, invalidating stale scenes).
@@ -5407,7 +5784,7 @@ impl DocumentView {
             return Some(scene);
         }
         let page_layout = &self.layout.pages[page];
-        let draws = page_display(&self.session.doc, page_layout, &DisplayOptions::default());
+        let draws = page_display(&self.session.doc, page_layout, &self.display_options());
         Some(
             self.cache
                 .get_or_extract(page, self.paint_generation, &draws, &mut self.bridge),
@@ -15429,6 +15806,13 @@ impl DocumentView {
     pub fn restore_preferences(&mut self, mut prefs: Preferences) {
         prefs.autocorrect = prefs.autocorrect.cleaned();
         self.session.view.proofing = prefs.check_spelling;
+        // The live Read Mode page colour
+        // follows the record as the proofing
+        // flag does (batch 45), so the
+        // session never carries a stale live
+        // value beside the saved one, even
+        // though no Read Mode paints here yet.
+        self.session.view.read_page_color = prefs.read_page_color;
         self.session.prefs = prefs;
         self.layout = self.session.layout();
         self.paint_generation += 1;
@@ -15830,12 +16214,208 @@ impl DocumentView {
     /// nothing and a protected document
     /// still lists.
     pub fn options_state(&self) -> Result<OptionsState, String> {
+        let prefs = &self.session.prefs;
+        let region = self.session.region();
         Ok(OptionsState {
             options: OptionsToggle::ALL
                 .into_iter()
                 .map(|toggle| (toggle, self.options_toggle_value(toggle)))
                 .collect(),
+            paper: PaperChoice::from_engine(prefs.paper_color),
+            smoothing: SmoothingChoice::from_engine(prefs.text_smoothing),
+            marks: MarkToggle::ALL
+                .into_iter()
+                .map(|mark| {
+                    (
+                        mark,
+                        match mark {
+                            MarkToggle::Tabs => prefs.marks.tabs,
+                            MarkToggle::Spaces => prefs.marks.spaces,
+                            MarkToggle::Paragraphs => prefs.marks.paragraphs,
+                            MarkToggle::Hidden => prefs.marks.hidden,
+                        },
+                    )
+                })
+                .collect(),
+            units: prefs.units.map(MeasurementUnit::from_engine),
+            region: prefs.region.clone(),
+            effective_unit: MeasurementUnit::from_engine(self.session.units()),
+            effective_region: if region.territory.is_empty() {
+                region.language.clone()
+            } else {
+                format!("{}-{}", region.language, region.territory)
+            },
+            region_paper: region.paper().0.to_string(),
+            decimal: region.decimal(),
         })
+    }
+
+    /// The paper colour standing, as
+    /// `0xRRGGBB` for the shell's page quad
+    /// (batch 45). Reading mutates nothing.
+    pub fn paper_rgb(&self) -> u32 {
+        PaperChoice::from_engine(self.session.prefs.paper_color).rgb()
+    }
+
+    /// The text smoothing standing, for the
+    /// shell's GPUI text rendering mode
+    /// (batch 45). Reading mutates nothing.
+    pub fn text_smoothing(&self) -> SmoothingChoice {
+        SmoothingChoice::from_engine(self.session.prefs.text_smoothing)
+    }
+
+    /// How lengths stand in this session
+    /// (batch 45): the unit in effect and
+    /// the region's decimal separator, for
+    /// the Page Setup and Picture panels.
+    /// Reading mutates nothing.
+    pub fn length_format(&self) -> LengthFormat {
+        LengthFormat {
+            unit: MeasurementUnit::from_engine(self.session.units()),
+            decimal: self.session.region().decimal(),
+        }
+    }
+
+    /// Hold a `file.options` answer to the
+    /// state re-read after the act (batch
+    /// 44, widened batch 45): `opened`
+    /// false, every proofing / editing
+    /// toggle, every formatting mark, the
+    /// effective units and whether they
+    /// follow the region, and the region in
+    /// effect with its paper and decimal
+    /// separator and whether it follows the
+    /// system — each named in the answer
+    /// and describing the state as it now
+    /// stands, or the act refuses as a
+    /// report instead of claiming the intent
+    /// alone landed.
+    fn verified_options_answer(
+        value: &serde_json::Value,
+        after: &OptionsState,
+    ) -> Result<(), String> {
+        let bad = |what: String| {
+            format!(
+                "the engine's Options answer {what} — the act may \
+                 have landed; reload the panel"
+            )
+        };
+        if value.get("opened").and_then(serde_json::Value::as_bool) != Some(false) {
+            return Err(bad("did not stand as a setting change".into()));
+        }
+        for standing in OptionsToggle::ALL {
+            let answered = value
+                .get(standing.key())
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| bad(format!("named no {:?} option", standing.key())))?;
+            if answered != after.is_on(standing) {
+                return Err(bad(format!(
+                    "does not describe {:?} as it now stands",
+                    standing.key()
+                )));
+            }
+        }
+        let marks = value
+            .get("marks")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| bad("named no formatting marks".into()))?;
+        for mark in MarkToggle::ALL {
+            let answered = marks
+                .get(mark.key())
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| bad(format!("named no {:?} mark", mark.key())))?;
+            if answered != after.mark_on(mark) {
+                return Err(bad(format!(
+                    "does not describe the {:?} mark as it now stands",
+                    mark.key()
+                )));
+            }
+        }
+        if value.get("units").and_then(serde_json::Value::as_str)
+            != Some(after.effective_unit.key())
+        {
+            return Err(bad(
+                "does not describe the measurement units as they now stand".into(),
+            ));
+        }
+        if value
+            .get("unitsFromRegion")
+            .and_then(serde_json::Value::as_bool)
+            != Some(after.units.is_none())
+        {
+            return Err(bad(
+                "does not say whether the units follow the region as they now stand".into(),
+            ));
+        }
+        if value
+            .get("regionFromSystem")
+            .and_then(serde_json::Value::as_bool)
+            != Some(after.region.is_none())
+        {
+            return Err(bad(
+                "does not say whether the region follows the system as it now stands".into(),
+            ));
+        }
+        let region = value
+            .get("region")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| bad("named no region".into()))?;
+        let answered_region = match (
+            region.get("language").and_then(serde_json::Value::as_str),
+            region.get("territory").and_then(serde_json::Value::as_str),
+        ) {
+            (Some(language), Some("")) => language.to_string(),
+            (Some(language), Some(territory)) => format!("{language}-{territory}"),
+            _ => return Err(bad("named no region language".into())),
+        };
+        let decimal = after.decimal.to_string();
+        if answered_region != after.effective_region
+            || region.get("paper").and_then(serde_json::Value::as_str)
+                != Some(after.region_paper.as_str())
+            || region.get("decimal").and_then(serde_json::Value::as_str) != Some(decimal.as_str())
+        {
+            return Err(bad("does not describe the region as it now stands".into()));
+        }
+        Ok(())
+    }
+
+    /// Bookkeep one verified preference act
+    /// (batch 45): the state after stands
+    /// exactly as the act left it and the
+    /// whole preferences record beside the
+    /// intended field stands as it stood —
+    /// a save after this act writes this
+    /// record, so a side change would
+    /// persist unclaimed. The layout
+    /// refreshes and the paint generation
+    /// bumps (marks, paper, and proofing
+    /// change what paints; hidden text
+    /// changes the layout itself); the
+    /// content revision deliberately does
+    /// not move. The host saves the record
+    /// after the act (batch 42).
+    fn verified_preference_act(
+        &mut self,
+        what: &str,
+        expected: OptionsState,
+        record_expected: Preferences,
+    ) -> Result<OptionsState, String> {
+        let after = self.options_state()?;
+        if after != expected {
+            return Err(format!(
+                "the engine set {what} but the options do not stand as \
+                 the act left them — reload the panel"
+            ));
+        }
+        if self.preferences_snapshot() != record_expected {
+            return Err(format!(
+                "the engine set {what} but another preference moved \
+                 beside it — reload the panel"
+            ));
+        }
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+        Ok(after)
     }
 
     /// Set one proofing / editing option
@@ -15874,41 +16454,13 @@ impl DocumentView {
         let mut params = serde_json::Map::new();
         params.insert(toggle.key().to_string(), serde_json::json!(on));
         let value = self.run("file.options", serde_json::Value::Object(params))?;
-        let bad = |what: &str| {
-            format!(
-                "the engine's Options answer {what} — the act may \
-                 have landed; reload the panel"
-            )
-        };
-        if value.get("opened").and_then(serde_json::Value::as_bool) != Some(false) {
-            return Err(bad("did not stand as a setting change"));
-        }
-        let after = self.options_state()?;
-        for standing in OptionsToggle::ALL {
-            let answered = value
-                .get(standing.key())
-                .and_then(serde_json::Value::as_bool)
-                .ok_or_else(|| bad(&format!("named no {:?} option", standing.key())))?;
-            if answered != after.is_on(standing) {
-                return Err(bad(&format!(
-                    "does not describe {:?} as it now stands",
-                    standing.key()
-                )));
-            }
-        }
         let mut expected = before;
         for (standing, value) in &mut expected.options {
             if *standing == toggle {
                 *value = on;
             }
         }
-        if after != expected {
-            return Err(format!(
-                "the engine set {:?} but the options do not stand as \
-                 the act left them — reload the panel",
-                toggle.key()
-            ));
-        }
+        Self::verified_options_answer(&value, &expected)?;
         // The whole record beside the intended
         // field stands as it stood: a save
         // after this act writes this record,
@@ -15927,16 +16479,248 @@ impl DocumentView {
             OptionsToggle::Overtype => record_expected.overtype = on,
             OptionsToggle::InsertKeyOvertype => record_expected.insert_key_overtype = on,
         }
-        if self.preferences_snapshot() != record_expected {
-            return Err(format!(
-                "the engine set {:?} but another preference moved \
-                 beside it — reload the panel",
-                toggle.key()
-            ));
-        }
-        self.layout = self.session.layout();
-        self.paint_generation += 1;
+        let after = self.verified_preference_act(
+            &format!("{:?}", toggle.key()),
+            expected,
+            record_expected,
+        )?;
         Ok(after.is_on(toggle))
+    }
+
+    /// Set the screen paper colour (batch
+    /// 45, engine `view.paperColor`):
+    /// exactly that choice moves — the
+    /// answer names it, the whole record
+    /// beside it stands, and the paint
+    /// generation bumps so the page quad
+    /// and the raster slots repaint on the
+    /// new paper. No document edit and no
+    /// undo step: the command is pure and
+    /// the colour is the user's, not the
+    /// document's; a protected document is
+    /// no bar. Setting the choice already
+    /// standing still runs and verifies.
+    /// The host saves the record after the
+    /// act (batch 42).
+    pub fn set_paper_choice(&mut self, choice: PaperChoice) -> Result<PaperChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        let value = self.run(
+            "view.paperColor",
+            serde_json::json!({ "value": choice.key() }),
+        )?;
+        if value.get("paperColor").and_then(serde_json::Value::as_str) != Some(choice.key()) {
+            return Err(
+                "the engine's paper colour answer does not describe the choice as it now stands — the act may have landed; reload the panel"
+                    .into(),
+            );
+        }
+        expected.paper = choice;
+        record_expected.paper_color = choice.engine();
+        let after = self.verified_preference_act("the paper colour", expected, record_expected)?;
+        Ok(after.paper)
+    }
+
+    /// Set the screen text smoothing (batch
+    /// 45, engine `view.textSmoothing`):
+    /// exactly that choice moves, verified
+    /// as the paper colour is. The shell
+    /// maps it onto GPUI's text rendering
+    /// mode; no document edit, no undo
+    /// step, a protected document no bar.
+    /// The host saves the record after the
+    /// act (batch 42).
+    pub fn set_smoothing_choice(
+        &mut self,
+        choice: SmoothingChoice,
+    ) -> Result<SmoothingChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        let value = self.run(
+            "view.textSmoothing",
+            serde_json::json!({ "value": choice.key() }),
+        )?;
+        if value
+            .get("textSmoothing")
+            .and_then(serde_json::Value::as_str)
+            != Some(choice.key())
+        {
+            return Err(
+                "the engine's text smoothing answer does not describe the choice as it now stands — the act may have landed; reload the panel"
+                    .into(),
+            );
+        }
+        expected.smoothing = choice;
+        record_expected.text_smoothing = choice.engine();
+        let after =
+            self.verified_preference_act("the text smoothing", expected, record_expected)?;
+        Ok(after.smoothing)
+    }
+
+    /// Set one formatting mark shown while
+    /// Show/Hide ¶ stands off (batch 45,
+    /// engine `file.options` `marks`):
+    /// exactly that mark moves, the answer
+    /// is held to the whole state, and the
+    /// record beside it stands. The layout
+    /// refreshes — hidden text joins or
+    /// leaves it — and the paint generation
+    /// bumps, so the marks paint or clear
+    /// at once. No document edit, no undo
+    /// step, a protected document no bar.
+    /// The host saves the record after the
+    /// act (batch 42).
+    pub fn set_mark_toggle(&mut self, mark: MarkToggle, on: bool) -> Result<bool, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        let mut marks = serde_json::Map::new();
+        marks.insert(mark.key().to_string(), serde_json::json!(on));
+        let value = self.run(
+            "file.options",
+            serde_json::json!({ "marks": serde_json::Value::Object(marks) }),
+        )?;
+        for (standing, value) in &mut expected.marks {
+            if *standing == mark {
+                *value = on;
+            }
+        }
+        Self::verified_options_answer(&value, &expected)?;
+        match mark {
+            MarkToggle::Tabs => record_expected.marks.tabs = on,
+            MarkToggle::Spaces => record_expected.marks.spaces = on,
+            MarkToggle::Paragraphs => record_expected.marks.paragraphs = on,
+            MarkToggle::Hidden => record_expected.marks.hidden = on,
+        }
+        let after = self.verified_preference_act(
+            &format!("the {:?} mark", mark.key()),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.mark_on(mark))
+    }
+
+    /// Set the measurement units lengths
+    /// are shown in (batch 45, engine
+    /// `file.options` `units`): a unit, or
+    /// `None` to follow the region again.
+    /// Exactly that choice moves — the
+    /// effective unit follows it (or the
+    /// region's), the answer is held to the
+    /// whole state, and the record beside
+    /// it stands, legacy `units` key
+    /// superseded by the save as batch 43
+    /// states. No document edit, no undo
+    /// step, a protected document no bar.
+    /// The host saves the record after the
+    /// act (batch 42).
+    pub fn set_measurement_units(
+        &mut self,
+        units: Option<MeasurementUnit>,
+    ) -> Result<Option<MeasurementUnit>, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        let value = self.run(
+            "file.options",
+            serde_json::json!({
+                "units": units.map_or("auto", |unit| unit.key())
+            }),
+        )?;
+        expected.units = units;
+        expected.effective_unit = match units {
+            Some(unit) => unit,
+            None => MeasurementUnit::from_engine(self.session.region().units()),
+        };
+        Self::verified_options_answer(&value, &expected)?;
+        record_expected.units = units.map(|unit| unit.engine());
+        let after =
+            self.verified_preference_act("the measurement units", expected, record_expected)?;
+        Ok(after.units)
+    }
+
+    /// Set the region lengths and defaults
+    /// follow (batch 45, engine
+    /// `file.options` `region`): a locale
+    /// tag like `id-ID`, or `None` to follow
+    /// the system again. Exactly that
+    /// choice moves — the region in effect,
+    /// its paper and decimal separator, and
+    /// a follow-the-region unit choice
+    /// follow it, the answer is held to the
+    /// whole state, and the record beside
+    /// it stands. A tag that names no
+    /// region refuses before any command
+    /// runs. No document edit, no undo
+    /// step, a protected document no bar;
+    /// documents already open keep their
+    /// own page setup — the region decides
+    /// how lengths are written here, not
+    /// what a document holds. The host
+    /// saves the record after the act
+    /// (batch 42).
+    pub fn set_region(&mut self, region: Option<&str>) -> Result<Option<String>, String> {
+        let chosen = match region {
+            None => None,
+            Some(tag) => {
+                let tag = tag.trim();
+                let parsed = wordcraft_engine::Region::from_tag(tag);
+                // A tag the engine reads as the
+                // en-US default without naming it
+                // is junk, not a choice: refuse
+                // before any command runs rather
+                // than storing a region the
+                // person did not pick.
+                let names_us = tag.eq_ignore_ascii_case("en")
+                    || tag.eq_ignore_ascii_case("en-US")
+                    || tag.eq_ignore_ascii_case("en_US");
+                if tag.is_empty()
+                    || tag.len() > 16
+                    || !tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    || (parsed.language == "en" && parsed.territory == "US" && !names_us)
+                {
+                    return Err(format!(
+                        "{tag:?} is not a region tag like id-ID — nothing changed"
+                    ));
+                }
+                Some(if parsed.territory.is_empty() {
+                    parsed.language
+                } else {
+                    format!("{}-{}", parsed.language, parsed.territory)
+                })
+            }
+        };
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        let value = self.run(
+            "file.options",
+            serde_json::json!({
+                "region": chosen.as_deref().unwrap_or("auto")
+            }),
+        )?;
+        // The region in effect as the act
+        // leaves it, computed from the
+        // choice (or the system region the
+        // session carries) before the answer
+        // is held to it — never read back
+        // from the state the act produced.
+        let effective = match &chosen {
+            Some(tag) => wordcraft_engine::Region::from_tag(tag),
+            None => self.session.system_region.clone(),
+        };
+        expected.region = chosen.clone();
+        expected.effective_region = if effective.territory.is_empty() {
+            effective.language.clone()
+        } else {
+            format!("{}-{}", effective.language, effective.territory)
+        };
+        expected.region_paper = effective.paper().0.to_string();
+        expected.decimal = effective.decimal();
+        if expected.units.is_none() {
+            expected.effective_unit = MeasurementUnit::from_engine(effective.units());
+        }
+        Self::verified_options_answer(&value, &expected)?;
+        record_expected.region = chosen;
+        let after = self.verified_preference_act("the region", expected, record_expected)?;
+        Ok(after.region)
     }
 
     /// The Insert key (batch 44): switch
@@ -18863,11 +19647,29 @@ impl DocumentView {
         Ok(())
     }
 
-    /// Print panel state (batch 30, see [`PrintState`]).
-    /// Read-only: the session, selection, and layout
-    /// stand exactly as they were.
-    pub fn print_state(&self) -> PrintState {
-        let pages = self.layout.pages.len();
+    /// The session's Print Markup preference: the
+    /// choice a print panel opens with, and later PDF
+    /// exports and print jobs start from. Reading
+    /// mutates nothing.
+    pub fn print_markup_pref(&self) -> bool {
+        self.session.prefs.print_markup
+    }
+
+    /// Print panel state (batch 30, see [`PrintState`])
+    /// for a job carrying `markup` as its Print Markup
+    /// choice: page count, caret page, and selection
+    /// span read in that job's print layout
+    /// (`Session::print_layout`, the layout
+    /// `print_to_pdf` draws), never the screen layout
+    /// (Dot PR #62 P2) — hidden text the screen shows
+    /// under its mark shifts every later screen page,
+    /// while the PDF, Current, Selection, and custom
+    /// range validation all stand on print pages.
+    /// Read-only: the session, selection, and screen
+    /// layout stand exactly as they were.
+    pub fn print_state(&self, markup: bool) -> PrintState {
+        let layout = self.session.print_layout(markup);
+        let pages = layout.pages.len();
         // `current_pages` is the ordered selection span
         // (first, last) — the selection's pages, not the
         // caret's. The caret page is the focus end's,
@@ -18876,9 +19678,8 @@ impl DocumentView {
         // layout cannot place (a story with no page of
         // its own) falls back to the span's first page,
         // as the engine's own `current` would.
-        let (first, last) = self.session.current_pages(&self.layout);
-        let caret = self
-            .layout
+        let (first, last) = self.session.current_pages(&layout);
+        let caret = layout
             .caret_on(&self.session.sel.focus, self.session.page_hint)
             .map_or(first, |c| c.page);
         let page = |index: usize| {
@@ -18894,7 +19695,10 @@ impl DocumentView {
             selection_first_page: page(first),
             selection_last_page: page(last),
             has_selection: self.has_selection(),
-            print_markup: self.session.prefs.print_markup,
+            // The choice these counts were read under,
+            // so the heading can never name one Markup
+            // choice over another choice's pagination.
+            print_markup: markup,
             dirty: self.dirty(),
         }
     }
@@ -18954,7 +19758,14 @@ impl DocumentView {
     /// and sends that one page explicitly; parity,
     /// copies, collation, imposition, and paper
     /// still shape the job in the engine, and the
-    /// selection itself never moves.
+    /// selection itself never moves. The other ranges
+    /// need no bridge resolution (audited, Dot PR #62
+    /// P2): the engine plans Selection from
+    /// `current_pages` of the same print layout and
+    /// validates a custom range against its page
+    /// count, so every range stands on print pages —
+    /// the panel indication now reads there too
+    /// ([`Self::print_state`]).
     pub fn print_to_pdf(
         &mut self,
         settings: &PrintSettings,
@@ -20718,12 +21529,18 @@ impl DocumentView {
     /// Returns (width, height, pixels).
     pub fn slot_raster(&self, page: usize, rect: Rect, scale: f32) -> Option<(u32, u32, Vec<u8>)> {
         let page_layout = self.layout.pages.get(page)?;
-        let img = render_page(
-            &self.session.doc,
-            page_layout,
-            scale,
-            &RenderOptions::default(),
-        );
+        // The raster slot paints on the same
+        // paper and with the same marks as
+        // the native scene (batch 45), so a
+        // fallback run never stands on white
+        // beside tinted paper or drops a mark
+        // the scene shows.
+        let options = RenderOptions {
+            display: self.display_options(),
+            paper: self.session.prefs.paper_color.color(),
+            ..RenderOptions::default()
+        };
+        let img = render_page(&self.session.doc, page_layout, scale, &options);
         let x0 = (rect.x * scale).floor().max(0.0) as u32;
         let y0 = (rect.y * scale).floor().max(0.0) as u32;
         let x1 = ((rect.x + rect.w) * scale).ceil() as u32;

@@ -25,10 +25,19 @@ printout.
   edits the custom-pages field, never the document
   behind it; Esc closes; Save and undo/redo still
   act). The heading names the page count and caret
-  page in the layout on screen, where the selection
-  stands (or that none does), whether Print Markup
-  is on, and that unsaved changes print as they
-  stand and stay unsaved.
+  page in the job's print layout, where the
+  selection stands (or that none does), whether
+  Print Markup is on, and that unsaved changes
+  print as they stand and stay unsaved. The print
+  layout, not the screen (Dot PR #62): hidden text
+  shown on screen by its formatting mark, field
+  codes, and tracked deletions the job leaves out
+  move the screen pagination, while Current,
+  Selection, and a typed custom range all resolve
+  against print pages — the indication stands
+  there too, read under the same Print Markup
+  choice the job carries, and re-read under the
+  new choice when the toggle flips.
 - **Pages**: All, Current page, Selection pages
   (every page the selection touches; at a collapsed
   caret the button says "caret page" instead of
@@ -77,9 +86,10 @@ printout.
   in Word; it is not part of the document — no undo
   step, no dirty, no content revision. Markup can
   repaginate the job, so the heading counts the
-  screen layout and the status reports the distinct
-  pages and copies the engine actually chose, never
-  the panel's guess.
+  print layout under the choice as it stands and
+  the status reports the distinct pages and copies
+  the engine actually chose, never the panel's
+  guess.
 - **Print to PDF…**: a save picker pinned like the
   merge finish picker, with the settings captured at
   the click (a change while the picker is open does
