@@ -1999,7 +1999,14 @@ fn page_border_style_and_width_paint_on_every_section() {
         "imported thin Thick paints at the floor, not as recorded"
     );
     assert!(thin_thick.apply_page_border_width(6).is_err());
-    assert!(thin_thick.apply_page_border_style("thick").unwrap());
+    // The checked Thick chip re-clicked
+    // preserves the imported thin record
+    // whole (Dot PR #78 P2); picking the
+    // floor width itself lays it at 1.5 pt.
+    assert!(!thin_thick.apply_page_border_style("thick").unwrap());
+    let box_ = standing(&mut thin_thick);
+    assert_eq!((box_.width, box_.effective_width), (0.5, 1.5));
+    assert!(thin_thick.apply_page_border_width(12).unwrap());
     let box_ = standing(&mut thin_thick);
     assert_eq!((box_.width, box_.effective_width), (1.5, 1.5));
 
