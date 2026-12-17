@@ -8733,24 +8733,23 @@ impl Shell {
 
     /// Restore a saved version (batch 36): the
     /// whole document becomes the snapshot, one
-    /// undoable edit. The bridge verifies the row
-    /// still stands as shown; a protected document
+    /// undoable edit. The button captures the whole
+    /// shown row — stable snapshot id and list
+    /// generation included (Dot PR #53) — and the
+    /// handler passes that captured row through
+    /// untouched: resolving an index against the
+    /// panel's current list here would hand the
+    /// bridge whatever row now stands at that index
+    /// (the same-label twin an eviction slid into
+    /// place) and its identity check would pass on
+    /// a snapshot the user never clicked. The
+    /// bridge verifies the captured row still
+    /// stands as shown; a protected document
     /// refuses with the engine's reason.
-    fn version_restore_click(&mut self, index: usize) {
+    fn version_restore_click(&mut self, row: DocumentVersion) {
         if !self.links_pin_current() {
             return;
         }
-        let Some(row) = self.links_panel.as_ref().and_then(|panel| {
-            panel
-                .versions_state
-                .as_ref()
-                .and_then(|state| state.as_ref().ok())
-                .and_then(|versions| versions.get(index))
-                .cloned()
-        }) else {
-            self.status = "That version no longer stands as shown — Reload first".into();
-            return;
-        };
         let result = self
             .doc
             .borrow_mut()
@@ -17581,6 +17580,14 @@ impl Render for Shell {
                                 .take(VERSIONS_PAGE_ROWS)
                             {
                                 let index = version.index;
+                                // The button captures the
+                                // whole shown row, id and
+                                // generation included, so a
+                                // click queued against this
+                                // paint can never resolve to
+                                // a different snapshot that
+                                // later slid into this index.
+                                let row = version.clone();
                                 list = list.child(
                                     div()
                                         .flex()
@@ -17601,7 +17608,7 @@ impl Render for Shell {
                                             )
                                             .on_click(cx.listener(
                                                 move |s, _, window, cx| {
-                                                    s.version_restore_click(index);
+                                                    s.version_restore_click(row.clone());
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
                                                 },
@@ -27594,6 +27601,100 @@ mod tests {
                 .contains("stands here unsaved"),
             "show-in status states the consequence: {}",
             view.read_with(cx, |shell, _| shell.status.clone())
+        );
+    }
+
+    /// Batch 36 stale eviction through the UI
+    /// handler (Dot PR #53): the Restore button
+    /// captures the whole shown row, so a click
+    /// queued against a paint from before the
+    /// fifty-cap eviction refuses instead of
+    /// restoring the same-label twin that slid
+    /// into the evicted row's index. Resolving the
+    /// index against the panel's refreshed list in
+    /// the handler would pass the bridge's identity
+    /// check on that twin — this pins the captured
+    /// id/generation travelling through the handler.
+    #[gpui::test]
+    fn gpui_restore_handler_refuses_evicted_stale_row(cx: &mut gpui::TestAppContext) {
+        // Forty-eight same-label snapshots plus the
+        // fixture's two stand at the fifty cap, the
+        // first rows twins on label.
+        let mut doc = DocumentView::sample();
+        for _ in 0..48 {
+            doc.save_document_version("dup").unwrap();
+        }
+        let fixture = DemoFixture {
+            batch36: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(doc, Some(fixture), cx));
+        cx.run_until_parked();
+        let shown = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.versions_state.clone())
+                .expect("versions captured")
+                .expect("list stands")
+        });
+        assert_eq!(shown.len(), 50, "the list stands at the cap");
+        // Exactly what the first row's Restore button
+        // captures from this paint.
+        let stale = shown[0].clone();
+        let twin = shown[1].clone();
+        assert_eq!(stale.label, twin.label);
+        assert_ne!(stale.id, twin.id, "twins still carry distinct ids");
+
+        // One more save evicts the captured row; the
+        // panel refreshes (Reload) and the twin now
+        // stands at the captured row's index, same
+        // label, same generation — only its id tells
+        // it apart from the row that was clicked.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().save_document_version("dup").unwrap();
+            shell.compare_reload_click();
+        });
+        cx.run_until_parked();
+        let current = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.versions_state.clone())
+                .expect("versions captured")
+                .expect("list stands")
+        });
+        assert_eq!(current.len(), 50);
+        assert_eq!(current[0].index, stale.index);
+        assert_eq!(current[0].label, stale.label);
+        assert_eq!(current[0].generation, stale.generation);
+        assert_eq!(current[0].id, twin.id, "the twin slid into place");
+        assert_ne!(current[0].id, stale.id);
+
+        // The queued click on the evicted row refuses
+        // through the handler and mutates nothing.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        view.update(cx, |shell, _| shell.version_restore_click(stale));
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("no longer stands as shown"),
+            "stale evicted row refuses: {status}"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            revision,
+            "nothing was restored"
+        );
+
+        // The row as now shown still restores through
+        // the same handler.
+        view.update(cx, |shell, _| {
+            shell.version_restore_click(current[0].clone())
+        });
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Restored version “dup”"),
+            "current row restores: {status}"
         );
     }
 }

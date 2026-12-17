@@ -39,11 +39,16 @@ states exactly where each result stands.
   whole document with that snapshot as one
   unsaved, undoable edit — Undo returns to the
   document as it stood, and the snapshot list
-  itself stands unchanged. The row clicked is
-  verified against the list as it now stands
-  before anything runs — by a stable snapshot id
-  and list generation the bridge stamps on each
-  row, not by index, label, and date alone: the
+  itself stands unchanged. Each Restore button
+  captures the whole row it was painted beside —
+  the handler never re-resolves an index against
+  the panel's current list, which would hand the
+  check whatever snapshot now stands there. The
+  captured row is verified against the list as
+  it now stands before anything runs — by a
+  stable snapshot id and list generation the
+  bridge stamps on each row, not by index,
+  label, and date alone: the
   engine stamps whole seconds, so two snapshots
   under one label in one second are twins on
   those fields, and the fifty-cap eviction shifts
