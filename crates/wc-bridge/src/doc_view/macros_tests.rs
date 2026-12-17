@@ -520,6 +520,27 @@ fn partway_failure_names_the_steps_that_stand() {
         "nor does the status the run left: {}",
         v.session.status
     );
+    // What reports instead is structured:
+    // the safe category and the step
+    // commands, in the error and in the
+    // status alike — never engine text.
+    assert!(err.contains("category: bad parameters"), "{err}");
+    assert!(
+        err.contains("step commands: text.insert, para.align"),
+        "{err}"
+    );
+    assert!(
+        v.session.status.contains("category: bad parameters"),
+        "{}",
+        v.session.status
+    );
+    assert!(
+        v.session
+            .status
+            .contains("step commands: text.insert, para.align"),
+        "{}",
+        v.session.status
+    );
     // The first step stands, the third
     // never ran, and the mutation the
     // landed step made is booked despite
@@ -529,6 +550,184 @@ fn partway_failure_names_the_steps_that_stand() {
     assert!(v.dirty());
     v.undo().unwrap();
     assert_eq!(body_text(&v).trim(), "Body");
+}
+
+#[test]
+fn a_recorded_two_character_bookmark_link_failure_names_no_bookmark() {
+    // Dot PR #60 P2 exactly: the recorded
+    // parameter is a two-character bookmark
+    // name, below the old redaction's
+    // three-character floor, and the engine
+    // quotes it back transformed (`#Qz` /
+    // "no bookmark `Qz`") when the bookmark
+    // is gone. No substring redaction
+    // promises to catch that, so the
+    // displayed error and the engine status
+    // left carry the safe category and the
+    // command identity instead — and omit
+    // the name.
+    let mut v = view("Alpha beta gamma.");
+    v.set_paragraph_selection_bytes(6, 10);
+    v.add_bookmark("Qz").unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    v.start_recording_macro("LinkToMark").unwrap();
+    v.insert_link(&LinkDestination::Bookmark("Qz".into()), None)
+        .unwrap();
+    let report = v.stop_recording_macro().unwrap();
+    assert_eq!(report.steps, 1);
+    assert_eq!(report.blocked, None);
+    let recorded = row(&v.macros_state().unwrap(), "LinkToMark");
+    assert_eq!(recorded.steps[0].command, "insert.link");
+    assert_eq!(
+        recorded.steps[0].params,
+        serde_json::json!({ "bookmark": "Qz" })
+    );
+    // The bookmark goes away; the recorded
+    // link step now fails on replay.
+    v.delete_bookmark("Qz").unwrap();
+    v.set_paragraph_selection_bytes(11, 16);
+    // Even a status already quoting the
+    // name does not survive the run act.
+    v.session.status = "no bookmark `Qz`".into();
+    let err = v.run_macro(&recorded).unwrap_err();
+    assert!(err.contains("stopped"), "{err}");
+    assert!(err.contains("category: bad parameters"), "{err}");
+    assert!(err.contains("step commands: insert.link"), "{err}");
+    assert!(!err.contains("Qz"), "the error omits the name: {err}");
+    assert!(
+        !v.session.status.contains("Qz"),
+        "and so does the engine status left: {}",
+        v.session.status
+    );
+    assert!(
+        v.session.status.contains("category: bad parameters"),
+        "{}",
+        v.session.status
+    );
+    assert!(
+        v.session.status.contains("step commands: insert.link"),
+        "{}",
+        v.session.status
+    );
+    assert_eq!(v.link_state(), LinkState::None, "gamma gained no link");
+}
+
+#[test]
+fn a_transformed_or_quoted_recorded_value_never_reports() {
+    // The other half of Dot PR #60 P2: a
+    // recorded value the engine quotes back
+    // transformed — wrapped in quotes of
+    // its own, or case-folded — is not the
+    // exact substring a redaction replaces.
+    // The structured error and status omit
+    // every form of it.
+    let mut v = view("Body");
+    foreign(
+        &mut v,
+        "QuotedAlign",
+        vec![(
+            "para.align",
+            serde_json::json!({ "value": "\"ZebraQuoted\"" }),
+        )],
+    );
+    foreign(
+        &mut v,
+        "FoldedAlign",
+        vec![("para.align", serde_json::json!({ "value": "SIDEWAYS" }))],
+    );
+    for name in ["QuotedAlign", "FoldedAlign"] {
+        let macro_row = row(&v.macros_state().unwrap(), name);
+        let err = v.run_macro(&macro_row).unwrap_err();
+        assert!(err.contains("category: bad parameters"), "{name}: {err}");
+        assert!(err.contains("step commands: para.align"), "{name}: {err}");
+        for needle in ["ZebraQuoted", "SIDEWAYS", "sideways"] {
+            assert!(!err.contains(needle), "{name}: {err}");
+            assert!(
+                !v.session.status.contains(needle),
+                "{name}: {}",
+                v.session.status
+            );
+        }
+    }
+    assert_eq!(body_text(&v).trim(), "Body");
+}
+
+#[test]
+fn macro_acts_leave_no_quoting_engine_status() {
+    // The audit across the macro acts
+    // (Dot PR #60 P2): run, record, stop,
+    // define, and delete each leave a safe
+    // status written by the bridge, never
+    // the engine's — a failing captured
+    // command sets the engine status to
+    // its quoting message, and no macro
+    // act, refused or landed, leaves that
+    // or an earlier quoting standing.
+    let mut v = view("Body");
+    v.session.status = "quoted `secret-value`".into();
+    let err = v.stop_recording_macro().unwrap_err();
+    assert!(err.contains("no macro is recording"), "{err}");
+    assert!(
+        !v.session.status.contains("secret-value"),
+        "{}",
+        v.session.status
+    );
+    v.session.status = "quoted `secret-value`".into();
+    v.start_recording_macro("Fragile").unwrap();
+    assert!(
+        !v.session.status.contains("secret-value"),
+        "{}",
+        v.session.status
+    );
+    // A command that fails while recording
+    // is captured, and the engine status
+    // quotes its parameter until Stop
+    // overwrites it.
+    assert!(
+        v.run("para.align", serde_json::json!({ "value": "sideways" }))
+            .is_err()
+    );
+    let report = v.stop_recording_macro().unwrap();
+    assert_eq!(report.steps, 1);
+    assert!(
+        !v.session.status.contains("sideways"),
+        "stop leaves no quoting status: {}",
+        v.session.status
+    );
+    v.session.status = "quoted `secret-value`".into();
+    v.define_macro("Emphasis", &[MacroPreset::Bold]).unwrap();
+    assert!(
+        !v.session.status.contains("secret-value"),
+        "{}",
+        v.session.status
+    );
+    let emphasis = row(&v.macros_state().unwrap(), "Emphasis");
+    v.session.status = "quoted `secret-value`".into();
+    v.delete_macro(&emphasis).unwrap();
+    assert!(
+        !v.session.status.contains("secret-value"),
+        "{}",
+        v.session.status
+    );
+    // A refused run likewise: the blocked
+    // row's refusal is safe, and the
+    // status it leaves is the bridge's.
+    foreign(
+        &mut v,
+        "Picture",
+        vec![(
+            "insert.picture",
+            serde_json::json!({ "path": "/home/someone/secret-value.png" }),
+        )],
+    );
+    let picture = row(&v.macros_state().unwrap(), "Picture");
+    v.session.status = "quoted `secret-value`".into();
+    assert!(v.run_macro(&picture).is_err());
+    assert!(
+        !v.session.status.contains("secret-value"),
+        "{}",
+        v.session.status
+    );
 }
 
 #[test]
@@ -804,6 +1003,50 @@ fn path_backed_steps_block_the_run_without_printing_the_path() {
             "insert.link",
             serde_json::json!({ "url": "C:\\private\\secret-file.docx" }),
         ),
+        // Every other local path form and
+        // every other scheme refuses too:
+        // the allowed hyperlink forms are
+        // validated explicitly (Dot PR #60
+        // P3), so a directory-relative,
+        // parent, home, or protocol-relative
+        // address and a `tel:` / `data:`
+        // scheme stand refused beside the
+        // plain relative filename that runs.
+        (
+            "DirectoryLink",
+            "insert.link",
+            serde_json::json!({ "url": "folder/secret-file.docx" }),
+        ),
+        (
+            "ParentLink",
+            "insert.link",
+            serde_json::json!({ "url": "../secret-file.docx" }),
+        ),
+        (
+            "DotSlashLink",
+            "insert.link",
+            serde_json::json!({ "url": "./secret-file.docx" }),
+        ),
+        (
+            "HomeLink",
+            "insert.link",
+            serde_json::json!({ "url": "~/secret-file.docx" }),
+        ),
+        (
+            "ProtocolRelativeLink",
+            "insert.link",
+            serde_json::json!({ "url": "//example.com/secret-file.docx" }),
+        ),
+        (
+            "TelLink",
+            "insert.link",
+            serde_json::json!({ "url": "tel:+31-20-123-4567" }),
+        ),
+        (
+            "DataLink",
+            "insert.link",
+            serde_json::json!({ "url": "data:text/plain,secret-file" }),
+        ),
         // The generic rule: a path-shaped
         // string key on a command the
         // enumeration does not name, nested.
@@ -889,13 +1132,66 @@ fn content_steps_that_name_no_file_still_run() {
         "Direction",
         vec![("equation.move", serde_json::json!({ "dir": "right" }))],
     );
+    // The validated hyperlink forms (Dot
+    // PR #60 P3): an in-document anchor
+    // and a plain relative document
+    // target — one filename, no directory,
+    // a fragment allowed — stand stored
+    // as document content; replay reads
+    // no file for either.
+    foreign(
+        &mut v,
+        "AnchorLink",
+        vec![(
+            "insert.link",
+            serde_json::json!({ "url": "#_top", "text": "top " }),
+        )],
+    );
+    foreign(
+        &mut v,
+        "PlainRelativeLink",
+        vec![(
+            "insert.link",
+            serde_json::json!({ "url": "quarterly-notes.docx", "text": "notes " }),
+        )],
+    );
+    foreign(
+        &mut v,
+        "PlainRelativeFragment",
+        vec![(
+            "insert.link",
+            serde_json::json!({ "url": "quarterly-notes.docx#summary", "text": "summary " }),
+        )],
+    );
     let state = v.macros_state().unwrap();
-    for name in ["WebLink", "MailLink", "Direction"] {
+    for name in [
+        "WebLink",
+        "MailLink",
+        "Direction",
+        "AnchorLink",
+        "PlainRelativeLink",
+        "PlainRelativeFragment",
+    ] {
         assert_eq!(row(&state, name).blocked, None, "{name} stands runnable");
     }
     let web = row(&state, "WebLink");
     v.run_macro(&web).unwrap();
     assert!(body_text(&v).contains("link"), "{}", body_text(&v));
+    // The plain relative target replays as
+    // a stored hyperlink naming that
+    // document — nothing is read from
+    // disk, and the address stands as
+    // recorded.
+    let plain = row(&v.macros_state().unwrap(), "PlainRelativeLink");
+    v.run_macro(&plain).unwrap();
+    assert!(body_text(&v).contains("notes"), "{}", body_text(&v));
+    assert_eq!(
+        v.link_state(),
+        LinkState::One("quarterly-notes.docx".into())
+    );
+    let anchor = row(&v.macros_state().unwrap(), "AnchorLink");
+    v.run_macro(&anchor).unwrap();
+    assert_eq!(v.link_state(), LinkState::One("#_top".into()));
 }
 
 #[test]

@@ -134,10 +134,27 @@ stands, recording included.
   cannot see — a table command with the
   caret outside a table, say — stops the
   macro there with the earlier steps
-  standing, named in the error with any
-  recorded parameter value stripped out
-  of the engine's message (and out of the
-  status the run left); the mutation the landed
+  standing. The error and the status the
+  run leaves report a safe structured
+  failure — the error category (bad
+  parameters, not available, unknown
+  command, clipboard empty, or command
+  failed) and the macro's step commands —
+  and never interpolate the engine's
+  message, which can quote a recorded
+  parameter whole, in part (a
+  two-character bookmark name), or
+  transformed (quoted, escaped,
+  prefixed), in a form no substring
+  redaction can promise to catch; the
+  engine runner does not say which step
+  stopped, so none is claimed. Every
+  macro act — run, record, stop, define,
+  delete — leaves a safe status written
+  by the bridge on refusal, failure, and
+  success alike, never the engine's own
+  status quoting a recorded value. The
+  mutation the landed
   steps made is booked (layout, revision,
   dirty) even on that error, because the
   engine classifies `tools.macros` pure
@@ -198,10 +215,28 @@ stands, recording included.
   is an array of node indices, and `dir`
   / `template` enums are not folders. A
   hyperlink is document content, not a
-  file read: a web, `mailto:`, or
-  in-document address stands, while a
-  `file:` address or a bare local path
-  refuses. Embedded content stands too:
+  file read, and its form is validated
+  explicitly. Exactly four forms stand,
+  each stored as document content and
+  read by no replay: a web address
+  (`http://` or `https://` with an
+  authority), a `mailto:` address, an
+  in-document anchor (`#` and a name),
+  and a plain relative document target —
+  one filename segment such as
+  `quarterly-notes.docx`, optionally
+  carrying a `?query` or `#fragment`,
+  with no directory. Everything else
+  refuses: a `file:` address, an
+  absolute, home-relative, `./` or `../`
+  path, a directory-relative path
+  (`folder/notes.docx`), a drive or UNC
+  path, a protocol-relative address, and
+  every other scheme (`tel:`, `data:`,
+  `javascript:`, …); no form carries a
+  space, a control character, a
+  backslash, or a quote. Embedded
+  content stands too:
   a picture carried as `data` with no
   path beside it replays its own bytes.
 - **Delete** takes the whole row as shown

@@ -16073,6 +16073,19 @@ impl DocumentView {
                 ));
             }
             if let Some(key) = Self::macro_step_path_backed(&step.command, &step.params) {
+                if key == "url" {
+                    return Some(format!(
+                        "step {} ({id}) carries a `url` parameter in a \
+                         form the panel will not run — only a web \
+                         (`http:` / `https:`), `mailto:`, in-document \
+                         anchor (`#…`), or plain relative document \
+                         target (one filename, no directory) hyperlink \
+                         stands, stored as document content and never \
+                         read on replay; every local path form and \
+                         every other scheme refuses",
+                        index + 1
+                    ));
+                }
                 return Some(format!(
                     "step {} ({id}) carries a `{key}` parameter — the \
                      panel will not run a step that reads or writes a \
@@ -16151,11 +16164,18 @@ impl DocumentView {
     /// folders, so those keys refuse only
     /// on the commands enumerated above.
     /// A hyperlink is document content, not
-    /// a file read: an `insert.link` web
-    /// address stands, a `file:` address or
-    /// a bare local path refuses. The key
-    /// name is all a refusal ever prints —
-    /// never the path itself.
+    /// a file read, and its form is
+    /// validated explicitly
+    /// ([`Self::macro_link_url_allowed`]):
+    /// a web, `mailto:`, in-document
+    /// anchor, or plain relative document
+    /// target stands stored in the
+    /// document, read by no replay; a
+    /// `file:` address, every other local
+    /// path form, and every other scheme
+    /// refuses. The key name is all a
+    /// refusal ever prints — never the
+    /// address itself.
     fn macro_step_path_backed(command: &str, params: &serde_json::Value) -> Option<&'static str> {
         // Commands whose whole effect is a
         // file, a download, or a preference
@@ -16217,7 +16237,7 @@ impl DocumentView {
                 && map
                     .get("url")
                     .and_then(serde_json::Value::as_str)
-                    .is_some_and(Self::macro_url_is_local_path)
+                    .is_some_and(|url| !Self::macro_link_url_allowed(url))
             {
                 return Some("url");
             }
@@ -16230,31 +16250,109 @@ impl DocumentView {
         Self::macro_params_carry_path(params)
     }
 
-    /// Whether a hyperlink address names a
-    /// local file rather than a place on
-    /// the web or in the document (batch
-    /// 43): a `file:` scheme, an absolute
-    /// or home-relative path, a drive or
-    /// UNC path, or a `./` / `../`
-    /// relative path. A web address, a
-    /// `mailto:` / `tel:` address, and an
-    /// in-document `#anchor` stand — the
-    /// engine stores the address as
-    /// document content and reads no file
-    /// for it.
-    fn macro_url_is_local_path(url: &str) -> bool {
+    /// Whether a recorded hyperlink address
+    /// stands in a form the panel runs
+    /// (batch 43, Dot PR #60 P3), validated
+    /// explicitly rather than by refusing a
+    /// list of local spellings. Exactly
+    /// four forms stand, each stored as
+    /// document content and read by no
+    /// replay: a web address (`http://` or
+    /// `https://` with an authority), a
+    /// `mailto:` address, an in-document
+    /// anchor (`#` and a name), and a plain
+    /// relative document target — one
+    /// filename segment such as
+    /// `quarterly-notes.docx`, optionally
+    /// carrying a `?query` or `#fragment`,
+    /// with no directory. Everything else
+    /// refuses: a `file:` address, an
+    /// absolute, home-relative, `./` or
+    /// `../` path, a directory-relative
+    /// path (`folder/notes.docx`), a drive
+    /// or UNC path, a protocol-relative
+    /// address, and every other scheme
+    /// (`tel:`, `data:`, `javascript:`, …).
+    /// No form carries a space, a control
+    /// character, a backslash, or a quote.
+    fn macro_link_url_allowed(url: &str) -> bool {
         let url = url.trim();
+        if url.is_empty()
+            || url
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ' ' | '\\' | '"' | '<' | '>'))
+        {
+            return false;
+        }
         let lower = url.to_ascii_lowercase();
-        lower.starts_with("file:")
-            || url.starts_with('/')
-            || url.starts_with("~/")
-            || url.starts_with("./")
-            || url.starts_with("../")
-            || url.starts_with("\\\\")
-            || (url.len() > 2
-                && url.as_bytes()[1] == b':'
-                && matches!(url.as_bytes()[2], b'/' | b'\\')
-                && url.as_bytes()[0].is_ascii_alphabetic())
+        for scheme in ["https://", "http://"] {
+            if let Some(rest) = lower.strip_prefix(scheme) {
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                return !authority.is_empty()
+                    && authority
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '[')
+                    && authority.chars().all(|c| {
+                        c.is_alphanumeric() || matches!(c, '.' | '-' | ':' | '@' | '_' | '[' | ']')
+                    })
+                    && !authority.contains("..");
+            }
+        }
+        if let Some(rest) = lower.strip_prefix("mailto:") {
+            let address = rest.split('?').next().unwrap_or_default();
+            return !address.contains('/')
+                && address
+                    .split_once('@')
+                    .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty());
+        }
+        if let Some(anchor) = url.strip_prefix('#') {
+            return !anchor.is_empty()
+                && anchor
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        }
+        // A plain relative document target:
+        // one filename segment, then an
+        // optional query or fragment. A
+        // colon anywhere in the segment is a
+        // scheme or a drive, a slash is a
+        // directory — both refuse above by
+        // never matching this form.
+        let (name, suffix) = match url.find(['?', '#']) {
+            Some(at) => (&url[..at], Some(&url[at + 1..])),
+            None => (url, None),
+        };
+        !name.is_empty()
+            && name.chars().next().is_some_and(char::is_alphanumeric)
+            && !name.contains("..")
+            && !name.ends_with('.')
+            && name.chars().all(|c| {
+                c.is_alphanumeric()
+                    || matches!(
+                        c,
+                        '.' | '_'
+                            | '~'
+                            | '%'
+                            | '+'
+                            | '-'
+                            | '('
+                            | ')'
+                            | '\''
+                            | '@'
+                            | '&'
+                            | '='
+                            | ';'
+                            | ','
+                    )
+            })
+            && suffix.is_none_or(|suffix| {
+                !suffix.is_empty()
+                    && suffix.chars().all(|c| {
+                        c.is_alphanumeric()
+                            || matches!(c, '.' | '_' | '~' | '%' | '+' | '-' | '=' | '&' | ';')
+                    })
+            })
     }
 
     /// The path-shaped parameter key a
@@ -16304,48 +16402,95 @@ impl DocumentView {
         }
     }
 
-    /// An engine message with every
-    /// recorded parameter value stripped
-    /// out of it (batch 43, Dot PR #60
-    /// P2): a step that fails partway can
-    /// quote what it was given — a typed
-    /// value, a name, an address — and the
-    /// panel never prints a recorded
-    /// parameter, in a row, a status, or an
-    /// error. Each string value of three
-    /// characters or more standing in the
-    /// steps' parameters, at any depth, is
-    /// replaced where the message quotes
-    /// it; the rest of the engine's reason
-    /// stands.
-    fn macro_sanitized(message: &str, steps: &[MacroStep]) -> String {
-        fn collect(value: &serde_json::Value, out: &mut Vec<String>) {
-            match value {
-                serde_json::Value::String(text) => {
-                    if text.chars().count() >= 3 {
-                        out.push(text.clone());
-                    }
-                }
-                serde_json::Value::Object(map) => {
-                    map.values().for_each(|value| collect(value, out));
-                }
-                serde_json::Value::Array(items) => {
-                    items.iter().for_each(|value| collect(value, out));
-                }
-                _ => {}
+    /// The safe category of an engine
+    /// error (batch 43, Dot PR #60 P2):
+    /// the engine's own error kinds, named
+    /// from the message's fixed prefix and
+    /// nothing else. The message itself is
+    /// never interpolated into a macro
+    /// error or status — it can quote a
+    /// recorded parameter whole, in part
+    /// (a two-character bookmark name), or
+    /// transformed (quoted, escaped,
+    /// prefixed), and no substring
+    /// redaction can promise to catch
+    /// every form. A category and the
+    /// command identity are what a failure
+    /// reports instead.
+    fn macro_error_category(error: &str) -> &'static str {
+        if error.starts_with("bad parameters") {
+            "bad parameters"
+        } else if error.starts_with("not available") {
+            "not available"
+        } else if error.starts_with("unknown command") {
+            "unknown command"
+        } else if error.starts_with("the clipboard is empty") {
+            "clipboard empty"
+        } else {
+            "command failed"
+        }
+    }
+
+    /// The command identities a macro's
+    /// steps carry, distinct, in step
+    /// order (batch 43): what a run
+    /// failure may name. The audit has
+    /// already held every step to a
+    /// command this version knows, so
+    /// these are the registry's own ids —
+    /// never a recorded parameter.
+    fn macro_step_commands(steps: &[MacroStep]) -> String {
+        let mut commands: Vec<&str> = Vec::new();
+        for step in steps {
+            if !commands.contains(&step.command.as_str()) {
+                commands.push(step.command.as_str());
             }
         }
-        let mut values = Vec::new();
-        for step in steps {
-            collect(&step.params, &mut values);
+        if commands.is_empty() {
+            "no steps".into()
+        } else {
+            commands.join(", ")
         }
-        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
-        values.dedup();
-        let mut cleaned = message.to_string();
-        for value in values {
-            cleaned = cleaned.replace(&value, "[recorded value]");
-        }
-        cleaned
+    }
+
+    /// A macro run failure as the panel
+    /// reports it (batch 43, Dot PR #60
+    /// P2): the safe category and the
+    /// step commands, never the engine's
+    /// message, which can quote a recorded
+    /// parameter in a form no redaction
+    /// catches. The engine runner does not
+    /// say which step stopped, so none is
+    /// claimed — the commands the macro
+    /// carries are named, and the steps
+    /// before the failure stand.
+    fn macro_run_failure(row: &MacroRow, error: &str) -> String {
+        format!(
+            "macro {:?} stopped: a step failed (category: {}; step \
+             commands: {}) — any steps before the failure stand, and \
+             the edits they landed undo as the commands they were; \
+             reload the panel",
+            row.name,
+            Self::macro_error_category(error),
+            Self::macro_step_commands(&row.steps)
+        )
+    }
+
+    /// The engine status a macro act
+    /// leaves (batch 43, Dot PR #60 P2):
+    /// always a safe summary written
+    /// here, never the engine's own
+    /// status, which a failing step sets
+    /// to its message — recorded
+    /// parameters quoted whole, in part,
+    /// or transformed included. Every
+    /// macro act starts from the session
+    /// summary and overwrites it with its
+    /// own outcome, so no refusal, failure,
+    /// or success leaves an earlier
+    /// command's quoting standing either.
+    fn macro_leave_status(&mut self, status: String) {
+        self.session.status = status;
     }
 
     /// Whether a command may never run from
@@ -16463,17 +16608,54 @@ impl DocumentView {
         expected: &MacrosState,
         what: &str,
     ) -> Result<(), String> {
-        let value = self.run("tools.macros", params)?;
-        let answered = self.parse_macros_answer(&value)?;
-        let after = self
-            .macros_state()
-            .map_err(|e| format!("{e} — the act may have landed; reload the panel"))?;
+        // The engine's message is never
+        // interpolated: it can quote the
+        // name or a step parameter the act
+        // carried, whole, in part, or
+        // transformed. The category and the
+        // command identity report instead,
+        // and the status left is the same
+        // safe summary.
+        let value = match self.run("tools.macros", params) {
+            Ok(value) => value,
+            Err(e) => {
+                let failure = format!(
+                    "tools.macros failed (category: {}) — the act may \
+                     have landed; reload the panel",
+                    Self::macro_error_category(&e)
+                );
+                self.macro_leave_status(failure.clone());
+                return Err(failure);
+            }
+        };
+        let answered = match self.parse_macros_answer(&value) {
+            Ok(answered) => answered,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macros answer did not stand — reload the panel".into(),
+                );
+                return Err(e);
+            }
+        };
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!("{e} — the act may have landed; reload the panel"));
+            }
+        };
         if answered != expected.macros || after != *expected {
+            self.macro_leave_status(
+                "The macros do not stand as the act left them — reload the panel".into(),
+            );
             return Err(format!(
                 "the engine {what} but the macros do not stand as the \
                  act left them — reload the panel"
             ));
         }
+        self.macro_leave_status("Macros live in this session only".into());
         Ok(())
     }
 
@@ -16502,6 +16684,7 @@ impl DocumentView {
         name: &str,
         presets: &[MacroPreset],
     ) -> Result<MacroDefineReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
         let name = Self::checked_macro_name(name)?;
         if presets.is_empty() {
             return Err("add at least one preset step first — a macro defined \
@@ -16569,6 +16752,7 @@ impl DocumentView {
     /// no undo step, a protected document
     /// no bar.
     pub fn delete_macro(&mut self, row: &MacroRow) -> Result<(), String> {
+        self.macro_leave_status("Macros live in this session only".into());
         let before = self.macros_state()?;
         if !before.macros.iter().any(|standing| standing == row) {
             return Err(format!(
@@ -16618,7 +16802,12 @@ impl DocumentView {
     /// see (a table command with the caret
     /// outside a table, say) stops the
     /// macro there with the earlier steps
-    /// standing, named in the error. The
+    /// standing; the error and the status
+    /// left name the safe category and the
+    /// step commands, never the engine's
+    /// message, which can quote a recorded
+    /// parameter whole, in part, or
+    /// transformed. The
     /// engine classifies `tools.macros`
     /// pure, so the bridge books the
     /// mutation the steps actually made —
@@ -16628,6 +16817,7 @@ impl DocumentView {
     /// theirs; a macro that changed
     /// nothing books nothing.
     pub fn run_macro(&mut self, row: &MacroRow) -> Result<MacroRunReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
         let before = self.macros_state()?;
         if !before.macros.iter().any(|standing| standing == row) {
             return Err(format!(
@@ -16668,13 +16858,6 @@ impl DocumentView {
         }
         let undo_mark_before = self.session.undo_mark();
         let result = self.run("tools.macros", serde_json::json!({ "run": row.name }));
-        // A step's own message can quote a
-        // recorded parameter — the engine
-        // keeps it as its status — and the
-        // panel never prints one: strip the
-        // recorded values from the status
-        // the run left, landed or failed.
-        self.session.status = Self::macro_sanitized(&self.session.status, &row.steps);
         if self.session.undo_mark() != undo_mark_before {
             // The pure outer command did not
             // clear the navigated-change target
@@ -16683,15 +16866,28 @@ impl DocumentView {
             self.change_target = None;
             self.finish_mutation();
         }
-        let value = result.map_err(|e| {
-            format!(
-                "macro {:?} stopped: {} — any steps before the failure \
-                 stand, and the edits they landed undo as the commands \
-                 they were; reload the panel",
-                row.name,
-                Self::macro_sanitized(&e, &row.steps)
-            )
-        })?;
+        // A step's own message can quote a
+        // recorded parameter — whole, in
+        // part, or transformed — and the
+        // engine keeps it as its status, so
+        // neither the error nor the status
+        // left carries the engine's text:
+        // the safe category and the step
+        // commands report instead, landed or
+        // failed.
+        let value = match result {
+            Ok(value) => value,
+            Err(e) => {
+                let failure = Self::macro_run_failure(row, &e);
+                self.macro_leave_status(format!(
+                    "Macro stopped: a step failed (category: {}; step \
+                     commands: {})",
+                    Self::macro_error_category(&e),
+                    Self::macro_step_commands(&row.steps)
+                ));
+                return Err(failure);
+            }
+        };
         let answered = value.as_object().filter(|answer| answer.len() == 2);
         let ran = answered
             .and_then(|answer| answer.get("ran"))
@@ -16700,6 +16896,9 @@ impl DocumentView {
             .and_then(|answer| answer.get("steps"))
             .and_then(|steps| steps.as_u64());
         if ran != Some(row.name.as_str()) || steps != Some(row.steps.len() as u64) {
+            self.macro_leave_status(
+                "The macros answer did not report the run — reload the panel".into(),
+            );
             return Err(format!(
                 "the engine's macros answer did not report macro {:?} \
                  running its {} steps — the run may have landed; reload \
@@ -16708,14 +16907,28 @@ impl DocumentView {
                 row.steps.len()
             ));
         }
-        let after = self
-            .macros_state()
-            .map_err(|e| format!("{e} — the run may have landed; reload the panel"))?;
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!("{e} — the run may have landed; reload the panel"));
+            }
+        };
         if after != before {
+            self.macro_leave_status(
+                "The macro store changed while the macro ran — reload the panel".into(),
+            );
             return Err("the macro store changed while the macro ran — reload \
                  the panel"
                 .into());
         }
+        self.macro_leave_status(format!(
+            "Ran a macro in this session only — {} step{}",
+            row.steps.len(),
+            if row.steps.len() == 1 { "" } else { "s" }
+        ));
         Ok(MacroRunReport {
             name: row.name.clone(),
             steps: row.steps.len(),
@@ -16746,6 +16959,7 @@ impl DocumentView {
     /// edit, no undo step, a protected
     /// document no bar to starting.
     pub fn start_recording_macro(&mut self, name: &str) -> Result<MacroRecordReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
         let name = Self::checked_macro_name(name)?;
         let before = self.macros_state()?;
         if let Some(recording) = &before.recording {
@@ -16764,7 +16978,18 @@ impl DocumentView {
                 MAX_MACROS
             ));
         }
-        let value = self.run("tools.recordMacro", serde_json::json!({ "name": name }))?;
+        let value = match self.run("tools.recordMacro", serde_json::json!({ "name": name })) {
+            Ok(value) => value,
+            Err(e) => {
+                let failure = format!(
+                    "tools.recordMacro failed (category: {}) — recording \
+                     may have started; reload the panel",
+                    Self::macro_error_category(&e)
+                );
+                self.macro_leave_status(failure.clone());
+                return Err(failure);
+            }
+        };
         let answered = value.as_object().filter(|answer| answer.len() == 2);
         let recording = answered
             .and_then(|answer| answer.get("recording"))
@@ -16773,24 +16998,41 @@ impl DocumentView {
             .and_then(|answer| answer.get("name"))
             .and_then(|answered| answered.as_str());
         if recording != Some(true) || answered_name != Some(name) {
+            self.macro_leave_status(
+                "The record answer did not report recording — reload the panel".into(),
+            );
             return Err(format!(
                 "the engine's record answer did not report recording \
                  {name:?} — recording may have started; reload the panel"
             ));
         }
-        let after = self
-            .macros_state()
-            .map_err(|e| format!("{e} — recording may have started; reload the panel"))?;
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!(
+                    "{e} — recording may have started; reload the panel"
+                ));
+            }
+        };
         let mut expected = before;
         expected.recording = Some(MacroRecording {
             name: name.to_string(),
             steps: 0,
         });
         if after != expected {
+            self.macro_leave_status(
+                "The macros do not stand as starting the recording left \
+                 them — reload the panel"
+                    .into(),
+            );
             return Err("the macros do not stand as starting the recording left \
                  them — reload the panel"
                 .into());
         }
+        self.macro_leave_status("Recording a macro in this session only".into());
         Ok(MacroRecordReport {
             name: name.to_string(),
             replaced,
@@ -16815,6 +17057,7 @@ impl DocumentView {
     /// document edit of its own, no undo
     /// step, a protected document no bar.
     pub fn stop_recording_macro(&mut self) -> Result<MacroStopReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
         let before = self.macros_state()?;
         let Some((name, captured)) = self.session.recording.clone() else {
             return Err("no macro is recording — nothing changed".into());
@@ -16828,7 +17071,24 @@ impl DocumentView {
         expected.macros.push(row);
         expected.macros.sort_by(|a, b| a.name.cmp(&b.name));
         expected.recording = None;
-        let value = self.run("tools.recordMacro", serde_json::json!({}))?;
+        let value = match self.run("tools.recordMacro", serde_json::json!({})) {
+            Ok(value) => value,
+            Err(e) => {
+                // The captured steps are the
+                // recording's parameters: the
+                // engine's message and the status
+                // it left can quote them, so the
+                // category and the command
+                // identity report instead.
+                let failure = format!(
+                    "tools.recordMacro failed (category: {}) — the save \
+                     may have landed; reload the panel",
+                    Self::macro_error_category(&e)
+                );
+                self.macro_leave_status(failure.clone());
+                return Err(failure);
+            }
+        };
         let answered = value.as_object().filter(|answer| answer.len() == 3);
         let recording = answered
             .and_then(|answer| answer.get("recording"))
@@ -16843,20 +17103,38 @@ impl DocumentView {
             || saved != Some(name.as_str())
             || answered_steps != Some(steps as u64)
         {
+            self.macro_leave_status(
+                "The record answer did not report saving — reload the panel".into(),
+            );
             return Err(format!(
                 "the engine's record answer did not report saving \
                  {name:?} with {steps} steps — the save may have \
                  landed; reload the panel"
             ));
         }
-        let after = self
-            .macros_state()
-            .map_err(|e| format!("{e} — the save may have landed; reload the panel"))?;
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!("{e} — the save may have landed; reload the panel"));
+            }
+        };
         if after != expected {
+            self.macro_leave_status(
+                "The macros do not stand as stopping the recording left \
+                 them — reload the panel"
+                    .into(),
+            );
             return Err("the macros do not stand as stopping the recording left \
                  them — reload the panel"
                 .into());
         }
+        self.macro_leave_status(format!(
+            "Saved a macro in this session only — {steps} recorded step{}",
+            if steps == 1 { "" } else { "s" }
+        ));
         Ok(MacroStopReport {
             name,
             steps,
