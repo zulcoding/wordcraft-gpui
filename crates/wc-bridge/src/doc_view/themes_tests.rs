@@ -1516,7 +1516,7 @@ fn watermark_layout_and_colour_paint_under_the_body() {
         let box_h = inked.iter().map(|(_, y, _)| y).max().unwrap()
             - inked.iter().map(|(_, y, _)| y).min().unwrap()
             + 1;
-        let strongest = *inked
+        let strongest = **inked
             .iter()
             .map(|(_, _, p)| p)
             .max_by_key(|p| p[3])
