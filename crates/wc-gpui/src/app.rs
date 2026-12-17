@@ -22,7 +22,7 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, AutoCorrectEntryRow, AutoCorrectExceptionKind,
-    AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BibliographyState,
+    AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BalloonChoice, BibliographyState,
     BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
     CaptionOptions, ChangedLinesChoice, CitationStyle, CommentEntry, CompareSettings,
     CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DocFormat, DocumentProperties,
@@ -1264,6 +1264,34 @@ fn region_choice_rows(state: Option<&OptionsState>) -> Vec<(Option<String>, Stri
         rows.push((Some(tag.clone()), format!("{tag} (standing choice)")));
     }
     rows
+}
+
+/// The accessible name of one Tracking
+/// toggle button (batches 46–47): the
+/// Show markup toggles name showing or
+/// hiding; Record formatting changes
+/// names recording — never showing — in
+/// both states, so the Recording row
+/// cannot be mistaken for a display
+/// toggle by name either (Dot PR #63 P2,
+/// PR #64 P3). Pure, so the names stand
+/// locked by test in both states.
+fn tracking_toggle_aria(toggle: TrackingToggle, on: bool, heading_phrase: &str) -> String {
+    match toggle {
+        TrackingToggle::TrackFormatting => format!(
+            "Turn {} {} — formatting edits {} recorded while tracking — {}",
+            toggle.label().to_lowercase(),
+            if on { "off" } else { "on" },
+            if on { "stop being" } else { "are" },
+            heading_phrase
+        ),
+        _ => format!(
+            "{} {} — {}",
+            if on { "Hide" } else { "Show" },
+            toggle.label().to_lowercase(),
+            heading_phrase
+        ),
+    }
 }
 
 fn options_heading(
@@ -12028,6 +12056,33 @@ impl Shell {
             format!(
                 "Moved to mark: {}{}",
                 choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose where revisions stand
+    /// (batch 47): pin-gated, verified,
+    /// and saved like the marks. Revisions
+    /// hides tracked deletions here (no
+    /// balloons area paints), and the
+    /// status says so; the other choices
+    /// return them to the text.
+    fn options_balloons_click(&mut self, choice: BalloonChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_balloons(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Balloons: {}{}{}",
+                choice.label(),
+                if choice == BalloonChoice::Revisions {
+                    " — tracked deletions stand hidden here, no balloons area paints"
+                } else {
+                    ""
+                },
                 self.persist_preferences("options")
             )
         });
@@ -23761,11 +23816,10 @@ LinksMode::AutoCorrect => {
                                                     if on { "✓" } else { "○" },
                                                     toggle.label()
                                                 ),
-                                                format!(
-                                                    "{} {} — {}",
-                                                    if on { "Hide" } else { "Show" },
-                                                    toggle.label().to_lowercase(),
-                                                    preferences.heading_phrase()
+                                                tracking_toggle_aria(
+                                                    toggle,
+                                                    on,
+                                                    &preferences.heading_phrase(),
                                                 ),
                                                 state.is_some(),
                                             )
@@ -23790,12 +23844,10 @@ LinksMode::AutoCorrect => {
                                                     if on { "✓" } else { "○" },
                                                     toggle.label()
                                                 ),
-                                                format!(
-                                                    "Turn {} {} — formatting edits {} recorded while tracking — {}",
-                                                    toggle.label().to_lowercase(),
-                                                    if on { "off" } else { "on" },
-                                                    if on { "stop being" } else { "are" },
-                                                    preferences.heading_phrase()
+                                                tracking_toggle_aria(
+                                                    toggle,
+                                                    on,
+                                                    &preferences.heading_phrase(),
                                                 ),
                                                 state.is_some(),
                                             )
@@ -23807,6 +23859,71 @@ LinksMode::AutoCorrect => {
                                         );
                                     }
                                     body = body.child(recording_row);
+                                    // Balloons (batch
+                                    // 47, Dot PR #64
+                                    // P2): no balloons
+                                    // area paints here,
+                                    // so Revisions
+                                    // stands deletions
+                                    // hidden — stated
+                                    // where the choice
+                                    // stands, with the
+                                    // other choices as
+                                    // the path back to
+                                    // deletions in the
+                                    // text. A restored
+                                    // value is never
+                                    // changed silently.
+                                    let mut balloons_row = choice_row("Balloons:");
+                                    for choice in BalloonChoice::ALL {
+                                        let standing = state
+                                            .is_some_and(|state| state.balloons == choice);
+                                        balloons_row = balloons_row.child(
+                                            entry(
+                                                format!(
+                                                    "options-balloons-{}",
+                                                    choice.key()
+                                                ),
+                                                format!(
+                                                    "{} {}",
+                                                    if standing { "✓" } else { "○" },
+                                                    choice.label()
+                                                ),
+                                                format!(
+                                                    "Balloons: {} — {}",
+                                                    choice.label().to_lowercase(),
+                                                    preferences.heading_phrase()
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_balloons_click(choice);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(balloons_row);
+                                    if state.is_some_and(|state| {
+                                        state.balloons == BalloonChoice::Revisions
+                                    }) {
+                                        body = body.child(
+                                            div()
+                                                .debug_selector(|| {
+                                                    "options-balloons-warning".to_string()
+                                                })
+                                                .text_color(rgb(palette::TEXT_DIM))
+                                                .child(
+                                                    "Revisions in balloons stands, and no \
+                                                     balloons area paints here — tracked \
+                                                     deletions stand hidden on the page \
+                                                     even while Insertions and deletions \
+                                                     stands shown. Choose All inline or \
+                                                     Comments and formatting in balloons \
+                                                     to see deletions in the text.",
+                                                ),
+                                        );
+                                    }
                                     let mut insert_row = choice_row("Insertions:");
                                     for choice in InsertMarkChoice::ALL {
                                         let standing = state
@@ -23973,15 +24090,20 @@ LinksMode::AutoCorrect => {
                              Hidden takes the moved-away text out of the \
                              layout), and recording formatting changes \
                              decides whether formatting edits enter the \
-                             history while tracking. There are no \
-                             detect-language, Read Mode page-colour, \
-                             dictionary-folder, ink, balloons, or comment \
-                             display settings here — nothing in this \
-                             frontend would honour them yet (no ink, \
-                             balloons area, or margin comments paint here), \
-                             so no dead toggle stands in their place; saved \
-                             values for them still ride the preferences \
-                             record whole. The proofing language itself \
+                             history while tracking. Balloons stands \
+                             where it stands: no balloons area paints \
+                             here, so Revisions in balloons hides tracked \
+                             deletions on the page (the panel warns where \
+                             it stands), and All inline or Comments and \
+                             formatting in balloons returns them to the \
+                             text. There are no detect-language, Read \
+                             Mode page-colour, dictionary-folder, ink, or \
+                             comment display settings here — nothing in \
+                             this frontend would honour them yet (no ink \
+                             or margin comments paint here), so no dead \
+                             toggle stands in their place; saved values \
+                             for them still ride the preferences record \
+                             whole. The proofing language itself \
                              is the toolbar Language menu, AutoCorrect has its \
                              own panel, Print Markup stands in the Print panel, \
                              and the word-count scope in Statistics. Enter \
@@ -37599,6 +37721,40 @@ mod tests {
     }
 
     #[test]
+    fn tracking_toggle_aria_names_recording_in_both_states() {
+        // Dot PR #64 P3: the accessible
+        // names stand locked in both states —
+        // Record formatting changes names
+        // recording, never showing or hiding;
+        // the Show markup toggles name
+        // showing and hiding.
+        let on = tracking_toggle_aria(TrackingToggle::TrackFormatting, true, "saved");
+        assert!(
+            on.contains("record formatting changes off") && on.contains("stop being recorded"),
+            "{on}"
+        );
+        let off = tracking_toggle_aria(TrackingToggle::TrackFormatting, false, "saved");
+        assert!(
+            off.contains("record formatting changes on") && off.contains("are recorded"),
+            "{off}"
+        );
+        for name in [&on, &off] {
+            assert!(
+                !name.contains("Hide") && !name.contains("Show"),
+                "recording is not a display toggle by name: {name}"
+            );
+        }
+        assert_eq!(
+            tracking_toggle_aria(TrackingToggle::Comments, true, "saved"),
+            "Hide comments — saved"
+        );
+        assert_eq!(
+            tracking_toggle_aria(TrackingToggle::Comments, false, "saved"),
+            "Show comments — saved"
+        );
+    }
+
+    #[test]
     fn batch47_fixture_arms_tracking_colours_panel() {
         let fixture = DemoFixture {
             batch47: true,
@@ -37736,6 +37892,31 @@ mod tests {
             cx.debug_bounds("options-tracking-trackFormatting")
                 .is_some(),
             "Marks page paints the Recording row"
+        );
+        // Balloons (Dot PR #64 P2):
+        // Revisions warns where it stands —
+        // deletions hidden, no balloons area
+        // — and All inline is the path back.
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_none(),
+            "no warning while comments-and-formatting stands"
+        );
+        click(cx, "options-balloons-revisions");
+        assert_eq!(state(cx).balloons, BalloonChoice::Revisions);
+        assert!(
+            status(cx).contains("tracked deletions stand hidden here"),
+            "{}",
+            status(cx)
+        );
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "the warning paints where Revisions stands"
+        );
+        click(cx, "options-balloons-inline");
+        assert_eq!(state(cx).balloons, BalloonChoice::Inline);
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_none(),
+            "the warning clears with All inline"
         );
         for keys in ["tab", "x", "backspace"] {
             cx.simulate_keystrokes(keys);

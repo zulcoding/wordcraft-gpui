@@ -1055,3 +1055,62 @@ fn restored_custom_colour_and_move_marks_stand_and_paint() {
         .unwrap();
     assert_eq!(v.options_state().unwrap().insert_colour, Some(0x12_3456));
 }
+
+#[test]
+fn restored_balloons_revisions_hides_deletions_until_inline() {
+    // Dot PR #64 P2: a restored record
+    // standing on balloons=revisions takes
+    // tracked body deletions out of the
+    // screen layout for balloons this
+    // frontend does not paint — even with
+    // insertions and deletions shown and a
+    // mark other than Hidden. Reading the
+    // state changes no record; the choice
+    // itself is the path back: Inline (or
+    // Comments and formatting) returns the
+    // deletions to the text.
+    let mut source = view("Body text");
+    source.set_balloons(BalloonChoice::Revisions).unwrap();
+    let record = source.preferences_snapshot();
+
+    let mut v = tracked_view();
+    let glyphs = tracking_painted(&mut v).2;
+    assert!(
+        v.options_state()
+            .unwrap()
+            .tracking_on(TrackingToggle::InsertionsDeletions)
+    );
+    v.restore_preferences(record.clone());
+    let state = v.options_state().unwrap();
+    assert_eq!(state.balloons, BalloonChoice::Revisions);
+    assert!(state.tracking_on(TrackingToggle::InsertionsDeletions));
+    assert_eq!(state.delete_mark, DeleteMarkChoice::Strikethrough);
+    assert!(
+        tracking_painted(&mut v).2 < glyphs,
+        "deletions stand hidden under restored revisions balloons"
+    );
+    // Reading and painting changed no
+    // record: the restored value stands
+    // exactly as saved, never silently
+    // rewritten to inline.
+    assert_eq!(v.preferences_snapshot(), record);
+
+    // The path back, through the verified
+    // act: Inline returns the deletions,
+    // and Revisions hides them again.
+    assert_eq!(
+        v.set_balloons(BalloonChoice::Inline).unwrap(),
+        BalloonChoice::Inline
+    );
+    assert_eq!(tracking_painted(&mut v).2, glyphs);
+    assert_eq!(
+        v.set_balloons(BalloonChoice::CommentsAndFormatting)
+            .unwrap(),
+        BalloonChoice::CommentsAndFormatting
+    );
+    assert_eq!(tracking_painted(&mut v).2, glyphs);
+    v.set_balloons(BalloonChoice::Revisions).unwrap();
+    assert!(tracking_painted(&mut v).2 < glyphs);
+    assert_eq!(v.preferences_snapshot(), record);
+    assert!(!v.dirty());
+}

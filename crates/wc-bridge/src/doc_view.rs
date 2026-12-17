@@ -897,8 +897,8 @@ impl MarkToggle {
 /// line, and track formatting decides
 /// whether formatting edits record while
 /// tracking. The markup preferences
-/// without a live consumer here — ink,
-/// balloons, comment display — stand
+/// without a live consumer here — ink
+/// and comment display — stand
 /// unexposed rather than as dead toggles;
 /// a restored record's values for them
 /// still ride the record whole (see
@@ -1311,6 +1311,75 @@ fn rgb_engine(colour: u32) -> wordcraft_engine::doc::Rgb {
     wordcraft_engine::doc::Rgb((colour >> 16) as u8, (colour >> 8) as u8, colour as u8)
 }
 
+/// Where revisions stand (batch 47,
+/// engine `review.trackingOptions`
+/// `balloons`): the choice has a live
+/// effect here even though no balloons
+/// area paints in this frontend — under
+/// `Revisions` the engine's screen layout
+/// takes tracked body deletions out of
+/// the text for balloons this frontend
+/// cannot show, so they stand hidden
+/// while insertions and deletions stand
+/// shown. The panel therefore offers the
+/// choice with that stated where it
+/// stands, and `Inline` /
+/// `CommentsAndFormatting` are the path
+/// back to deletions in the text; a
+/// restored record's value is never
+/// changed silently. Comments and
+/// formatting revisions paint inline
+/// under every choice here.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BalloonChoice {
+    Revisions,
+    Inline,
+    #[default]
+    CommentsAndFormatting,
+}
+
+impl BalloonChoice {
+    pub const ALL: [BalloonChoice; 3] = [
+        BalloonChoice::Revisions,
+        BalloonChoice::CommentsAndFormatting,
+        BalloonChoice::Inline,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            BalloonChoice::Revisions => "Revisions in balloons",
+            BalloonChoice::Inline => "All inline",
+            BalloonChoice::CommentsAndFormatting => "Comments and formatting in balloons",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            BalloonChoice::Revisions => "revisions",
+            BalloonChoice::Inline => "inline",
+            BalloonChoice::CommentsAndFormatting => "commentsAndFormatting",
+        }
+    }
+
+    fn engine(self) -> wordcraft_engine::layout::display::BalloonMode {
+        use wordcraft_engine::layout::display::BalloonMode;
+        match self {
+            BalloonChoice::Revisions => BalloonMode::Revisions,
+            BalloonChoice::Inline => BalloonMode::Inline,
+            BalloonChoice::CommentsAndFormatting => BalloonMode::CommentsAndFormatting,
+        }
+    }
+
+    fn from_engine(mode: wordcraft_engine::layout::display::BalloonMode) -> Self {
+        use wordcraft_engine::layout::display::BalloonMode;
+        match mode {
+            BalloonMode::Revisions => BalloonChoice::Revisions,
+            BalloonMode::Inline => BalloonChoice::Inline,
+            BalloonMode::CommentsAndFormatting => BalloonChoice::CommentsAndFormatting,
+        }
+    }
+}
+
 /// A measurement unit lengths are shown in
 /// (batch 45, engine `file.options`
 /// `units`): the Page Setup and Picture
@@ -1500,6 +1569,11 @@ pub struct OptionsState {
     pub move_from_colour: Option<u32>,
     pub move_to_mark: InsertMarkChoice,
     pub move_to_colour: Option<u32>,
+    /// Where revisions stand (batch 47);
+    /// `Revisions` hides tracked body
+    /// deletions here — see
+    /// [`BalloonChoice`].
+    pub balloons: BalloonChoice,
 }
 
 impl OptionsState {
@@ -6228,7 +6302,7 @@ impl DocumentView {
     /// whole — the exposed toggles, marks,
     /// colours, and move marks, and a
     /// restored record's unexposed values
-    /// (ink, balloons, comment display)
+    /// (ink, comment display)
     /// with them — never the display
     /// defaults. The screen layout
     /// beside it already leaves hidden
@@ -16748,6 +16822,7 @@ impl DocumentView {
             move_from_colour: prefs.markup.move_from_color.map(rgb_u32),
             move_to_mark: InsertMarkChoice::from_engine(prefs.markup.move_to_mark),
             move_to_colour: prefs.markup.move_to_color.map(rgb_u32),
+            balloons: BalloonChoice::from_engine(prefs.markup.balloons),
         })
     }
 
@@ -17229,8 +17304,8 @@ impl DocumentView {
     /// it (batch 46): every field the
     /// command names — the exposed toggles,
     /// marks, colours, and move marks
-    /// (batch 47), and the unexposed ink,
-    /// balloons, and comment display beside
+    /// (batch 47), and the unexposed ink
+    /// and comment display beside
     /// them, plus the
     /// document's own track-moves setting
     /// the command also reports — each
@@ -17542,6 +17617,34 @@ impl DocumentView {
             record_expected,
         )?;
         Ok(after.move_to_mark)
+    }
+
+    /// Set where revisions stand (batch
+    /// 47), verified as
+    /// [`Self::set_tracking_option`]
+    /// states. `Revisions` takes tracked
+    /// body deletions out of the screen
+    /// layout for balloons this frontend
+    /// does not paint — they stand hidden
+    /// while insertions and deletions stand
+    /// shown, which the panel states where
+    /// the choice stands; `Inline` and
+    /// `CommentsAndFormatting` bring them
+    /// back into the text. The layout
+    /// refreshes with the act, so the
+    /// deletions hide or return at once.
+    pub fn set_balloons(&mut self, choice: BalloonChoice) -> Result<BalloonChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        expected.balloons = choice;
+        record_expected.markup.balloons = choice.engine();
+        let after = self.set_tracking_option(
+            "the balloons choice",
+            serde_json::json!({ "balloons": choice.key() }),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.balloons)
     }
 
     /// The Insert key (batch 44): switch

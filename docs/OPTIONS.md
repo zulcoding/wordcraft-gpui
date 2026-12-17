@@ -189,7 +189,21 @@ persists the record between runs (batch
   moved-from Hidden takes the
   moved-away text out of the layout,
   and only that text — an ordinary
-  deletion follows its own mark). The
+  deletion follows its own mark) and
+  *Balloons* (revisions in balloons /
+  comments and formatting in balloons /
+  all inline: no balloons area paints
+  here, so revisions takes tracked body
+  deletions out of the screen layout
+  and they stand hidden even while
+  insertions and deletions stand shown
+  — the panel warns where that choice
+  stands, the status states it when
+  chosen, and all inline or comments
+  and formatting is the path back to
+  deletions in the text; a restored
+  value is never changed silently, Dot
+  PR #64). The
   page scene and the raster
   slots paint through display options
   carrying the user's whole markup
@@ -249,22 +263,14 @@ persists the record between runs (batch
   colour (no Read Mode paints here; the
   saved value still rides the record whole,
   restores, and syncs the session's live
-  value), the Track Changes ink,
-  balloons, and comment-display options
-  (no ink, balloons area, or margin
-  comments paint here yet, and nothing
-  in the engine's layout or display
-  consumes the ink or comment-display
-  values beyond storing them; a restored
-  record's values still ride the record
-  whole — with one caveat stated
-  plainly: a restored balloons value of
-  *revisions* still takes tracked
-  deletions out of the engine's screen
-  layout, and no balloon area paints
-  them here, so they stand hidden until
-  the value is changed where a balloons
-  area exists), and the
+  value), the Track Changes ink and
+  comment-display options (no ink or
+  margin comments paint here yet, and
+  nothing in the engine's layout or
+  display consumes those values beyond
+  storing them; a restored record's
+  values still ride the record whole),
+  and the
   dictionaries / custom-dictionary /
   user-templates / default-file-location
   folders. There are no language or

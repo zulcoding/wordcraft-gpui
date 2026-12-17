@@ -130,9 +130,11 @@ round-trip are the engine's.
   batches 46–47 as the Options panel's Tracking
   section (show-markup toggles, insert/delete
   marks, changed-lines bar, track formatting,
-  revision and move colours, move marks; see
-  `docs/OPTIONS.md`); ink, balloons, comment
-  display, and the document's track-moves toggle
+  revision and move colours, move marks,
+  balloons choice with its hidden-deletions
+  warning; see `docs/OPTIONS.md`); ink,
+  comment display, and the document's
+  track-moves toggle
   stand unexposed there, for the reasons that
   document states. Compare shipped as its own
   panel in batch 36 (`docs/COMPARE-VERSIONS.md`);
