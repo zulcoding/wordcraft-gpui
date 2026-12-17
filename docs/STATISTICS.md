@@ -93,9 +93,8 @@ the engine counted.
   `review.wordCount` does not offer them, and the
   panel does not invent them.
 - No version history or compare in this panel —
-  those are their own surfaces (`file.versions`,
-  `review.compare` in the engine), not claimed
-  here.
+  those shipped as their own panel in batch 36
+  (`docs/COMPARE-VERSIONS.md`).
 - Screenshot is Xvfb/lavapipe, not real-display
   proof. Alpha HOLD #6 (real display/GPU) and
   #11 (IME) unchanged.

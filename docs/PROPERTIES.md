@@ -110,10 +110,9 @@ on recheck.
 - No document statistics, version history, or
   compare in this panel — statistics shipped as
   their own panel in batch 35
-  (`docs/STATISTICS.md`); version history and
-  compare are their own surfaces
-  (`file.versions`, `review.compare` in the
-  engine), not claimed here.
+  (`docs/STATISTICS.md`) and compare / versions
+  as theirs in batch 36
+  (`docs/COMPARE-VERSIONS.md`).
 - Properties are not tracked changes: applying them
   with Track Changes on records no revision, as in
   Word.

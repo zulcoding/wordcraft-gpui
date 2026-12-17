@@ -127,7 +127,9 @@ round-trip are the engine's.
   Previous/Next plus Accept is the honest path.
 - No Display for Review (markup on/off), Show Markup
   filters, Track Changes Options (marks, colors,
-  balloons, track formatting/moves toggles), author
-  settings, or compare/combine yet; the engine
-  commands exist, the panel does not.
+  balloons, track formatting/moves toggles), or
+  author settings yet. Compare shipped as its own
+  panel in batch 36 (`docs/COMPARE-VERSIONS.md`);
+  Combine is not offered there, for the reason
+  stated in that document.
 - Screenshot is Xvfb/lavapipe, not real-display proof.

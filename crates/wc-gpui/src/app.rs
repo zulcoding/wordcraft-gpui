@@ -21,17 +21,17 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, BibliographyState, CaptionFormat,
-    CaptionOptions, CitationStyle, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
-    DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentView, EQUATION_BUILTINS,
-    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
-    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
-    FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState,
-    IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS,
-    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
-    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
-    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    CaptionOptions, CitationStyle, CommentEntry, CompareSettings, CompareShowIn, CrossRefKind,
+    CrossRefShow, DocFormat, DocumentProperties, DocumentPropertyEdit, DocumentStatistics,
+    DocumentVersion, DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES,
+    FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
+    FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
+    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
+    LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
+    MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
+    PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
+    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -349,6 +349,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Word count and statistics panel",
             "Count pages, words, characters, paragraphs, and lines; include text boxes, footnotes, and endnotes",
             Some("Ctrl+Shift+G"),
+        ),
+        "Compare" => (
+            "Compare and versions panel",
+            "Save and restore session version snapshots; compare this document with a revised .docx or .md as tracked changes",
+            None,
         ),
         "Print" => (
             "Print panel",
@@ -789,7 +794,8 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// 28, mail merge batch 29, print batch 30, fields
 /// batch 31, forms batch 32, navigation and
 /// accessibility batch 33, document properties
-/// batch 34, statistics batch 35): the hyperlink dialog,
+/// batch 34, statistics batch 35, compare and
+/// versions batch 36): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
@@ -798,8 +804,9 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// dialog, the print dialog, the fields dialog,
 /// the forms dialog, or the navigation and
 /// accessibility dialog, the document
-/// properties dialog, or the statistics
-/// dialog — one panel, seventeen
+/// properties dialog, the statistics
+/// dialog, or the compare and versions
+/// dialog — one panel, eighteen
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -823,6 +830,7 @@ enum LinksMode {
     Navigate,
     Properties,
     Statistics,
+    Compare,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -907,6 +915,60 @@ fn statistics_scope_note(stats: &DocumentStatistics) -> &'static str {
              and comments never count."
         }
     }
+}
+
+/// Compare/versions heading (batch 36): how many
+/// session snapshots stand, and that this document
+/// is the compare original — a stale panel says so
+/// instead of describing a list its buttons would
+/// refuse. A failed list read stands as its error,
+/// never as "none".
+fn compare_heading(panel: &LinksPanel, stale_note: &str) -> String {
+    match &panel.versions_state {
+        Some(Ok(versions)) if versions.is_empty() => format!(
+            "Compare & versions — no saved versions this session; \
+             this document is the original{stale_note}"
+        ),
+        Some(Ok(versions)) => format!(
+            "Compare & versions — {} saved version{} this session; \
+             this document is the original{stale_note}",
+            versions.len(),
+            if versions.len() == 1 { "" } else { "s" }
+        ),
+        Some(Err(e)) => {
+            format!("Compare & versions — version list unavailable: {e}{stale_note}")
+        }
+        None => format!("Compare & versions{stale_note}"),
+    }
+}
+
+/// One version row's label (batch 36): position,
+/// label, and the engine's date stamp, truncated
+/// for the row.
+fn version_row_label(version: &DocumentVersion) -> String {
+    let label: String = version.label.chars().take(48).collect();
+    let label = if version.label.chars().count() > 48 {
+        format!("{label}…")
+    } else {
+        label
+    };
+    format!("{}. {label} — {}", version.index + 1, version.date)
+}
+
+/// What the engine could not honour, in words
+/// (batch 36): only the fallbacks a run can
+/// actually report — an unknown item stands
+/// verbatim rather than being dropped.
+fn compare_not_honoured_label(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| match item.as_str() {
+            "level" => "character level in long paragraphs (word level there)",
+            "tables" => "some tables cell by cell",
+            other => other,
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -1366,6 +1428,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             }
             None => format!("Statistics{stale_note}"),
         },
+        LinksMode::Compare => compare_heading(panel, stale_note),
     }
 }
 
@@ -1389,6 +1452,11 @@ const A11Y_PAGE_ROWS: usize = 30;
 /// Custom properties a page in the properties
 /// panel (batch 34), paged like the navigate lists.
 const PROPS_CUSTOM_PAGE_ROWS: usize = 10;
+/// Saved versions a page in the compare panel
+/// (batch 36), paged like the custom list: the
+/// engine keeps fifty, and every one stays
+/// reachable with its absolute index.
+const VERSIONS_PAGE_ROWS: usize = 8;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -1672,6 +1740,7 @@ struct DemoFixture {
     batch33: bool,
     batch34: bool,
     batch35: bool,
+    batch36: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1711,6 +1780,7 @@ fn demo_fixture(
     demo_batch33: bool,
     demo_batch34: bool,
     demo_batch35: bool,
+    demo_batch36: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1740,7 +1810,8 @@ fn demo_fixture(
             || demo_batch32
             || demo_batch33
             || demo_batch34
-            || demo_batch35)
+            || demo_batch35
+            || demo_batch36)
     {
         return None;
     }
@@ -1772,6 +1843,7 @@ fn demo_fixture(
         batch33: demo_batch33,
         batch34: demo_batch34,
         batch35: demo_batch35,
+        batch36: demo_batch36,
     })
 }
 
@@ -2283,6 +2355,21 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.new_paragraph();
         let _ = doc.insert_text("Statistics fixture counts these words.");
         let _ = doc.insert_text_box("boxed words count too");
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch36 {
+        // Scripted evidence (screenshot): a closing
+        // paragraph saved as a version, then edited
+        // and saved again — the compare & versions
+        // panel opens over it in `Shell::new` listing
+        // both session snapshots with Restore beside
+        // each, the compare settings below.
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Compare fixture: the quick brown fox.");
+        let _ = doc.save_document_version("Before fixture edit");
+        let _ = doc.insert_text(" Edited after saving.");
+        let _ = doc.save_document_version("After fixture edit");
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -3604,6 +3691,12 @@ enum LinksField {
     PropCategory,
     PropCustomName,
     PropCustomValue,
+    // Compare mode (batch 36): the version label,
+    // the revised file's path, and the author the
+    // changes are labelled with.
+    VersionLabel,
+    ComparePath,
+    CompareAuthor,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -3813,6 +3906,30 @@ struct LinksPanel {
     /// `None` in every other mode: opening Link or
     /// Forms does not pay a whole-document count.
     stats_state: Option<Result<DocumentStatistics, String>>,
+    /// Compare mode (batch 36): the saved versions
+    /// as captured, or the engine's refusal — an
+    /// error stands as an error, never as an empty
+    /// list. `None` in every other mode. The label /
+    /// path / author fields and the settings choices
+    /// survive a refresh like the other modes'
+    /// choices; the author prefills from the
+    /// session, the path and label start empty — a
+    /// selection is neither, and prefill would claim
+    /// it is.
+    versions_state: Option<Result<Vec<DocumentVersion>, String>>,
+    version_label: TextField,
+    compare_path: TextField,
+    compare_author: TextField,
+    compare_case: bool,
+    compare_white_space: bool,
+    compare_formatting: bool,
+    compare_character: bool,
+    compare_footnotes: bool,
+    compare_show_in: CompareShowIn,
+    /// Which page of saved versions paints
+    /// (batch 36): rows past the first page stay
+    /// reachable, absolute indices kept.
+    versions_page: usize,
 }
 
 impl LinksPanel {
@@ -3855,6 +3972,7 @@ impl LinksPanel {
             LinksMode::Navigate => LinksField::Text,
             LinksMode::Properties => LinksField::PropTitle,
             LinksMode::Statistics => LinksField::Text,
+            LinksMode::Compare => LinksField::VersionLabel,
         };
         let text = if matches!(
             mode,
@@ -3868,6 +3986,7 @@ impl LinksPanel {
                 | LinksMode::Navigate
                 | LinksMode::Properties
                 | LinksMode::Statistics
+                | LinksMode::Compare
         ) {
             String::new()
         } else {
@@ -3940,6 +4059,14 @@ impl LinksPanel {
         } else {
             None
         };
+        // The version list reads only for its own
+        // panel (batch 36), like the count.
+        let versions_state = if mode == LinksMode::Compare {
+            Some(doc.document_versions())
+        } else {
+            None
+        };
+        let compare_author = doc.author().to_string();
         let print_state = doc.print_state();
         let caption_labels = doc.caption_labels();
         let xref_kind = CrossRefKind::Heading;
@@ -4024,6 +4151,17 @@ impl LinksPanel {
             props_custom_page: 0,
             props_state,
             stats_state,
+            versions_state,
+            version_label: TextField::new(String::new()),
+            compare_path: TextField::new(String::new()),
+            compare_author: TextField::new(compare_author),
+            compare_case: true,
+            compare_white_space: true,
+            compare_formatting: true,
+            compare_character: false,
+            compare_footnotes: true,
+            compare_show_in: CompareShowIn::New,
+            versions_page: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4136,6 +4274,21 @@ impl LinksPanel {
         let prop_custom_name = self.prop_custom_name.clone();
         let prop_custom_value = self.prop_custom_value.clone();
         let props_custom_page = self.props_custom_page;
+        // Compare fields and choices survive a
+        // refresh like the property fields: saving a
+        // version must not erase a typed revised
+        // path, and a compare leaves its settings
+        // standing for the next one.
+        let version_label = self.version_label.clone();
+        let compare_path = self.compare_path.clone();
+        let compare_author = self.compare_author.clone();
+        let compare_case = self.compare_case;
+        let compare_white_space = self.compare_white_space;
+        let compare_formatting = self.compare_formatting;
+        let compare_character = self.compare_character;
+        let compare_footnotes = self.compare_footnotes;
+        let compare_show_in = self.compare_show_in;
+        let versions_page = self.versions_page;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -4150,6 +4303,23 @@ impl LinksPanel {
             self.props_state.custom.len(),
             PROPS_CUSTOM_PAGE_ROWS,
         );
+        self.versions_page = nav_clamped_page(
+            versions_page,
+            self.versions_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map_or(0, |versions| versions.len()),
+            VERSIONS_PAGE_ROWS,
+        );
+        self.version_label = version_label;
+        self.compare_path = compare_path;
+        self.compare_author = compare_author;
+        self.compare_case = compare_case;
+        self.compare_white_space = compare_white_space;
+        self.compare_formatting = compare_formatting;
+        self.compare_character = compare_character;
+        self.compare_footnotes = compare_footnotes;
+        self.compare_show_in = compare_show_in;
         self.prop_title = prop_title;
         self.prop_subject = prop_subject;
         self.prop_author = prop_author;
@@ -4260,6 +4430,9 @@ impl LinksPanel {
             LinksField::PropCategory => &mut self.prop_category,
             LinksField::PropCustomName => &mut self.prop_custom_name,
             LinksField::PropCustomValue => &mut self.prop_custom_value,
+            LinksField::VersionLabel => &mut self.version_label,
+            LinksField::ComparePath => &mut self.compare_path,
+            LinksField::CompareAuthor => &mut self.compare_author,
         }
     }
 
@@ -4570,6 +4743,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Properties))
         } else if fixture.is_some_and(|f| f.batch35) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Statistics))
+        } else if fixture.is_some_and(|f| f.batch36) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Compare))
         } else {
             None
         };
@@ -8505,6 +8680,329 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Save a version snapshot (batch 36; Enter in
+    /// the label field): the document as it stands,
+    /// under the typed label. Session-only and not
+    /// an edit — the status says both, and says
+    /// when the fifty-snapshot cap dropped the
+    /// oldest. The label field clears on success,
+    /// ready for the next snapshot.
+    fn version_save_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let label = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.version_label.text.trim().to_string())
+            .unwrap_or_default();
+        if label.is_empty() {
+            self.status = "Type a version label first — for example Before review".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .save_document_version(&label)
+            .map(|outcome| {
+                let evicted = if outcome.evicted_oldest {
+                    "; the oldest snapshot was dropped (fifty kept)"
+                } else {
+                    ""
+                };
+                format!(
+                    "Version “{label}” saved — {} this session{evicted}; \
+                 snapshots live in this session only, not in the file",
+                    outcome.versions.len()
+                )
+            });
+        let saved = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if saved && let Some(panel) = &mut self.links_panel {
+            panel.version_label = TextField::new(String::new());
+            // The newest snapshot stands on the last
+            // page; show the row just saved.
+            let total = panel
+                .versions_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map_or(0, |versions| versions.len());
+            panel.versions_page = nav_page_count(total, VERSIONS_PAGE_ROWS) - 1;
+        }
+    }
+
+    /// Restore a saved version (batch 36): the
+    /// whole document becomes the snapshot, one
+    /// undoable edit. The bridge verifies the row
+    /// still stands as shown; a protected document
+    /// refuses with the engine's reason.
+    fn version_restore_click(&mut self, index: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(row) = self.links_panel.as_ref().and_then(|panel| {
+            panel
+                .versions_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .and_then(|versions| versions.get(index))
+                .cloned()
+        }) else {
+            self.status = "That version no longer stands as shown — Reload first".into();
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .restore_document_version(&row)
+            .map(|_| {
+                format!(
+                    "Restored version “{}” ({}) — unsaved; Undo returns to the document as it stood",
+                    row.label, row.date
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Page the version list (batch 36), pin-gated
+    /// like the custom-properties pager.
+    fn versions_page_click(&mut self, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let total = panel
+            .versions_state
+            .as_ref()
+            .and_then(|state| state.as_ref().ok())
+            .map_or(0, |versions| versions.len());
+        let wanted = (panel.versions_page as isize + delta).max(0) as usize;
+        panel.versions_page = nav_clamped_page(wanted, total, VERSIONS_PAGE_ROWS);
+        let (first, last) = nav_page_range(panel.versions_page, total, VERSIONS_PAGE_ROWS);
+        self.status = format!(
+            "Versions {first}–{last} of {total} (page {} of {})",
+            panel.versions_page + 1,
+            nav_page_count(total, VERSIONS_PAGE_ROWS)
+        );
+        self.caret_on.set(true);
+    }
+
+    /// Reload (batch 36): re-snapshot the version
+    /// list as it now stands, keeping the typed
+    /// label / path / author and the settings.
+    /// Deliberately not pin-gated — it is how a
+    /// stale panel recovers without closing, like
+    /// Recount — and it edits nothing.
+    fn compare_reload_click(&mut self) {
+        if let Some(panel) = &mut self.links_panel {
+            panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            self.status = match panel
+                .versions_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+            {
+                Some(versions) => {
+                    format!("Versions reloaded — {} saved this session", versions.len())
+                }
+                None => "Version list unavailable — see the panel heading".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Flip one compare setting (batch 36): a
+    /// choice until Compare runs, never a claim
+    /// about the document. Pin-gated like every
+    /// other panel act.
+    fn compare_setting_click(&mut self, setting: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let (label, on) = match setting {
+            "case" => {
+                panel.compare_case = !panel.compare_case;
+                ("Case changes", panel.compare_case)
+            }
+            "whiteSpace" => {
+                panel.compare_white_space = !panel.compare_white_space;
+                ("White space", panel.compare_white_space)
+            }
+            "formatting" => {
+                panel.compare_formatting = !panel.compare_formatting;
+                ("Formatting", panel.compare_formatting)
+            }
+            "footnotes" => {
+                panel.compare_footnotes = !panel.compare_footnotes;
+                ("Footnotes and endnotes", panel.compare_footnotes)
+            }
+            "character" => {
+                panel.compare_character = !panel.compare_character;
+                ("Character level", panel.compare_character)
+            }
+            _ => return,
+        };
+        self.status = format!(
+            "{label} {} for the next compare",
+            if on { "compared" } else { "not compared" }
+        );
+        self.caret_on.set(true);
+    }
+
+    /// Choose where the comparison result stands
+    /// (batch 36): a new untitled document, or in
+    /// this document. The status states the file
+    /// consequence before Compare runs, not after.
+    fn compare_show_in_click(&mut self, show_in: CompareShowIn) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.compare_show_in = show_in;
+        }
+        self.status = match show_in {
+            CompareShowIn::New => "Show changes in a new document — untitled, Save As to keep it; \
+                 saved versions clear with the original"
+                .into(),
+            CompareShowIn::Original => {
+                "Show changes in this document — the result stands here unsaved, \
+                 Undo returns; saved versions stand"
+                    .into()
+            }
+        };
+        self.caret_on.set(true);
+    }
+
+    /// Browse for the revised document (batch 36):
+    /// the file picker, pinned like the recipients
+    /// picker — it only fills the path field;
+    /// Compare is the act that runs.
+    fn compare_browse_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            // GPUI's prompt has no extension filter;
+            // the label states the formats and the
+            // bridge refuses anything else.
+            prompt: Some("Revised document (.docx, .md)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.compare_browse_path(&path, &pin);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The browse landing spot (batch 36): fills
+    /// the path field only while the panel still
+    /// describes the document it snapshot.
+    fn compare_browse_path(&mut self, path: &Path, pin: &ImagePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Revised document not chosen: the document or selection changed \
+                           while the picker was open — try again"
+                .into();
+            return;
+        }
+        let Some(path) = path.to_str() else {
+            self.status = format!(
+                "{} has a non-UTF-8 path and cannot be compared — choose a different file name",
+                path.display()
+            );
+            return;
+        };
+        if let Some(panel) = &mut self.links_panel
+            && panel.mode == LinksMode::Compare
+        {
+            panel.compare_path = TextField::new(path.to_string());
+            panel.field = LinksField::ComparePath;
+            self.status =
+                "Revised document chosen — Compare marks the differences as tracked changes".into();
+        } else {
+            self.status =
+                "Revised document chosen, but the Compare panel closed — open Compare and browse again"
+                    .into();
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Compare (batch 36; Enter in the path or
+    /// author field): this document as the
+    /// original, the typed file as the revised
+    /// document, differences as tracked changes.
+    /// The status states the change count, the
+    /// label author, anything the engine could not
+    /// honour, and exactly where the result stands
+    /// — untitled and Save As, or here and unsaved.
+    fn compare_run_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let path = panel.compare_path.text.trim().to_string();
+        if path.is_empty() {
+            self.status = "Type or browse for the revised document first (.docx or .md)".into();
+            return;
+        }
+        let settings = CompareSettings {
+            author: panel.compare_author.text.clone(),
+            case_changes: panel.compare_case,
+            white_space: panel.compare_white_space,
+            formatting: panel.compare_formatting,
+            character_level: panel.compare_character,
+            footnotes: panel.compare_footnotes,
+            show_in: panel.compare_show_in,
+        };
+        let name = Path::new(&path)
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.clone());
+        let result = self
+            .doc
+            .borrow_mut()
+            .compare_with_path(Path::new(&path), &settings)
+            .map(|outcome| {
+                let not_honoured = if outcome.not_honoured.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        "; not compared: {}",
+                        compare_not_honoured_label(&outcome.not_honoured)
+                    )
+                };
+                let stands = if outcome.untitled {
+                    "the result is a new untitled document — Save As to keep it, \
+                     saved versions cleared"
+                } else {
+                    "the result stands in this document unsaved — Undo returns, \
+                     saved versions stand"
+                };
+                format!(
+                    "Compared with {name}: {} tracked change{} labelled {}{not_honoured}; {stands}",
+                    outcome.changes,
+                    if outcome.changes == 1 { "" } else { "s" },
+                    outcome.author
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -8928,6 +9426,20 @@ impl Shell {
                     }
                     Some(LinksMode::Navigate) => self.a11y_recheck_click(),
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
+                    Some(LinksMode::Compare) => {
+                        // Enter in the label field saves
+                        // the version; in the path or
+                        // author field it compares.
+                        if self
+                            .links_panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.field == LinksField::VersionLabel)
+                        {
+                            self.version_save_click();
+                        } else {
+                            self.compare_run_click();
+                        }
+                    }
                     Some(LinksMode::Properties) => {
                         // Enter in a custom field sets
                         // that property; anywhere else
@@ -8989,6 +9501,9 @@ impl Shell {
                         (LinksMode::Forms, _) => LinksField::FormTitle,
                         (LinksMode::Navigate, _) => LinksField::Text,
                         (LinksMode::Statistics, _) => LinksField::Text,
+                        (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
+                        (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
+                        (LinksMode::Compare, _) => LinksField::VersionLabel,
                         (LinksMode::Properties, LinksField::PropTitle) => LinksField::PropSubject,
                         (LinksMode::Properties, LinksField::PropSubject) => LinksField::PropAuthor,
                         (LinksMode::Properties, LinksField::PropAuthor) => LinksField::PropKeywords,
@@ -9008,6 +9523,19 @@ impl Shell {
                     };
                     panel.active_field().select_all();
                 }
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Compare) =>
+            {
+                // Page the version list (batch 36):
+                // PageDown reaches version 9 and past
+                // without leaving the keyboard.
+                self.versions_page_click(if ks.key == "pagedown" { 1 } else { -1 });
                 cx.notify();
                 return;
             }
@@ -12827,7 +13355,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, seventeen modes. Link: display
+        // open: one panel, eighteen modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -12848,14 +13376,15 @@ impl Render for Shell {
                          enabled: bool|
              -> gpui::Stateful<gpui::Div> {
                 // Recheck / Reload / Recount is the stale panel's
-                // recovery (batch 33 / 34 / 35): it stays enabled and is
+                // recovery (batch 33 / 34 / 35 / 36): it stays enabled and is
                 // never announced unavailable while it
                 // is the one control that still works.
                 let enabled = enabled
                         && (!stale
                             || selector == "a11y-recheck"
                             || selector == "props-reload"
-                            || selector == "stats-recount");
+                            || selector == "stats-recount"
+                            || selector == "compare-reload");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -16969,6 +17498,382 @@ impl Render for Shell {
                          the document dirty. Enter recounts.",
                     ))
                 }
+                LinksMode::Compare => {
+                    // Compare & versions (batch 36):
+                    // session version snapshots with
+                    // Restore beside each, then compare
+                    // this document (the original)
+                    // with a revised file as tracked
+                    // changes. Only settings the
+                    // engine honours stand as toggles;
+                    // the note names what is never
+                    // compared instead of offering a
+                    // checkbox that changes nothing.
+                    let save_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Versions:"))
+                        .child(
+                            field_el(
+                                &panel.version_label,
+                                "Version label (e.g. Before review)",
+                                panel.field == LinksField::VersionLabel,
+                                "version-label-field",
+                                260.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::VersionLabel;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "version-save".to_string(),
+                                "Save version".to_string(),
+                                "Save the document as it stands as a session version snapshot (Enter in the label field)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.version_save_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "compare-reload".to_string(),
+                                "Reload".to_string(),
+                                "Reload the version list as it now stands, keeping typed fields and settings"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.compare_reload_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let mut list = div().flex().flex_col().gap_1();
+                    match &panel.versions_state {
+                        Some(Ok(versions)) if versions.is_empty() => {
+                            list = list.child(
+                                div()
+                                    .text_color(rgb(palette::TEXT_DIM))
+                                    .child("No saved versions yet — label one above and Save version."),
+                            );
+                        }
+                        Some(Ok(versions)) => {
+                            let page = nav_clamped_page(
+                                panel.versions_page,
+                                versions.len(),
+                                VERSIONS_PAGE_ROWS,
+                            );
+                            for version in versions
+                                .iter()
+                                .skip(page * VERSIONS_PAGE_ROWS)
+                                .take(VERSIONS_PAGE_ROWS)
+                            {
+                                let index = version.index;
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().child(version_row_label(version)))
+                                        .child(
+                                            entry(
+                                                format!("version-restore-{index}"),
+                                                "Restore".to_string(),
+                                                format!(
+                                                    "Restore version {} — the whole document becomes this snapshot, unsaved; Undo returns",
+                                                    version.label
+                                                ),
+                                                true,
+                                            )
+                                            .on_click(cx.listener(
+                                                move |s, _, window, cx| {
+                                                    s.version_restore_click(index);
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        ),
+                                );
+                            }
+                            if versions.len() > VERSIONS_PAGE_ROWS {
+                                let (first, last) =
+                                    nav_page_range(page, versions.len(), VERSIONS_PAGE_ROWS);
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            entry(
+                                                "versions-prev".to_string(),
+                                                "Previous".to_string(),
+                                                "Previous page of saved versions (PageUp / PageDown)"
+                                                    .to_string(),
+                                                page > 0,
+                                            )
+                                            .on_click(cx.listener(|s, _, window, cx| {
+                                                s.versions_page_click(-1);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                            format!(
+                                                "{first}–{last} of {} (page {} of {})",
+                                                versions.len(),
+                                                page + 1,
+                                                nav_page_count(
+                                                    versions.len(),
+                                                    VERSIONS_PAGE_ROWS
+                                                )
+                                            ),
+                                        ))
+                                        .child(
+                                            entry(
+                                                "versions-next".to_string(),
+                                                "Next".to_string(),
+                                                "Next page of saved versions (PageUp / PageDown)"
+                                                    .to_string(),
+                                                page + 1
+                                                    < nav_page_count(
+                                                        versions.len(),
+                                                        VERSIONS_PAGE_ROWS,
+                                                    ),
+                                            )
+                                            .on_click(cx.listener(|s, _, window, cx| {
+                                                s.versions_page_click(1);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        ),
+                                );
+                            }
+                        }
+                        Some(Err(e)) => {
+                            list = list.child(div().child(format!(
+                                "Version list unavailable: {e} — Reload tries again"
+                            )));
+                        }
+                        None => {}
+                    }
+                    let compare_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Compare with:"))
+                        .child(
+                            field_el(
+                                &panel.compare_path,
+                                "Revised document path (.docx or .md)",
+                                panel.field == LinksField::ComparePath,
+                                "compare-path-field",
+                                340.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::ComparePath;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "compare-browse".to_string(),
+                                "Browse…".to_string(),
+                                "Browse for the revised document (.docx or .md); fills the path, Compare runs it"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.compare_browse_dialog(cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            field_el(
+                                &panel.compare_author,
+                                "Label changes with",
+                                panel.field == LinksField::CompareAuthor,
+                                "compare-author-field",
+                                180.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::CompareAuthor;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "compare-run".to_string(),
+                                "Compare".to_string(),
+                                "Compare this document with the revised file; differences stand as tracked changes (Enter in the path or author field)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.compare_run_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let toggle = |selector: &str,
+                                  label: &str,
+                                  on: bool,
+                                  setting: &'static str,
+                                  cx: &mut Context<Self>| {
+                        entry(
+                            selector.to_string(),
+                            format!("{} {label}", if on { "✓" } else { "○" }),
+                            format!(
+                                "{label}: {} in the comparison",
+                                if on { "compared" } else { "not compared" }
+                            ),
+                            true,
+                        )
+                        .on_click(cx.listener(move |s, _, window, cx| {
+                            s.compare_setting_click(setting);
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        }))
+                    };
+                    let settings_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Compare:"))
+                        .child(toggle(
+                            "compare-formatting",
+                            "Formatting",
+                            panel.compare_formatting,
+                            "formatting",
+                            cx,
+                        ))
+                        .child(toggle(
+                            "compare-case",
+                            "Case changes",
+                            panel.compare_case,
+                            "case",
+                            cx,
+                        ))
+                        .child(toggle(
+                            "compare-whitespace",
+                            "White space",
+                            panel.compare_white_space,
+                            "whiteSpace",
+                            cx,
+                        ))
+                        .child(toggle(
+                            "compare-footnotes",
+                            "Footnotes and endnotes",
+                            panel.compare_footnotes,
+                            "footnotes",
+                            cx,
+                        ))
+                        .child(toggle(
+                            "compare-character",
+                            "Character level",
+                            panel.compare_character,
+                            "character",
+                            cx,
+                        ));
+                    let show_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Show changes in:"))
+                        .child(
+                            entry(
+                                "compare-show-new".to_string(),
+                                format!(
+                                    "{} New document",
+                                    if panel.compare_show_in == CompareShowIn::New {
+                                        "✓"
+                                    } else {
+                                        "○"
+                                    }
+                                ),
+                                "Result is a new untitled document — Save As to keep it; saved versions clear"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.compare_show_in_click(CompareShowIn::New);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "compare-show-original".to_string(),
+                                format!(
+                                    "{} Original document",
+                                    if panel.compare_show_in == CompareShowIn::Original {
+                                        "✓"
+                                    } else {
+                                        "○"
+                                    }
+                                ),
+                                "Result stands in this document unsaved — Undo returns; saved versions stand"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.compare_show_in_click(CompareShowIn::Original);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(save_row)
+                        .child(list)
+                        .child(compare_row)
+                        .child(settings_row)
+                        .child(show_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Versions are snapshots in this session only — not written \
+                             into the file, at most fifty kept (the oldest drops). \
+                             Restore replaces the whole document as one unsaved edit; \
+                             Undo returns, and a protected document refuses. Compare \
+                             takes this document, unsaved changes included, as the \
+                             original and the file on disk as the revised document; \
+                             differences stand as tracked changes (Changes panel \
+                             accepts or rejects them). Tables are always compared; \
+                             moves, comments, headers and footers, text boxes, and \
+                             fields are not compared. Character level falls back to \
+                             word level in paragraphs over 2000 characters, and the \
+                             status says when it did. Tab cycles label, path, and \
+                             author; Enter saves a version in the label field and \
+                             compares in the others.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -17790,6 +18695,9 @@ impl Render for Shell {
                     .child(toggle("Statistics", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Statistics), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Statistics, window, cx);
                     })))
+                    .child(toggle("Compare", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Compare), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Compare, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -18371,6 +19279,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH33"),
         env_flag_named("WC_DEMO_BATCH34"),
         env_flag_named("WC_DEMO_BATCH35"),
+        env_flag_named("WC_DEMO_BATCH36"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -18399,7 +19308,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH32")
             || env_flag_named("WC_DEMO_BATCH33")
             || env_flag_named("WC_DEMO_BATCH34")
-            || env_flag_named("WC_DEMO_BATCH35"))
+            || env_flag_named("WC_DEMO_BATCH35")
+            || env_flag_named("WC_DEMO_BATCH36"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -19642,7 +20552,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             None
         );
@@ -19651,7 +20561,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             None
         );
@@ -19660,7 +20570,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             None
         );
@@ -19669,7 +20579,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19699,13 +20609,14 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -19735,13 +20646,14 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19771,13 +20683,14 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19807,13 +20720,14 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19843,6 +20757,7 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             })
         );
     }
@@ -19941,7 +20856,9 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             },
+            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -19986,7 +20903,9 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             },
+            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -20069,7 +20988,9 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             },
+            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -20476,7 +21397,9 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             },
+            false,
         );
         assert_eq!(
             doc.table_state(),
@@ -21410,7 +22333,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -21440,6 +22363,7 @@ mod tests {
                 batch33: false,
                 batch34: false,
                 batch35: false,
+                batch36: false,
             })
         );
     }
@@ -21891,7 +22815,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -21927,7 +22851,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -22305,7 +23229,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -22738,7 +23662,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -23038,7 +23962,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -23192,7 +24116,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -23410,7 +24334,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -23892,7 +24816,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -24128,7 +25052,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -24358,7 +25282,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -24523,7 +25447,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -24700,7 +25624,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -24878,7 +25802,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -25043,7 +25967,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -25270,7 +26194,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false,
+            false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -25405,7 +26329,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false,
+            true, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -25545,7 +26469,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false,
+            false, true, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -25691,7 +26615,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false,
+            false, false, true, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -26041,7 +26965,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false,
+            false, false, false, true, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -26392,7 +27316,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true,
+            false, false, false, false, true, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -26509,6 +27433,171 @@ mod tests {
         assert!(
             !stats!().include_text_boxes,
             "toggle works again after recount"
+        );
+    }
+
+    /// Batch 36 heading / row / fallback honesty:
+    /// the heading counts session snapshots and
+    /// names this document the original, rows carry
+    /// position + label + date, and engine fallbacks
+    /// read as what was not compared.
+    #[test]
+    fn batch36_compare_heading_rows_and_fallbacks() {
+        let mut doc = DocumentView::sample();
+        let panel = LinksPanel::capture(&mut doc, LinksMode::Compare);
+        assert_eq!(
+            compare_heading(&panel, ""),
+            "Compare & versions — no saved versions this session; \
+             this document is the original"
+        );
+        doc.save_document_version("Before review").unwrap();
+        let panel = LinksPanel::capture(&mut doc, LinksMode::Compare);
+        assert_eq!(
+            compare_heading(&panel, ""),
+            "Compare & versions — 1 saved version this session; \
+             this document is the original"
+        );
+        assert!(
+            compare_heading(
+                &panel,
+                " — changed since the panel opened; close and reopen"
+            )
+            .ends_with("close and reopen")
+        );
+        let versions = panel
+            .versions_state
+            .as_ref()
+            .expect("versions captured")
+            .as_ref()
+            .expect("list stands");
+        assert_eq!(versions.len(), 1);
+        assert!(version_row_label(&versions[0]).starts_with("1. Before review — "));
+        assert_eq!(
+            compare_not_honoured_label(&["level".to_string(), "tables".to_string()]),
+            "character level in long paragraphs (word level there), \
+             some tables cell by cell"
+        );
+        assert_eq!(
+            compare_not_honoured_label(&["moves".to_string()]),
+            "moves",
+            "an unknown item stands verbatim, never dropped"
+        );
+        assert_eq!(control_spec("Compare").0, "Compare and versions panel");
+        assert_eq!(control_spec("Compare").2, None);
+    }
+
+    #[test]
+    fn batch36_fixture_arms_compare_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, true,
+        )
+        .expect("batch36 fixture");
+        assert!(fixture.batch36);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let versions = doc.document_versions().unwrap();
+        assert_eq!(versions.len(), 2);
+        assert_eq!(versions[0].label, "Before fixture edit");
+        assert_eq!(versions[1].label, "After fixture edit");
+    }
+
+    /// Batch 36 compare/versions through real GPUI
+    /// dispatch: the fixture panel lists both
+    /// snapshots, Restore returns to the first, a
+    /// stale save refuses, Reload recovers, and the
+    /// settings / show-in choices flip.
+    #[gpui::test]
+    fn gpui_dispatch_compare_versions_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch36: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("version-save").is_some(),
+            "fixture opens the compare panel"
+        );
+        assert!(cx.debug_bounds("compare-run").is_some());
+        assert!(cx.debug_bounds("version-restore-0").is_some());
+        assert!(cx.debug_bounds("version-restore-1").is_some());
+
+        click(cx, "version-restore-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Restored version “Before fixture edit”"),
+            "restore status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.versions_state.clone())
+                    .expect("versions captured")
+                    .expect("list stands")
+                    .len()
+            }),
+            2,
+            "the list stands after a restore"
+        );
+
+        // Stale panel: saving refuses; Reload recovers.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.version_save_click());
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale save refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "compare-reload");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .starts_with("Versions reloaded — 2"),
+            "reload recovers: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        click(cx, "compare-formatting");
+        assert!(
+            !view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .expect("panel")
+                    .compare_formatting
+            }),
+            "formatting toggle flips"
+        );
+        click(cx, "compare-show-original");
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().expect("panel").compare_show_in
+            }),
+            CompareShowIn::Original
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("stands here unsaved"),
+            "show-in status states the consequence: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
         );
     }
 }

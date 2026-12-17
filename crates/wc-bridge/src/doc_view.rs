@@ -1850,6 +1850,108 @@ pub struct DocumentStatistics {
     pub selection: bool,
 }
 
+/// One saved version snapshot (batch 36, engine
+/// `file.versions`): its position in the engine's
+/// list, the label it was saved under, and the
+/// engine's date stamp. Snapshots live in the
+/// session only — they are not written into the
+/// document file, and the engine keeps at most
+/// fifty, dropping the oldest past that.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentVersion {
+    pub index: usize,
+    pub label: String,
+    pub date: String,
+}
+
+/// Saving a version (batch 36): the list as it now
+/// stands, and whether the fifty-snapshot cap
+/// dropped the oldest to make room — said out
+/// loud, never a silent eviction.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VersionSaveOutcome {
+    pub versions: Vec<DocumentVersion>,
+    pub evicted_oldest: bool,
+}
+
+/// Where a comparison result stands (batch 36):
+/// a new untitled document (Word's default, and
+/// this panel's), or in the original document
+/// itself. The engine's third choice, the revised
+/// document, also lands untitled in this frontend,
+/// so the panel does not offer it as a distinct
+/// outcome it cannot tell apart from New.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompareShowIn {
+    #[default]
+    New,
+    Original,
+}
+
+impl CompareShowIn {
+    fn value(self) -> &'static str {
+        match self {
+            CompareShowIn::New => "new",
+            CompareShowIn::Original => "original",
+        }
+    }
+}
+
+/// Comparison settings (batch 36, engine
+/// `review.compare`): only the options the engine
+/// actually honours. Moves, comments, headers and
+/// footers, text boxes, and fields are not compared
+/// by the engine yet, so they stand here as no
+/// setting at all rather than as a checkbox that
+/// changes nothing; tables are always compared.
+/// An empty `author` labels the changes with the
+/// session author.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompareSettings {
+    pub author: String,
+    pub case_changes: bool,
+    pub white_space: bool,
+    pub formatting: bool,
+    pub character_level: bool,
+    pub footnotes: bool,
+    pub show_in: CompareShowIn,
+}
+
+impl Default for CompareSettings {
+    fn default() -> Self {
+        Self {
+            author: String::new(),
+            case_changes: true,
+            white_space: true,
+            formatting: true,
+            character_level: false,
+            footnotes: true,
+            show_in: CompareShowIn::New,
+        }
+    }
+}
+
+/// What a comparison did (batch 36): how many
+/// tracked changes it marked, the author they are
+/// labelled with, the settings the engine could
+/// not honour this run (`level` when a paragraph
+/// over the character-diff limit fell back to word
+/// level, `tables` when a table could not be
+/// compared cell by cell), how many paragraphs
+/// fell back, and where the result stands.
+/// `untitled` is true exactly when the result no
+/// longer names the original file, so Save can
+/// never overwrite it with the comparison.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CompareOutcome {
+    pub changes: usize,
+    pub author: String,
+    pub not_honoured: Vec<String>,
+    pub character_fallback: usize,
+    pub show_in: CompareShowIn,
+    pub untitled: bool,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -2894,6 +2996,248 @@ impl DocumentView {
                 .and_then(serde_json::Value::as_bool)
                 .ok_or_else(|| "engine word count omitted includeTextBoxes".to_string())?,
             selection,
+        })
+    }
+
+    /// The session author (batch 36): who new
+    /// revisions and comments are labelled with,
+    /// and the compare panel's prefilled label.
+    pub fn author(&self) -> &str {
+        &self.session.author
+    }
+
+    /// Saved version snapshots (batch 36): the
+    /// engine's pure `file.versions` list, parsed
+    /// strictly — a missing or mistyped field, or
+    /// an index out of sequence, is an error the
+    /// panel shows, never a row it invents.
+    /// Reading mutates nothing.
+    pub fn document_versions(&mut self) -> Result<Vec<DocumentVersion>, String> {
+        let value = self.run("file.versions", serde_json::json!({}))?;
+        Self::parse_versions(&value)
+    }
+
+    fn parse_versions(value: &serde_json::Value) -> Result<Vec<DocumentVersion>, String> {
+        let rows = value
+            .as_array()
+            .ok_or_else(|| "engine versions answer was not a list".to_string())?;
+        rows.iter()
+            .enumerate()
+            .map(|(position, row)| {
+                let index = row
+                    .get("index")
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(|| "engine version omitted index".to_string())?;
+                if index != position {
+                    return Err(format!(
+                        "engine version index {index} out of sequence at {position}"
+                    ));
+                }
+                let text = |field: &str| -> Result<String, String> {
+                    row.get(field)
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .ok_or_else(|| format!("engine version omitted {field}"))
+                };
+                Ok(DocumentVersion {
+                    index,
+                    label: text("label")?,
+                    date: text("date")?,
+                })
+            })
+            .collect()
+    }
+
+    /// Save the document as it stands as a version
+    /// snapshot (batch 36) under `label`. The
+    /// snapshot is session-only: saving one is not
+    /// an edit — no undo step, no dirty flag, no
+    /// revision bump — and it is not written into
+    /// the document file. Past fifty snapshots the
+    /// engine drops the oldest; the outcome says
+    /// when it did.
+    pub fn save_document_version(&mut self, label: &str) -> Result<VersionSaveOutcome, String> {
+        let label = label.trim();
+        if label.is_empty() {
+            return Err("type a version label first".into());
+        }
+        let before = self.document_versions()?.len();
+        let value = self.run("file.versions", serde_json::json!({ "save": label }))?;
+        Ok(VersionSaveOutcome {
+            versions: Self::parse_versions(&value)?,
+            evicted_oldest: before >= 50,
+        })
+    }
+
+    /// Restore a saved version (batch 36): the
+    /// whole document becomes the snapshot, as one
+    /// undoable, dirty-making edit — Undo returns
+    /// to the document as it stood, and the
+    /// snapshot list itself stands unchanged. The
+    /// row the panel showed is verified against
+    /// the list as it now stands first, so a stale
+    /// index can never restore a different version
+    /// than the one clicked. A protected document
+    /// refuses through the engine: restoring must
+    /// not go around its protection.
+    pub fn restore_document_version(
+        &mut self,
+        expected: &DocumentVersion,
+    ) -> Result<Vec<DocumentVersion>, String> {
+        let current = self.document_versions()?;
+        match current.get(expected.index) {
+            Some(row) if row == expected => {}
+            _ => {
+                return Err(
+                    "that version no longer stands as shown — reload the list first".into(),
+                );
+            }
+        }
+        let value = self.run(
+            "file.versions",
+            serde_json::json!({ "restore": expected.index }),
+        )?;
+        let versions = Self::parse_versions(&value)?;
+        // `file.versions` is a pure command, so `run`
+        // did no mutation bookkeeping — but the
+        // document was replaced whole: layout, scene
+        // cache, and the content revision must move
+        // with it, like undo/redo.
+        self.change_target = None;
+        self.finish_mutation();
+        Ok(versions)
+    }
+
+    /// Compare this document (the original, unsaved
+    /// changes included) with the revised document
+    /// in `path` (batch 36, engine
+    /// `review.compare`): the differences stand as
+    /// tracked insertions, deletions, and
+    /// formatting changes. Only the formats this
+    /// frontend opens are offered — `.docx` and
+    /// Markdown; a PDF is export-only and anything
+    /// else is refused before the engine sees it.
+    pub fn compare_with_path(
+        &mut self,
+        path: &Path,
+        settings: &CompareSettings,
+    ) -> Result<CompareOutcome, String> {
+        match DocFormat::from_path(path) {
+            Some(DocFormat::Docx | DocFormat::Markdown) => {}
+            Some(DocFormat::Pdf) => {
+                return Err("PDF is export-only here — compare with a .docx or .md file".into());
+            }
+            None => {
+                return Err(format!(
+                    "{}: unsupported format — compare with a .docx or .md file",
+                    path.display()
+                ));
+            }
+        }
+        let Some(path) = path.to_str() else {
+            return Err(format!(
+                "{} has a non-UTF-8 path and cannot be compared — \
+                 choose a different file name and try again",
+                path.display()
+            ));
+        };
+        self.compare(serde_json::json!({ "path": path }), settings)
+    }
+
+    /// Compare this document with revised plain
+    /// text (batch 36): the engine's `text` side.
+    /// Plain text carries no formatting of its own,
+    /// so no formatting differences are taken from
+    /// it — the panel compares files; this serves
+    /// tests and the fixture.
+    pub fn compare_with_text(
+        &mut self,
+        text: &str,
+        settings: &CompareSettings,
+    ) -> Result<CompareOutcome, String> {
+        self.compare(serde_json::json!({ "text": text }), settings)
+    }
+
+    fn compare(
+        &mut self,
+        mut params: serde_json::Value,
+        settings: &CompareSettings,
+    ) -> Result<CompareOutcome, String> {
+        // Only honoured options are sent: the engine
+        // lists moves/comments/headersFooters/
+        // textBoxes/fields in `notHonoured` merely
+        // for being present, so sending them — even
+        // off — would report a limitation the user
+        // never asked about.
+        params["author"] = serde_json::json!(settings.author.trim());
+        params["caseChanges"] = serde_json::json!(settings.case_changes);
+        params["whiteSpace"] = serde_json::json!(settings.white_space);
+        params["formatting"] = serde_json::json!(settings.formatting);
+        params["level"] = serde_json::json!(if settings.character_level {
+            "character"
+        } else {
+            "word"
+        });
+        params["footnotes"] = serde_json::json!(settings.footnotes);
+        params["showIn"] = serde_json::json!(settings.show_in.value());
+        let value = self.run("review.compare", params)?;
+        // The comparison has replaced the document
+        // whether or not its answer parses below, so
+        // identity moves first (see the untitled
+        // note at the end): a malformed answer must
+        // not leave Ctrl+S aimed at the original
+        // file over a compared document.
+        let untitled = settings.show_in != CompareShowIn::Original;
+        if untitled {
+            self.path = None;
+            self.name = "Comparison".into();
+        }
+        self.change_target = None;
+        // Parse strictly: a malformed answer is an
+        // error, never a quiet zero dressed as "no
+        // differences".
+        let count = |field: &str| -> Result<usize, String> {
+            value
+                .get(field)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| format!("engine compare omitted {field}"))
+        };
+        let changes = count("changes")?;
+        let character_fallback = count("characterFallback")?;
+        let author = value
+            .get("author")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| "engine compare omitted author".to_string())?;
+        let not_honoured = value
+            .get("notHonoured")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "engine compare omitted notHonoured".to_string())?
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| "engine compare notHonoured was not text".to_string())
+            })
+            .collect::<Result<Vec<String>, String>>()?;
+        // A new-document result is untitled: the
+        // engine clears its own path, and the
+        // bridge's path cleared with it above or
+        // Ctrl+S would overwrite the original file
+        // with the comparison. The saved versions
+        // belonged to the original document and the
+        // engine has already cleared them. Undo
+        // restores the pre-compare content but stays
+        // untitled — Save As names it again.
+        Ok(CompareOutcome {
+            changes,
+            author,
+            not_honoured,
+            character_fallback,
+            show_in: settings.show_in,
+            untitled,
         })
     }
 
@@ -15027,6 +15371,14 @@ mod properties_tests;
 /// scope, CJK counting.
 #[cfg(test)]
 mod statistics_tests;
+
+/// Batch 36 compare/versions tests: session
+/// snapshots (save/list/restore, cap eviction,
+/// stale-row and protected refusals, undo) and
+/// comparison (tracked changes, settings honesty,
+/// untitled-vs-original identity, file refusal).
+#[cfg(test)]
+mod compare_versions_tests;
 
 #[cfg(test)]
 mod tests {
