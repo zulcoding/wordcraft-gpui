@@ -13549,11 +13549,8 @@ impl Shell {
         {
             match self.doc.borrow_mut().toggle_overtype_insert_key() {
                 Ok(Some(on)) => {
-                    self.status = format!(
-                        "Overtype mode {}{}",
-                        if on { "on" } else { "off" },
-                        self.persist_preferences("options")
-                    );
+                    let saved = self.persist_preferences("options");
+                    self.status = format!("Overtype mode {}{saved}", if on { "on" } else { "off" });
                 }
                 Ok(None) => {}
                 Err(e) => self.status = e,
@@ -24225,10 +24222,10 @@ LinksMode::AutoCorrect => {
                         let current = s.doc.borrow().spellcheck_enabled();
                         match s.doc.borrow_mut().set_spellcheck(!current) {
                             Ok(on) => {
+                                let saved = s.persist_preferences("options");
                                 s.status = format!(
-                                    "Check spelling as you type {}{}",
-                                    if on { "on" } else { "off" },
-                                    s.persist_preferences("options")
+                                    "Check spelling as you type {}{saved}",
+                                    if on { "on" } else { "off" }
                                 );
                             }
                             Err(e) => s.status = e,
