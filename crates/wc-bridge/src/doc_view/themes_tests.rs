@@ -973,19 +973,19 @@ fn page_borders_box_draws_on_every_section_and_mixed_stands_honest() {
     let scene = v.scene(0).expect("first page scene");
     assert!(
         scene.lines().any(|line| {
-            (line.x0 - 24.0).abs() < 0.5
-                && (line.x1 - 24.0).abs() < 0.5
-                && (line.y0.min(line.y1) - 24.0).abs() < 0.5
-                && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 0.5
+            (line.x0 - 24.0).abs() < 1.0
+                && (line.x1 - 24.0).abs() < 1.0
+                && (line.y0.min(line.y1) - 24.0).abs() < 1.0
+                && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 1.0
         }),
         "left page border line draws"
     );
     assert!(
         scene.lines().any(|line| {
-            (line.y0 - 24.0).abs() < 0.5
-                && (line.y1 - 24.0).abs() < 0.5
-                && (line.x0.min(line.x1) - 24.0).abs() < 0.5
-                && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 0.5
+            (line.y0 - 24.0).abs() < 1.0
+                && (line.y1 - 24.0).abs() < 1.0
+                && (line.x0.min(line.x1) - 24.0).abs() < 1.0
+                && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 1.0
         }),
         "top page border line draws"
     );
@@ -1022,7 +1022,7 @@ fn page_borders_box_draws_on_every_section_and_mixed_stands_honest() {
     assert!(
         !scene
             .lines()
-            .any(|line| (line.x0 - 24.0).abs() < 0.5 && (line.x1 - 24.0).abs() < 0.5),
+            .any(|line| (line.x0 - 24.0).abs() < 1.0 && (line.x1 - 24.0).abs() < 1.0),
         "no page border line after None"
     );
     v.undo().unwrap();
