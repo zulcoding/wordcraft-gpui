@@ -525,6 +525,14 @@ fn design_choices_the_panel_does_not_offer_are_refused() {
         let err = v.apply_page_border_width(eighths).unwrap_err();
         assert!(err.contains("nothing changed"), "{eighths}: {err}");
     }
+    // A page border colour outside the
+    // offered palette refuses (batch 57),
+    // however plausible — the engine
+    // alone would record any RRGGBB.
+    for rgb in [0x12_3ABC, 0xFF_FFFF, 0x100_0000] {
+        let err = v.apply_page_border_color(Some(rgb)).unwrap_err();
+        assert!(err.contains("nothing changed"), "{rgb:06X}: {err}");
+    }
     assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
     assert_eq!(v.themes().unwrap().border_standing, None);
     // A font-size step outside the offered
@@ -558,6 +566,8 @@ fn protected_document_refuses_design_acts() {
         v.apply_page_borders(false).unwrap_err(),
         v.apply_page_border_style("dashed").unwrap_err(),
         v.apply_page_border_width(24).unwrap_err(),
+        v.apply_page_border_color(Some(0xC0_0000)).unwrap_err(),
+        v.apply_page_border_color(None).unwrap_err(),
         v.apply_watermark(Some("DRAFT")).unwrap_err(),
         v.apply_watermark(None).unwrap_err(),
         v.apply_font_scale(2).unwrap_err(),
@@ -2263,6 +2273,378 @@ fn thick_sub_floor_widths_stand_disabled_until_the_style_moves() {
     assert!(mixed.apply_page_border_width(4).unwrap());
     let box_ = standing(&mut mixed);
     assert_eq!((box_.style.as_str(), box_.width), ("single", 0.5));
+}
+
+#[test]
+fn page_border_colour_paints_on_every_section() {
+    // Batch 57 (engine `design.pageBorders`
+    // colour form, whole document): the
+    // standing box takes an offered colour
+    // or automatic, the colour alone moving
+    // where the style and width stand
+    // offered — and the consumer is the
+    // page: the scene lines at the 24 pt
+    // inset stand in the colour, on every
+    // section's page, never a row claiming
+    // a colour the page does not draw.
+    // Automatic records no colour, distinct
+    // from a recorded black painting the
+    // same line.
+    use crate::page_scene::LineStroke;
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(2, 2);
+    let selection = v.paragraph_selection_bytes();
+    assert_eq!(v.session.doc.sections().len(), 2);
+    let state = v.themes().unwrap();
+    assert_eq!(state.page_borders, PageBordersStanding::None);
+    assert_eq!(state.border_standing, None);
+    assert_eq!(
+        state
+            .border_colors
+            .iter()
+            .map(|c| (c.name.as_str(), c.rgb))
+            .collect::<Vec<_>>(),
+        [
+            ("Black", 0x00_0000),
+            ("Gray", 0x80_8080),
+            ("Blue", 0x2E_75B6),
+            ("Red", 0xC0_0000),
+            ("Green", 0x1A_7F37),
+            ("Purple", 0x70_30A0),
+        ]
+    );
+    // The four sides as they paint on a
+    // page: lines at the 24 pt inset, in
+    // this stroke at this width in this
+    // colour — bound to each side's own
+    // span, so a box painting one side,
+    // or in the old colour, cannot pass.
+    let sides = |v: &mut DocumentView, page: usize, stroke: LineStroke, width: f32, rgb: u32| {
+        let (page_w, page_h) = v.page_size(page);
+        let scene = v.scene(page).expect("page scene");
+        let tol = 2.0 + width / 2.0;
+        let painted = |line: &crate::page_scene::Line| {
+            line.stroke == stroke
+                && (line.width - width).abs() < 0.01
+                && ((u32::from(line.color.r) << 16)
+                    | (u32::from(line.color.g) << 8)
+                    | u32::from(line.color.b))
+                    == rgb
+        };
+        let vertical = |x: f32| {
+            scene.lines().any(|line| {
+                painted(line)
+                    && (line.x0 - x).abs() < tol
+                    && (line.x1 - x).abs() < tol
+                    && (line.y0.min(line.y1) - 24.0).abs() < tol
+                    && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < tol
+            })
+        };
+        let horizontal = |y: f32| {
+            scene.lines().any(|line| {
+                painted(line)
+                    && (line.y0 - y).abs() < tol
+                    && (line.y1 - y).abs() < tol
+                    && (line.x0.min(line.x1) - 24.0).abs() < tol
+                    && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < tol
+            })
+        };
+        (
+            vertical(24.0),
+            vertical(page_w - 24.0),
+            horizontal(24.0),
+            horizontal(page_h - 24.0),
+        )
+    };
+    let standing = |v: &mut DocumentView| v.themes().unwrap().border_standing.expect("box stands");
+
+    // A colour with no border standing
+    // applies the box whole, Single at
+    // 1 pt in the colour.
+    assert!(v.apply_page_border_color(Some(0x2E_75B6)).unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("single", 1.0, Some(0x2E_75B6), 24.0)
+    );
+    assert!(box_.visible);
+    assert_eq!(
+        v.themes().unwrap().page_borders,
+        PageBordersStanding::Uniform
+    );
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "border colour does not move the selection"
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Solid, 1.0, 0x2E_75B6),
+        (true, true, true, true),
+        "blue box draws on the first section's page"
+    );
+    assert_eq!(
+        sides(&mut v, 1, LineStroke::Solid, 1.0, 0x2E_75B6),
+        (true, true, true, true),
+        "blue box draws on the second section's page"
+    );
+
+    // Style and width acts keep the
+    // recorded colour beside them; a
+    // colour act then moves alone, the
+    // dashed 3 pt standing beside red.
+    assert!(v.apply_page_border_style("dashed").unwrap());
+    assert!(v.apply_page_border_width(24).unwrap());
+    assert_eq!(standing(&mut v).color, Some(0x2E_75B6));
+    assert!(v.apply_page_border_color(Some(0xC0_0000)).unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, Some(0xC0_0000))
+    );
+    assert_eq!(
+        sides(&mut v, 1, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+        (true, true, true, true),
+        "red dashed lines draw at 3 pt on the second page"
+    );
+
+    // Standing whole is a no-op keeping
+    // redo, over the redo the undo left.
+    v.undo().unwrap();
+    assert_eq!(standing(&mut v).color, Some(0x2E_75B6));
+    assert!(!v.apply_page_border_color(Some(0x2E_75B6)).unwrap());
+    assert!(v.can_redo(), "standing colour keeps redo");
+    v.redo().unwrap();
+    assert_eq!(standing(&mut v).color, Some(0xC0_0000));
+
+    // Save/reopen: the coloured box is
+    // document state, standing whole and
+    // painting on reopen.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch57-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page-border-colour.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    let box_ = standing(&mut reopened);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("dashed", 3.0, Some(0xC0_0000), 24.0)
+    );
+    assert_eq!(
+        sides(&mut reopened, 0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+        (true, true, true, true),
+        "the reopened box paints red dashed at 3 pt"
+    );
+
+    // Automatic clears the recorded
+    // colour; the dashed 3 pt stands
+    // beside it and paints black. A
+    // recorded black paints the same line
+    // but stands as its own record —
+    // picking it over automatic is a real
+    // act, and automatic over it again.
+    assert!(v.apply_page_border_color(None).unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, None)
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::BorderDashed, 3.0, 0x00_0000),
+        (true, true, true, true),
+        "automatic paints black"
+    );
+    assert!(
+        !v.apply_page_border_color(None).unwrap(),
+        "automatic stands"
+    );
+    assert!(v.apply_page_border_color(Some(0x00_0000)).unwrap());
+    assert_eq!(standing(&mut v).color, Some(0x00_0000));
+    assert!(!v.apply_page_border_color(Some(0x00_0000)).unwrap());
+    assert!(v.apply_page_border_color(None).unwrap());
+    assert_eq!(standing(&mut v).color, None);
+    v.undo().unwrap();
+    assert_eq!(standing(&mut v).color, Some(0x00_0000));
+    v.redo().unwrap();
+    assert_eq!(standing(&mut v).color, None);
+
+    // A colour the panel does not offer
+    // refuses with nothing changed,
+    // however plausible — the engine
+    // alone would record any RRGGBB.
+    let revision = v.content_revision();
+    for rgb in [0x12_3ABC, 0xFF_FFFF, 0x100_0000] {
+        let err = v.apply_page_border_color(Some(rgb)).unwrap_err();
+        assert!(err.contains("not a page border colour"), "{rgb:#x}: {err}");
+        assert!(err.contains("nothing changed"), "{rgb:#x}: {err}");
+    }
+    assert_eq!(
+        v.content_revision(),
+        revision,
+        "refused colours change nothing"
+    );
+    assert_eq!(standing(&mut v).color, None);
+
+    // An imported uniform box outside the
+    // offered lists stands whole and
+    // unmatched — a compound line at
+    // 1.3 pt in an unoffered colour, 10 pt
+    // from the edge. A colour act falls
+    // back to Single at 1 pt, lays the
+    // box at 24 pt, and paints the picked
+    // colour, as the row states; undo
+    // restores the imported box whole.
+    use wordcraft_engine::doc::props::{Border, BorderStyle, Borders, Rgb};
+    let mut imported = view("Body text");
+    let end = imported.session.doc.sections()[0].0;
+    imported.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::ThinThickSmallGap,
+        width: 1.3,
+        color: Some(Rgb(0x12, 0x3A, 0xBC)),
+        space: 10.0,
+    }));
+    let state = imported.themes().unwrap();
+    let box_ = state.border_standing.expect("uniform box stands");
+    assert_eq!(box_.color, Some(0x12_3ABC));
+    assert!(
+        !state
+            .border_colors
+            .iter()
+            .any(|c| Some(c.rgb) == box_.color),
+        "unoffered colour matches no button"
+    );
+    assert!(imported.apply_page_border_color(Some(0x1A_7F37)).unwrap());
+    let box_ = standing(&mut imported);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("single", 1.0, Some(0x1A_7F37), 24.0)
+    );
+    assert_eq!(
+        sides(&mut imported, 0, LineStroke::Solid, 1.0, 0x1A_7F37),
+        (true, true, true, true),
+        "the picked green paints"
+    );
+    imported.undo().unwrap();
+    let box_ = standing(&mut imported);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("thinThickSmallGap", 1.3, Some(0x12_3ABC), 10.0),
+        "undo restores the imported box whole"
+    );
+
+    // An offered style beside an unoffered
+    // width: the colour act keeps the
+    // style, falls back to 1 pt alone.
+    let mut dashed = view("Body text");
+    let end = dashed.session.doc.sections()[0].0;
+    dashed.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::Dashed,
+        width: 1.3,
+        color: Some(Rgb(0x2E, 0x75, 0xB6)),
+        space: 10.0,
+    }));
+    assert!(dashed.apply_page_border_color(Some(0xC0_0000)).unwrap());
+    let box_ = standing(&mut dashed);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("dashed", 1.0, Some(0xC0_0000), 24.0)
+    );
+
+    // Inner borders beside the box are
+    // mixed, never uniform — a colour act
+    // replaces the mixed record whole in
+    // Single at 1 pt, as the row states.
+    let mut mixed = view("Body text");
+    let end = mixed.session.doc.sections()[0].0;
+    let line = Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: None,
+        space: 24.0,
+    };
+    mixed.session.doc.section_mut(end).page_borders = Some(Borders {
+        between: Some(line),
+        ..Borders::box_(line)
+    });
+    assert_eq!(mixed.themes().unwrap().border_standing, None);
+    assert!(mixed.apply_page_border_color(Some(0x70_30A0)).unwrap());
+    let box_ = standing(&mut mixed);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("single", 1.0, Some(0x70_30A0))
+    );
+
+    // A recorded line that paints nothing
+    // stands uniform and invisible, its
+    // recorded colour checking no button;
+    // a colour act replaces it whole with
+    // a visible box.
+    let mut nil = view("Body text");
+    let end = nil.session.doc.sections()[0].0;
+    nil.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::None,
+        width: 1.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 24.0,
+    }));
+    let state = nil.themes().unwrap();
+    assert!(!state.border_standing.expect("stands").visible);
+    assert!(nil.apply_page_border_color(Some(0x2E_75B6)).unwrap());
+    let box_ = standing(&mut nil);
+    assert_eq!(
+        (box_.style.as_str(), box_.color, box_.visible),
+        ("single", Some(0x2E_75B6), true)
+    );
+
+    // A Thick box recorded under its
+    // painted floor: a colour act keeps
+    // Thick, lays it at the 1.5 pt floor,
+    // and paints the colour at the floor.
+    let mut thin_thick = view("Body text");
+    let end = thin_thick.session.doc.sections()[0].0;
+    thin_thick.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::Thick,
+        width: 0.5,
+        color: None,
+        space: 24.0,
+    }));
+    assert!(thin_thick.apply_page_border_color(Some(0xC0_0000)).unwrap());
+    let box_ = standing(&mut thin_thick);
+    assert_eq!(
+        (
+            box_.style.as_str(),
+            box_.width,
+            box_.effective_width,
+            box_.color
+        ),
+        ("thick", 1.5, 1.5, Some(0xC0_0000))
+    );
+    assert_eq!(
+        sides(&mut thin_thick, 0, LineStroke::Solid, 1.5, 0xC0_0000),
+        (true, true, true, true),
+        "red thick lines paint at the floor"
+    );
+
+    // A protected document refuses a
+    // colour and automatic alike, with
+    // the standing box unmoved.
+    let mut protected = view("Body text");
+    assert!(protected.apply_page_border_color(Some(0x2E_75B6)).unwrap());
+    protected.session.doc.settings.protection = Some("readOnly".into());
+    let revision = protected.content_revision();
+    for err in [
+        protected
+            .apply_page_border_color(Some(0xC0_0000))
+            .unwrap_err(),
+        protected.apply_page_border_color(None).unwrap_err(),
+    ] {
+        assert!(err.contains("protected"), "{err}");
+    }
+    assert_eq!(protected.content_revision(), revision);
+    assert_eq!(standing(&mut protected).color, Some(0x2E_75B6));
 }
 
 #[test]

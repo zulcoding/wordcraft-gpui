@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, 55, and 56)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, and 57)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -307,6 +307,42 @@ stands at the click.
   section's page (pinned localized). Style
   and width survive save to `.docx` and
   reopen, pinned by test.
+- **Page border colour** (batch 57):
+  Automatic, or Black `#000000`, Gray
+  `#808080`, Blue `#2E75B6`, Red
+  `#C00000`, Green `#1A7F37`, or Purple
+  `#7030A0`, whole document, checked
+  where that colour stands on a visible
+  uniform box. Automatic records no
+  colour — distinct from a recorded
+  black painting the same line, and
+  picking either over the other is a
+  real act. A colour act moves the
+  colour alone where the standing style
+  and width are offered (a Thick box
+  under its floor laid at 1.5 pt); a
+  standing style or width the panel
+  does not offer falls back to Single
+  or 1 pt alone, the offered field
+  beside it kept, and with no border or
+  a mixed one the act applies the box
+  whole in Single at 1 pt in the picked
+  colour, as the row states. An
+  imported colour outside the palette
+  stands in the row's own words and
+  matches no button, and a recorded
+  line that paints nothing checks
+  neither automatic nor a colour. A
+  colour the panel does not offer
+  refuses with nothing changed. The
+  standing whole is a no-op keeping
+  redo; each real act is one undo step,
+  and the scene lines at the inset
+  stand in the colour on every
+  section's page (pinned localized,
+  all four sides). Colour survives
+  save to `.docx` and reopen, pinned
+  by test.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -355,8 +391,12 @@ stands at the click.
   its 1.5 pt floor, themes panel open
   with Thick and 1.5 pt checked, the
   thinner widths disabled, and the floor
-  stated in the row (fixture-only harness,
-  same guards as every demo flag).
+  stated in the row; `WC_DEMO_BATCH57=1`
+  scripts the page border box dashed at
+  3 pt in red, themes panel open with
+  Dashed, 3 pt, and Red checked
+  (fixture-only harness, same guards as
+  every demo flag).
 
 ## Honest limits
 
@@ -373,10 +413,11 @@ stands at the click.
   percent form or a free delta. Page colour offers the six tints
   above, not a custom colour picker, page
   borders the standard box or none, in the
-  offered styles and widths, for the whole
-  document, not per-side styles, a single
-  section, a colour picker, or a distance
-  from the edge, and the watermark the
+  offered styles, widths, and colours (or
+  automatic), for the whole document, not
+  per-side styles, a single section, a
+  custom colour, or a distance from the
+  edge, and the watermark the
   gallery texts
   or Remove with the layout and four colours
   above, not a custom text, font, size, or
