@@ -23585,6 +23585,37 @@ LinksMode::AutoCorrect => {
                                 );
                             }
                             body = body.child(page_row);
+                            // The balloons warning
+                            // stands on every
+                            // Tracking page while
+                            // Revisions hides
+                            // deletions (Dot PR #64
+                            // P3): switching to
+                            // Colours or Moves must
+                            // not leave them hidden
+                            // behind only the
+                            // generic note.
+                            if state.is_some_and(|state| {
+                                state.balloons == BalloonChoice::Revisions
+                            }) {
+                                body = body.child(
+                                    div()
+                                        .debug_selector(|| {
+                                            "options-balloons-warning".to_string()
+                                        })
+                                        .text_color(rgb(palette::TEXT_DIM))
+                                        .child(
+                                            "Revisions in balloons stands, and no \
+                                             balloons area paints here — tracked \
+                                             deletions stand hidden on the page \
+                                             even while Insertions and deletions \
+                                             stands shown. Choose All inline or \
+                                             Comments and formatting in balloons \
+                                             on the Marks page to see deletions \
+                                             in the text.",
+                                        ),
+                                );
+                            }
                             // One colour row: the
                             // automatic standing,
                             // the preset colours,
@@ -23904,26 +23935,6 @@ LinksMode::AutoCorrect => {
                                         );
                                     }
                                     body = body.child(balloons_row);
-                                    if state.is_some_and(|state| {
-                                        state.balloons == BalloonChoice::Revisions
-                                    }) {
-                                        body = body.child(
-                                            div()
-                                                .debug_selector(|| {
-                                                    "options-balloons-warning".to_string()
-                                                })
-                                                .text_color(rgb(palette::TEXT_DIM))
-                                                .child(
-                                                    "Revisions in balloons stands, and no \
-                                                     balloons area paints here — tracked \
-                                                     deletions stand hidden on the page \
-                                                     even while Insertions and deletions \
-                                                     stands shown. Choose All inline or \
-                                                     Comments and formatting in balloons \
-                                                     to see deletions in the text.",
-                                                ),
-                                        );
-                                    }
                                     let mut insert_row = choice_row("Insertions:");
                                     for choice in InsertMarkChoice::ALL {
                                         let standing = state
@@ -37912,6 +37923,22 @@ mod tests {
             cx.debug_bounds("options-balloons-warning").is_some(),
             "the warning paints where Revisions stands"
         );
+        // The warning follows across
+        // Tracking pages (Dot PR #64 P3):
+        // Colours and Moves must not leave
+        // deletions hidden behind only the
+        // generic note.
+        click(cx, "options-tracking-page-colours");
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "the warning stands on the Colours page too"
+        );
+        click(cx, "options-tracking-page-moves");
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "the warning stands on the Moves page too"
+        );
+        click(cx, "options-tracking-page-marks");
         click(cx, "options-balloons-inline");
         assert_eq!(state(cx).balloons, BalloonChoice::Inline);
         assert!(
