@@ -922,6 +922,71 @@ pub struct AuthoritiesState {
     pub entries: Vec<(String, usize)>,
 }
 
+/// How the equations panel reads its field (batch
+/// 28): Word's UnicodeMath linear format, or LaTeX.
+/// An enum, never a string the panel could mistype
+/// into the other parser.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EquationFormat {
+    #[default]
+    Linear,
+    Latex,
+}
+
+impl EquationFormat {
+    /// The engine's `equation.inputFormat` name.
+    pub fn name(self) -> &'static str {
+        match self {
+            EquationFormat::Linear => "unicode",
+            EquationFormat::Latex => "latex",
+        }
+    }
+}
+
+/// The equation at the caret (batch 28), exactly the
+/// engine's targeting (`equation.get`): the one being
+/// edited, else one the caret stands on or just
+/// after, else a selection holding exactly one.
+/// `linear` is the equation's linear text as the
+/// engine keeps it; `linear_form` is whether it
+/// stands in linear (unbuilt) form; `numbered` is
+/// whether it carries an automatic equation number.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EquationAtCaret {
+    pub linear: String,
+    pub display: bool,
+    pub linear_form: bool,
+    pub numbered: bool,
+}
+
+/// The equations the document holds (batch 28):
+/// `total` / `display` count the body, table cells
+/// included — equations in headers, footers, and
+/// notes are not counted, and the heading says
+/// "in the body" — plus the equation at the caret,
+/// wherever it stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EquationState {
+    pub total: usize,
+    pub display: usize,
+    pub at_caret: Option<EquationAtCaret>,
+}
+
+/// The built-in equations the panel offers (batch
+/// 28): engine `insert.equation` `builtin` ids with
+/// the engine gallery's labels, a subset of its
+/// fourteen — the panel note and docs say so, and a
+/// bridge test inserts every one, so an id the
+/// engine does not know cannot stand here.
+pub const EQUATION_BUILTINS: [(&str, &str); 6] = [
+    ("pythagoras", "Sides of a right triangle"),
+    ("quadratic", "Roots of ax²+bx+c"),
+    ("binomial", "Binomial expansion of (x+a)ⁿ"),
+    ("euler", "Euler's identity"),
+    ("derivative", "Derivative as a limit"),
+    ("gaussian", "Integral of e^(−x²)"),
+];
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -6558,6 +6623,365 @@ impl DocumentView {
         Ok(true)
     }
 
+    // --- Equations (batch 28): the engine's
+    // `insert.equation` / `equation.set` /
+    // `equation.display` / `equation.number` /
+    // `equation.convert`. Linear and LaTeX parsing,
+    // build-up, numbering, undo grouping, the
+    // protected guard, and `.docx` (OMML) round-trip
+    // are the engine's. The panel inserts and replaces
+    // whole equations; typing inside one
+    // (`equation.edit` / `equation.type`) is not wired
+    // yet, so inserts pass `edit: false` and leave the
+    // caret after the equation, where ordinary typing
+    // continues — never inside a math session the
+    // shell cannot paint or drive.
+
+    /// Where the equation at the caret stands, by the
+    /// engine's own targeting: the one being edited,
+    /// else one the caret stands on or just after,
+    /// else a selection holding exactly one. Read
+    /// directly, never through a command — a query
+    /// command would consume state a later edit is
+    /// promised (the engine's `equation::at_caret`
+    /// note). Read-only.
+    fn equation_at_caret_pos(&self) -> Option<Pos> {
+        use wordcraft_engine::doc::InlineObject;
+        if let Some(math) = &self.session.math {
+            return Some(math.at.clone());
+        }
+        let focus = &self.session.sel.focus;
+        let para = self.session.doc.para_at(focus)?;
+        let is_eq = |off: usize| matches!(para.object_at(off), Some(InlineObject::Equation { .. }));
+        if is_eq(focus.off) {
+            return Some(focus.clone());
+        }
+        let obj_len = wordcraft_engine::doc::para::OBJ.len_utf8();
+        if let Some(before) = focus.off.checked_sub(obj_len)
+            && is_eq(before)
+        {
+            return Some(Pos {
+                off: before,
+                ..focus.clone()
+            });
+        }
+        let (a, b) = self.session.sel.ordered();
+        if a.path == b.path && a.story == b.story && b.off == a.off + obj_len && is_eq(a.off) {
+            // The engine checks the path only; a
+            // cross-story selection cannot stand, and
+            // requiring the story keeps a stale one
+            // from naming another story's equation.
+            return Some(a);
+        }
+        None
+    }
+
+    /// The equations that stand (see
+    /// [`EquationState`]). Read-only.
+    pub fn equation_state(&self) -> EquationState {
+        use wordcraft_engine::doc::InlineObject;
+        let mut total = 0usize;
+        let mut display = 0usize;
+        for path in self.session.doc.para_paths(StoryRef::Body) {
+            let Some(para) = self.session.doc.para(StoryRef::Body, &path) else {
+                continue;
+            };
+            for object in &para.objects {
+                if let InlineObject::Equation {
+                    display: is_display,
+                    ..
+                } = object
+                {
+                    total += 1;
+                    if *is_display {
+                        display += 1;
+                    }
+                }
+            }
+        }
+        let at_caret = self
+            .equation_at_caret_pos()
+            .and_then(|at| self.equation_at(&at));
+        EquationState {
+            total,
+            display,
+            at_caret,
+        }
+    }
+
+    /// The equation standing exactly at `at`, or
+    /// `None` when no equation stands there. This is
+    /// the read a command validates against: the
+    /// at-caret targeting prefers an equation the
+    /// caret stands on over one it stands just after,
+    /// so validating through it would judge (and
+    /// report) the neighbour after an insert instead
+    /// of the equation the insert put there.
+    fn equation_at(&self, at: &Pos) -> Option<EquationAtCaret> {
+        use wordcraft_engine::doc::InlineObject;
+        match self
+            .session
+            .doc
+            .para_at(at)
+            .and_then(|para| para.object_at(at.off))
+        {
+            Some(InlineObject::Equation {
+                linear,
+                display,
+                math,
+            }) => Some(EquationAtCaret {
+                linear: linear.clone(),
+                display: *display,
+                linear_form: math.linear,
+                // The engine's own numbered test
+                // (`equation.number`): an equation
+                // array with a number mark in a row.
+                numbered: matches!(
+                    math.nodes.as_slice(),
+                    [wordcraft_engine::doc::math::MNode::EqArr { rows }]
+                        if rows.iter().any(|row| {
+                            wordcraft_engine::doc::math::has_number_mark(row)
+                        })
+                ),
+            }),
+            _ => None,
+        }
+    }
+
+    /// The panel field as an equation input, or why
+    /// it refuses before any command runs: empty, over
+    /// 500 characters, or carrying a control character
+    /// / object mark the one-line field cannot mean.
+    /// The trimmed text is what inserts, so leading
+    /// and trailing spaces never stand as equation
+    /// content the status would not show.
+    fn equation_input(input: &str) -> Result<String, String> {
+        let trimmed = input.trim();
+        if trimmed.is_empty() {
+            return Err("type an equation first — for example x=(−b±√(b^2−4ac))/2a".into());
+        }
+        if trimmed.chars().count() > 500 {
+            return Err("an equation here is at most 500 characters".into());
+        }
+        if trimmed
+            .chars()
+            .any(|c| c.is_control() || c == wordcraft_engine::doc::para::OBJ)
+        {
+            return Err("an equation here is one line, without control characters".into());
+        }
+        Ok(trimmed.to_string())
+    }
+
+    /// Run an equation command and read back the
+    /// exact equation it acted on — `acted_on`
+    /// resolves that node's position after the
+    /// command: the node just before the caret for
+    /// an insert (`edit: false` leaves the caret
+    /// right after the inserted object), the
+    /// at-caret position captured before the command
+    /// for the rest. Never the at-caret targeting
+    /// after the fact, which prefers a neighbour the
+    /// caret stands on: a blank-parsing insert just
+    /// before a standing equation would pass on the
+    /// neighbour's text and stand as an invisible
+    /// equation behind a success claim naming the
+    /// wrong equation. A result whose linear text is
+    /// empty refuses with the exact document and
+    /// selection restored, so the selection it
+    /// replaced is not lost to it.
+    fn equation_command(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+        acted_on: impl Fn(&Self) -> Option<Pos>,
+    ) -> Result<EquationAtCaret, String> {
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if let Err(e) = self.session.run(id, &params) {
+            // A failed mutating command already leaves
+            // the document as it was (engine rollback);
+            // the snapshot also puts the selection and
+            // history back exactly.
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e.to_string());
+        }
+        match acted_on(self).and_then(|at| self.equation_at(&at)) {
+            Some(acted) if !acted.linear.trim().is_empty() => {
+                self.change_target = None;
+                self.finish_mutation();
+                Ok(acted)
+            }
+            _ => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                Err("that input builds no equation — nothing was inserted".into())
+            }
+        }
+    }
+
+    /// Where the equation an insert just put stands:
+    /// immediately before the caret the insert left
+    /// (`edit: false`). `None` when the caret does
+    /// not stand right after an object position —
+    /// then there is no inserted node to validate
+    /// and the insert refuses rather than naming a
+    /// neighbour.
+    fn inserted_equation_pos(&self) -> Option<Pos> {
+        let focus = &self.session.sel.focus;
+        let obj_len = wordcraft_engine::doc::para::OBJ.len_utf8();
+        focus.off.checked_sub(obj_len).map(|off| Pos {
+            off,
+            ..focus.clone()
+        })
+    }
+
+    /// Insert an equation at the caret (engine
+    /// `insert.equation`, batch 28), replacing the
+    /// selection as Word does — the panel says so
+    /// while a selection stands, and prefill makes
+    /// converting selected text the same action.
+    /// `display` is the panel's choice: `None` lets
+    /// the engine decide (display on an empty line,
+    /// inline in text). The caret lands after the
+    /// equation. Undoable; a protected document
+    /// refuses through the engine guard, mutating
+    /// nothing.
+    pub fn insert_equation(
+        &mut self,
+        input: &str,
+        format: EquationFormat,
+        display: Option<bool>,
+    ) -> Result<EquationAtCaret, String> {
+        let input = Self::equation_input(input)?;
+        // Inside a generated list's entries the next
+        // update deletes the equation with the old
+        // entries, and replacing a selection that
+        // crosses the list corrupts it — the citation
+        // insert's guards, for the same reasons.
+        if let Some(blocker) = self.generated_span_blocker("insert an equation") {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_replace_blocker("insert an equation") {
+            return Err(blocker);
+        }
+        let mut params = serde_json::json!({ "edit": false });
+        match format {
+            EquationFormat::Linear => params["linear"] = serde_json::json!(input),
+            EquationFormat::Latex => params["latex"] = serde_json::json!(input),
+        }
+        if let Some(display) = display {
+            params["display"] = serde_json::json!(display);
+        }
+        self.equation_command("insert.equation", params, |v| v.inserted_equation_pos())
+    }
+
+    /// Insert a built-in equation (engine
+    /// `insert.equation` `builtin`, batch 28) — only
+    /// the ids the panel offers
+    /// ([`EQUATION_BUILTINS`]); anything else refuses
+    /// before any command runs, selection intact.
+    /// Replaces the selection, like
+    /// [`DocumentView::insert_equation`].
+    pub fn insert_builtin_equation(
+        &mut self,
+        id: &str,
+        display: Option<bool>,
+    ) -> Result<EquationAtCaret, String> {
+        if !EQUATION_BUILTINS.iter().any(|(known, _)| *known == id) {
+            return Err(format!("unknown built-in equation: {id}"));
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert an equation") {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_replace_blocker("insert an equation") {
+            return Err(blocker);
+        }
+        let mut params = serde_json::json!({ "builtin": id, "edit": false });
+        if let Some(display) = display {
+            params["display"] = serde_json::json!(display);
+        }
+        self.equation_command("insert.equation", params, |v| v.inserted_equation_pos())
+    }
+
+    /// Replace the equation at the caret with the
+    /// field's input (engine `equation.set`, batch
+    /// 28), in built-up form. No equation at the
+    /// caret refuses, mutating nothing. Undoable;
+    /// protected guard applies.
+    pub fn replace_equation(
+        &mut self,
+        input: &str,
+        format: EquationFormat,
+    ) -> Result<EquationAtCaret, String> {
+        let input = Self::equation_input(input)?;
+        let Some(at) = self.equation_at_caret_pos() else {
+            return Err("no equation at the caret to replace".into());
+        };
+        let params = match format {
+            EquationFormat::Linear => serde_json::json!({ "linear": input }),
+            EquationFormat::Latex => serde_json::json!({ "latex": input }),
+        };
+        self.equation_command("equation.set", params, move |_| Some(at.clone()))
+    }
+
+    /// Change the equation at the caret to display or
+    /// inline (engine `equation.display`, batch 28),
+    /// returning the state as it stands. No equation
+    /// at the caret refuses.
+    pub fn set_equation_display(&mut self, display: bool) -> Result<EquationAtCaret, String> {
+        let Some(at) = self.equation_at_caret_pos() else {
+            return Err("no equation at the caret".into());
+        };
+        self.equation_command(
+            "equation.display",
+            serde_json::json!({ "value": display }),
+            move |_| Some(at.clone()),
+        )
+    }
+
+    /// Add or remove the automatic equation number
+    /// (engine `equation.number`, batch 28); adding
+    /// forces display, as Word's does. No equation at
+    /// the caret refuses.
+    pub fn set_equation_numbered(&mut self, numbered: bool) -> Result<EquationAtCaret, String> {
+        let Some(at) = self.equation_at_caret_pos() else {
+            return Err("no equation at the caret".into());
+        };
+        self.equation_command(
+            "equation.number",
+            serde_json::json!({ "value": numbered }),
+            move |_| Some(at.clone()),
+        )
+    }
+
+    /// Convert the equation at the caret between
+    /// built-up and linear form (engine
+    /// `equation.convert`, batch 28). `format` is the
+    /// panel's input format: the engine reads and
+    /// writes the linear form in it, so it is set
+    /// first (`equation.inputFormat`, a session-only
+    /// choice no document carries). No equation at
+    /// the caret refuses before either command runs.
+    pub fn convert_equation(
+        &mut self,
+        linear_form: bool,
+        format: EquationFormat,
+    ) -> Result<EquationAtCaret, String> {
+        let Some(at) = self.equation_at_caret_pos() else {
+            return Err("no equation at the caret".into());
+        };
+        self.run(
+            "equation.inputFormat",
+            serde_json::json!({ "format": format.name() }),
+        )?;
+        self.equation_command(
+            "equation.convert",
+            serde_json::json!({ "to": if linear_form { "linear" } else { "professional" } }),
+            move |_| Some(at.clone()),
+        )
+    }
+
     // --- Bibliography and citations (batch 26): the
     // engine's `references.sources` /
     // `references.citation` / `references.citationStyle`
@@ -11016,6 +11440,14 @@ mod bibliography_tests;
 /// refusals, protected honesty, `.docx` round-trips.
 #[cfg(test)]
 mod authorities_tests;
+
+/// Batch 28 equations tests: insert (linear, LaTeX,
+/// built-in), selection replacement, at-caret
+/// replace/display/number/convert, refusal and
+/// protected honesty, header/table counting, `.docx`
+/// round-trip.
+#[cfg(test)]
+mod equation_tests;
 
 #[cfg(test)]
 mod tests {

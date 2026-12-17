@@ -21,13 +21,13 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     Alignment, AuthoritiesState, BibliographyState, CaptionFormat, CaptionOptions, CitationStyle,
-    CommentEntry, CrossRefKind, CrossRefShow, DocFormat, DocumentView, FONT_SIZES, FiguresOptions,
-    FiguresState, FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind,
-    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
-    LinkTargets, ListKind, ListTabLeader, MarginPreset, NoteKind, PROOFING_LANGUAGES,
-    PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind, ProofingState,
-    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    CommentEntry, CrossRefKind, CrossRefShow, DocFormat, DocumentView, EQUATION_BUILTINS,
+    EquationFormat, EquationState, FONT_SIZES, FiguresOptions, FiguresState, FindStatus, FontColor,
+    FontFamilies, FontState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState,
+    IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MarginPreset,
+    NoteKind, PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState, ProofingIssue,
+    ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions, TableState,
+    TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -310,6 +310,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Table of authorities panel",
             "Mark citations and insert or update the table of authorities",
             Some("Alt+Shift+I"),
+        ),
+        "Equation" => (
+            "Equations panel",
+            "Insert an equation (linear or LaTeX), replace, display, number, or convert the one at the caret",
+            Some("Alt+="),
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -741,14 +746,16 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// Which links-panel mode is open (batch 23, caption
 /// and cross-reference batch 24, table of figures and
 /// index batch 25, sources and bibliography batch 26,
-/// table of authorities batch 27): the hyperlink
-/// dialog, the bookmark dialog, the table of contents
-/// controls, the caption dialog, the cross-reference
-/// dialog, the table of figures controls, the index
-/// dialog, the source manager, or the authorities
-/// dialog — one panel, nine toolbar buttons, like Word's
-/// Insert Link / Bookmark / Caption / Cross-reference
-/// dialogs and References controls sharing a surface.
+/// table of authorities batch 27, equations batch
+/// 28): the hyperlink dialog, the bookmark dialog,
+/// the table of contents controls, the caption
+/// dialog, the cross-reference dialog, the table of
+/// figures controls, the index dialog, the source
+/// manager, the authorities dialog, or the equations
+/// dialog — one panel, ten toolbar buttons, like
+/// Word's Insert Link / Bookmark / Caption /
+/// Cross-reference / Equation dialogs and References
+/// controls sharing a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LinksMode {
     Link,
@@ -760,6 +767,7 @@ enum LinksMode {
     Index,
     Sources,
     Authorities,
+    Equations,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -931,6 +939,34 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                     if state.marked == 1 { "" } else { "s" },
                     state.entries.len()
                 )
+            }
+        }
+        LinksMode::Equations => {
+            let state = &panel.eq_state;
+            let count = match (state.total, state.display) {
+                (0, _) => "no equations in the body yet".to_string(),
+                (1, 0) => "1 equation in the body (inline)".to_string(),
+                (1, _) => "1 equation in the body (display)".to_string(),
+                (n, 0) => format!("{n} equations in the body (all inline)"),
+                (n, d) if d == n => format!("{n} equations in the body (all display)"),
+                (n, d) => format!("{n} equations in the body ({d} display)"),
+            };
+            match &state.at_caret {
+                Some(at) => format!(
+                    "Equations — {count}; at the caret: {}{} ({}{}{}){stale_note}",
+                    at.linear.chars().take(80).collect::<String>(),
+                    if at.linear.chars().count() > 80 {
+                        "…"
+                    } else {
+                        ""
+                    },
+                    if at.display { "display" } else { "inline" },
+                    if at.linear_form { ", linear form" } else { "" },
+                    if at.numbered { ", numbered" } else { "" },
+                ),
+                None => format!(
+                    "Equations — {count}; type one below and insert it at the caret{stale_note}"
+                ),
             }
         }
     }
@@ -1192,6 +1228,7 @@ struct DemoFixture {
     batch25: bool,
     batch26: bool,
     batch27: bool,
+    batch28: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1223,6 +1260,7 @@ fn demo_fixture(
     demo_batch25: bool,
     demo_batch26: bool,
     demo_batch27: bool,
+    demo_batch28: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1244,7 +1282,8 @@ fn demo_fixture(
             || demo_batch24
             || demo_batch25
             || demo_batch26
-            || demo_batch27)
+            || demo_batch27
+            || demo_batch28)
     {
         return None;
     }
@@ -1268,6 +1307,7 @@ fn demo_fixture(
         batch25: demo_batch25,
         batch26: demo_batch26,
         batch27: demo_batch27,
+        batch28: demo_batch28,
     })
 }
 
@@ -1620,6 +1660,21 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.paraDown", false);
         let _ = doc.nav("caret.paraDown", false);
         doc.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+    }
+    if fixture.batch28 {
+        // Scripted evidence (screenshot): a sentence
+        // with an inline equation, then a numbered
+        // display equation below it — the equations
+        // panel opens over it in `Shell::new` with the
+        // count, the equation at the caret, and its
+        // linear text prefilled.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_text("Equations, engine-backed and honest. Energy ");
+        let _ = doc.insert_equation("E=mc^2", EquationFormat::Linear, Some(false));
+        let _ = doc.insert_text(", and the roots of a quadratic:");
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_builtin_equation("quadratic", Some(true));
+        let _ = doc.set_equation_numbered(true);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3022,6 +3077,18 @@ struct LinksPanel {
     /// entry rides in `text`, prefilled from a one-line
     /// selection, as Word's Mark Citation dialog.
     auth_state: AuthoritiesState,
+    /// Equations mode (batch 28): the equations that
+    /// stand and the one at the caret, the field's
+    /// input format, and the insert display choice
+    /// (`None` is Auto — display on an empty line,
+    /// inline in text, the engine's rule). The
+    /// equation rides in `text`: prefilled from a
+    /// one-line selection (Word converts it), or with
+    /// the at-caret equation's linear text so Replace
+    /// starts from what stands.
+    eq_state: EquationState,
+    eq_format: EquationFormat,
+    eq_display: Option<bool>,
 }
 
 impl LinksPanel {
@@ -3056,12 +3123,23 @@ impl LinksPanel {
             LinksMode::Index => LinksField::Text,
             LinksMode::Sources => LinksField::SrcAuthor,
             LinksMode::Authorities => LinksField::Text,
+            LinksMode::Equations => LinksField::Text,
         };
         let text = if matches!(
             mode,
             LinksMode::Caption | LinksMode::Figures | LinksMode::Sources
         ) {
             String::new()
+        } else {
+            text
+        };
+        let eq_state = doc.equation_state();
+        let text = if mode == LinksMode::Equations
+            && let Some(at) = &eq_state.at_caret
+            && at.linear.len() <= 4096
+            && !at.linear.chars().any(|c| c.is_control())
+        {
+            at.linear.clone()
         } else {
             text
         };
@@ -3109,6 +3187,9 @@ impl LinksPanel {
             index_all: false,
             bib_state: doc.bibliography_state(),
             auth_state: doc.authorities_state(),
+            eq_state,
+            eq_format: EquationFormat::Linear,
+            eq_display: None,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3178,6 +3259,8 @@ impl LinksPanel {
         let src_url = self.src_url.clone();
         let cite_pages = self.cite_pages.clone();
         let bib_title = self.bib_title.clone();
+        let eq_format = self.eq_format;
+        let eq_display = self.eq_display;
         *self = Self::capture(doc, mode);
         self.levels = levels;
         self.field = field;
@@ -3221,6 +3304,8 @@ impl LinksPanel {
         self.src_url = src_url;
         self.cite_pages = cite_pages;
         self.bib_title = bib_title;
+        self.eq_format = eq_format;
+        self.eq_display = eq_display;
         if let Some(text) = text {
             self.text = text;
         }
@@ -3539,6 +3624,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Sources))
         } else if fixture.is_some_and(|f| f.batch27) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Authorities))
+        } else if fixture.is_some_and(|f| f.batch28) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Equations))
         } else {
             None
         };
@@ -3597,7 +3684,9 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
-            } else if fixture.is_some_and(|f| f.batch24 || f.batch25 || f.batch26 || f.batch27) {
+            } else if fixture
+                .is_some_and(|f| f.batch24 || f.batch25 || f.batch26 || f.batch27 || f.batch28)
+            {
                 // Batch 24/25 screenshot: 60% so both
                 // scripted captions are in frame under
                 // the panel.
@@ -5914,6 +6003,185 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Insert the field as a new equation at the
+    /// caret (batch 28), replacing the selection as
+    /// Word does. The status is the equation's linear
+    /// text and form read back from the document, so
+    /// what the parser built — not what was typed —
+    /// is what stands claimed. The field survives for
+    /// the next insert, as Word's dialog stays open.
+    fn equation_insert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let input = panel.text.text.clone();
+        let format = panel.eq_format;
+        let display = panel.eq_display;
+        if input.trim().is_empty() {
+            self.status = "Type an equation first — for example x=(−b±√(b^2−4ac))/2a".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_equation(&input, format, display)
+            .map(|at| {
+                format!(
+                    "Equation inserted: {} ({})",
+                    at.linear,
+                    if at.display { "display" } else { "inline" }
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Insert a built-in equation row (batch 28) at
+    /// the caret, replacing the selection, with the
+    /// panel's display choice.
+    fn equation_builtin_click(&mut self, id: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let display = self.links_panel.as_ref().and_then(|panel| panel.eq_display);
+        let label = EQUATION_BUILTINS
+            .iter()
+            .find(|(known, _)| *known == id)
+            .map(|(_, label)| *label)
+            .unwrap_or(id);
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_builtin_equation(id, display)
+            .map(|at| {
+                format!(
+                    "Equation inserted: {label} — {} ({})",
+                    at.linear,
+                    if at.display { "display" } else { "inline" }
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Replace the equation at the caret with the
+    /// field (batch 28). Enter does this while an
+    /// equation stands at the caret, and inserts
+    /// otherwise — the panel note says so.
+    fn equation_replace_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let input = panel.text.text.clone();
+        let format = panel.eq_format;
+        if input.trim().is_empty() {
+            self.status = "Type the replacement equation first".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .replace_equation(&input, format)
+            .map(|at| format!("Equation replaced: {}", at.linear));
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Change the at-caret equation to display or
+    /// inline (batch 28), whichever it is not.
+    fn equation_display_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(at) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.eq_state.at_caret.clone())
+        else {
+            self.status = "No equation at the caret".into();
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_equation_display(!at.display)
+            .map(|at| {
+                format!(
+                    "Equation now {}: {}",
+                    if at.display { "display" } else { "inline" },
+                    at.linear
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Add or remove the at-caret equation's number
+    /// (batch 28); adding forces display, and the
+    /// status says so when it did.
+    fn equation_number_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(at) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.eq_state.at_caret.clone())
+        else {
+            self.status = "No equation at the caret".into();
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_equation_numbered(!at.numbered)
+            .map(|now| {
+                if now.numbered && !at.display {
+                    format!("Equation numbered (now display): {}", now.linear)
+                } else if now.numbered {
+                    format!("Equation numbered: {}", now.linear)
+                } else {
+                    format!("Equation number removed: {}", now.linear)
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Convert the at-caret equation between built-up
+    /// and linear form (batch 28), in the panel's
+    /// input format.
+    fn equation_convert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let Some(at) = panel.eq_state.at_caret.clone() else {
+            self.status = "No equation at the caret".into();
+            return;
+        };
+        let format = panel.eq_format;
+        let result = self
+            .doc
+            .borrow_mut()
+            .convert_equation(!at.linear_form, format)
+            .map(|now| {
+                format!(
+                    "Equation now in {} form: {}",
+                    if now.linear_form {
+                        "linear"
+                    } else {
+                        "built-up"
+                    },
+                    now.linear
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -6167,6 +6435,12 @@ impl Shell {
             self.open_links_panel(LinksMode::Authorities, window, cx);
             return;
         }
+        // Equation (Word: Alt+=) switches to the
+        // equations mode likewise.
+        if ks.key == "=" && ks.modifiers.alt && !extend && !cmd_mod {
+            self.open_links_panel(LinksMode::Equations, window, cx);
+            return;
+        }
         if cmd_mod {
             match ks.key.as_str() {
                 "s" if extend => self.save_as_dialog(cx),
@@ -6254,6 +6528,17 @@ impl Shell {
                     Some(LinksMode::Index) => self.index_mark_click(),
                     Some(LinksMode::Sources) => self.source_save_click(),
                     Some(LinksMode::Authorities) => self.authority_mark_click(),
+                    Some(LinksMode::Equations) => {
+                        if self
+                            .links_panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.eq_state.at_caret.is_some())
+                        {
+                            self.equation_replace_click();
+                        } else {
+                            self.equation_insert_click();
+                        }
+                    }
                     None => {}
                 }
                 cx.notify();
@@ -6288,6 +6573,7 @@ impl Shell {
                         (LinksMode::Sources, LinksField::CitePages) => LinksField::BibTitle,
                         (LinksMode::Sources, _) => LinksField::SrcAuthor,
                         (LinksMode::Authorities, _) => LinksField::Text,
+                        (LinksMode::Equations, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
@@ -6908,6 +7194,12 @@ impl Shell {
                     && ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Alt+= equation (batch 28) opens the
+                // equations panel, not an edit.
+                "=" if ks.modifiers.alt
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 "f10" if ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt => {}
                 _ => return,
             }
@@ -6983,6 +7275,12 @@ impl Shell {
         // opens the authorities panel over the selection.
         if ks.key == "i" && extend && ks.modifiers.alt && !cmd_mod {
             self.open_links_panel(LinksMode::Authorities, window, cx);
+            return;
+        }
+        // Equation (Word: Alt+=, batch 28) opens the
+        // equations panel over the selection.
+        if ks.key == "=" && !extend && ks.modifiers.alt && !cmd_mod {
+            self.open_links_panel(LinksMode::Equations, window, cx);
             return;
         }
         if ks.key == "f10" && extend && !cmd_mod && !ks.modifiers.alt {
@@ -10002,7 +10300,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, eight modes. Link: display
+        // open: one panel, ten modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -10010,8 +10308,9 @@ impl Render for Shell {
         // bookmark with Go / Delete. TOC: level choice,
         // Insert-or-Replace / Update / Remove. Caption
         // and Cross-ref (batch 24), Figures and Index
-        // (batch 25), and Sources (batch 26) follow the
-        // same shape. A stale pin
+        // (batch 25), Sources (batch 26), Authorities
+        // (batch 27), and Equations (batch 28) follow
+        // the same shape. A stale pin
         // disables every control — the heading says why,
         // clicks change nothing.
         let links_panel_row = self.links_panel.as_ref().map(|panel| {
@@ -11716,6 +12015,230 @@ impl Render for Shell {
                              does not rebuild the table — use Update table.",
                         ))
                 }
+                LinksMode::Equations => {
+                    // Equations (batch 28): the equation
+                    // field (prefilled from the selection,
+                    // or the at-caret equation's linear
+                    // text), input format and display
+                    // choices, Insert / Replace, built-in
+                    // rows, and the at-caret actions —
+                    // disabled with no equation at the
+                    // caret, the heading says why.
+                    let at_caret = panel.eq_state.at_caret.clone();
+                    let fields_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.text,
+                                match panel.eq_format {
+                                    EquationFormat::Linear => {
+                                        "Equation (linear, e.g. x=(−b±√(b^2−4ac))/2a)"
+                                    }
+                                    EquationFormat::Latex => {
+                                        "Equation (LaTeX, e.g. \\frac{-b}{2a})"
+                                    }
+                                },
+                                panel.field == LinksField::Text,
+                                "equations-field",
+                                340.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::Text;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "equations-insert".to_string(),
+                                "Insert equation".to_string(),
+                                "Insert this equation at the caret, replacing the selection"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.equation_insert_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "equations-replace".to_string(),
+                                "Replace at caret".to_string(),
+                                "Replace the equation at the caret with this input (Enter)"
+                                    .to_string(),
+                                at_caret.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.equation_replace_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let mut choices_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Input:"));
+                    for (format, label) in [
+                        (EquationFormat::Linear, "Linear"),
+                        (EquationFormat::Latex, "LaTeX"),
+                    ] {
+                        let active = panel.eq_format == format;
+                        choices_row = choices_row.child(
+                            entry(
+                                format!("equations-format-{label}"),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                                format!("Read the field as {label}"),
+                                !active,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.eq_format = format;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    choices_row = choices_row.child(div().child("Insert as:"));
+                    for (choice, label, aria) in [
+                        (None, "Auto", "Display on an empty line, inline in text"),
+                        (Some(true), "Display", "Insert as a display equation"),
+                        (Some(false), "Inline", "Insert as an inline equation"),
+                    ] {
+                        let active = panel.eq_display == choice;
+                        choices_row = choices_row.child(
+                            entry(
+                                format!("equations-display-{label}"),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                                aria.to_string(),
+                                !active,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.eq_display = choice;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let mut builtins_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Built-in:"));
+                    for (id, label) in EQUATION_BUILTINS {
+                        builtins_row = builtins_row.child(
+                            entry(
+                                format!("equations-builtin-{id}"),
+                                label.to_string(),
+                                format!("Insert built-in equation: {label}"),
+                                true,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.equation_builtin_click(id);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let actions_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("At caret:"))
+                        .child(
+                            entry(
+                                "equations-toggle-display".to_string(),
+                                match &at_caret {
+                                    Some(at) if at.display => {
+                                        "Change to inline".to_string()
+                                    }
+                                    _ => "Change to display".to_string(),
+                                },
+                                "Change the equation at the caret to display or inline"
+                                    .to_string(),
+                                at_caret.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.equation_display_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "equations-number".to_string(),
+                                match &at_caret {
+                                    Some(at) if at.numbered => {
+                                        "Remove number".to_string()
+                                    }
+                                    _ => "Add number (#)".to_string(),
+                                },
+                                "Add or remove the automatic equation number"
+                                    .to_string(),
+                                at_caret.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.equation_number_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "equations-convert".to_string(),
+                                match &at_caret {
+                                    Some(at) if at.linear_form => {
+                                        "Convert to built-up".to_string()
+                                    }
+                                    _ => "Convert to linear".to_string(),
+                                },
+                                "Convert the equation at the caret between built-up and linear form"
+                                    .to_string(),
+                                at_caret.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.equation_convert_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(fields_row)
+                        .child(choices_row)
+                        .child(builtins_row)
+                        .child(actions_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Insert replaces the selection; Enter replaces the equation                              at the caret, or inserts when none stands there. Six of the                              engine's built-in equations are offered. Typing inside an                              equation is not wired yet — replace it whole here.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -12513,6 +13036,9 @@ impl Render for Shell {
                     .child(toggle("Authorities", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Authorities), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Authorities, window, cx);
                     })))
+                    .child(toggle("Equation", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Equations), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Equations, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -13061,6 +13587,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH25"),
         env_flag_named("WC_DEMO_BATCH26"),
         env_flag_named("WC_DEMO_BATCH27"),
+        env_flag_named("WC_DEMO_BATCH28"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -13081,7 +13608,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH24")
             || env_flag_named("WC_DEMO_BATCH25")
             || env_flag_named("WC_DEMO_BATCH26")
-            || env_flag_named("WC_DEMO_BATCH27"))
+            || env_flag_named("WC_DEMO_BATCH27")
+            || env_flag_named("WC_DEMO_BATCH28"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -14323,7 +14851,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14331,7 +14859,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14339,7 +14867,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14347,7 +14875,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14369,12 +14897,13 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -14396,12 +14925,13 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14423,12 +14953,13 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14450,12 +14981,13 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14477,6 +15009,7 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             })
         );
     }
@@ -14567,6 +15100,7 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -14604,6 +15138,7 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -14679,6 +15214,7 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -15078,6 +15614,7 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             },
         );
         assert_eq!(
@@ -16011,7 +16548,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -16033,6 +16570,7 @@ mod tests {
                 batch25: false,
                 batch26: false,
                 batch27: false,
+                batch28: false,
             })
         );
     }
@@ -16483,7 +17021,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -16518,7 +17056,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -16895,7 +17433,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -17327,7 +17865,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -17626,7 +18164,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false, false, false,
+            false, true, false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -17779,7 +18317,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false, false, false,
+            false, false, true, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -17996,7 +18534,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false, false, false,
+            false, false, false, true, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -18477,7 +19015,7 @@ mod tests {
     fn batch23_fixture_arms_links_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false, false, false,
+            false, false, false, false, true, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -18712,7 +19250,7 @@ mod tests {
     fn batch24_fixture_arms_xref_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false, false, false,
+            false, false, false, false, false, true, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -18941,7 +19479,7 @@ mod tests {
     fn batch25_fixture_arms_index_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true, false, false,
+            false, false, false, false, false, false, true, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -19105,7 +19643,7 @@ mod tests {
     fn batch26_fixture_arms_sources_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, true, false,
+            false, false, false, false, false, false, false, true, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -19281,7 +19819,7 @@ mod tests {
     fn batch27_fixture_arms_authorities_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, true,
+            false, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -19451,6 +19989,171 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the authorities panel closed"
+        );
+    }
+
+    #[test]
+    fn batch28_fixture_arms_equations_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch28 fixture");
+        assert!(fixture.batch28);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.equation_state();
+        assert_eq!((state.total, state.display), (2, 1), "fixture: {state:?}");
+        let at = state.at_caret.expect("fixture equation at the caret");
+        assert!(at.display && at.numbered, "numbered display: {at:?}");
+        assert_eq!(control_spec("Equation").0, "Equations panel");
+        assert_eq!(control_spec("Equation").2, Some("Alt+="));
+    }
+
+    /// Batch 28 equations through real GPUI dispatch:
+    /// Alt+= opens it over the selection (field
+    /// prefilled, typing stays in the field, Enter
+    /// inserts replacing the selection), the at-caret
+    /// actions toggle display/number/convert, a
+    /// built-in inserts, and a stale-pin click refuses
+    /// and changes nothing.
+    #[gpui::test]
+    fn gpui_dispatch_equations_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Energy x+1 here. ").unwrap();
+            doc.set_paragraph_selection_bytes(7, 10);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Equation");
+        assert!(
+            cx.debug_bounds("equations-insert").is_some(),
+            "toolbar opens the equations panel"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-=");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("equations-insert").is_some(),
+            "alt-= opens the equations panel"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .map(|panel| panel.text.text.clone())
+                    .unwrap_or_default()
+            }),
+            "x+1",
+            "field prefilled from the selection"
+        );
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        // Field now reads x+12; Enter inserts it,
+        // replacing the selection.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Equation inserted:"),
+            "insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow().equation_state().total),
+            1
+        );
+
+        // At-caret actions on the inserted equation.
+        click(cx, "equations-toggle-display");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Equation now display:"),
+            "display status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "equations-number");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Equation numbered:"),
+            "number status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "equations-convert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Equation now in linear form:"),
+            "convert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "equations-convert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Equation now in built-up form:"),
+            "convert back status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // A built-in inserts at the caret.
+        click(cx, "equations-builtin-euler");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Equation inserted: Euler's identity"),
+            "builtin status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow().equation_state().total),
+            2
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, an insert click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "equations-insert");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel insert changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Equation");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the equations panel closed"
         );
     }
 }
