@@ -7092,17 +7092,19 @@ impl Shell {
         if !self.ensure_dictionary_wired() {
             return;
         }
-        let result = self
-            .doc
-            .borrow_mut()
-            .add_to_dictionary(expected)
-            .map(|(word, persisted)| {
-                if persisted {
+        let result = self.doc.borrow_mut().add_to_dictionary(expected).map(
+            |(word, persistence)| match persistence {
+                DictionaryPersistence::SavedToFile => {
                     format!("Added {word:?} to the dictionary")
-                } else {
+                }
+                DictionaryPersistence::SessionOnly => {
                     format!("Added {word:?} for this session only (no dictionary file)")
                 }
-            });
+                DictionaryPersistence::NotSaved => format!(
+                    "Added {word:?} for this session only (the dictionary file could not be saved)"
+                ),
+            },
+        );
         self.apply_suggestions(result);
     }
 

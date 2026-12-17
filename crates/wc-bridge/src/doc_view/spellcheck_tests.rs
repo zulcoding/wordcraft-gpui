@@ -345,7 +345,11 @@ fn add_to_dictionary_persists_only_when_wired() {
     assert!(squiggles(&mut v) >= 1);
     let (added, persisted) = v.add_to_dictionary(session_word).unwrap();
     assert_eq!(added, session_word);
-    assert!(!persisted, "no dictionary file wired, no persistence claim");
+    assert_eq!(
+        persisted,
+        DictionaryPersistence::SessionOnly,
+        "no dictionary file wired, no persistence claim"
+    );
     assert_eq!(squiggles(&mut v), 0, "word accepted in memory");
 
     // Wired: persisted to the file, paint-only, and a
@@ -364,7 +368,11 @@ fn add_to_dictionary_persists_only_when_wired() {
     let content = v.content_revision();
     let (added, persisted) = v.add_to_dictionary(word).unwrap();
     assert_eq!(added, word);
-    assert!(persisted, "wired dictionary persists");
+    assert_eq!(
+        persisted,
+        DictionaryPersistence::SavedToFile,
+        "wired dictionary persists"
+    );
     assert_eq!(squiggles(&mut v), 0, "added word accepted");
     assert!(v.paint_generation() > paint, "scenes refreshed");
     assert_eq!(v.content_revision(), content, "content unmoved");
@@ -427,8 +435,9 @@ fn add_to_dictionary_forced_save_failure_overlapping_entry_not_persisted() {
     let content = v.content_revision();
     let (added, persisted) = v.add_to_dictionary(word).unwrap();
     assert_eq!(added, word);
-    assert!(
-        !persisted,
+    assert_eq!(
+        persisted,
+        DictionaryPersistence::NotSaved,
         "forced save failure + overlapping entry is not persistence"
     );
     assert_eq!(squiggles(&mut v), 0, "word still accepted in memory");

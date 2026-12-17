@@ -108,13 +108,23 @@ persists the record between runs (batch
   session-only (no file configured), or
   not saved although a file is wired,
   never claiming a save that did not
-  land. Each act first syncs memory to
-  the file as it now stands — a word
-  another instance removed leaves memory
-  before this act's save can re-append
-  it — so the latest file plus the
-  explicit delta is what stands (Dot
-  PR #66 P2). An invalid draft refuses
+  land. Each act is one coordinated
+  write under an advisory lock beside
+  the dictionary file, held from the
+  sync read through the save: memory
+  merges with the file as it now stands
+  against the last verified baseline —
+  an external removal or re-add is
+  followed, a local word whose save
+  could not land is kept for the
+  session as its status said — so the
+  latest file plus the explicit delta
+  is what stands, and a lock held past
+  the wait refuses by name (Dot PR #66
+  P2). The suggestions panel's *Add to
+  Dictionary* shares the lock, the
+  merge, and the three persistence
+  states. An invalid draft refuses
   before wiring is retried, creating no
   dictionary file. The list is the
   process's user dictionary — the same
