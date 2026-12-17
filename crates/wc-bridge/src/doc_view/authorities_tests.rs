@@ -456,13 +456,13 @@ fn assert_no_probes(v: &DocumentView) {
         v.session.doc.bookmarks()
     );
     assert!(
-        v.session.doc.styles.get("_BridgeAuthPlaceholder").is_none(),
+        v.session.doc.styles.get("_BridgeListPlaceholder").is_none(),
         "no placeholder style left"
     );
     assert!(
         v.session.doc.body.iter().all(|block| {
             block.as_para().is_none_or(|para| {
-                para.props.style.as_deref() != Some("_BridgeAuthPlaceholder")
+                para.props.style.as_deref() != Some("_BridgeListPlaceholder")
                     && para.objects.iter().all(|object| {
                         !matches!(object, InlineObject::Field { instr, .. }
                             if instr.contains("_BridgeFrozen"))
@@ -1079,6 +1079,289 @@ fn entry_caret_before_a_table_lands_in_its_first_cell_and_at_doc_end_refuses() {
         para_text(&v, block_of(&v, "MARKER Smith")).starts_with("MARKER Smith"),
         "typing lands in the main text: {:?}",
         body_text(&v)
+    );
+    assert_no_probes(&v);
+}
+
+#[test]
+fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
+    // Dot PR #44 P2, third round: correcting only the
+    // table of authorities left the other generated
+    // lists frozen at labels computed before the
+    // correction. Here the corrected authority entry
+    // gains a second page, wraps to another line, and
+    // pushes the figure caption (and its index mark)
+    // across the page boundary: the table of figures
+    // and the index must list the page the caption
+    // finally stands on, the bibliography must stand
+    // rebuilt beside them, and every label below is
+    // literal — page 2, not whatever page the layout
+    // happens to report back.
+    use wordcraft_engine::doc::props::{ParaProps, TabAlign, TabLeader, TabStop};
+    use wordcraft_engine::doc::{Source, Style, StyleKind};
+
+    // A standing document with all four generated
+    // lists at the top, filler, then the caption and
+    // the late marked paragraph. `toa_entry` is the
+    // standing authority entry, or `None` for the
+    // entry-less layout the engine first computes
+    // from.
+    let build = |name: &str, filler: usize, spacer: f32, toa_entry: Option<String>| {
+        let mut lines = vec!["Table of Authorities".to_string()];
+        if let Some(entry) = toa_entry {
+            lines.push(entry);
+        }
+        lines.extend([
+            String::new(),
+            "Figure 1: The bridge\t1".to_string(),
+            "Index".to_string(),
+            "Bridge, 1".to_string(),
+            "References".to_string(),
+            "Rivera, Alex (2021). Shared Spaces.".to_string(),
+        ]);
+        lines.extend((0..filler).map(|i| format!("Filler {i:02}")));
+        lines.extend([
+            "Figure 1: The bridge".to_string(),
+            "Late holding paragraph.".to_string(),
+            "Tail".to_string(),
+        ]);
+        let mut v = view(&lines.join("\n"));
+        if v.session.doc.styles.get("ListEntry").is_none() {
+            std::sync::Arc::make_mut(&mut v.session.doc.styles).upsert(Style {
+                id: "ListEntry".into(),
+                name: "List Entry".into(),
+                kind: StyleKind::Paragraph,
+                based_on: Some("Normal".into()),
+                para: ParaProps {
+                    space_after: Some(4.0),
+                    ..Default::default()
+                },
+                hidden: true,
+                ..Default::default()
+            });
+        }
+        let entry_tabs = vec![TabStop {
+            pos: 467.5,
+            align: TabAlign::Right,
+            leader: TabLeader::Hyphen,
+        }];
+        for index in 0..v.session.doc.body.len() {
+            let Some(text) = v
+                .session
+                .doc
+                .para(StoryRef::Body, &Path::top(index))
+                .map(|para| para.plain_text())
+            else {
+                continue;
+            };
+            let Ok(para) = v
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &Path::top(index))
+            else {
+                continue;
+            };
+            if matches!(text.as_str(), "Table of Authorities" | "Index" | "References") {
+                para.props.style = Some("Heading1".into());
+            } else if text.starts_with(name)
+                || text == "Figure 1: The bridge\t1"
+                || text == "Bridge, 1"
+                || text.starts_with("Rivera, Alex")
+            {
+                para.props.style = Some("ListEntry".into());
+                if text.contains('\t') {
+                    para.props.tabs = Some(entry_tabs.clone());
+                }
+                if text == "Bridge, 1" {
+                    para.props.indent_left = Some(18.0);
+                    para.props.indent_first = Some(-18.0);
+                }
+            } else if text == "Figure 1: The bridge" {
+                para.props.style = Some("Caption".into());
+            } else if text == format!("Filler {:02}", filler - 1) {
+                // A few points of extra space after the
+                // last filler line, so calibration can
+                // step the caption toward the page foot
+                // more finely than a whole filler line.
+                para.props.space_after = Some(spacer);
+            }
+            para.touch();
+        }
+        append_object(&mut v, 0, field("TOA"));
+        let figures = block_of(&v, "Figure 1: The bridge\t1") - 1;
+        append_object(&mut v, figures, field("TOC \\c \"Figure\""));
+        let index = block_of(&v, "Index");
+        append_object(&mut v, index, field("INDEX"));
+        let references = block_of(&v, "References");
+        append_object(&mut v, references, field("BIBLIOGRAPHY"));
+        let early = block_of(&v, "Filler 00");
+        append_object(&mut v, early, field(&format!("TA \\l \"{name}\"")));
+        let caption = v
+            .session
+            .doc
+            .body
+            .iter()
+            .rposition(|block| {
+                block
+                    .as_para()
+                    .is_some_and(|para| para.plain_text() == "Figure 1: The bridge")
+            })
+            .unwrap();
+        append_object(&mut v, caption, field("XE \"Bridge\""));
+        let late = block_of(&v, "Late holding paragraph.");
+        append_object(&mut v, late, field(&format!("TA \\l \"{name}\"")));
+        v.session.doc.sources.push(Source {
+            tag: "Riv21".into(),
+            kind: "book".into(),
+            author: "Rivera, Alex".into(),
+            title: "Shared Spaces".into(),
+            year: "2021".into(),
+            ..Default::default()
+        });
+        v.session.touch();
+        v.nav("caret.docStart", false).unwrap();
+        v
+    };
+    let block_y = |v: &mut DocumentView, block: usize| {
+        v.session.sel = Selection::caret(Pos {
+            story: StoryRef::Body,
+            path: Path::top(block),
+            off: 0,
+        });
+        v.caret_rect().expect("caret rect").1.y
+    };
+
+    // Calibrate the authority's length: listing page 1
+    // alone fits one line, listing pages 1 and 2 wraps
+    // to a second.
+    let mut name = String::new();
+    for pad in 0..90 {
+        let candidate = format!("Authority {} v. Case", "A".repeat(pad));
+        let mut standing = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1")));
+        let one_line = block_y(&mut standing, 2) - block_y(&mut standing, 1);
+        let mut wrapped = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1, 2")));
+        let two_lines = block_y(&mut wrapped, 2) - block_y(&mut wrapped, 1);
+        if one_line < 30.0 && two_lines > one_line + 8.0 {
+            name = candidate;
+            break;
+        }
+    }
+    assert!(!name.is_empty(), "no entry length wraps on the second page");
+
+    // Calibrate the filler: standing, the caption is
+    // on page 1 and the late mark on page 2; without
+    // the authority entry the late mark is back on
+    // page 1 (so the engine's first pass lists page 1
+    // alone); with the wrapped entry the caption
+    // itself is pushed to page 2. The caption is the
+    // last such paragraph, paged by its block, not by
+    // text search (the figure entry shares its text).
+    let caption_page = |v: &mut DocumentView| {
+        let block = v
+            .session
+            .doc
+            .body
+            .iter()
+            .rposition(|block| {
+                block
+                    .as_para()
+                    .is_some_and(|para| para.plain_text() == "Figure 1: The bridge")
+            })
+            .unwrap();
+        v.session.sel = Selection::caret(Pos {
+            story: StoryRef::Body,
+            path: Path::top(block),
+            off: 0,
+        });
+        v.caret_rect().expect("caret rect").0 + 1
+    };
+    let mut fixture = None;
+    'search: for count in 1..80 {
+        for spacer in [0.0, 3.0, 6.0, 9.0, 12.0] {
+            let mut standing = build(&name, count, spacer, Some(format!("{name}\t1")));
+            if caption_page(&mut standing) != 1
+                || actual_page(&mut standing, "Late holding") != 2
+            {
+                continue;
+            }
+            let mut entryless = build(&name, count, spacer, None);
+            if actual_page(&mut entryless, "Late holding") != 1 {
+                continue;
+            }
+            let mut wrapped = build(&name, count, spacer, Some(format!("{name}\t1, 2")));
+            if caption_page(&mut wrapped) == 2
+                && actual_page(&mut wrapped, "Late holding") == 2
+            {
+                fixture = Some((count, spacer));
+                break 'search;
+            }
+        }
+    }
+    let (filler, spacer) = fixture.expect("fixture never straddles the page boundary");
+
+    let mut v = build(&name, filler, spacer, Some(format!("{name}\t1")));
+    let standing = body_text(&v);
+    assert!(
+        standing.contains(&format!("{name}\t1\n"))
+            && standing.contains("Figure 1: The bridge\t1\n")
+            && standing.contains("Bridge, 1\n"),
+        "standing labels list page 1: {standing:?}"
+    );
+    assert!(v.update_authorities().unwrap(), "table updated");
+    let text = body_text(&v);
+    assert!(
+        text.contains(&format!("{name}\t1, 2\n")),
+        "authority lists both literal pages: {text:?}"
+    );
+    assert!(
+        text.contains("Figure 1: The bridge\t2\n")
+            && !text.contains("Figure 1: The bridge\t1"),
+        "figure entry recomputed to literal page 2, not frozen at 1: {text:?}"
+    );
+    assert!(
+        text.contains("Bridge, 2\n") && !text.contains("Bridge, 1"),
+        "index entry recomputed to literal page 2, not frozen at 1: {text:?}"
+    );
+    assert_eq!(
+        text.matches("Shared Spaces").count(),
+        1,
+        "bibliography rebuilt once beside them: {text:?}"
+    );
+    assert_eq!(actual_page(&mut v, "Late holding"), 2);
+    let leaders: Vec<_> = v
+        .session
+        .doc
+        .body
+        .iter()
+        .filter_map(|block| block.as_para())
+        .filter(|para| para.props.style.as_deref() == Some("ListEntry"))
+        .filter_map(|para| para.props.tabs.as_ref()?.last().map(|tab| tab.leader))
+        .collect();
+    assert_eq!(
+        leaders,
+        [TabLeader::Hyphen, TabLeader::Hyphen],
+        "chosen hyphen leaders survive every list's pass"
+    );
+    assert_no_probes(&v);
+
+    // One undo restores the standing page-1 labels;
+    // redo restores the recomputed page-2 labels.
+    v.undo().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.contains(&format!("{name}\t1\n"))
+            && text.contains("Figure 1: The bridge\t1\n")
+            && text.contains("Bridge, 1\n"),
+        "undo restores standing labels: {text:?}"
+    );
+    assert_no_probes(&v);
+    v.redo().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.contains(&format!("{name}\t1, 2\n"))
+            && text.contains("Figure 1: The bridge\t2\n")
+            && text.contains("Bridge, 2\n"),
+        "redo restores recomputed labels: {text:?}"
     );
     assert_no_probes(&v);
 }

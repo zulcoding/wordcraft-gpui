@@ -93,15 +93,31 @@ for it.
   reads a list's page numbers from a layout without
   that list's entries, so a table inserted or grown
   above a mark would list the page the mark stood
-  on before the entries pushed it on. Insert and
-  update therefore rebuild each table with its
-  entries held in place as placeholders of the same
-  height, one table at a time with corrected tables
-  held still, until the entry texts stop changing —
-  the listed pages are the pages the marks stand on
-  in the rebuilt document. An insert into an empty
-  paragraph first takes out the empty head the
-  selection probe split off above the heading and
+  on before the entries pushed it on. Correcting
+  only this table is not enough: a corrected entry
+  that wraps to another line can push a figure
+  caption or an index mark across a page boundary,
+  and a table of figures or index held still during
+  the correction would keep listing the page from
+  before the wrap. Insert and update therefore
+  rebuild *every* generated list — authorities,
+  figures, index, and the bibliography beside them —
+  one list at a time with its entries held in place
+  as placeholders of the same height and the other
+  lists held at their current height, repeating the
+  whole sequence until no list's entry texts change.
+  That final unchanged sequence is the verification:
+  every label in it was computed on the layout the
+  document finally stands at, so the listed pages
+  are the pages the marks and captions stand on in
+  the rebuilt document, and a chosen tab leader
+  survives each list's pass. If the labels do not
+  stabilize within the bounded sequences, the
+  insert/update refuses and changes nothing rather
+  than leaving a stale label standing. An insert
+  into an empty paragraph first takes out the
+  empty head the selection probe split off above
+  the heading and
   rebuilds every list on that final structure, so
   no label counts a paragraph the document no
   longer has. Placeholders and probes are gone
