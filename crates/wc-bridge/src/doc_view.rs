@@ -136,6 +136,25 @@ pub struct ProofingIssue {
     pub language: String,
 }
 
+/// The thesaurus entry for the word at the caret
+/// (batch 37, engine `review.thesaurus`): `word` as
+/// it stands in the document — its own casing, without
+/// the quotes around it or the space after it — and
+/// the synonyms the engine's small built-in list
+/// offers for it, in the engine's order, each
+/// dressed in the word's own casing (`Good` offers
+/// `Fine`) so a button label is exactly the text
+/// a click inserts. An empty
+/// `synonyms` is the honest answer for a word the
+/// built-in list does not carry, never a reason to
+/// invent replacements; there is no online thesaurus
+/// or translation service behind this panel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThesaurusEntry {
+    pub word: String,
+    pub synonyms: Vec<String>,
+}
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -12003,6 +12022,242 @@ impl DocumentView {
         Ok(())
     }
 
+    /// The engine's thesaurus word range at `at`
+    /// (batch 37): `thesaurus_word` reads the
+    /// selection focus, so the focus stands at `at`
+    /// for the probe and is restored after — the
+    /// selection the caller found is the selection
+    /// it keeps.
+    fn thesaurus_range_at(&mut self, at: &Pos) -> Option<(Pos, Pos, String)> {
+        let before = self.session.sel.clone();
+        self.session.sel = Selection {
+            anchor: at.clone(),
+            focus: at.clone(),
+        };
+        let range = wordcraft_engine::cmd::review::thesaurus_word(&self.session);
+        self.session.sel = before;
+        let (a, b) = range?;
+        let word = self
+            .session
+            .doc
+            .para_at(&a)
+            .and_then(|p| p.text.get(a.off..b.off))?
+            .to_string();
+        Some((a, b, word))
+    }
+
+    /// The word range the thesaurus acts on (batch
+    /// 37): the engine's own `thesaurus_word` — the
+    /// word unit at the caret without the quotes
+    /// around it or the space after it, an apostrophe
+    /// inside the word kept — verified to hold a
+    /// word. A caret between words, on punctuation,
+    /// or in an empty paragraph is an error the panel
+    /// shows, never an empty entry. A selection
+    /// stands for its one word when everything it
+    /// holds beside that word is whitespace or
+    /// quotes — the word itself, the word plus its
+    /// trailing space as a double-click selects, or
+    /// the quoted word. A wider selection is
+    /// refused: presenting one word's synonyms as
+    /// the selection's — then replacing only it —
+    /// would misdescribe what was selected. The
+    /// probes stand at the selection's own ends,
+    /// never only at its focus: a double-click
+    /// selection's focus sits on the next word.
+    fn thesaurus_range(&mut self) -> Result<(Pos, Pos, String), String> {
+        let (start, end) = self.session.sel.ordered();
+        if start == end {
+            let (a, b, word) = self
+                .thesaurus_range_at(&start)
+                .ok_or_else(|| "no word at the caret — click in a word first".to_string())?;
+            if !word.chars().any(|c| c.is_alphanumeric()) {
+                return Err("no word at the caret — click in a word first".into());
+            }
+            return Ok((a, b, word));
+        }
+        for at in [&start, &end] {
+            let Some((a, b, word)) = self.thesaurus_range_at(at) else {
+                continue;
+            };
+            if !word.chars().any(|c| c.is_alphanumeric())
+                || a.story != start.story
+                || a.path != start.path
+                || b.story != end.story
+                || b.path != end.path
+                || a.off < start.off
+                || b.off > end.off
+            {
+                continue;
+            }
+            let beside = self.session.doc.para_at(&a).and_then(|p| {
+                let head = p.text.get(start.off..a.off)?;
+                let tail = p.text.get(b.off..end.off)?;
+                Some(
+                    head.chars()
+                        .chain(tail.chars())
+                        .all(|c| c.is_whitespace() || matches!(c, '’' | '‘' | '\'')),
+                )
+            });
+            if beside == Some(true) {
+                return Ok((a, b, word));
+            }
+        }
+        Err("the selection is not a single word — click in one word, \
+             or select just it, then look again"
+            .into())
+    }
+
+    /// Thesaurus for the word at the caret (batch
+    /// 37): run the engine's pure `review.thesaurus`
+    /// and parse its answer strictly — a missing or
+    /// mistyped field, a synonym that is not a
+    /// string, or an answer for a different word
+    /// than the one at the caret is an error, never
+    /// a panel of invented replacements. The entry's
+    /// `word` keeps the document's casing and the
+    /// synonyms are dressed in it; the engine
+    /// answers for its lower-cased form.
+    /// Reading mutates nothing: no revision bump, no
+    /// dirty flag, no undo step, selection unmoved.
+    pub fn thesaurus(&mut self) -> Result<ThesaurusEntry, String> {
+        let (a, _, word) = self.thesaurus_range()?;
+        // The engine answers for the word at the
+        // selection focus, which for a double-click
+        // selection stands on the next word: the
+        // focus stands inside the verified word for
+        // the pure command and is restored after,
+        // whatever the command answers.
+        let before = self.session.sel.clone();
+        self.session.sel = Selection {
+            anchor: a.clone(),
+            focus: a,
+        };
+        let answer = self.run("review.thesaurus", serde_json::json!({}));
+        self.session.sel = before;
+        let value = answer?;
+        let answered = value
+            .get("word")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| "engine thesaurus omitted word".to_string())?;
+        if answered != word.to_lowercase() {
+            return Err(format!(
+                "engine thesaurus answered for {answered:?}, not {word:?} — nothing shown"
+            ));
+        }
+        let synonyms = value
+            .get("synonyms")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| "engine thesaurus omitted synonyms".to_string())?
+            .iter()
+            .map(|synonym| {
+                synonym
+                    .as_str()
+                    .map(|synonym| Self::synonym_in_case(&word, synonym))
+                    .ok_or_else(|| "engine thesaurus synonym was not text".to_string())
+            })
+            .collect::<Result<Vec<String>, String>>()?;
+        Ok(ThesaurusEntry { word, synonyms })
+    }
+
+    /// A synonym dressed in the replaced word's
+    /// casing (batch 37): the engine's list is
+    /// lower-case, so `Good` takes `Fine` and `GOOD`
+    /// takes `FINE` — a sentence does not lose its
+    /// capital to the panel. A mixed-case word keeps
+    /// the synonym as listed; its casing carries no
+    /// pattern to follow.
+    fn synonym_in_case(word: &str, synonym: &str) -> String {
+        let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
+        if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
+            return synonym.to_uppercase();
+        }
+        let mut chars = word.chars();
+        let capitalized =
+            chars.next().is_some_and(|c| c.is_uppercase()) && chars.all(|c| !c.is_uppercase());
+        if capitalized {
+            let mut synonym_chars = synonym.chars();
+            return match synonym_chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + synonym_chars.as_str(),
+                None => String::new(),
+            };
+        }
+        synonym.to_string()
+    }
+
+    /// Replace the word at the caret with one of its
+    /// synonyms (batch 37), returning the text as
+    /// inserted. `expected` is the word the user saw
+    /// and `synonym` must be one of its current
+    /// synonyms exactly as offered (casing included)
+    /// — both re-verified
+    /// against the document as it now stands, so a
+    /// stale panel can never replace a different
+    /// word or insert text the engine did not offer.
+    /// Exactly the word range is replaced: quotes
+    /// around it and the space after it stand. The
+    /// replacement is of that explicit range, not
+    /// typing over a selection, so it does not
+    /// follow the "Typing replaces selected text"
+    /// preference: with that preference off, typed
+    /// text goes in front of a selection and leaves
+    /// it standing, which would leave the word
+    /// behind its synonym (`‘finegood’`). The
+    /// preference is set aside for this one
+    /// replacement and restored exactly as found,
+    /// on refusal too. One undo step restores the
+    /// quoted word exactly; a protected document
+    /// refuses through the engine guard and the
+    /// selection the refusal found is the
+    /// selection it leaves.
+    pub fn apply_synonym(&mut self, expected: &str, synonym: &str) -> Result<String, String> {
+        let entry = self.thesaurus()?;
+        if entry.word != expected {
+            return Err(format!(
+                "the word at the caret is now {:?}, not {expected:?} — nothing changed",
+                entry.word
+            ));
+        }
+        if !entry.synonyms.iter().any(|s| s == synonym) {
+            return Err(format!(
+                "{synonym:?} is not a synonym the thesaurus offers for {expected:?} — \
+                 nothing changed"
+            ));
+        }
+        let (a, b, _) = self.thesaurus_range()?;
+        let applied = synonym.to_string();
+        let before = self.session.sel.clone();
+        self.session.sel = Selection {
+            anchor: a,
+            focus: b,
+        };
+        // The same replacement the engine's own
+        // context menu makes: select the explicit
+        // word range, insert raw so the synonym
+        // stands exactly as offered, in the replaced
+        // word's format. `text.insert` is the
+        // keyboard's route and honours the
+        // typing-replaces-selection preference, so
+        // that preference stands aside for this
+        // replacement only — a panel click is not
+        // typing — and is restored before either
+        // outcome returns, never left flipped.
+        let typing_replaces = self.session.prefs.typing_replaces_selection;
+        self.session.prefs.typing_replaces_selection = true;
+        let replaced = self.run(
+            "text.insert",
+            serde_json::json!({ "text": applied, "raw": true }),
+        );
+        self.session.prefs.typing_replaces_selection = typing_replaces;
+        match replaced {
+            Ok(_) => Ok(applied),
+            Err(e) => {
+                self.session.sel = before;
+                Err(e)
+            }
+        }
+    }
+
     fn checked_family(family: &str) -> Result<&str, String> {
         let family = family.trim();
         if family.is_empty() || family.len() > 128 {
@@ -15544,6 +15799,14 @@ mod statistics_tests;
 /// untitled-vs-original identity, file refusal).
 #[cfg(test)]
 mod compare_versions_tests;
+
+/// Batch 37 thesaurus tests: lookup at the caret
+/// (quotes, casing, unknown and no-word honesty,
+/// selection scope), synonym replacement (exact
+/// range, casing, one undo step), stale and
+/// not-offered refusals, protected honesty.
+#[cfg(test)]
+mod thesaurus_tests;
 
 #[cfg(test)]
 mod tests {

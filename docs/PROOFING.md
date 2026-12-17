@@ -118,3 +118,10 @@ proofing logic is reimplemented in the bridge or shell.
   layout emits them; grammar rules themselves are the
   engine's, not separately verified here beyond stroke
   geometry.
+- Thesaurus shipped as its own panel in batch 37
+  (`docs/THESAURUS.md`): the engine's small built-in
+  synonym list for the word at the caret (Shift+F7).
+  Translate and readability scores are not offered —
+  the engine wraps no online translation service and
+  offers no readability command, and neither is
+  invented in the shell.

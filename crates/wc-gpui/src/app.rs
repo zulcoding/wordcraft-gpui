@@ -31,7 +31,8 @@ use wc_bridge::doc_view::{
     MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
     PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
     ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
-    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    TableState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -354,6 +355,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Compare and versions panel",
             "Save and restore session version snapshots; compare this document with a revised .docx or .md as tracked changes",
             None,
+        ),
+        "Thesaurus" => (
+            "Thesaurus panel",
+            "Synonyms for the word at the caret from the built-in thesaurus; click one to replace the word",
+            Some("Shift+F7"),
         ),
         "Print" => (
             "Print panel",
@@ -805,8 +811,9 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// the forms dialog, or the navigation and
 /// accessibility dialog, the document
 /// properties dialog, the statistics
-/// dialog, or the compare and versions
-/// dialog — one panel, eighteen
+/// dialog, the compare and versions
+/// dialog, or the thesaurus dialog —
+/// one panel, nineteen
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -831,6 +838,7 @@ enum LinksMode {
     Properties,
     Statistics,
     Compare,
+    Thesaurus,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -939,6 +947,29 @@ fn compare_heading(panel: &LinksPanel, stale_note: &str) -> String {
             format!("Compare & versions — version list unavailable: {e}{stale_note}")
         }
         None => format!("Compare & versions{stale_note}"),
+    }
+}
+
+/// Thesaurus heading (batch 37): the word at the
+/// caret as it stands and how many synonyms the
+/// built-in list offers — or honestly that it
+/// offers none for this word, or that no word
+/// stands at the caret at all. A failed lookup
+/// stands as its reason, never as an empty entry.
+fn thesaurus_heading(panel: &LinksPanel, stale_note: &str) -> String {
+    match &panel.thesaurus_state {
+        Some(Ok(entry)) if entry.synonyms.is_empty() => format!(
+            "Thesaurus — no synonyms in the built-in list for “{}”{stale_note}",
+            entry.word
+        ),
+        Some(Ok(entry)) => format!(
+            "Thesaurus — {} synonym{} for “{}”{stale_note}",
+            entry.synonyms.len(),
+            if entry.synonyms.len() == 1 { "" } else { "s" },
+            entry.word
+        ),
+        Some(Err(e)) => format!("Thesaurus — {e}{stale_note}"),
+        None => format!("Thesaurus{stale_note}"),
     }
 }
 
@@ -1429,6 +1460,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             None => format!("Statistics{stale_note}"),
         },
         LinksMode::Compare => compare_heading(panel, stale_note),
+        LinksMode::Thesaurus => thesaurus_heading(panel, stale_note),
     }
 }
 
@@ -1741,6 +1773,7 @@ struct DemoFixture {
     batch34: bool,
     batch35: bool,
     batch36: bool,
+    batch37: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1781,6 +1814,7 @@ fn demo_fixture(
     demo_batch34: bool,
     demo_batch35: bool,
     demo_batch36: bool,
+    demo_batch37: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1811,7 +1845,8 @@ fn demo_fixture(
             || demo_batch33
             || demo_batch34
             || demo_batch35
-            || demo_batch36)
+            || demo_batch36
+            || demo_batch37)
     {
         return None;
     }
@@ -1844,6 +1879,7 @@ fn demo_fixture(
         batch34: demo_batch34,
         batch35: demo_batch35,
         batch36: demo_batch36,
+        batch37: demo_batch37,
     })
 }
 
@@ -2371,6 +2407,18 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.insert_text(" Edited after saving.");
         let _ = doc.save_document_version("After fixture edit");
         let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch37 {
+        // Scripted evidence (screenshot): a closing
+        // paragraph with the caret inside "good" —
+        // the thesaurus panel opens over it in
+        // `Shell::new` listing the built-in synonyms
+        // as replace buttons.
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Thesaurus fixture: a good day for a good idea.");
+        // Caret inside the first "good" (byte 21).
+        doc.set_paragraph_selection_bytes(22, 22);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3930,6 +3978,12 @@ struct LinksPanel {
     /// (batch 36): rows past the first page stay
     /// reachable, absolute indices kept.
     versions_page: usize,
+    /// Thesaurus mode (batch 37): the entry for the
+    /// word at the caret as captured, or the
+    /// lookup's refusal — an error stands as an
+    /// error, never as an empty entry. `None` in
+    /// every other mode.
+    thesaurus_state: Option<Result<ThesaurusEntry, String>>,
 }
 
 impl LinksPanel {
@@ -3973,6 +4027,7 @@ impl LinksPanel {
             LinksMode::Properties => LinksField::PropTitle,
             LinksMode::Statistics => LinksField::Text,
             LinksMode::Compare => LinksField::VersionLabel,
+            LinksMode::Thesaurus => LinksField::Text,
         };
         let text = if matches!(
             mode,
@@ -3987,6 +4042,7 @@ impl LinksPanel {
                 | LinksMode::Properties
                 | LinksMode::Statistics
                 | LinksMode::Compare
+                | LinksMode::Thesaurus
         ) {
             String::new()
         } else {
@@ -4063,6 +4119,13 @@ impl LinksPanel {
         // panel (batch 36), like the count.
         let versions_state = if mode == LinksMode::Compare {
             Some(doc.document_versions())
+        } else {
+            None
+        };
+        // The lookup runs only for its own panel
+        // (batch 37), like the count.
+        let thesaurus_state = if mode == LinksMode::Thesaurus {
+            Some(doc.thesaurus())
         } else {
             None
         };
@@ -4162,6 +4225,7 @@ impl LinksPanel {
             compare_footnotes: true,
             compare_show_in: CompareShowIn::New,
             versions_page: 0,
+            thesaurus_state,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4745,6 +4809,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Statistics))
         } else if fixture.is_some_and(|f| f.batch36) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Compare))
+        } else if fixture.is_some_and(|f| f.batch37) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Thesaurus))
         } else {
             None
         };
@@ -8680,6 +8746,61 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Look again (batch 37; Enter in the thesaurus
+    /// panel): re-snapshot the entry for the word
+    /// at the caret as it now stands. Deliberately
+    /// not pin-gated — it is how a stale panel
+    /// recovers without closing, like Recount /
+    /// Reload — and it edits nothing.
+    fn thesaurus_recheck_click(&mut self) {
+        if self.links_panel.is_some() {
+            self.links_panel = Some(LinksPanel::capture(
+                &mut self.doc.borrow_mut(),
+                LinksMode::Thesaurus,
+            ));
+            self.status = match self
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.thesaurus_state.as_ref())
+            {
+                Some(Ok(entry)) if entry.synonyms.is_empty() => {
+                    format!("No synonyms in the built-in list for “{}”", entry.word)
+                }
+                Some(Ok(entry)) => format!(
+                    "{} synonym{} for “{}” — click one to replace it",
+                    entry.synonyms.len(),
+                    if entry.synonyms.len() == 1 { "" } else { "s" },
+                    entry.word
+                ),
+                Some(Err(e)) => e.clone(),
+                None => "Looked again".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Replace the word at the caret with the
+    /// clicked synonym (batch 37): pin-gated like
+    /// every panel act, and the bridge re-verifies
+    /// the word and that the synonym is still
+    /// offered before anything changes, so a stale
+    /// row can never type into the document. The
+    /// button captures the word and synonym it
+    /// shows, never an index into a refreshed list.
+    /// One undo step; the panel re-looks-up the
+    /// word as it now stands.
+    fn thesaurus_apply_click(&mut self, word: String, synonym: String) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .apply_synonym(&word, &synonym)
+            .map(|applied| format!("Replaced “{word}” with “{applied}” (Undo restores)"));
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save a version snapshot (batch 36; Enter in
     /// the label field): the document as it stands,
     /// under the typed label. Session-only and not
@@ -9243,6 +9364,14 @@ impl Shell {
         let ks = &ev.keystroke;
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // Thesaurus (Word: Shift+F7, batch 37)
+        // switches to the thesaurus mode likewise;
+        // already there with a stale pin, it
+        // re-looks-up the word at the caret.
+        if ks.key == "f7" && extend && !cmd_mod && !ks.modifiers.alt {
+            self.open_links_panel(LinksMode::Thesaurus, window, cx);
+            return;
+        }
         // Mark Entry (Word: Alt+Shift+X) switches to the
         // index mode, like Ctrl+K / Ctrl+Shift+F5.
         if ks.key == "x" && ks.modifiers.alt && extend && !cmd_mod {
@@ -9425,6 +9554,7 @@ impl Shell {
                     }
                     Some(LinksMode::Navigate) => self.a11y_recheck_click(),
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
+                    Some(LinksMode::Thesaurus) => self.thesaurus_recheck_click(),
                     Some(LinksMode::Compare) => {
                         // Enter in the label field saves
                         // the version; in the path or
@@ -9500,6 +9630,7 @@ impl Shell {
                         (LinksMode::Forms, _) => LinksField::FormTitle,
                         (LinksMode::Navigate, _) => LinksField::Text,
                         (LinksMode::Statistics, _) => LinksField::Text,
+                        (LinksMode::Thesaurus, _) => LinksField::Text,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
                         (LinksMode::Compare, _) => LinksField::VersionLabel,
@@ -10272,8 +10403,14 @@ impl Shell {
         // Batch 18 proofing keys (Word): F7 selects the
         // next issue and opens suggestions over it;
         // Shift+F10 opens suggestions for the caret word.
+        // Shift+F7 (batch 37) is Word's Thesaurus: the
+        // panel opens over the word at the caret.
         if ks.key == "f7" && !cmd_mod && !ks.modifiers.alt {
-            self.next_issue(window, cx);
+            if extend {
+                self.open_links_panel(LinksMode::Thesaurus, window, cx);
+            } else {
+                self.next_issue(window, cx);
+            }
             return;
         }
         // Mark Entry (Word: Alt+Shift+X, batch 25) opens
@@ -13354,7 +13491,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, eighteen modes. Link: display
+        // open: one panel, nineteen modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -13374,8 +13511,9 @@ impl Render for Shell {
                          aria: String,
                          enabled: bool|
              -> gpui::Stateful<gpui::Div> {
-                // Recheck / Reload / Recount is the stale panel's
-                // recovery (batch 33 / 34 / 35 / 36): it stays enabled and is
+                // Recheck / Reload / Recount / Look again is
+                // the stale panel's recovery (batch 33–37):
+                // it stays enabled and is
                 // never announced unavailable while it
                 // is the one control that still works.
                 let enabled = enabled
@@ -13383,7 +13521,8 @@ impl Render for Shell {
                             || selector == "a11y-recheck"
                             || selector == "props-reload"
                             || selector == "stats-recount"
-                            || selector == "compare-reload");
+                            || selector == "compare-reload"
+                            || selector == "thesaurus-recheck");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -17497,6 +17636,110 @@ impl Render for Shell {
                          the document dirty. Enter recounts.",
                     ))
                 }
+                LinksMode::Thesaurus => {
+                    // Thesaurus (batch 37): the
+                    // synonyms the engine's built-in
+                    // list offers for the word at the
+                    // caret, each a replace button
+                    // capturing the word and synonym
+                    // it shows (Dot PR #53 lesson:
+                    // never an index into a refreshed
+                    // list). An unknown word stands
+                    // empty with the reason; a failed
+                    // lookup stands as its error.
+                    // Look again re-looks-up as the
+                    // caret now stands.
+                    let mut body = div().flex().flex_col().gap_2();
+                    match &panel.thesaurus_state {
+                        Some(Ok(found)) => {
+                            if found.synonyms.is_empty() {
+                                body = body.child(div().child(format!(
+                                    "No synonyms in the built-in list for “{}” — \
+                                     the list covers common words only, and no \
+                                     online thesaurus is wired",
+                                    found.word
+                                )));
+                            } else {
+                                let mut row = div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().child(format!(
+                                        "Replace “{}” with:",
+                                        found.word
+                                    )));
+                                for (index, synonym) in
+                                    found.synonyms.iter().enumerate()
+                                {
+                                    let word = found.word.clone();
+                                    let synonym = synonym.clone();
+                                    let label = synonym.clone();
+                                    row = row.child(
+                                        entry(
+                                            format!("thesaurus-syn-{index}"),
+                                            label,
+                                            format!(
+                                                "Replace “{word}” with “{synonym}” \
+                                                 (one undo step)"
+                                            ),
+                                            true,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.thesaurus_apply_click(
+                                                    word.clone(),
+                                                    synonym.clone(),
+                                                );
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                    );
+                                }
+                                body = body.child(row);
+                            }
+                        }
+                        Some(Err(e)) => {
+                            body = body.child(div().child(e.clone()));
+                        }
+                        None => {}
+                    }
+                    body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                entry(
+                                    "thesaurus-recheck".to_string(),
+                                    "Look again".to_string(),
+                                    "Look up the word at the caret as it now stands (Enter)"
+                                        .to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.thesaurus_recheck_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                        "Synonyms come from the engine's small built-in list \
+                         of common words, dressed in the word's own casing — \
+                         a button label is exactly what a click inserts. \
+                         Only the word is replaced: quotes around it and \
+                         the space after it stand. There is no online \
+                         thesaurus or Translate service wired, and no \
+                         definitions or antonyms — an empty list is the \
+                         honest answer for a word the list does not carry. \
+                         Enter looks again.",
+                    ))
+                }
                 LinksMode::Compare => {
                     // Compare & versions (batch 36):
                     // session version snapshots with
@@ -18705,6 +18948,9 @@ impl Render for Shell {
                     .child(toggle("Compare", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Compare), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Compare, window, cx);
                     })))
+                    .child(toggle("Thesaurus", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Thesaurus), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Thesaurus, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -19287,6 +19533,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH34"),
         env_flag_named("WC_DEMO_BATCH35"),
         env_flag_named("WC_DEMO_BATCH36"),
+        env_flag_named("WC_DEMO_BATCH37"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -19316,7 +19563,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH33")
             || env_flag_named("WC_DEMO_BATCH34")
             || env_flag_named("WC_DEMO_BATCH35")
-            || env_flag_named("WC_DEMO_BATCH36"))
+            || env_flag_named("WC_DEMO_BATCH36")
+            || env_flag_named("WC_DEMO_BATCH37"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -20559,7 +20807,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             None
         );
@@ -20568,7 +20816,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false,
+                false, false, false, false, false, false,
             ),
             None
         );
@@ -20577,7 +20825,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             None
         );
@@ -20586,7 +20834,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20617,13 +20865,14 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -20654,13 +20903,14 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20691,13 +20941,14 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20728,13 +20979,14 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20765,6 +21017,7 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             })
         );
     }
@@ -20864,6 +21117,7 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -20910,6 +21164,7 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -20994,6 +21249,7 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -21402,6 +21658,7 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             },
         );
         assert_eq!(
@@ -22336,7 +22593,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -22367,6 +22624,7 @@ mod tests {
                 batch34: false,
                 batch35: false,
                 batch36: false,
+                batch37: false,
             })
         );
     }
@@ -22818,7 +23076,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -22854,7 +23112,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -23232,7 +23490,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -23665,7 +23923,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -23965,7 +24223,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -24119,7 +24377,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -24337,7 +24595,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -24819,7 +25077,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -25055,7 +25313,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -25285,7 +25543,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -25450,7 +25708,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -25627,7 +25885,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -25805,7 +26063,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -25970,7 +26228,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -26197,7 +26455,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -26332,7 +26590,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false,
+            true, false, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -26472,7 +26730,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false,
+            false, true, false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -26618,7 +26876,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false,
+            false, false, true, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -26968,7 +27226,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false,
+            false, false, false, true, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -27319,7 +27577,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false,
+            false, false, false, false, true, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -27494,7 +27752,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true,
+            false, false, false, false, false, true, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -27695,6 +27953,155 @@ mod tests {
         assert!(
             status.contains("Restored version “dup”"),
             "current row restores: {status}"
+        );
+    }
+
+    /// Batch 37 heading honesty: the heading names
+    /// the word and the synonym count, an unknown
+    /// word stands as no synonyms in the built-in
+    /// list, and a failed lookup stands as its
+    /// reason — never as an empty entry.
+    #[test]
+    fn batch37_thesaurus_heading_states() {
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(
+            &mut doc,
+            DemoFixture {
+                batch37: true,
+                ..DemoFixture::default()
+            },
+        );
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::Thesaurus);
+        let heading = thesaurus_heading(&panel, "");
+        assert!(
+            heading.starts_with("Thesaurus — 5 synonyms for “good”"),
+            "{heading}"
+        );
+        panel.thesaurus_state = Some(Ok(ThesaurusEntry {
+            word: "zebra".into(),
+            synonyms: Vec::new(),
+        }));
+        assert_eq!(
+            thesaurus_heading(&panel, ""),
+            "Thesaurus — no synonyms in the built-in list for “zebra”"
+        );
+        panel.thesaurus_state = Some(Err("no word at the caret — click in a word first".into()));
+        assert_eq!(
+            thesaurus_heading(&panel, " — changed since the panel opened"),
+            "Thesaurus — no word at the caret — click in a word first \
+             — changed since the panel opened"
+        );
+        assert_eq!(control_spec("Thesaurus").0, "Thesaurus panel");
+        assert_eq!(control_spec("Thesaurus").2, Some("Shift+F7"));
+    }
+
+    #[test]
+    fn batch37_fixture_arms_thesaurus_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, true,
+        )
+        .expect("batch37 fixture");
+        assert!(fixture.batch37);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let entry = doc.thesaurus().unwrap();
+        assert_eq!(entry.word, "good");
+        assert!(entry.synonyms.iter().any(|s| s == "fine"), "{entry:?}");
+    }
+
+    /// Batch 37 thesaurus through real GPUI
+    /// dispatch: the fixture panel lists the
+    /// synonyms, clicking one replaces the word
+    /// (one undo step), the panel re-looks-up as it
+    /// now stands, a stale apply refuses, Look
+    /// again recovers, and Shift+F7 reopens it.
+    #[gpui::test]
+    fn gpui_dispatch_thesaurus_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch37: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("thesaurus-recheck").is_some(),
+            "fixture opens the thesaurus panel"
+        );
+        assert!(cx.debug_bounds("thesaurus-syn-0").is_some());
+
+        click(cx, "thesaurus-syn-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Replaced “good” with “fine”"),
+            "replace status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        // The panel re-looked-up the word as it now
+        // stands: "fine" is not in the built-in list.
+        let entry = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.thesaurus_state.clone())
+                .expect("thesaurus captured")
+                .expect("lookup stands")
+        });
+        assert_eq!(entry.word, "fine");
+        assert!(entry.synonyms.is_empty(), "{entry:?}");
+
+        // Stale panel: an apply refuses and changes
+        // nothing; Look again recovers.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        view.update(cx, |shell, _| {
+            shell.thesaurus_apply_click("fine".into(), "good".into())
+        });
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale apply refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            revision,
+            "stale apply mutates nothing"
+        );
+        click(cx, "thesaurus-recheck");
+        assert!(
+            !view
+                .read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "look again recovers: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Shift+F7 reopens the panel after closing.
+        click(cx, "toolbar-Thesaurus");
+        assert!(
+            cx.debug_bounds("thesaurus-recheck").is_none(),
+            "toolbar toggle closes the panel"
+        );
+        cx.simulate_keystrokes("shift-f7");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("thesaurus-recheck").is_some(),
+            "Shift+F7 opens the thesaurus panel"
         );
     }
 }
