@@ -1681,7 +1681,6 @@ pub struct DictionaryWordReport {
 /// engine swallowed the save failure
 /// and the file does not hold the act.
 /// The three never share a status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 /// Coordination standing for one
 /// dictionary act (batch 49).
 enum DictionaryLock {
@@ -1697,6 +1696,7 @@ enum DictionaryLock {
     Unavailable,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DictionaryPersistence {
     SavedToFile,
     SessionOnly,
