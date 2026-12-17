@@ -2042,6 +2042,7 @@ fn dictionary_act_refuses_while_another_instance_holds_the_lock() {
     lock_path.push(".lock");
     let held = std::fs::OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .open(&lock_path)
         .unwrap();

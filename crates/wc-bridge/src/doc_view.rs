@@ -17707,6 +17707,7 @@ impl DocumentView {
         lock_path.push(".lock");
         let file = match std::fs::OpenOptions::new()
             .create(true)
+            .truncate(false)
             .write(true)
             .open(&lock_path)
         {
