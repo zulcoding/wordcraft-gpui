@@ -407,6 +407,257 @@ pub struct BuildingBlockDeleteReport {
     pub remaining_in_document: usize,
 }
 
+/// One AutoCorrect option the panel toggles
+/// (batch 41, engine `tools.autocorrect`):
+/// every boolean the engine command takes, in
+/// the command's own order. The panel groups
+/// them; the bridge names each by its engine
+/// key, so a toggle runs the engine command
+/// for exactly the option shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AutoCorrectOption {
+    Enabled,
+    ReplaceText,
+    TwoInitialCaps,
+    CapSentences,
+    CapCells,
+    CapDays,
+    CapsLock,
+    SmartQuotes,
+    Fractions,
+    Ordinals,
+    BoldItalic,
+    Dashes,
+    Links,
+    Bullets,
+    Numbering,
+    BorderLines,
+    TabIndent,
+    HeadingStyles,
+    DoubleSpacePeriod,
+    AutoAddFirstLetter,
+    AutoAddInitialCaps,
+}
+
+impl AutoCorrectOption {
+    /// Every option, in the engine command's
+    /// own order.
+    pub const ALL: [AutoCorrectOption; 21] = [
+        AutoCorrectOption::Enabled,
+        AutoCorrectOption::ReplaceText,
+        AutoCorrectOption::TwoInitialCaps,
+        AutoCorrectOption::CapSentences,
+        AutoCorrectOption::CapCells,
+        AutoCorrectOption::CapDays,
+        AutoCorrectOption::CapsLock,
+        AutoCorrectOption::SmartQuotes,
+        AutoCorrectOption::Fractions,
+        AutoCorrectOption::Ordinals,
+        AutoCorrectOption::BoldItalic,
+        AutoCorrectOption::Dashes,
+        AutoCorrectOption::Links,
+        AutoCorrectOption::Bullets,
+        AutoCorrectOption::Numbering,
+        AutoCorrectOption::BorderLines,
+        AutoCorrectOption::TabIndent,
+        AutoCorrectOption::HeadingStyles,
+        AutoCorrectOption::DoubleSpacePeriod,
+        AutoCorrectOption::AutoAddFirstLetter,
+        AutoCorrectOption::AutoAddInitialCaps,
+    ];
+
+    /// The option's name as the panel shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoCorrectOption::Enabled => "AutoCorrect on",
+            AutoCorrectOption::ReplaceText => "Replace text as you type",
+            AutoCorrectOption::TwoInitialCaps => "Correct TWo INitial CApitals",
+            AutoCorrectOption::CapSentences => "Capitalize first letter of sentences",
+            AutoCorrectOption::CapCells => "Capitalize first letter of table cells",
+            AutoCorrectOption::CapDays => "Capitalize names of days",
+            AutoCorrectOption::CapsLock => "Correct accidental cAPS LOCK",
+            AutoCorrectOption::SmartQuotes => "Smart quotes",
+            AutoCorrectOption::Fractions => "Fractions (1/2 → ½)",
+            AutoCorrectOption::Ordinals => "Ordinals (1st) superscript",
+            AutoCorrectOption::BoldItalic => "*Bold* and _italic_ formatting",
+            AutoCorrectOption::Dashes => "Hyphens (--) to dashes",
+            AutoCorrectOption::Links => "Internet addresses to hyperlinks",
+            AutoCorrectOption::Bullets => "Automatic bulleted lists",
+            AutoCorrectOption::Numbering => "Automatic numbered lists",
+            AutoCorrectOption::BorderLines => "Border lines",
+            AutoCorrectOption::TabIndent => "Tab / Backspace set indents",
+            AutoCorrectOption::HeadingStyles => "Built-in Heading styles",
+            AutoCorrectOption::DoubleSpacePeriod => "Double-space adds a period",
+            AutoCorrectOption::AutoAddFirstLetter => "Auto-add first-letter exceptions",
+            AutoCorrectOption::AutoAddInitialCaps => "Auto-add INitial CAps exceptions",
+        }
+    }
+
+    /// The engine command's parameter key.
+    pub fn key(self) -> &'static str {
+        match self {
+            AutoCorrectOption::Enabled => "enabled",
+            AutoCorrectOption::ReplaceText => "replaceText",
+            AutoCorrectOption::TwoInitialCaps => "twoInitialCaps",
+            AutoCorrectOption::CapSentences => "capSentences",
+            AutoCorrectOption::CapCells => "capCells",
+            AutoCorrectOption::CapDays => "capDays",
+            AutoCorrectOption::CapsLock => "capsLock",
+            AutoCorrectOption::SmartQuotes => "smartQuotes",
+            AutoCorrectOption::Fractions => "fractions",
+            AutoCorrectOption::Ordinals => "ordinals",
+            AutoCorrectOption::BoldItalic => "boldItalic",
+            AutoCorrectOption::Dashes => "dashes",
+            AutoCorrectOption::Links => "links",
+            AutoCorrectOption::Bullets => "bullets",
+            AutoCorrectOption::Numbering => "numbering",
+            AutoCorrectOption::BorderLines => "borderLines",
+            AutoCorrectOption::TabIndent => "tabIndent",
+            AutoCorrectOption::HeadingStyles => "headingStyles",
+            AutoCorrectOption::DoubleSpacePeriod => "doubleSpacePeriod",
+            AutoCorrectOption::AutoAddFirstLetter => "autoAddFirstLetter",
+            AutoCorrectOption::AutoAddInitialCaps => "autoAddInitialCaps",
+        }
+    }
+}
+
+/// One AutoCorrect replacement as the panel
+/// lists it (batch 41): the text replaced, the
+/// text it becomes, and whether the entry is
+/// built in or the user's own — a user entry
+/// of a built-in's `from` stands instead of
+/// the built-in, flagged as the user's. Rows
+/// carry the whole record, never an index, so
+/// a Delete click can be re-verified against
+/// the list as it stands when it lands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoCorrectEntryRow {
+    pub from: String,
+    pub to: String,
+    pub built_in: bool,
+}
+
+/// Which AutoCorrect exception list a row
+/// stands in (batch 41): first-letter
+/// exceptions (abbreviations after which a
+/// sentence does not end, so the next word is
+/// not capitalised) or INitial CAps
+/// exceptions (words that keep two initial
+/// capitals, like "IDs").
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AutoCorrectExceptionKind {
+    #[default]
+    FirstLetter,
+    InitialCaps,
+}
+
+impl AutoCorrectExceptionKind {
+    /// The list's name as the panel shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            AutoCorrectExceptionKind::FirstLetter => "first-letter exceptions",
+            AutoCorrectExceptionKind::InitialCaps => "INitial CAps exceptions",
+        }
+    }
+}
+
+/// One AutoCorrect exception as the panel
+/// lists it (batch 41): its list, the word
+/// exactly as stored, and whether it is built
+/// in or the user's own. A built-in
+/// first-letter exception can be deleted (and
+/// re-added); a built-in INitial CAps
+/// exception cannot — the engine keeps no
+/// removed list for it — so the panel offers
+/// no Delete there and the bridge refuses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoCorrectExceptionRow {
+    pub kind: AutoCorrectExceptionKind,
+    pub word: String,
+    pub built_in: bool,
+}
+
+/// AutoCorrect options for the panel (batch
+/// 41): every option's state, the replacement
+/// list in the engine's sorted order, and both
+/// exception lists. Read from the session's
+/// own preferences — the engine keeps them
+/// per user in the session, and this frontend
+/// does not persist them yet, so they live in
+/// this session only and are gone when it
+/// ends, in no file and not in the document.
+/// Reading mutates nothing: no revision bump,
+/// no dirty flag, no undo step, and a
+/// protected document still lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoCorrectState {
+    pub options: Vec<(AutoCorrectOption, bool)>,
+    pub entries: Vec<AutoCorrectEntryRow>,
+    pub exceptions: Vec<AutoCorrectExceptionRow>,
+    pub initial_caps_exceptions: Vec<AutoCorrectExceptionRow>,
+}
+
+impl AutoCorrectState {
+    /// Whether `option` stands on.
+    pub fn is_on(&self, option: AutoCorrectOption) -> bool {
+        self.options
+            .iter()
+            .find(|(standing, _)| *standing == option)
+            .is_some_and(|(_, on)| *on)
+    }
+
+    /// How many entries are the user's own —
+    /// the count the engine's entry limit
+    /// bounds.
+    pub fn user_entries(&self) -> usize {
+        self.entries.iter().filter(|row| !row.built_in).count()
+    }
+}
+
+/// What an AutoCorrect entry add did (batch
+/// 41): the entry as stored (trimmed), and
+/// what it replaced — nothing, a built-in
+/// entry of that `from` (which now stands
+/// shadowed by the user's), or the user's own
+/// earlier entry.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoCorrectEntryReport {
+    pub from: String,
+    pub to: String,
+    pub replaced_built_in: bool,
+    pub replaced_user: bool,
+}
+
+/// What an AutoCorrect entry delete did
+/// (batch 41): the `from` removed and whether
+/// it was built in. Deleting a user entry
+/// that shadowed a built-in removes both —
+/// the built-in does not come back until it
+/// is re-added — and the status says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoCorrectDeleteReport {
+    pub from: String,
+    pub built_in: bool,
+    pub shadowed_built_in: bool,
+}
+
+/// What an AutoCorrect exception add did
+/// (batch 41): the word as stored (a
+/// first-letter exception lowercased, as the
+/// engine stores it), whether the standing
+/// row is built in, whether the add restored
+/// a built-in that had been deleted, and
+/// whether it already stood — adding what
+/// stands changes nothing and says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AutoCorrectExceptionReport {
+    pub kind: AutoCorrectExceptionKind,
+    pub word: String,
+    pub built_in: bool,
+    pub restored_built_in: bool,
+    pub already_standing: bool,
+}
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -13607,6 +13858,674 @@ impl DocumentView {
         })
     }
 
+    /// Most user AutoCorrect entries (and
+    /// exceptions) the engine keeps (batch 41):
+    /// its own limit, checked here before a
+    /// command runs so an add past it refuses
+    /// cleanly instead of landing in the
+    /// engine's silent no-op or error after a
+    /// partial change.
+    const MAX_AUTOCORRECT_ENTRIES: usize = 10_000;
+
+    /// One option's state in the session
+    /// preferences (batch 41).
+    fn autocorrect_option_value(
+        ac: &wordcraft_engine::cmd::tools::AutoCorrectPrefs,
+        option: AutoCorrectOption,
+    ) -> bool {
+        match option {
+            AutoCorrectOption::Enabled => ac.enabled,
+            AutoCorrectOption::ReplaceText => ac.replace_text,
+            AutoCorrectOption::TwoInitialCaps => ac.two_initial_caps,
+            AutoCorrectOption::CapSentences => ac.cap_sentences,
+            AutoCorrectOption::CapCells => ac.cap_cells,
+            AutoCorrectOption::CapDays => ac.cap_days,
+            AutoCorrectOption::CapsLock => ac.caps_lock,
+            AutoCorrectOption::SmartQuotes => ac.smart_quotes,
+            AutoCorrectOption::Fractions => ac.fractions,
+            AutoCorrectOption::Ordinals => ac.ordinals,
+            AutoCorrectOption::BoldItalic => ac.bold_italic,
+            AutoCorrectOption::Dashes => ac.dashes,
+            AutoCorrectOption::Links => ac.links,
+            AutoCorrectOption::Bullets => ac.bullets,
+            AutoCorrectOption::Numbering => ac.numbering,
+            AutoCorrectOption::BorderLines => ac.border_lines,
+            AutoCorrectOption::TabIndent => ac.tab_indent,
+            AutoCorrectOption::HeadingStyles => ac.heading_styles,
+            AutoCorrectOption::DoubleSpacePeriod => ac.double_space_period,
+            AutoCorrectOption::AutoAddFirstLetter => ac.auto_add_first_letter,
+            AutoCorrectOption::AutoAddInitialCaps => ac.auto_add_initial_caps,
+        }
+    }
+
+    /// AutoCorrect options for the panel (batch
+    /// 41): read from the session's own
+    /// preferences, where the engine keeps them
+    /// per user. This frontend does not persist
+    /// preferences yet, so the options live in
+    /// this session only — the panel states it
+    /// rather than implying they are saved.
+    /// Reading mutates nothing and a protected
+    /// document still lists: the options are
+    /// not the document's. A preference list
+    /// past the engine's own limit (only a
+    /// damaged or hostile value could carry
+    /// one) refuses as a whole, named — never a
+    /// list silently truncated to fit.
+    pub fn autocorrect_state(&self) -> Result<AutoCorrectState, String> {
+        let ac = &self.session.prefs.autocorrect;
+        for (what, len) in [
+            ("entries", ac.entries.len()),
+            ("first-letter exceptions", ac.exceptions.len()),
+            ("INitial CAps exceptions", ac.initial_caps_exceptions.len()),
+        ] {
+            if len > Self::MAX_AUTOCORRECT_ENTRIES {
+                return Err(format!(
+                    "this session carries {len} AutoCorrect {what}, more \
+                     than the {} the panel lists — nothing changed",
+                    Self::MAX_AUTOCORRECT_ENTRIES
+                ));
+            }
+        }
+        Ok(AutoCorrectState {
+            options: AutoCorrectOption::ALL
+                .into_iter()
+                .map(|option| (option, Self::autocorrect_option_value(ac, option)))
+                .collect(),
+            entries: ac
+                .list()
+                .into_iter()
+                .map(|(from, to, built_in)| AutoCorrectEntryRow { from, to, built_in })
+                .collect(),
+            // The engine's merged list, sorted; a
+            // word the user's own list carries is
+            // the user's (adding a built-in word
+            // keeps it built in, so the flag is
+            // exact for anything the command
+            // stored).
+            exceptions: ac
+                .exception_list()
+                .into_iter()
+                .map(|word| AutoCorrectExceptionRow {
+                    kind: AutoCorrectExceptionKind::FirstLetter,
+                    built_in: !ac
+                        .exceptions
+                        .iter()
+                        .any(|standing| standing.to_lowercase() == word),
+                    word,
+                })
+                .collect(),
+            initial_caps_exceptions: wordcraft_engine::cmd::tools::INITIAL_CAPS_EXCEPTIONS
+                .iter()
+                .map(|word| AutoCorrectExceptionRow {
+                    kind: AutoCorrectExceptionKind::InitialCaps,
+                    word: (*word).to_string(),
+                    built_in: true,
+                })
+                .chain(
+                    ac.initial_caps_exceptions
+                        .iter()
+                        .map(|word| AutoCorrectExceptionRow {
+                            kind: AutoCorrectExceptionKind::InitialCaps,
+                            word: word.clone(),
+                            built_in: false,
+                        }),
+                )
+                .collect(),
+        })
+    }
+
+    /// An entry's `from` as the panel may add
+    /// it (batch 41): trimmed, 1–255
+    /// characters, no control characters —
+    /// the engine's own bounds, checked here
+    /// before any command runs. The trimmed
+    /// text is the text stored and reported:
+    /// a `from` with stray spaces would never
+    /// match a typed word, so it is not kept
+    /// as a silent dead entry.
+    fn checked_autocorrect_from(from: &str) -> Result<&str, String> {
+        let from = from.trim();
+        if from.is_empty() || from.chars().count() > 255 || from.chars().any(char::is_control) {
+            return Err("an AutoCorrect entry replaces 1 to 255 characters \
+                 with no control characters — nothing changed"
+                .into());
+        }
+        Ok(from)
+    }
+
+    /// An entry's `to` as the panel may add it
+    /// (batch 41): trimmed, at most 2,000
+    /// characters, no control characters.
+    /// Empty stands allowed, as the engine
+    /// allows it: the entry deletes the word
+    /// as it is typed.
+    fn checked_autocorrect_to(to: &str) -> Result<&str, String> {
+        let to = to.trim();
+        if to.chars().count() > 2000 || to.chars().any(char::is_control) {
+            return Err("an AutoCorrect replacement is at most 2,000 \
+                 characters with no control characters — nothing changed"
+                .into());
+        }
+        Ok(to)
+    }
+
+    /// An exception word as the panel may add
+    /// it (batch 41): trimmed, one word of
+    /// 1–255 characters, no whitespace or
+    /// control characters — the engine's own
+    /// rule, checked before any command runs.
+    /// A first-letter exception is lowercased,
+    /// as the engine stores it, so the word
+    /// reported is the word standing.
+    fn checked_autocorrect_exception(
+        kind: AutoCorrectExceptionKind,
+        word: &str,
+    ) -> Result<String, String> {
+        let word = word.trim();
+        if word.is_empty()
+            || word.chars().count() > 255
+            || word
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control() || c == '\u{fffc}')
+        {
+            return Err(match kind {
+                AutoCorrectExceptionKind::FirstLetter => {
+                    "a first-letter exception is one abbreviation, like \
+                     \"approx.\" — nothing changed"
+                        .into()
+                }
+                AutoCorrectExceptionKind::InitialCaps => {
+                    "an INitial CAps exception is one word, like \"IDs\" — \
+                     nothing changed"
+                        .into()
+                }
+            });
+        }
+        Ok(match kind {
+            AutoCorrectExceptionKind::FirstLetter => word.to_lowercase(),
+            AutoCorrectExceptionKind::InitialCaps => word.to_string(),
+        })
+    }
+
+    /// Parse an AutoCorrect command's answer
+    /// strictly (batch 41): every option a
+    /// boolean, the entry list with no `from`
+    /// twice, the user's own entries agreeing
+    /// with the list's user rows, and both
+    /// exception lists as words with no repeat
+    /// the engine would not produce. The
+    /// answer is checked after the act it
+    /// reports, so a report that does not stand
+    /// says the act may have landed and to
+    /// reload — never "nothing changed" over a
+    /// change that happened.
+    fn parse_autocorrect_answer(
+        value: &serde_json::Value,
+    ) -> Result<
+        (
+            Vec<(AutoCorrectOption, bool)>,
+            Vec<AutoCorrectEntryRow>,
+            Vec<String>,
+            Vec<String>,
+        ),
+        String,
+    > {
+        let bad = |what: &str| {
+            format!(
+                "the engine's AutoCorrect answer {what} — the act may \
+                 have landed; reload the panel"
+            )
+        };
+        let mut options = Vec::new();
+        for option in AutoCorrectOption::ALL {
+            let on = value
+                .get(option.key())
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| bad(&format!("named no {:?} option", option.key())))?;
+            options.push((option, on));
+        }
+        let entries = value
+            .get("entries")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| bad("had no \"entries\" list"))?
+            .iter()
+            .map(|entry| {
+                let from = entry
+                    .get("from")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| bad("named an entry with no \"from\""))?;
+                let to = entry
+                    .get("to")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| bad("named an entry with no \"to\""))?;
+                let built_in = entry
+                    .get("builtIn")
+                    .and_then(serde_json::Value::as_bool)
+                    .ok_or_else(|| bad("named an entry with no \"builtIn\""))?;
+                Ok(AutoCorrectEntryRow {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                    built_in,
+                })
+            })
+            .collect::<Result<Vec<AutoCorrectEntryRow>, String>>()?;
+        let mut seen = HashSet::new();
+        if entries.iter().any(|row| !seen.insert(&row.from)) {
+            return Err(bad("named an entry twice"));
+        }
+        // The user's own entries, as pairs, must
+        // be exactly the list's user rows.
+        let user = value
+            .get("user")
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| bad("had no \"user\" list"))?;
+        let mut user_rows: Vec<(&str, &str)> = Vec::new();
+        for pair in user {
+            let pair = pair
+                .as_array()
+                .filter(|pair| pair.len() == 2)
+                .ok_or_else(|| bad("named a user entry that is not a pair"))?;
+            let from = pair[0]
+                .as_str()
+                .ok_or_else(|| bad("named a user entry with a non-text \"from\""))?;
+            let to = pair[1]
+                .as_str()
+                .ok_or_else(|| bad("named a user entry with a non-text \"to\""))?;
+            user_rows.push((from, to));
+        }
+        let mut listed_user: Vec<(&str, &str)> = entries
+            .iter()
+            .filter(|row| !row.built_in)
+            .map(|row| (row.from.as_str(), row.to.as_str()))
+            .collect();
+        user_rows.sort();
+        listed_user.sort();
+        if user_rows != listed_user {
+            return Err(bad("listed user entries its entry list does not carry"));
+        }
+        let words = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| bad(&format!("had no {key:?} list")))?
+                .iter()
+                .map(|word| {
+                    word.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| bad(&format!("named a non-text {key:?} word")))
+                })
+                .collect::<Result<Vec<String>, String>>()
+        };
+        let exceptions = words("exceptions")?;
+        let mut seen = HashSet::new();
+        if exceptions.iter().any(|word| !seen.insert(word)) {
+            return Err(bad("named a first-letter exception twice"));
+        }
+        let initial_caps = words("initialCapsExceptions")?;
+        Ok((options, entries, exceptions, initial_caps))
+    }
+
+    /// Run one AutoCorrect command (batch 41)
+    /// and hold it to its answer and to the
+    /// preferences as they then stand: the
+    /// answer must describe exactly the state
+    /// re-read after the act, or the act is
+    /// reported as one that may have landed.
+    /// The engine classifies the command pure
+    /// (`mutates: false`): it changes no
+    /// document, so it books no revision bump,
+    /// dirty flag, or undo step, and the
+    /// protection guard — which guards document
+    /// edits — does not refuse it. The options
+    /// are the user's, not the document's, and
+    /// this panel does not route around the
+    /// guard; there is no guard to route
+    /// around.
+    fn run_autocorrect(&mut self, params: serde_json::Value) -> Result<AutoCorrectState, String> {
+        let value = self.run("tools.autocorrect", params)?;
+        let (options, entries, exceptions, initial_caps) = Self::parse_autocorrect_answer(&value)?;
+        let after = self
+            .autocorrect_state()
+            .map_err(|e| format!("{e} — the act may have landed; reload the panel"))?;
+        let exception_words: Vec<&str> = after
+            .exceptions
+            .iter()
+            .map(|row| row.word.as_str())
+            .collect();
+        let initial_words: Vec<&str> = after
+            .initial_caps_exceptions
+            .iter()
+            .map(|row| row.word.as_str())
+            .collect();
+        if options != after.options
+            || entries != after.entries
+            || exceptions.iter().map(String::as_str).collect::<Vec<_>>() != exception_words
+            || initial_caps.iter().map(String::as_str).collect::<Vec<_>>() != initial_words
+        {
+            return Err("the engine's AutoCorrect answer does not describe \
+                 the options as they now stand — the act may have \
+                 landed; reload the panel"
+                .into());
+        }
+        Ok(after)
+    }
+
+    /// The state an act must leave standing
+    /// (batch 41), checked whole: an act that
+    /// changed anything beside its intent —
+    /// another option, an entry, an exception
+    /// — refuses as a report, named, instead
+    /// of claiming the intent alone landed.
+    fn verified_autocorrect(
+        after: AutoCorrectState,
+        expected: &AutoCorrectState,
+        what: &str,
+    ) -> Result<AutoCorrectState, String> {
+        if after != *expected {
+            return Err(format!(
+                "the engine {what} but the options do not stand as the \
+                 act left them — reload the panel"
+            ));
+        }
+        Ok(after)
+    }
+
+    /// Set one AutoCorrect option (batch 41,
+    /// engine `tools.autocorrect`): the option
+    /// flips and nothing else changes — no
+    /// document edit, no undo step, the
+    /// document not marked changed, a protected
+    /// document no bar (the options are the
+    /// user's session preferences, not the
+    /// document's, and they live in this
+    /// session only).
+    pub fn set_autocorrect_option(
+        &mut self,
+        option: AutoCorrectOption,
+        on: bool,
+    ) -> Result<bool, String> {
+        let before = self.autocorrect_state()?;
+        let mut params = serde_json::Map::new();
+        params.insert(option.key().to_string(), serde_json::json!(on));
+        let after = self.run_autocorrect(serde_json::Value::Object(params))?;
+        let mut expected = before;
+        for (standing, value) in &mut expected.options {
+            if *standing == option {
+                *value = on;
+            }
+        }
+        let after =
+            Self::verified_autocorrect(after, &expected, &format!("set {:?}", option.key()))?;
+        Ok(after.is_on(option))
+    }
+
+    /// Add or replace an AutoCorrect entry
+    /// (batch 41, engine `tools.autocorrect`
+    /// `add`): the trimmed `from` becomes the
+    /// user's entry for the trimmed `to`,
+    /// replacing a built-in entry of that
+    /// `from` (which stands shadowed) or the
+    /// user's own earlier one, and the report
+    /// says which. An unusable `from` or `to`
+    /// refuses before any command runs. A new
+    /// user entry at the engine's limit —
+    /// including one replacing a built-in,
+    /// which still adds a user entry —
+    /// refuses before any command runs;
+    /// replacing the user's own entry adds no
+    /// row and stands allowed at the limit.
+    pub fn add_autocorrect_entry(
+        &mut self,
+        from: &str,
+        to: &str,
+    ) -> Result<AutoCorrectEntryReport, String> {
+        let from = Self::checked_autocorrect_from(from)?;
+        let to = Self::checked_autocorrect_to(to)?;
+        let before = self.autocorrect_state()?;
+        let standing = before.entries.iter().find(|row| row.from == from);
+        let replaced_built_in = standing.is_some_and(|row| row.built_in);
+        let replaced_user = standing.is_some_and(|row| !row.built_in);
+        if !replaced_user && before.user_entries() >= Self::MAX_AUTOCORRECT_ENTRIES {
+            return Err(format!(
+                "this session already carries {} AutoCorrect entries of \
+                 your own, the most the engine keeps — delete one before \
+                 adding a new entry; nothing changed",
+                Self::MAX_AUTOCORRECT_ENTRIES
+            ));
+        }
+        let after = self.run_autocorrect(serde_json::json!({
+            "add": { "from": from, "to": to }
+        }))?;
+        let mut expected = before;
+        expected.entries.retain(|row| row.from != from);
+        expected.entries.push(AutoCorrectEntryRow {
+            from: from.to_string(),
+            to: to.to_string(),
+            built_in: false,
+        });
+        // The engine's own list order: by the
+        // lowercased `from`, then the `from`
+        // itself.
+        expected.entries.sort_by(|x, y| {
+            x.from
+                .to_lowercase()
+                .cmp(&y.from.to_lowercase())
+                .then_with(|| x.from.cmp(&y.from))
+        });
+        Self::verified_autocorrect(after, &expected, "added an AutoCorrect entry")?;
+        Ok(AutoCorrectEntryReport {
+            from: from.to_string(),
+            to: to.to_string(),
+            replaced_built_in,
+            replaced_user,
+        })
+    }
+
+    /// Delete an AutoCorrect entry (batch 41,
+    /// engine `tools.autocorrect` `delete`):
+    /// the captured row — `from`, `to`, and
+    /// built-in or the user's — must still
+    /// stand exactly, or the delete refuses
+    /// with nothing changed. Deleting a
+    /// built-in marks it removed; deleting the
+    /// user's entry removes it, and one that
+    /// shadowed a built-in takes the built-in
+    /// with it (the engine marks it removed
+    /// too) until the entry is re-added — the
+    /// report says when that happened.
+    pub fn delete_autocorrect_entry(
+        &mut self,
+        row: &AutoCorrectEntryRow,
+    ) -> Result<AutoCorrectDeleteReport, String> {
+        let before = self.autocorrect_state()?;
+        if !before.entries.iter().any(|standing| standing == row) {
+            return Err(format!(
+                "AutoCorrect entry {:?} no longer stands as shown — \
+                 reload the panel; nothing deleted",
+                row.from
+            ));
+        }
+        let shadowed_built_in = !row.built_in
+            && wordcraft_engine::cmd::tools::AUTOCORRECT
+                .iter()
+                .any(|(from, _)| *from == row.from);
+        let after = self.run_autocorrect(serde_json::json!({ "delete": row.from }))?;
+        let mut expected = before;
+        expected.entries.retain(|standing| standing != row);
+        Self::verified_autocorrect(after, &expected, "deleted an AutoCorrect entry")?;
+        Ok(AutoCorrectDeleteReport {
+            from: row.from.clone(),
+            built_in: row.built_in,
+            shadowed_built_in,
+        })
+    }
+
+    /// Add an AutoCorrect exception (batch 41,
+    /// engine `tools.autocorrect`
+    /// `addException` /
+    /// `addInitialCapsException`): one word,
+    /// checked before any command runs, a
+    /// first-letter exception lowercased as
+    /// stored. Adding a word that already
+    /// stands changes nothing and the report
+    /// says it already stood; adding a
+    /// built-in first-letter exception that
+    /// had been deleted restores it. A new
+    /// INitial CAps exception at the engine's
+    /// limit refuses before any command runs;
+    /// a first-letter word at the limit still
+    /// runs, because it may be a deleted
+    /// built-in restoring (the engine does not
+    /// export its built-in list to tell here) —
+    /// and if it was new, the engine's silent
+    /// no-op is caught and named, with nothing
+    /// changed.
+    pub fn add_autocorrect_exception(
+        &mut self,
+        kind: AutoCorrectExceptionKind,
+        word: &str,
+    ) -> Result<AutoCorrectExceptionReport, String> {
+        let word = Self::checked_autocorrect_exception(kind, word)?;
+        let before = self.autocorrect_state()?;
+        let list = match kind {
+            AutoCorrectExceptionKind::FirstLetter => &before.exceptions,
+            AutoCorrectExceptionKind::InitialCaps => &before.initial_caps_exceptions,
+        };
+        let standing = list.iter().find(|row| row.word == word);
+        let already_standing = standing.is_some();
+        if kind == AutoCorrectExceptionKind::InitialCaps
+            && !already_standing
+            && list.iter().filter(|row| !row.built_in).count() >= Self::MAX_AUTOCORRECT_ENTRIES
+        {
+            return Err(format!(
+                "this session already carries {} INitial CAps exceptions \
+                 of your own, the most the engine keeps — delete one \
+                 before adding another; nothing changed",
+                Self::MAX_AUTOCORRECT_ENTRIES
+            ));
+        }
+        let params = match kind {
+            AutoCorrectExceptionKind::FirstLetter => {
+                serde_json::json!({ "addException": word })
+            }
+            AutoCorrectExceptionKind::InitialCaps => {
+                serde_json::json!({ "addInitialCapsException": word })
+            }
+        };
+        let after = self.run_autocorrect(params)?;
+        let after_list = match kind {
+            AutoCorrectExceptionKind::FirstLetter => &after.exceptions,
+            AutoCorrectExceptionKind::InitialCaps => &after.initial_caps_exceptions,
+        };
+        let Some(row) = after_list.iter().find(|row| row.word == word) else {
+            // The engine kept nothing: at the
+            // limit its add is a silent no-op,
+            // and nothing else changed either —
+            // verified whole before saying so.
+            Self::verified_autocorrect(after, &before, "added an exception")?;
+            return Err(format!(
+                "this session already carries {} {} of your own, the \
+                 most the engine keeps — delete one before adding \
+                 another; nothing changed",
+                Self::MAX_AUTOCORRECT_ENTRIES,
+                kind.label()
+            ));
+        };
+        let report = AutoCorrectExceptionReport {
+            kind,
+            word: word.clone(),
+            built_in: row.built_in,
+            restored_built_in: !already_standing && row.built_in,
+            already_standing,
+        };
+        let mut expected = before;
+        if !already_standing {
+            match kind {
+                AutoCorrectExceptionKind::FirstLetter => {
+                    expected.exceptions.push(row.clone());
+                    expected.exceptions.sort_by(|x, y| x.word.cmp(&y.word));
+                }
+                AutoCorrectExceptionKind::InitialCaps => {
+                    expected.initial_caps_exceptions.push(row.clone());
+                }
+            }
+        }
+        Self::verified_autocorrect(after, &expected, "added an exception")?;
+        Ok(report)
+    }
+
+    /// Delete an AutoCorrect exception (batch
+    /// 41, engine `tools.autocorrect`
+    /// `deleteException` /
+    /// `deleteInitialCapsException`): the
+    /// captured row must still stand exactly,
+    /// or the delete refuses with nothing
+    /// changed. A built-in first-letter
+    /// exception deletes (and can be re-added);
+    /// a built-in INitial CAps exception
+    /// cannot — the engine keeps no removed
+    /// list for it — so that row refuses here,
+    /// before any command runs, rather than
+    /// silently standing.
+    pub fn delete_autocorrect_exception(
+        &mut self,
+        row: &AutoCorrectExceptionRow,
+    ) -> Result<(), String> {
+        if row.kind == AutoCorrectExceptionKind::InitialCaps && row.built_in {
+            return Err(format!(
+                "{:?} is a built-in INitial CAps exception and the \
+                 engine cannot delete it — nothing changed",
+                row.word
+            ));
+        }
+        let before = self.autocorrect_state()?;
+        let list = match row.kind {
+            AutoCorrectExceptionKind::FirstLetter => &before.exceptions,
+            AutoCorrectExceptionKind::InitialCaps => &before.initial_caps_exceptions,
+        };
+        if !list.iter().any(|standing| standing == row) {
+            return Err(format!(
+                "{} {:?} no longer stands as shown — reload the panel; \
+                 nothing deleted",
+                row.kind.label(),
+                row.word
+            ));
+        }
+        let params = match row.kind {
+            AutoCorrectExceptionKind::FirstLetter => {
+                serde_json::json!({ "deleteException": row.word })
+            }
+            AutoCorrectExceptionKind::InitialCaps => {
+                serde_json::json!({ "deleteInitialCapsException": row.word })
+            }
+        };
+        let after = self.run_autocorrect(params)?;
+        let mut expected = before;
+        match row.kind {
+            AutoCorrectExceptionKind::FirstLetter => {
+                if let Some(index) = expected
+                    .exceptions
+                    .iter()
+                    .position(|standing| standing == row)
+                {
+                    expected.exceptions.remove(index);
+                }
+            }
+            AutoCorrectExceptionKind::InitialCaps => {
+                if let Some(index) = expected
+                    .initial_caps_exceptions
+                    .iter()
+                    .position(|standing| standing == row)
+                {
+                    expected.initial_caps_exceptions.remove(index);
+                }
+            }
+        }
+        Self::verified_autocorrect(after, &expected, "deleted an exception")?;
+        Ok(())
+    }
+
     fn checked_family(family: &str) -> Result<&str, String> {
         let family = family.trim();
         if family.is_empty() || family.len() > 128 {
@@ -17191,6 +18110,22 @@ mod templates_tests;
 /// protected refusals.
 #[cfg(test)]
 mod building_blocks_tests;
+
+/// Batch 41 AutoCorrect tests: the options,
+/// entries, and exceptions read without
+/// mutating (a protected document still
+/// listing), toggles that edit no document,
+/// entry add / replace / delete honesty
+/// (built-in delete and re-add, a shadowed
+/// built-in taken with the user's entry,
+/// stale rows, the entry limit), exception
+/// add / delete honesty, bad-input refusals
+/// that change nothing, protected-document
+/// behaviour pinned as the engine classifies
+/// it, and typing that actually corrects —
+/// and stops when switched off.
+#[cfg(test)]
+mod autocorrect_tests;
 
 #[cfg(test)]
 mod tests {

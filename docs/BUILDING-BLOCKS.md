@@ -105,9 +105,10 @@ the lists as they stand when it lands.
   category or description editing — a document
   save lands in the engine's "General"
   category, and imported categories and
-  descriptions stand as read. Macros and
-  AutoCorrect options are likewise not in this
-  panel.
+  descriptions stand as read. Macros are
+  likewise not in this panel; AutoCorrect
+  options have their own panel (batch 41,
+  `docs/AUTOCORRECT.md`).
 - A name may stand twice in a document
   gallery (an imported glossary can carry
   duplicates, and unnamed entries): the rows
