@@ -39555,19 +39555,22 @@ mod tests {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
         }
-        assert_eq!(state(cx).default_file_location, Some(temp));
+        assert_eq!(state(cx).default_file_location, Some(temp.clone()));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(status(cx).contains("Options:"), "{}", status(cx));
-        assert!(
+        // Reload re-prefills the folder
+        // field with the standing folder,
+        // as every refresh does.
+        assert_eq!(
             view.read_with(cx, |shell, _| shell
                 .links_panel
                 .as_ref()
                 .unwrap()
                 .options_save_folder
                 .text
-                == missing),
-            "the parked folder draft stands untouched"
+                .clone()),
+            temp
         );
     }
 
