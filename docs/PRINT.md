@@ -38,7 +38,19 @@ printout.
   order, and drops repeats. The field is read only
   for Custom; clicking it chooses Custom so typed
   text is never ignored behind another range. Enter
-  prints to PDF.
+  prints to PDF. Current page is the caret (focus)
+  page — the heading's caret page — even when a
+  selection spans pages away from it: a forward
+  selection over pages 2–3 prints page 3 as
+  Current and 2–3 as Selection, a reverse one
+  prints page 2 as Current and the same 2–3 span.
+  The engine's own `current` resolves to the
+  ordered span's first page, so the bridge reads
+  the caret page in the job's print layout (markup
+  as chosen, so repagination cannot move the
+  page's identity) and sends that page explicitly;
+  everything else about the job stays the
+  engine's.
 - **Odd/even filter** after the range; a filter
   that leaves no page refuses and writes nothing.
 - **Copies** 1–999 by stepper, collated

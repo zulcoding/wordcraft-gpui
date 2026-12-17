@@ -47,7 +47,7 @@ fn state_ranges_parity_copies_and_not_a_save() {
     // the fixture edits stand dirty.
     let state = v.print_state();
     assert_eq!(state.pages, 4);
-    assert_eq!(state.current_page, 1);
+    assert_eq!(state.caret_page, 1);
     assert_eq!(
         (state.selection_first_page, state.selection_last_page),
         (1, 1)
@@ -98,7 +98,7 @@ fn state_ranges_parity_copies_and_not_a_save() {
     // Current page follows the caret; selection at a
     // collapsed caret is the caret page, honestly.
     v.nav("caret.docEnd", false).unwrap();
-    assert_eq!(v.print_state().current_page, 4);
+    assert_eq!(v.print_state().caret_page, 4);
     let outcome = v
         .print_to_pdf(&settings(PrintRange::Current), &dir.join("current.pdf"))
         .unwrap();
@@ -291,5 +291,125 @@ fn protected_document_prints() {
     let outcome = v.print_to_pdf(&settings(PrintRange::All), &pdf).unwrap();
     assert_eq!(outcome.chosen, 1);
     assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn current_page_is_caret_not_selection_span() {
+    let dir = temp_dir("caret-vs-span");
+    let mut v = four_pages();
+    // Pin the PDF creation date (the engine writer
+    // otherwise stamps the clock) so exported bytes
+    // identify the page that went out, reproducibly.
+    v.session.doc.core.created = "2026-01-01T00:00:00Z".into();
+    // Caret positions on pages 2 and 3, found by
+    // paragraph so the fixture's page-break
+    // paragraphs cannot shift the test's meaning.
+    let at = |v: &mut DocumentView, text: &str| {
+        v.nav("caret.docStart", false).unwrap();
+        for _ in 0..20 {
+            if v.paragraph_text() == text {
+                return v.session.sel.focus.clone();
+            }
+            v.nav("caret.paraDown", false).unwrap();
+        }
+        panic!("fixture never reaches {text:?}");
+    };
+    let two = at(&mut v, "Page two.");
+    let three = at(&mut v, "Page three.");
+    // Reference exports by explicit page: the
+    // identity Current/Selection must match.
+    let reference = |v: &mut DocumentView, pages: &str| {
+        let mut job = settings(PrintRange::Custom);
+        job.pages = pages.into();
+        let pdf = dir.join(format!("ref-{pages}.pdf"));
+        let outcome = v.print_to_pdf(&job, &pdf).unwrap();
+        (outcome.chosen, std::fs::read(&pdf).unwrap())
+    };
+    let (chosen, page_two) = reference(&mut v, "2");
+    assert_eq!(chosen, 1);
+    let (chosen, page_three) = reference(&mut v, "3");
+    assert_eq!(chosen, 1);
+    let (chosen, span) = reference(&mut v, "2-3");
+    assert_eq!(chosen, 2);
+    assert_ne!(page_two, page_three, "pages identify themselves");
+
+    // Forward selection, pages 2→3: the span is 2–3
+    // but the caret stands on page 3, and Current
+    // exports page 3 — not the span's first page,
+    // which is what the engine's own `current`
+    // would have taken.
+    v.session.sel = Selection {
+        anchor: two.clone(),
+        focus: three.clone(),
+    };
+    let state = v.print_state();
+    assert!(state.has_selection);
+    assert_eq!(state.caret_page, 3, "forward caret is the focus page");
+    assert_eq!(
+        (state.selection_first_page, state.selection_last_page),
+        (2, 3)
+    );
+    let pdf = dir.join("forward-current.pdf");
+    let outcome = v
+        .print_to_pdf(&settings(PrintRange::Current), &pdf)
+        .unwrap();
+    assert_eq!(outcome.chosen, 1);
+    assert_eq!(
+        std::fs::read(&pdf).unwrap(),
+        page_three,
+        "forward Current exports the caret page"
+    );
+    let pdf = dir.join("forward-selection.pdf");
+    let outcome = v
+        .print_to_pdf(&settings(PrintRange::Selection), &pdf)
+        .unwrap();
+    assert_eq!(outcome.chosen, 2);
+    assert_eq!(
+        std::fs::read(&pdf).unwrap(),
+        span,
+        "forward Selection exports the span"
+    );
+    assert_eq!(v.session.sel.anchor, two, "printing moves no anchor");
+    assert_eq!(v.session.sel.focus, three, "printing moves no caret");
+
+    // Reverse selection over the same pages: the
+    // span is still 2–3, the caret now stands on
+    // page 2, Current follows it there, and
+    // Selection exports the identical span.
+    v.session.sel = Selection {
+        anchor: three.clone(),
+        focus: two.clone(),
+    };
+    let state = v.print_state();
+    assert!(state.has_selection);
+    assert_eq!(state.caret_page, 2, "reverse caret is the focus page");
+    assert_eq!(
+        (state.selection_first_page, state.selection_last_page),
+        (2, 3),
+        "the ordered span is direction-blind"
+    );
+    let pdf = dir.join("reverse-current.pdf");
+    let outcome = v
+        .print_to_pdf(&settings(PrintRange::Current), &pdf)
+        .unwrap();
+    assert_eq!(outcome.chosen, 1);
+    assert_eq!(
+        std::fs::read(&pdf).unwrap(),
+        page_two,
+        "reverse Current exports the caret page"
+    );
+    let pdf = dir.join("reverse-selection.pdf");
+    let outcome = v
+        .print_to_pdf(&settings(PrintRange::Selection), &pdf)
+        .unwrap();
+    assert_eq!(outcome.chosen, 2);
+    assert_eq!(
+        std::fs::read(&pdf).unwrap(),
+        span,
+        "reverse Selection exports the same span"
+    );
+    assert_eq!(v.session.sel.anchor, three, "printing moves no anchor");
+    assert_eq!(v.session.sel.focus, two, "printing moves no caret");
     std::fs::remove_dir_all(&dir).ok();
 }

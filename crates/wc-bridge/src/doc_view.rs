@@ -1139,10 +1139,18 @@ impl MailMergeRule {
 
 /// Which pages a print job holds (batch 30), the
 /// engine's print-plan `range` — an enum, never a
-/// string the panel could mistype. `Selection` is
-/// every page the selection touches; at a collapsed
-/// caret that is the caret page, and the panel says
-/// so instead of claiming a selection stands.
+/// string the panel could mistype. `Current` is the
+/// caret (focus) page, even when a selection spans
+/// pages away from it in either direction — not the
+/// selection's first page, which is what the
+/// engine's own `current` resolves to (its
+/// `current_pages` is the ordered selection span),
+/// so the bridge resolves the caret page itself in
+/// [`DocumentView::print_to_pdf`]. `Selection` is
+/// every page the selection touches, ordered; at a
+/// collapsed caret that is the caret page, and the
+/// panel says so instead of claiming a selection
+/// stands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PrintRange {
     #[default]
@@ -1330,13 +1338,19 @@ impl Default for PrintSettings {
 
 /// What the print panel shows (batch 30): the page
 /// count and the caret/selection pages in the layout
-/// on screen (1-based; `current_page` is 0 only if
+/// on screen (1-based; `caret_page` is 0 only if
 /// the document somehow has no pages), whether a
 /// selection stands, the session's Print Markup
 /// preference, and whether the document is dirty —
 /// printing to PDF is not a save, so a dirty
 /// document stays dirty and the heading says so.
-/// Print Markup can repaginate the job (comments in
+/// `caret_page` is the focus end's page: with a
+/// forward cross-page selection it is the span's
+/// last page, with a reverse one its first — never
+/// dressed up as the span's first page either way.
+/// `selection_first_page`/`selection_last_page` are
+/// the ordered span both directions share. Print
+/// Markup can repaginate the job (comments in
 /// balloons beside each page), so the counts here
 /// describe the screen layout, not a promise about
 /// the job's pagination; the outcome reports what
@@ -1344,7 +1358,7 @@ impl Default for PrintSettings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PrintState {
     pub pages: usize,
-    pub current_page: usize,
+    pub caret_page: usize,
     pub selection_first_page: usize,
     pub selection_last_page: usize,
     pub has_selection: bool,
@@ -12221,7 +12235,19 @@ impl DocumentView {
     /// stand exactly as they were.
     pub fn print_state(&self) -> PrintState {
         let pages = self.layout.pages.len();
+        // `current_pages` is the ordered selection span
+        // (first, last) — the selection's pages, not the
+        // caret's. The caret page is the focus end's,
+        // which a forward selection puts on `last` and
+        // a reverse one on `first`; only a caret the
+        // layout cannot place (a story with no page of
+        // its own) falls back to the span's first page,
+        // as the engine's own `current` would.
         let (first, last) = self.session.current_pages(&self.layout);
+        let caret = self
+            .layout
+            .caret_on(&self.session.sel.focus, self.session.page_hint)
+            .map_or(first, |c| c.page);
         let page = |index: usize| {
             if pages == 0 {
                 0
@@ -12231,7 +12257,7 @@ impl DocumentView {
         };
         PrintState {
             pages,
-            current_page: page(first),
+            caret_page: page(caret),
             selection_first_page: page(first),
             selection_last_page: page(last),
             has_selection: self.has_selection(),
@@ -12281,6 +12307,21 @@ impl DocumentView {
     /// the range and refuses a page that does not
     /// exist, a parity that leaves no page, and a
     /// job over its 5000-page cap, writing nothing.
+    /// One range the bridge resolves itself:
+    /// [`PrintRange::Current`] is the caret (focus)
+    /// page, but the engine's `current` is the
+    /// ordered selection span's first page, so a
+    /// forward cross-page selection would export
+    /// its anchor page while the panel names the
+    /// caret's. The bridge therefore reads the caret
+    /// page in the job's own print layout
+    /// (`Session::print_layout`, markup as chosen —
+    /// the layout `print_pdf` draws, so markup
+    /// repagination cannot move the page's identity)
+    /// and sends that one page explicitly; parity,
+    /// copies, collation, imposition, and paper
+    /// still shape the job in the engine, and the
+    /// selection itself never moves.
     pub fn print_to_pdf(
         &mut self,
         settings: &PrintSettings,
@@ -12332,6 +12373,22 @@ impl DocumentView {
         });
         if settings.range == PrintRange::Custom {
             params["pages"] = serde_json::json!(settings.pages.trim());
+        }
+        if settings.range == PrintRange::Current {
+            // The caret page, resolved in the job's print
+            // layout (see above): the engine's `current`
+            // would take the selection span's first page
+            // instead. A caret the layout cannot place
+            // falls back to that first page, clamped as
+            // the engine clamps its own `current`.
+            let lay = self.session.print_layout(settings.markup);
+            let (first, _) = self.session.current_pages(&lay);
+            let caret = lay
+                .caret_on(&self.session.sel.focus, self.session.page_hint)
+                .map_or(first, |c| c.page);
+            let page = caret.min(lay.pages.len().saturating_sub(1)) + 1;
+            params["range"] = serde_json::json!("custom");
+            params["pages"] = serde_json::json!(page.to_string());
         }
         if let Some(paper) = &settings.paper {
             params["paper"] = serde_json::json!(paper);

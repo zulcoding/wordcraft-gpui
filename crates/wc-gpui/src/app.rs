@@ -1073,7 +1073,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                 "Print to PDF — {} page{} in this layout, caret on page {}, {selection}{markup}{dirty}{stale_note}",
                 state.pages,
                 if state.pages == 1 { "" } else { "s" },
-                state.current_page,
+                state.caret_page,
             )
         }
     }
