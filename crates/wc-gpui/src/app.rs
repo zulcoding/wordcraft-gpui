@@ -24,10 +24,11 @@ use wc_bridge::doc_view::{
     CommentEntry, CrossRefKind, CrossRefShow, DocFormat, DocumentView, EQUATION_BUILTINS,
     EquationFormat, EquationState, FONT_SIZES, FiguresOptions, FiguresState, FindStatus, FontColor,
     FontFamilies, FontState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState,
-    IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MarginPreset,
-    NoteKind, PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState, ProofingIssue,
-    ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions, TableState,
-    TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
+    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PROOFING_LANGUAGES,
+    PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind, ProofingState,
+    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -315,6 +316,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Equations panel",
             "Insert an equation (linear or LaTeX), replace, display, number, or convert the one at the caret",
             Some("Alt+="),
+        ),
+        "Merge" => (
+            "Mail merge panel",
+            "Start mail merge, select recipients, insert merge fields, preview records, finish to a file",
+            None,
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -747,15 +753,16 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// and cross-reference batch 24, table of figures and
 /// index batch 25, sources and bibliography batch 26,
 /// table of authorities batch 27, equations batch
-/// 28): the hyperlink dialog, the bookmark dialog,
-/// the table of contents controls, the caption
-/// dialog, the cross-reference dialog, the table of
-/// figures controls, the index dialog, the source
-/// manager, the authorities dialog, or the equations
-/// dialog — one panel, ten toolbar buttons, like
+/// 28, mail merge batch 29): the hyperlink dialog,
+/// the bookmark dialog, the table of contents
+/// controls, the caption dialog, the cross-reference
+/// dialog, the table of figures controls, the index
+/// dialog, the source manager, the authorities
+/// dialog, the equations dialog, or the mail merge
+/// dialog — one panel, eleven toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
-/// Cross-reference / Equation dialogs and References
-/// controls sharing a surface.
+/// Cross-reference / Equation dialogs, References
+/// controls, and Mailings controls sharing a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LinksMode {
     Link,
@@ -768,6 +775,7 @@ enum LinksMode {
     Sources,
     Authorities,
     Equations,
+    MailMerge,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -968,6 +976,66 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                     "Equations — {count}; type one below and insert it at the caret{stale_note}"
                 ),
             }
+        }
+        LinksMode::MailMerge => {
+            let state = &panel.merge_state;
+            let kind = match state.kind {
+                Some(kind) => kind.label().to_string(),
+                None => "not started".to_string(),
+            };
+            let list = if state.fields.is_empty() {
+                "no recipients selected".to_string()
+            } else if state.records == state.source_records {
+                format!(
+                    "{} record{}",
+                    state.records,
+                    if state.records == 1 { "" } else { "s" }
+                )
+            } else {
+                format!(
+                    "{} of {} records merge",
+                    state.records, state.source_records
+                )
+            };
+            let preview = if state.preview {
+                format!(", previewing record {} of {}", state.record, state.records)
+            } else {
+                String::new()
+            };
+            let fields = if state.doc_fields.is_empty() {
+                "no merge fields in the document yet".to_string()
+            } else {
+                let shown: Vec<String> = state
+                    .doc_fields
+                    .iter()
+                    .take(8)
+                    .map(|field| format!("«{field}»"))
+                    .collect();
+                let more = state.doc_fields.len().saturating_sub(shown.len());
+                format!(
+                    "fields {}",
+                    if more > 0 {
+                        format!("{} +{more} more", shown.join(", "))
+                    } else {
+                        shown.join(", ")
+                    }
+                )
+            };
+            let unknown = if state.unknown_fields.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "; not in the recipient list: {}",
+                    state
+                        .unknown_fields
+                        .iter()
+                        .take(8)
+                        .map(|field| format!("«{field}»"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            };
+            format!("Mail merge — {kind}, {list}{preview}; {fields}{unknown}{stale_note}")
         }
     }
 }
@@ -1229,6 +1297,7 @@ struct DemoFixture {
     batch26: bool,
     batch27: bool,
     batch28: bool,
+    batch29: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1261,6 +1330,7 @@ fn demo_fixture(
     demo_batch26: bool,
     demo_batch27: bool,
     demo_batch28: bool,
+    demo_batch29: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1283,7 +1353,8 @@ fn demo_fixture(
             || demo_batch25
             || demo_batch26
             || demo_batch27
-            || demo_batch28)
+            || demo_batch28
+            || demo_batch29)
     {
         return None;
     }
@@ -1308,6 +1379,7 @@ fn demo_fixture(
         batch26: demo_batch26,
         batch27: demo_batch27,
         batch28: demo_batch28,
+        batch29: demo_batch29,
     })
 }
 
@@ -1675,6 +1747,28 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.new_paragraph();
         let _ = doc.insert_builtin_equation("quadratic", Some(true));
         let _ = doc.set_equation_numbered(true);
+    }
+    if fixture.batch29 {
+        // Scripted evidence (screenshot): a letter
+        // template with greeting, name, and city merge
+        // fields, letters started, a two-record list
+        // loaded, and Preview Results showing record 1
+        // — the mail merge panel opens over it in
+        // `Shell::new` with the kind, records, and
+        // preview state. The list is the fixture's own
+        // CSV text; no file is read.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_greeting_line();
+        let _ = doc.insert_text(" Welcome to ");
+        let _ = doc.insert_merge_field("City");
+        let _ = doc.insert_text(", ");
+        let _ = doc.insert_merge_field("FirstName");
+        let _ = doc.insert_text(". Your letter is ready.");
+        let _ = doc.set_mail_merge_kind(MailMergeKind::Letters);
+        let _ = doc.load_mail_merge_csv(
+            "FirstName,LastName,City\nAda,Lovelace,London\nGrace,Hopper,Paris\n",
+        );
+        let _ = doc.set_mail_merge_preview(true);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3089,6 +3183,16 @@ struct LinksPanel {
     eq_state: EquationState,
     eq_format: EquationFormat,
     eq_display: Option<bool>,
+    /// Mail merge mode (batch 29): the merge that
+    /// stands, and a workbook awaiting its sheet
+    /// choice — the file picked and the sheets it
+    /// named, loaded nothing yet. The field name /
+    /// find text rides in `text`, starting empty: a
+    /// selection is not a field name, and prefill
+    /// would claim it is.
+    merge_state: MailMergeState,
+    merge_pending: Option<PathBuf>,
+    merge_sheets: Vec<String>,
 }
 
 impl LinksPanel {
@@ -3124,10 +3228,11 @@ impl LinksPanel {
             LinksMode::Sources => LinksField::SrcAuthor,
             LinksMode::Authorities => LinksField::Text,
             LinksMode::Equations => LinksField::Text,
+            LinksMode::MailMerge => LinksField::Text,
         };
         let text = if matches!(
             mode,
-            LinksMode::Caption | LinksMode::Figures | LinksMode::Sources
+            LinksMode::Caption | LinksMode::Figures | LinksMode::Sources | LinksMode::MailMerge
         ) {
             String::new()
         } else {
@@ -3190,6 +3295,9 @@ impl LinksPanel {
             eq_state,
             eq_format: EquationFormat::Linear,
             eq_display: None,
+            merge_state: doc.mail_merge_state(),
+            merge_pending: None,
+            merge_sheets: Vec::new(),
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3261,6 +3369,8 @@ impl LinksPanel {
         let bib_title = self.bib_title.clone();
         let eq_format = self.eq_format;
         let eq_display = self.eq_display;
+        let merge_pending = self.merge_pending.clone();
+        let merge_sheets = self.merge_sheets.clone();
         *self = Self::capture(doc, mode);
         self.levels = levels;
         self.field = field;
@@ -3306,6 +3416,8 @@ impl LinksPanel {
         self.bib_title = bib_title;
         self.eq_format = eq_format;
         self.eq_display = eq_display;
+        self.merge_pending = merge_pending;
+        self.merge_sheets = merge_sheets;
         if let Some(text) = text {
             self.text = text;
         }
@@ -3626,6 +3738,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Authorities))
         } else if fixture.is_some_and(|f| f.batch28) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Equations))
+        } else if fixture.is_some_and(|f| f.batch29) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::MailMerge))
         } else {
             None
         };
@@ -3684,9 +3798,9 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
-            } else if fixture
-                .is_some_and(|f| f.batch24 || f.batch25 || f.batch26 || f.batch27 || f.batch28)
-            {
+            } else if fixture.is_some_and(|f| {
+                f.batch24 || f.batch25 || f.batch26 || f.batch27 || f.batch28 || f.batch29
+            }) {
                 // Batch 24/25 screenshot: 60% so both
                 // scripted captions are in frame under
                 // the panel.
@@ -6182,6 +6296,414 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Bookkeep one mail merge apply (batch 29):
+    /// like `apply_links`, but a dialog landing after
+    /// the panel closed (or switched mode) only sets
+    /// the status — refreshing another mode's panel
+    /// would re-pin state the user did not ask to
+    /// move, and its stale heading is the honest
+    /// signal there.
+    fn apply_merge(&mut self, result: Result<String, String>) {
+        if self
+            .links_panel
+            .as_ref()
+            .is_some_and(|panel| panel.mode == LinksMode::MailMerge)
+        {
+            self.apply_links(result, true, true, true);
+        } else {
+            match result {
+                Ok(status) => self.status = status,
+                Err(e) => self.status = e,
+            }
+            self.caret_on.set(true);
+        }
+    }
+
+    /// Start mail merge as a kind (batch 29): Letters
+    /// / Directory / Normal are offered; the other
+    /// engine kinds stand reported in the heading
+    /// until one of these replaces them.
+    fn merge_kind_click(&mut self, kind: MailMergeKind) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().set_mail_merge_kind(kind).map(|kind| {
+            if kind == MailMergeKind::Normal {
+                "Mail merge: Normal document — choose Letters or Directory to finish".to_string()
+            } else {
+                format!("Mail merge: {}", kind.label())
+            }
+        });
+        self.apply_merge(result);
+    }
+
+    /// Select recipients (batch 29): the file picker,
+    /// pinned like the picture picker — a document or
+    /// selection that moved while it was open refuses
+    /// the landing instead of loading a list against
+    /// state the panel no longer describes.
+    fn merge_recipients_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            // GPUI's prompt has no extension filter; the
+            // label states the formats and the bridge
+            // refuses anything else.
+            prompt: Some("Select recipients (.csv, .tsv, .txt, .xlsx, .xlsm, .xls, .ods)".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.merge_recipients_path(&path, None, &pin);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The recipients landing spot (batch 29): loaded
+    /// names its fields and records; a multi-sheet
+    /// workbook loads nothing and offers its sheets
+    /// in the panel; a refusal keeps the list that
+    /// stood.
+    fn merge_recipients_path(&mut self, path: &Path, sheet: Option<&str>, pin: &ImagePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Recipients not selected: the document or selection changed \
+                           while the picker was open — try again"
+                .into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .load_mail_merge_recipients(path, sheet);
+        match result {
+            Ok(MailMergeRecipients::Loaded {
+                fields,
+                records,
+                sheet,
+            }) => {
+                if let Some(panel) = &mut self.links_panel
+                    && panel.mode == LinksMode::MailMerge
+                {
+                    panel.merge_pending = None;
+                    panel.merge_sheets = Vec::new();
+                }
+                let from = match &sheet {
+                    Some(sheet) => format!(" from sheet {sheet}"),
+                    None => String::new(),
+                };
+                self.apply_merge(Ok(format!(
+                    "Recipients selected{from}: {records} record{}, fields {}",
+                    if records == 1 { "" } else { "s" },
+                    fields.join(", ")
+                )));
+            }
+            Ok(MailMergeRecipients::ChooseSheet(sheets)) => {
+                if let Some(panel) = &mut self.links_panel
+                    && panel.mode == LinksMode::MailMerge
+                {
+                    panel.merge_pending = Some(path.to_path_buf());
+                    panel.merge_sheets = sheets.clone();
+                    self.status = format!(
+                        "That workbook has {} sheets — pick one below; nothing loaded yet",
+                        sheets.len()
+                    );
+                } else {
+                    self.status = format!(
+                        "That workbook has sheets ({}) — open Merge and select it again to pick one; nothing loaded",
+                        sheets.join(", ")
+                    );
+                }
+                self.caret_on.set(true);
+            }
+            Err(e) => self.apply_merge(Err(e)),
+        }
+    }
+
+    /// Pick a sheet of the pending workbook (batch
+    /// 29): loads that sheet, or keeps the choice
+    /// standing with the refusal as the status.
+    fn merge_sheet_click(&mut self, sheet: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(path) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.merge_pending.clone())
+        else {
+            self.status = "Select a workbook first".into();
+            return;
+        };
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        self.merge_recipients_path(&path, Some(sheet), &pin);
+    }
+
+    /// Insert the field named in the panel field
+    /// (batch 29), or a recipient-field row's field.
+    /// The status is what the inserted field shows,
+    /// and says when the name is not an exact
+    /// recipient field — the heading's unknown list
+    /// is the exact check after the insert.
+    fn merge_insert_field_click(&mut self, field: Option<&str>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let field = field
+            .map(str::to_string)
+            .unwrap_or_else(|| panel.text.text.trim().to_string());
+        if field.is_empty() {
+            self.status = "Type a merge field name first — for example Name".into();
+            return;
+        }
+        let exact = panel
+            .merge_state
+            .fields
+            .iter()
+            .any(|header| header.eq_ignore_ascii_case(&field));
+        let has_list = !panel.merge_state.fields.is_empty();
+        let result = self.doc.borrow_mut().insert_merge_field(&field).map(|shown| {
+            let shown = if shown.is_empty() {
+                format!("«{field}» (blank for this record)")
+            } else {
+                shown
+            };
+            if has_list && !exact {
+                format!(
+                    "Merge field inserted: {shown} — not an exact recipient field; check the heading"
+                )
+            } else {
+                format!("Merge field inserted: {shown}")
+            }
+        });
+        self.apply_merge(result);
+    }
+
+    fn merge_address_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_address_block()
+            .map(|shown| format!("Address block inserted: {}", shown.replace('\n', " / ")));
+        self.apply_merge(result);
+    }
+
+    fn merge_greeting_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_greeting_line()
+            .map(|shown| format!("Greeting line inserted: {shown}"));
+        self.apply_merge(result);
+    }
+
+    fn merge_rule_click(&mut self, rule: MailMergeRule) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_merge_rule(rule)
+            .map(|shown| match rule {
+                MailMergeRule::Next => {
+                    "Next-record rule inserted — fields after it use the next record".to_string()
+                }
+                MailMergeRule::MergeRec => {
+                    if shown.is_empty() {
+                        "Record-number field inserted".to_string()
+                    } else {
+                        format!("Record-number field inserted: {shown}")
+                    }
+                }
+            });
+        self.apply_merge(result);
+    }
+
+    /// Preview Results toggle (batch 29).
+    fn merge_preview_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let preview = !panel.merge_state.preview;
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_mail_merge_preview(preview)
+            .map(|state| {
+                if state.preview {
+                    format!("Previewing record {} of {}", state.record, state.records)
+                } else {
+                    "Preview off — merge fields show their names".to_string()
+                }
+            });
+        self.apply_merge(result);
+    }
+
+    /// Record navigation (batch 29): first / previous
+    /// / next / last, clamped by the engine and
+    /// reported as the record that stands.
+    fn merge_record_click(&mut self, target: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .go_to_mail_merge_record(target)
+            .map(|state| format!("Previewing record {} of {}", state.record, state.records));
+        self.apply_merge(result);
+    }
+
+    /// Find a recipient by the panel field's text
+    /// (batch 29) and preview that record.
+    fn merge_find_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let text = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.text.text.clone())
+            .unwrap_or_default();
+        if text.trim().is_empty() {
+            self.status = "Type text to find in a recipient record first".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .find_mail_merge_recipient(&text)
+            .map(|state| {
+                format!(
+                    "Found recipient — previewing record {} of {}",
+                    state.record, state.records
+                )
+            });
+        self.apply_merge(result);
+    }
+
+    /// Check for errors (batch 29): the snapshot's
+    /// unknown fields and record count, said plainly.
+    /// No document change; the pin still gates it, so
+    /// a stale snapshot never passes as current.
+    fn merge_check_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let state = &panel.merge_state;
+        self.status = if state.fields.is_empty() {
+            "Check: no recipients selected yet".to_string()
+        } else if state.unknown_fields.is_empty() {
+            format!(
+                "Check: no errors — every merge field is in the recipient list ({} record{})",
+                state.records,
+                if state.records == 1 { "" } else { "s" }
+            )
+        } else {
+            format!(
+                "Check: merge field{} {} not in the recipient list",
+                if state.unknown_fields.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                state
+                    .unknown_fields
+                    .iter()
+                    .map(|field| format!("«{field}»"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        self.caret_on.set(true);
+    }
+
+    /// Finish & Merge to a file (batch 29): the save
+    /// picker, pinned like the recipients picker. The
+    /// merged document is a new `.docx`; the template
+    /// stands, and its own file is refused by the
+    /// bridge.
+    fn merge_finish_dialog(&mut self, current_only: bool, cx: &mut Context<Self>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        let suggested = {
+            let d = self.doc.borrow();
+            let stem = d
+                .name
+                .rsplit_once('.')
+                .map(|(stem, _)| stem)
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("untitled");
+            format!("{stem}-merged.docx")
+        };
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.merge_finish_path(&path, current_only, &pin);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn merge_finish_path(&mut self, path: &Path, current_only: bool, pin: &ImagePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Nothing merged: the document or selection changed \
+                           while the picker was open — try again"
+                .into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .finish_mail_merge(path, current_only)
+            .map(|records| {
+                if records == 0 {
+                    format!(
+                        "Merged 0 records to {} — every record was skipped; the file holds an empty document",
+                        path.display()
+                    )
+                } else {
+                    format!(
+                        "Merged {records} record{} to {} — this template stands as it was",
+                        if records == 1 { "" } else { "s" },
+                        path.display()
+                    )
+                }
+            });
+        self.apply_merge(result);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -6539,6 +7061,7 @@ impl Shell {
                             self.equation_insert_click();
                         }
                     }
+                    Some(LinksMode::MailMerge) => self.merge_insert_field_click(None),
                     None => {}
                 }
                 cx.notify();
@@ -6574,6 +7097,7 @@ impl Shell {
                         (LinksMode::Sources, _) => LinksField::SrcAuthor,
                         (LinksMode::Authorities, _) => LinksField::Text,
                         (LinksMode::Equations, _) => LinksField::Text,
+                        (LinksMode::MailMerge, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
@@ -12239,6 +12763,393 @@ impl Render for Shell {
                             "Insert replaces the selection; Enter replaces the equation                              at the caret, or inserts when none stands there. Six of the                              engine's built-in equations are offered. Typing inside an                              equation is not wired yet — replace it whole here.",
                         ))
                 }
+                LinksMode::MailMerge => {
+                    // Mail merge (batch 29): kind choice,
+                    // recipient selection (with sheet
+                    // choice for a multi-sheet workbook),
+                    // merge field insert by name or row,
+                    // address block / greeting line /
+                    // rules, preview with record
+                    // navigation and find, check, and
+                    // finish to a new file. Controls that
+                    // need records disable without them —
+                    // the heading says why.
+                    let state = panel.merge_state.clone();
+                    let has_records = state.records > 0;
+                    let mut kind_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Start:"));
+                    for (kind, label) in [
+                        (MailMergeKind::Letters, "Letters"),
+                        (MailMergeKind::Directory, "Directory"),
+                        (MailMergeKind::Normal, "Normal"),
+                    ] {
+                        let active = state.kind == Some(kind);
+                        kind_row = kind_row.child(
+                            entry(
+                                format!("merge-kind-{}", kind.name()),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.to_string()
+                                },
+                                format!("Start mail merge: {}", kind.label()),
+                                !active,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.merge_kind_click(kind);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    kind_row = kind_row.child(
+                        entry(
+                            "merge-recipients".to_string(),
+                            "Select recipients…".to_string(),
+                            "Select a recipient list file (.csv, .tsv, .txt, .xlsx, .xlsm, .xls, .ods)"
+                                .to_string(),
+                            true,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            s.merge_recipients_dialog(cx);
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        })),
+                    );
+                    let mut sheets_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2();
+                    if !panel.merge_sheets.is_empty() {
+                        sheets_row = sheets_row.child(div().child("Sheet:"));
+                        for (index, sheet) in
+                            panel.merge_sheets.iter().take(12).enumerate()
+                        {
+                            let sheet = sheet.clone();
+                            sheets_row = sheets_row.child(
+                                entry(
+                                    format!("merge-sheet-{index}"),
+                                    sheet.clone(),
+                                    format!("Load recipients from sheet {sheet}"),
+                                    true,
+                                )
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    s.merge_sheet_click(&sheet);
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            );
+                        }
+                        if panel.merge_sheets.len() > 12 {
+                            sheets_row = sheets_row.child(div().child(format!(
+                                "+{} more sheets not shown",
+                                panel.merge_sheets.len() - 12
+                            )));
+                        }
+                    }
+                    let fields_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.text,
+                                "Merge field / find recipient (e.g. Name)",
+                                panel.field == LinksField::Text,
+                                "merge-field",
+                                300.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::Text;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-insert-field".to_string(),
+                                "Insert field".to_string(),
+                                "Insert this merge field at the caret, replacing the selection (Enter)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_insert_field_click(None);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-find".to_string(),
+                                "Find recipient".to_string(),
+                                "Preview the first record containing this text"
+                                    .to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_find_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let mut insert_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Insert:"));
+                    if state.fields.is_empty() {
+                        insert_row = insert_row.child(
+                            div()
+                                .text_color(rgb(palette::TEXT_DIM))
+                                .child("select recipients to list their fields, or type a name above"),
+                        );
+                    }
+                    for (index, field) in state.fields.iter().take(12).enumerate() {
+                        let field = field.clone();
+                        insert_row = insert_row.child(
+                            entry(
+                                format!("merge-field-row-{index}"),
+                                format!("«{field}»"),
+                                format!("Insert merge field {field} at the caret"),
+                                true,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.merge_insert_field_click(Some(&field));
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    if state.fields.len() > 12 {
+                        insert_row = insert_row.child(div().child(format!(
+                            "+{} more fields — type the name above",
+                            state.fields.len() - 12
+                        )));
+                    }
+                    let write_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "merge-address".to_string(),
+                                "Address block".to_string(),
+                                "Insert the address block at the caret".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_address_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-greeting".to_string(),
+                                "Greeting line".to_string(),
+                                "Insert the greeting line at the caret".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_greeting_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-rule-next".to_string(),
+                                "Next-record rule".to_string(),
+                                "Fields after this use the next record".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_rule_click(MailMergeRule::Next);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-rule-mergerec".to_string(),
+                                "Record number".to_string(),
+                                "Insert the merge record number at the caret"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_rule_click(MailMergeRule::MergeRec);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let preview_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "merge-preview".to_string(),
+                                if state.preview {
+                                    "✓ Preview results".to_string()
+                                } else {
+                                    "Preview results".to_string()
+                                },
+                                "Show record values in the merge fields, or their names"
+                                    .to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_preview_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-first".to_string(),
+                                "First".to_string(),
+                                "Preview the first record".to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_record_click(1);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-prev".to_string(),
+                                "Previous".to_string(),
+                                "Preview the previous record".to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.merge_record_click(
+                                    state.record.saturating_sub(1).max(1),
+                                );
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().child(if has_records {
+                            format!("Record {} of {}", state.record, state.records)
+                        } else {
+                            "No records".to_string()
+                        }))
+                        .child(
+                            entry(
+                                "merge-next".to_string(),
+                                "Next".to_string(),
+                                "Preview the next record".to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.merge_record_click(state.record + 1);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-last".to_string(),
+                                "Last".to_string(),
+                                "Preview the last record".to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.merge_record_click(state.records);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let finish_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "merge-check".to_string(),
+                                "Check for errors".to_string(),
+                                "Check every merge field is in the recipient list"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_check_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-finish-all".to_string(),
+                                "Finish all to file…".to_string(),
+                                "Merge every record into a new .docx file; this template stands"
+                                    .to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_finish_dialog(false, cx);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "merge-finish-current".to_string(),
+                                "Finish current to file…".to_string(),
+                                "Merge only the current record into a new .docx file"
+                                    .to_string(),
+                                has_records,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.merge_finish_dialog(true, cx);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(kind_row)
+                        .child(sheets_row)
+                        .child(fields_row)
+                        .child(insert_row)
+                        .child(write_row)
+                        .child(preview_row)
+                        .child(finish_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Insert replaces the selection; Enter inserts the named field. \
+                             Kind, recipients, and preview live in this session only — \
+                             reopening the template starts without them. Finish writes a \
+                             new .docx and refuses fields the list cannot fill. E-mail, \
+                             envelopes, labels, IF/SKIPIF/NEXTIF rules, and recipient \
+                             filtering/sorting/editing are not wired yet.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -13039,6 +13950,9 @@ impl Render for Shell {
                     .child(toggle("Equation", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Equations), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Equations, window, cx);
                     })))
+                    .child(toggle("Merge", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::MailMerge), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::MailMerge, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -13588,6 +14502,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH26"),
         env_flag_named("WC_DEMO_BATCH27"),
         env_flag_named("WC_DEMO_BATCH28"),
+        env_flag_named("WC_DEMO_BATCH29"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -13609,7 +14524,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH25")
             || env_flag_named("WC_DEMO_BATCH26")
             || env_flag_named("WC_DEMO_BATCH27")
-            || env_flag_named("WC_DEMO_BATCH28"))
+            || env_flag_named("WC_DEMO_BATCH28")
+            || env_flag_named("WC_DEMO_BATCH29"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -14851,7 +15767,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14859,7 +15775,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14867,7 +15783,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -14875,7 +15791,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14898,12 +15814,13 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -14926,12 +15843,13 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14954,12 +15872,13 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14982,12 +15901,13 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -15010,6 +15930,7 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             })
         );
     }
@@ -15101,6 +16022,7 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -15139,6 +16061,7 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -15215,6 +16138,7 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -15615,6 +16539,7 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             },
         );
         assert_eq!(
@@ -16548,7 +17473,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -16571,6 +17496,7 @@ mod tests {
                 batch26: false,
                 batch27: false,
                 batch28: false,
+                batch29: false,
             })
         );
     }
@@ -17021,7 +17947,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -17056,7 +17982,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -17433,7 +18359,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -17865,7 +18791,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -18164,7 +19090,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false, false, false, false,
+            false, true, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -18317,7 +19243,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false, false, false, false,
+            false, false, true, false, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -18534,7 +19460,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false, false, false, false,
+            false, false, false, true, false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -19015,7 +19941,7 @@ mod tests {
     fn batch23_fixture_arms_links_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false, false, false, false,
+            false, false, false, false, true, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -19250,7 +20176,7 @@ mod tests {
     fn batch24_fixture_arms_xref_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false, false, false, false,
+            false, false, false, false, false, true, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -19479,7 +20405,7 @@ mod tests {
     fn batch25_fixture_arms_index_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true, false, false, false,
+            false, false, false, false, false, false, true, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -19643,7 +20569,7 @@ mod tests {
     fn batch26_fixture_arms_sources_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, true, false, false,
+            false, false, false, false, false, false, false, true, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -19819,7 +20745,7 @@ mod tests {
     fn batch27_fixture_arms_authorities_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, true, false,
+            false, false, false, false, false, false, false, false, true, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -19996,7 +20922,7 @@ mod tests {
     fn batch28_fixture_arms_equations_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, true,
+            false, false, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -20155,5 +21081,231 @@ mod tests {
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the equations panel closed"
         );
+    }
+    #[test]
+    fn batch29_fixture_arms_mail_merge_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch29 fixture");
+        assert!(fixture.batch29);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.mail_merge_state();
+        assert_eq!(state.kind, Some(MailMergeKind::Letters), "{state:?}");
+        assert_eq!((state.records, state.record), (2, 1), "{state:?}");
+        assert!(state.preview, "fixture previews record 1: {state:?}");
+        assert_eq!(state.doc_fields, ["City", "FirstName"], "{state:?}");
+        assert!(state.unknown_fields.is_empty(), "{state:?}");
+        assert!(
+            doc.paragraph_text().contains("Dear Ada Lovelace,"),
+            "greeting previewed: {:?}",
+            doc.paragraph_text()
+        );
+        assert!(
+            doc.paragraph_text().contains("Welcome to London, Ada."),
+            "fields previewed: {:?}",
+            doc.paragraph_text()
+        );
+        assert_eq!(control_spec("Merge").0, "Mail merge panel");
+        assert_eq!(control_spec("Merge").2, None);
+    }
+
+    /// Batch 29 mail merge through real GPUI dispatch:
+    /// toolbar opens it, typing stays in the field and
+    /// Enter inserts the named field, kind and
+    /// recipients land through the dialog landing
+    /// spots (sheet choice included), a field row
+    /// inserts, preview and record navigation show
+    /// values, find jumps, finish writes the merged
+    /// file, and a stale-pin click refuses.
+    #[gpui::test]
+    fn gpui_dispatch_mail_merge_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let dir = std::env::temp_dir().join(format!("wc-gpui-mail-merge-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("people.csv");
+        std::fs::write(&csv, "Name,City\nAda,London\nGrace,Paris\n").unwrap();
+
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Dear ").unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Merge");
+        assert!(
+            cx.debug_bounds("merge-insert-field").is_some(),
+            "toolbar opens the mail merge panel"
+        );
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("c i t y");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Merge field inserted: «city»"),
+            "insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        click(cx, "merge-kind-letters");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Mail merge: Letters"),
+            "kind status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        // The recipients dialog landing spot, with the
+        // pin the dialog captured.
+        view.update(cx, |shell, cx| {
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.merge_recipients_path(&csv, None, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Recipients selected: 2 records, fields Name, City"),
+            "recipients status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        // A pending sheet choice loads through its row.
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.merge_pending = Some(csv.clone());
+                panel.merge_sheets = vec!["People".to_string()];
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "merge-sheet-0");
+        // The pending file here is CSV, so the engine
+        // loads it without a sheet name to claim; a
+        // workbook sheet load names its sheet in the
+        // status through the same landing.
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Recipients selected: 2 records"),
+            "sheet status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.merge_pending.is_none())
+            }),
+            "sheet choice cleared after load"
+        );
+
+        click(cx, "merge-field-row-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Merge field inserted: «Name»"),
+            "field row status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "merge-check");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Check: no errors"),
+            "check status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "merge-preview");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Previewing record 1 of 2"),
+            "preview status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+                .contains("Dear LondonAda"),
+            "record 1 values stand: {:?}",
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+        );
+        click(cx, "merge-next");
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+                .contains("Dear ParisGrace"),
+            "record 2 values stand: {:?}",
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text())
+        );
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("L o n d o n");
+        cx.run_until_parked();
+        click(cx, "merge-find");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("previewing record 1 of 2"),
+            "find status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // The finish dialog landing spot writes the
+        // merged file; the template stands.
+        let merged = dir.join("merged.docx");
+        view.update(cx, |shell, cx| {
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.merge_finish_path(&merged, false, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Merged 2 records to"),
+            "finish status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(merged.exists(), "merged file written");
+
+        // Stale pin: caret moves while the panel is
+        // open, an insert click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "merge-insert-field");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel insert changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Merge");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the mail merge panel closed"
+        );
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
