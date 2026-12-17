@@ -90,7 +90,8 @@ stands at the click.
   `styles.organizer`) are likewise not in this
   batch: they need a file picker and read another
   document, which this panel deliberately does
-  not do.
+  not do. (Batch 39 shipped them as their own
+  panel — see `docs/TEMPLATES.md`.)
 - A theme's fonts are names the engine resolves
   when drawing; a family that is not installed
   falls back like any other document font. The
