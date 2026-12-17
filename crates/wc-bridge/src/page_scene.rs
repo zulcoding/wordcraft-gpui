@@ -749,11 +749,11 @@ mod tests {
         let mut bridge = FontBridge::new();
         let mut cache = SceneCache::new();
         for page in 0..SCENE_CACHE_CAP {
-            cache.get_or_extract(page, 1, &draws, &mut bridge);
+            cache.get_or_extract(page, 1, &draws, &mut bridge, None);
         }
         // Touch page 0 so page 1 becomes least-recently-used.
         assert!(cache.get(0, 1).is_some());
-        cache.get_or_extract(SCENE_CACHE_CAP, 1, &draws, &mut bridge);
+        cache.get_or_extract(SCENE_CACHE_CAP, 1, &draws, &mut bridge, None);
         assert_eq!(cache.len(), SCENE_CACHE_CAP, "cap holds");
         assert!(cache.get(0, 1).is_some(), "recently used page kept");
         assert!(cache.get(1, 1).is_none(), "LRU page evicted");
