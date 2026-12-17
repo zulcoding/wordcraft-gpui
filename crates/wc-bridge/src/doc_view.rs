@@ -155,6 +155,29 @@ pub struct ThesaurusEntry {
     pub synonyms: Vec<String>,
 }
 
+/// Document theme state (batch 38, engine
+/// `design.themes` / `design.theme`): `current` is
+/// the theme name the document itself carries,
+/// exactly as stored — an imported or custom name
+/// (or a variant like `Craft (Subtle)`) stands as
+/// it is and matches no button, never dressed up
+/// as the nearest built-in theme. `themes` is the
+/// engine's built-in list in its order; only an
+/// exact name from it can be applied.
+/// `heading_font` / `body_font` are the document's
+/// theme fonts as they now stand, and `accent` is
+/// its first theme accent colour (`0xRRGGBB`), or
+/// `None` when the document records no accent
+/// slot — never a colour invented for the panel.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemeState {
+    pub current: String,
+    pub themes: Vec<String>,
+    pub heading_font: String,
+    pub body_font: String,
+    pub accent: Option<u32>,
+}
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -12258,6 +12281,97 @@ impl DocumentView {
         }
     }
 
+    /// Theme state for the panel (batch 38): run
+    /// the engine's pure `design.themes` and parse
+    /// its answer strictly — a list that is not a
+    /// non-empty array of distinct non-empty names
+    /// is an error the panel shows, never a list
+    /// invented in the bridge. The current name,
+    /// theme fonts, and accent are read from the
+    /// document as it stands. Reading mutates
+    /// nothing: no revision bump, no dirty flag, no
+    /// undo step, selection unmoved.
+    pub fn themes(&mut self) -> Result<ThemeState, String> {
+        let value = self.run("design.themes", serde_json::json!({}))?;
+        let themes = value
+            .as_array()
+            .ok_or_else(|| "engine theme list was not a list".to_string())?
+            .iter()
+            .map(|theme| {
+                theme
+                    .as_str()
+                    .filter(|name| !name.trim().is_empty())
+                    .map(str::to_string)
+                    .ok_or_else(|| "engine theme name was not text".to_string())
+            })
+            .collect::<Result<Vec<String>, String>>()?;
+        if themes.is_empty() {
+            return Err("engine theme list was empty".into());
+        }
+        let mut seen = HashSet::new();
+        if themes.iter().any(|name| !seen.insert(name)) {
+            return Err("engine theme list named a theme twice".into());
+        }
+        let settings = &self.session.doc.settings;
+        Ok(ThemeState {
+            current: settings.theme_name.clone(),
+            themes,
+            heading_font: settings.major_font.clone(),
+            body_font: settings.minor_font.clone(),
+            accent: settings
+                .theme_colors
+                .get(4)
+                .map(|c| (u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)),
+        })
+    }
+
+    /// Apply one built-in theme (batch 38, engine
+    /// `design.theme`), returning whether anything
+    /// changed. `name` must stand exactly in the
+    /// engine's list as read now — a stale panel, a
+    /// case variant, or free text is refused with
+    /// nothing changed, so a click can never apply
+    /// a theme the panel did not show. Applying the
+    /// theme the document already carries is an
+    /// honest no-op (`Ok(false)`): no revision
+    /// bump, no dirty flag, no undo step, and no
+    /// silent overwrite of style fonts or accent
+    /// colours tweaked since the theme was picked
+    /// (re-applying to reset those tweaks is not
+    /// offered). A real apply is one undo step: the
+    /// engine sets the theme name, heading/body
+    /// theme fonts, and accent colours, and
+    /// rewrites the fonts of the document's styles
+    /// (custom styles included) and the heading
+    /// styles' accent colour to match — direct run
+    /// formatting stands. A protected document
+    /// refuses through the engine guard. The
+    /// selection does not move.
+    pub fn apply_theme(&mut self, name: &str) -> Result<bool, String> {
+        let state = self.themes()?;
+        if !state.themes.iter().any(|theme| theme == name) {
+            return Err(format!(
+                "{name:?} is not a built-in theme the panel offers — nothing changed"
+            ));
+        }
+        if state.current == name {
+            return Ok(false);
+        }
+        self.run("design.theme", serde_json::json!({ "name": name }))?;
+        // The engine sets the name it applied; if it
+        // reports another, say so plainly — the
+        // document did change, so this must never
+        // read as a refusal that changed nothing.
+        let now = self.session.doc.settings.theme_name.clone();
+        if now != name {
+            return Err(format!(
+                "the engine applied a theme but reports the current theme as {now:?}, \
+                 not {name:?} — reload the panel"
+            ));
+        }
+        Ok(true)
+    }
+
     fn checked_family(family: &str) -> Result<&str, String> {
         let family = family.trim();
         if family.is_empty() || family.len() > 128 {
@@ -15807,6 +15921,16 @@ mod compare_versions_tests;
 /// not-offered refusals, protected honesty.
 #[cfg(test)]
 mod thesaurus_tests;
+
+/// Batch 38 themes tests: the engine's built-in
+/// list and the document's current name/fonts/
+/// accent read without mutating (custom names
+/// stand unmatched), apply (one undo step, style
+/// fonts and heading accent follow, direct run
+/// formatting stands), current-theme no-op, and
+/// not-offered / protected refusals.
+#[cfg(test)]
+mod themes_tests;
 
 #[cfg(test)]
 mod tests {

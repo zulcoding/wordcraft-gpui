@@ -31,7 +31,7 @@ use wc_bridge::doc_view::{
     MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
     PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
     ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
-    TableState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    TableState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
     autosave_due,
 };
 
@@ -360,6 +360,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Thesaurus panel",
             "Synonyms for the word at the caret from the built-in thesaurus; click one to replace the word",
             Some("Shift+F7"),
+        ),
+        "Themes" => (
+            "Themes panel",
+            "Apply a built-in document theme: heading and body fonts and accent colours for the document's styles",
+            None,
         ),
         "Print" => (
             "Print panel",
@@ -801,7 +806,8 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// batch 31, forms batch 32, navigation and
 /// accessibility batch 33, document properties
 /// batch 34, statistics batch 35, compare and
-/// versions batch 36): the hyperlink dialog,
+/// versions batch 36, thesaurus batch 37,
+/// themes batch 38): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
@@ -812,8 +818,8 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// accessibility dialog, the document
 /// properties dialog, the statistics
 /// dialog, the compare and versions
-/// dialog, or the thesaurus dialog —
-/// one panel, nineteen
+/// dialog, the thesaurus dialog, or the
+/// themes dialog — one panel, twenty
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -839,6 +845,7 @@ enum LinksMode {
     Statistics,
     Compare,
     Thesaurus,
+    Themes,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -970,6 +977,27 @@ fn thesaurus_heading(panel: &LinksPanel, stale_note: &str) -> String {
         ),
         Some(Err(e)) => format!("Thesaurus — {e}{stale_note}"),
         None => format!("Thesaurus{stale_note}"),
+    }
+}
+
+/// Themes heading (batch 38): the theme name the
+/// document itself carries and its theme fonts as
+/// they now stand. A custom or variant name stands
+/// as stored and matches no button — only an exact
+/// built-in name is checked below. A failed read
+/// stands as its reason, never as a theme list.
+fn themes_heading(panel: &LinksPanel, stale_note: &str) -> String {
+    match &panel.themes_state {
+        Some(Ok(state)) if state.current.is_empty() => format!(
+            "Themes — current theme unnamed; heading {}, body {}{stale_note}",
+            state.heading_font, state.body_font
+        ),
+        Some(Ok(state)) => format!(
+            "Themes — current “{}”; heading {}, body {}{stale_note}",
+            state.current, state.heading_font, state.body_font
+        ),
+        Some(Err(e)) => format!("Themes — theme list unavailable: {e}{stale_note}"),
+        None => format!("Themes{stale_note}"),
     }
 }
 
@@ -1461,6 +1489,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
         },
         LinksMode::Compare => compare_heading(panel, stale_note),
         LinksMode::Thesaurus => thesaurus_heading(panel, stale_note),
+        LinksMode::Themes => themes_heading(panel, stale_note),
     }
 }
 
@@ -1774,6 +1803,7 @@ struct DemoFixture {
     batch35: bool,
     batch36: bool,
     batch37: bool,
+    batch38: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1815,6 +1845,7 @@ fn demo_fixture(
     demo_batch35: bool,
     demo_batch36: bool,
     demo_batch37: bool,
+    demo_batch38: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1846,7 +1877,8 @@ fn demo_fixture(
             || demo_batch34
             || demo_batch35
             || demo_batch36
-            || demo_batch37)
+            || demo_batch37
+            || demo_batch38)
     {
         return None;
     }
@@ -1880,6 +1912,7 @@ fn demo_fixture(
         batch35: demo_batch35,
         batch36: demo_batch36,
         batch37: demo_batch37,
+        batch38: demo_batch38,
     })
 }
 
@@ -2419,6 +2452,15 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.insert_text("Thesaurus fixture: a good day for a good idea.");
         // Caret inside the first "good" (byte 21).
         doc.set_paragraph_selection_bytes(22, 22);
+    }
+    if fixture.batch38 {
+        // Scripted evidence (screenshot): the Studio
+        // theme applied to the sample — Georgia
+        // heading/body, its accent on the headings —
+        // the themes panel opens over it in
+        // `Shell::new` with Studio checked.
+        let _ = doc.apply_theme("Studio");
+        let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3984,6 +4026,11 @@ struct LinksPanel {
     /// error, never as an empty entry. `None` in
     /// every other mode.
     thesaurus_state: Option<Result<ThesaurusEntry, String>>,
+    /// Themes mode (batch 38): the document's
+    /// theme state as captured, or the read's
+    /// refusal — an error stands as an error, never
+    /// as a theme list. `None` in every other mode.
+    themes_state: Option<Result<ThemeState, String>>,
 }
 
 impl LinksPanel {
@@ -4028,6 +4075,7 @@ impl LinksPanel {
             LinksMode::Statistics => LinksField::Text,
             LinksMode::Compare => LinksField::VersionLabel,
             LinksMode::Thesaurus => LinksField::Text,
+            LinksMode::Themes => LinksField::Text,
         };
         let text = if matches!(
             mode,
@@ -4043,6 +4091,7 @@ impl LinksPanel {
                 | LinksMode::Statistics
                 | LinksMode::Compare
                 | LinksMode::Thesaurus
+                | LinksMode::Themes
         ) {
             String::new()
         } else {
@@ -4126,6 +4175,13 @@ impl LinksPanel {
         // (batch 37), like the count.
         let thesaurus_state = if mode == LinksMode::Thesaurus {
             Some(doc.thesaurus())
+        } else {
+            None
+        };
+        // The theme list reads only for its own
+        // panel (batch 38), like the lookup.
+        let themes_state = if mode == LinksMode::Themes {
+            Some(doc.themes())
         } else {
             None
         };
@@ -4226,6 +4282,7 @@ impl LinksPanel {
             compare_show_in: CompareShowIn::New,
             versions_page: 0,
             thesaurus_state,
+            themes_state,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4811,6 +4868,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Compare))
         } else if fixture.is_some_and(|f| f.batch37) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Thesaurus))
+        } else if fixture.is_some_and(|f| f.batch38) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
         } else {
             None
         };
@@ -8801,6 +8860,62 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Reload (batch 38; Enter in the themes
+    /// panel): re-snapshot the theme state as it
+    /// now stands. Deliberately not pin-gated — it
+    /// is how a stale panel recovers without
+    /// closing, like Recount / Look again — and it
+    /// edits nothing.
+    fn themes_reload_click(&mut self) {
+        if self.links_panel.is_some() {
+            self.links_panel = Some(LinksPanel::capture(
+                &mut self.doc.borrow_mut(),
+                LinksMode::Themes,
+            ));
+            self.status = match self
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.themes_state.as_ref())
+            {
+                Some(Ok(state)) if state.current.is_empty() => format!(
+                    "Current theme unnamed — heading {}, body {}",
+                    state.heading_font, state.body_font
+                ),
+                Some(Ok(state)) => format!(
+                    "Current theme “{}” — heading {}, body {}",
+                    state.current, state.heading_font, state.body_font
+                ),
+                Some(Err(e)) => e.clone(),
+                None => "Reloaded".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Apply the clicked theme (batch 38):
+    /// pin-gated like every panel act, and the
+    /// bridge re-verifies the name against the
+    /// engine's list as it now stands, so a stale
+    /// row can never apply a theme the panel did
+    /// not show. The button captures the name it
+    /// shows, never an index into a refreshed list.
+    /// The current theme is an honest no-op; a
+    /// real apply is one undo step and the panel
+    /// re-snapshots as it now stands.
+    fn themes_apply_click(&mut self, name: String) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().apply_theme(&name).map(|changed| {
+            if changed {
+                format!("Applied the “{name}” theme (Undo restores)")
+            } else {
+                format!("“{name}” is already the current theme — nothing changed")
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save a version snapshot (batch 36; Enter in
     /// the label field): the document as it stands,
     /// under the typed label. Session-only and not
@@ -9555,6 +9670,7 @@ impl Shell {
                     Some(LinksMode::Navigate) => self.a11y_recheck_click(),
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
                     Some(LinksMode::Thesaurus) => self.thesaurus_recheck_click(),
+                    Some(LinksMode::Themes) => self.themes_reload_click(),
                     Some(LinksMode::Compare) => {
                         // Enter in the label field saves
                         // the version; in the path or
@@ -9631,6 +9747,7 @@ impl Shell {
                         (LinksMode::Navigate, _) => LinksField::Text,
                         (LinksMode::Statistics, _) => LinksField::Text,
                         (LinksMode::Thesaurus, _) => LinksField::Text,
+                        (LinksMode::Themes, _) => LinksField::Text,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
                         (LinksMode::Compare, _) => LinksField::VersionLabel,
@@ -13491,7 +13608,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, nineteen modes. Link: display
+        // open: one panel, twenty modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -13512,7 +13629,7 @@ impl Render for Shell {
                          enabled: bool|
              -> gpui::Stateful<gpui::Div> {
                 // Recheck / Reload / Recount / Look again is
-                // the stale panel's recovery (batch 33–37):
+                // the stale panel's recovery (batch 33–38):
                 // it stays enabled and is
                 // never announced unavailable while it
                 // is the one control that still works.
@@ -13522,7 +13639,8 @@ impl Render for Shell {
                             || selector == "props-reload"
                             || selector == "stats-recount"
                             || selector == "compare-reload"
-                            || selector == "thesaurus-recheck");
+                            || selector == "thesaurus-recheck"
+                            || selector == "themes-reload");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -17740,6 +17858,109 @@ impl Render for Shell {
                          Enter looks again.",
                     ))
                 }
+                LinksMode::Themes => {
+                    // Themes (batch 38): the engine's
+                    // built-in themes as apply buttons,
+                    // each capturing the name it shows
+                    // (Dot PR #53 lesson: never an
+                    // index into a refreshed list).
+                    // Only an exact current name is
+                    // checked; a custom or variant name
+                    // the document carries matches no
+                    // button. Reload re-reads as it now
+                    // stands.
+                    let mut body = div().flex().flex_col().gap_2();
+                    match &panel.themes_state {
+                        Some(Ok(state)) => {
+                            let accent = match state.accent {
+                                Some(accent) => format!("#{accent:06X}"),
+                                None => "not recorded".to_string(),
+                            };
+                            body = body.child(div().child(format!(
+                                "Heading font {} · Body font {} · Accent {}",
+                                state.heading_font, state.body_font, accent
+                            )));
+                            let mut row = div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child("Apply a theme:"));
+                            for (index, theme) in state.themes.iter().enumerate() {
+                                let current = *theme == state.current;
+                                let name = theme.clone();
+                                let label = if current {
+                                    format!("✓ {theme}")
+                                } else {
+                                    theme.clone()
+                                };
+                                let aria = if current {
+                                    format!(
+                                        "{theme} is the current theme (clicking changes nothing)"
+                                    )
+                                } else {
+                                    format!(
+                                        "Apply the {theme} theme (one undo step; \
+                                         style fonts and heading accent follow)"
+                                    )
+                                };
+                                row = row.child(
+                                    entry(format!("themes-{index}"), label, aria, true)
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.themes_apply_click(name.clone());
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                );
+                            }
+                            body = body.child(row);
+                        }
+                        Some(Err(e)) => {
+                            body = body.child(div().child(e.clone()));
+                        }
+                        None => {}
+                    }
+                    body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                entry(
+                                    "themes-reload".to_string(),
+                                    "Reload".to_string(),
+                                    "Re-read the current theme as it now stands (Enter)"
+                                        .to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.themes_reload_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    )
+                    .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                        "These are the engine's built-in themes only — there is \
+                         no custom-theme creation or import here, and no separate \
+                         theme-colour, theme-font, or style-set controls. Applying \
+                         one sets the heading and body theme fonts and accent \
+                         colours and rewrites the fonts of the document's styles \
+                         (custom styles included) and the heading styles' accent \
+                         colour to match; direct run formatting stands. The \
+                         checked theme is the exact name the document carries — \
+                         a custom or variant name matches no button until a \
+                         theme is picked — and clicking it changes nothing, so \
+                         style tweaks since it was picked are never silently \
+                         overwritten (re-applying to reset them is not offered). \
+                         Enter reloads.",
+                    ))
+                }
                 LinksMode::Compare => {
                     // Compare & versions (batch 36):
                     // session version snapshots with
@@ -18951,6 +19172,9 @@ impl Render for Shell {
                     .child(toggle("Thesaurus", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Thesaurus), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Thesaurus, window, cx);
                     })))
+                    .child(toggle("Themes", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Themes), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Themes, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -19534,6 +19758,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH35"),
         env_flag_named("WC_DEMO_BATCH36"),
         env_flag_named("WC_DEMO_BATCH37"),
+        env_flag_named("WC_DEMO_BATCH38"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -19564,7 +19789,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH34")
             || env_flag_named("WC_DEMO_BATCH35")
             || env_flag_named("WC_DEMO_BATCH36")
-            || env_flag_named("WC_DEMO_BATCH37"))
+            || env_flag_named("WC_DEMO_BATCH37")
+            || env_flag_named("WC_DEMO_BATCH38"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -20807,7 +21033,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             None
         );
@@ -20816,7 +21042,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false,
+                false, false, false, false, false, false, false,
             ),
             None
         );
@@ -20825,7 +21051,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -20834,7 +21060,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20866,13 +21092,14 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -20904,13 +21131,14 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20942,13 +21170,14 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20980,13 +21209,14 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -21018,6 +21248,7 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             })
         );
     }
@@ -21118,6 +21349,7 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -21165,6 +21397,7 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -21250,6 +21483,7 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -21659,6 +21893,7 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             },
         );
         assert_eq!(
@@ -22593,7 +22828,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -22625,6 +22860,7 @@ mod tests {
                 batch35: false,
                 batch36: false,
                 batch37: false,
+                batch38: false,
             })
         );
     }
@@ -23076,7 +23312,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -23112,7 +23348,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -23490,7 +23726,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -23923,7 +24159,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -24223,7 +24459,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -24377,7 +24613,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -24595,7 +24831,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -25077,7 +25313,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -25313,7 +25549,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -25543,7 +25779,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -25708,7 +25944,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -25885,7 +26121,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -26063,7 +26299,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -26228,7 +26464,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -26455,7 +26691,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -26590,7 +26826,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -26730,7 +26966,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false,
+            false, true, false, false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -26876,7 +27112,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false,
+            false, false, true, false, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -27226,7 +27462,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false,
+            false, false, false, true, false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -27577,7 +27813,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false,
+            false, false, false, false, true, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -27752,7 +27988,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false,
+            false, false, false, false, false, true, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -28000,7 +28236,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true,
+            false, false, false, false, false, false, true, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -28102,6 +28338,169 @@ mod tests {
         assert!(
             cx.debug_bounds("thesaurus-recheck").is_some(),
             "Shift+F7 opens the thesaurus panel"
+        );
+    }
+
+    /// Batch 38 heading honesty: the heading names
+    /// the current theme and its fonts as they
+    /// stand, a custom or unnamed theme stands as
+    /// stored (matching no button), and a failed
+    /// read stands as its reason — never as a list.
+    #[test]
+    fn batch38_themes_heading_states() {
+        let mut doc = DocumentView::sample();
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::Themes);
+        assert_eq!(
+            themes_heading(&panel, ""),
+            "Themes — current “Craft”; heading Inter, body Inter"
+        );
+        panel.themes_state = Some(Ok(ThemeState {
+            current: "Office".into(),
+            themes: vec!["Craft".into(), "Studio".into()],
+            heading_font: "Calibri Light".into(),
+            body_font: "Calibri".into(),
+            accent: Some(0x4472C4),
+        }));
+        assert_eq!(
+            themes_heading(&panel, ""),
+            "Themes — current “Office”; heading Calibri Light, body Calibri"
+        );
+        panel.themes_state = Some(Ok(ThemeState {
+            current: String::new(),
+            themes: vec!["Craft".into()],
+            heading_font: "Inter".into(),
+            body_font: "Inter".into(),
+            accent: None,
+        }));
+        assert_eq!(
+            themes_heading(&panel, ""),
+            "Themes — current theme unnamed; heading Inter, body Inter"
+        );
+        panel.themes_state = Some(Err("engine theme list was empty".into()));
+        assert_eq!(
+            themes_heading(&panel, " — changed since the panel opened"),
+            "Themes — theme list unavailable: engine theme list was empty \
+             — changed since the panel opened"
+        );
+        assert_eq!(control_spec("Themes").0, "Themes panel");
+        assert_eq!(control_spec("Themes").2, None);
+    }
+
+    #[test]
+    fn batch38_fixture_arms_themes_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, true,
+        )
+        .expect("batch38 fixture");
+        assert!(fixture.batch38);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.themes().unwrap();
+        assert_eq!(state.current, "Studio");
+        assert_eq!(state.heading_font, "Georgia");
+        assert_eq!(state.body_font, "Georgia");
+    }
+
+    /// Batch 38 themes through real GPUI dispatch:
+    /// the fixture panel checks Studio, clicking
+    /// Craft applies it (one undo step), clicking
+    /// the checked theme changes nothing, a stale
+    /// apply refuses, Reload recovers, and the
+    /// toolbar toggle closes and reopens it.
+    #[gpui::test]
+    fn gpui_dispatch_themes_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch38: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("themes-reload").is_some(),
+            "fixture opens the themes panel"
+        );
+        assert!(cx.debug_bounds("themes-0").is_some());
+        let current = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.themes_state.clone())
+                    .expect("themes captured")
+                    .expect("theme list stands")
+                    .current
+            })
+        };
+        assert_eq!(current(cx), "Studio", "fixture theme checked");
+
+        click(cx, "themes-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Applied the “Craft” theme"),
+            "apply status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(current(cx), "Craft", "panel re-snapshots after apply");
+
+        // The checked theme is an honest no-op.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "themes-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("already the current theme"),
+            "current status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            revision,
+            "clicking the current theme mutates nothing"
+        );
+
+        // Stale panel: an apply refuses and changes
+        // nothing; Reload recovers.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().apply_theme("Gallery").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.themes_apply_click("Studio".into()));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale apply refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "themes-reload");
+        assert_eq!(current(cx), "Gallery", "reload re-reads as it stands");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Current theme “Gallery”"),
+            "reload status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // The toolbar toggle closes and reopens it.
+        click(cx, "toolbar-Themes");
+        assert!(
+            cx.debug_bounds("themes-reload").is_none(),
+            "toolbar toggle closes the panel"
+        );
+        click(cx, "toolbar-Themes");
+        assert!(
+            cx.debug_bounds("themes-reload").is_some(),
+            "toolbar toggle reopens the themes panel"
         );
     }
 }
