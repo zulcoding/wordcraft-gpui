@@ -1109,8 +1109,13 @@ fn restored_balloons_revisions_hides_deletions_until_inline() {
         BalloonChoice::CommentsAndFormatting
     );
     assert_eq!(tracking_painted(&mut v).2, glyphs);
+    let revision = v.content_revision();
     v.set_balloons(BalloonChoice::Revisions).unwrap();
     assert!(tracking_painted(&mut v).2 < glyphs);
     assert_eq!(v.preferences_snapshot(), record);
-    assert!(!v.dirty());
+    assert_eq!(
+        v.content_revision(),
+        revision,
+        "balloons acts edit no document"
+    );
 }
