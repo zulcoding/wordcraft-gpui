@@ -28288,8 +28288,8 @@ mod tests {
         cx.simulate_keystrokes("Z");
         cx.run_until_parked();
         // A tracked deletion beside the
-        // insertion: "Hell" of the sample's
-        // first word, one delete command.
+        // insertion: "The " after the typed
+        // character, one delete command.
         view.update(cx, |shell, cx| {
             let mut doc = shell.doc.borrow_mut();
             doc.set_paragraph_selection_bytes(1, 5);
@@ -28309,7 +28309,7 @@ mod tests {
                 .iter()
                 .map(|change| (change.kind.label(), change.text.as_str()))
                 .collect::<Vec<_>>(),
-            [("Inserted", "Z"), ("Deleted", "Hell")],
+            [("Inserted", "Z"), ("Deleted", "The ")],
             "revision identities and text: {changes:?}"
         );
         assert_eq!(
@@ -32778,13 +32778,18 @@ mod tests {
         );
         assert!(!heading.contains("session only"), "{heading}");
 
-        // Save failure: the parent folder's
-        // place is a file. The act stands in
-        // the session, the status says not
-        // saved with the reason, and the
-        // heading states session-only.
+        // Save failure: the file stands missing
+        // at startup (saving active), then its
+        // folder's place becomes a file before
+        // the act. The act stands in the
+        // session, the status says not saved
+        // with the reason, and the heading
+        // states session-only. (A blocker
+        // already standing at startup is the
+        // damaged-file case below instead: the
+        // load itself cannot read through it.)
         let blocker = dir.join("blocker");
-        std::fs::write(&blocker, "not a folder").unwrap();
+        std::fs::create_dir_all(&blocker).unwrap();
         let bad_path = blocker.join("preferences.json");
         let (view, cx) = cx.add_window_view(|_, cx| {
             Shell::new_with_dictionary_and_preferences(
@@ -32796,6 +32801,8 @@ mod tests {
             )
         });
         cx.run_until_parked();
+        std::fs::remove_dir_all(&blocker).unwrap();
+        std::fs::write(&blocker, "not a folder").unwrap();
         click(cx, "toolbar-AutoCorrect");
         click(cx, "autocorrect-section-entries");
         view.update(cx, |shell, cx| {
