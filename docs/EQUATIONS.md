@@ -13,7 +13,7 @@ Chosen over mail merge for this slice: the equation
 surface needs no file picker, data source, or new
 document, so it stands behind the existing panel
 honesty pattern without inventing one. Mail merge
-remains a later slice.
+shipped as batch 29 (`docs/MAIL-MERGE.md`).
 
 ## What shipped
 

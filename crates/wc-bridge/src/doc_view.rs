@@ -987,6 +987,132 @@ pub const EQUATION_BUILTINS: [(&str, &str); 6] = [
     ("gaussian", "Integral of e^(−x²)"),
 ];
 
+/// A mail-merge document kind (batch 29), exactly
+/// the engine's six `mailings.start` kinds — an enum,
+/// never a string the panel could mistype. The panel
+/// offers Letters / Directory / Normal; the other
+/// three can stand in engine session state (another
+/// host set them) and are reported as they are, but
+/// Finish refuses them here: envelopes, labels, and
+/// e-mail merge are not wired in this frontend, and
+/// finishing them as letters would be a false claim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailMergeKind {
+    Letters,
+    Emails,
+    Envelopes,
+    Labels,
+    Directory,
+    Normal,
+}
+
+impl MailMergeKind {
+    /// The engine's `mailings.start` name.
+    pub fn name(self) -> &'static str {
+        match self {
+            MailMergeKind::Letters => "letters",
+            MailMergeKind::Emails => "emails",
+            MailMergeKind::Envelopes => "envelopes",
+            MailMergeKind::Labels => "labels",
+            MailMergeKind::Directory => "directory",
+            MailMergeKind::Normal => "normal",
+        }
+    }
+
+    /// The panel's label for the kind.
+    pub fn label(self) -> &'static str {
+        match self {
+            MailMergeKind::Letters => "Letters",
+            MailMergeKind::Emails => "E-mail messages",
+            MailMergeKind::Envelopes => "Envelopes",
+            MailMergeKind::Labels => "Labels",
+            MailMergeKind::Directory => "Directory",
+            MailMergeKind::Normal => "Normal document",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "letters" => Some(MailMergeKind::Letters),
+            "emails" => Some(MailMergeKind::Emails),
+            "envelopes" => Some(MailMergeKind::Envelopes),
+            "labels" => Some(MailMergeKind::Labels),
+            "directory" => Some(MailMergeKind::Directory),
+            "normal" => Some(MailMergeKind::Normal),
+            _ => None,
+        }
+    }
+}
+
+/// The mail merge that stands (batch 29): the kind
+/// (`None` until Start Mail Merge chooses one — the
+/// engine session starts with none, and the heading
+/// says so), the recipient list's fields and how many
+/// records merge (`records`, after any filter another
+/// host set) of how many the list holds
+/// (`source_records`), whether Preview Results is
+/// effectively on (the engine flag with records to
+/// show) and the record it shows (1-based, 0 with no
+/// records), the distinct `MERGEFIELD` names the
+/// document uses in body, headers, and footers in
+/// first-used order (the engine's own collection
+/// scope), which of those the recipient list cannot
+/// fill (`unknown_fields`, by the engine's column
+/// match: case-insensitive, underscores for spaces
+/// only when unambiguous), and whether any merge
+/// field at all stands (`has_merge_fields`, address
+/// block / greeting line / rules included).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MailMergeState {
+    pub kind: Option<MailMergeKind>,
+    pub fields: Vec<String>,
+    pub records: usize,
+    pub source_records: usize,
+    pub preview: bool,
+    pub record: usize,
+    pub doc_fields: Vec<String>,
+    pub unknown_fields: Vec<String>,
+    pub has_merge_fields: bool,
+}
+
+/// What selecting recipients did (batch 29): the list
+/// loaded (its fields, record count, and the sheet it
+/// came from for a workbook), or a workbook with
+/// several sheets loaded nothing and named them, so
+/// the panel can offer the choice instead of claiming
+/// a list that is not there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MailMergeRecipients {
+    Loaded {
+        fields: Vec<String>,
+        records: usize,
+        sheet: Option<String>,
+    },
+    ChooseSheet(Vec<String>),
+}
+
+/// A mail-merge rule the panel inserts (batch 29):
+/// only the two that need no further input. `IF` /
+/// `SKIPIF` / `NEXTIF` need a field, a comparison,
+/// and texts this panel does not collect, so they
+/// are not offered; fields already in a document
+/// still preview and finish by the engine's rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MailMergeRule {
+    Next,
+    MergeRec,
+}
+
+impl MailMergeRule {
+    /// The engine's `mailings.rules` name.
+    pub fn name(self) -> &'static str {
+        match self {
+            MailMergeRule::Next => "NEXT",
+            MailMergeRule::MergeRec => "MERGEREC",
+        }
+    }
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -6982,6 +7108,595 @@ impl DocumentView {
         )
     }
 
+    // --- Mail merge (batch 29): the engine's
+    // `mailings.start` / `mailings.recipients` /
+    // `mailings.insertField` / `mailings.addressBlock`
+    // / `mailings.greetingLine` / `mailings.rules` /
+    // `mailings.preview` and record navigation /
+    // `mailings.findRecipient` / `mailings.finish`.
+    // Recipient parsing (CSV/TSV/text and
+    // spreadsheets), field placeholder and preview
+    // results, address/greeting composition, rule
+    // evaluation, and the merged document are the
+    // engine's. The recipient list, kind, and preview
+    // record live in the engine session, not the
+    // document — reopening the template starts with
+    // none of them, and the panel says so. Finish
+    // writes the merged document to a `.docx` file the
+    // user picks: this shell holds one document, so
+    // finishing into a new open document would hide
+    // the template, and the template file itself is
+    // refused as the target.
+
+    /// The field name a `MERGEFIELD` instruction
+    /// names, by the engine's own parse: the type
+    /// ignores case and ends at whitespace or a quote
+    /// (so `MERGEFIELDX` is another field and
+    /// `MERGEFIELD"City"` names City), and the name
+    /// is the first field word, quoted names keeping
+    /// their spaces and backslash escapes. `None`
+    /// for any other field; `Some("")` for a
+    /// `MERGEFIELD` naming nothing, as the engine
+    /// collects it.
+    fn mergefield_name(instr: &str) -> Option<String> {
+        let t = instr.trim();
+        let end = t
+            .find(|c: char| c.is_whitespace() || c == '"')
+            .unwrap_or(t.len());
+        let (kind, rest) = t.split_at_checked(end)?;
+        if !kind.eq_ignore_ascii_case("MERGEFIELD") {
+            return None;
+        }
+        // The first field word of `rest`, as the
+        // engine's `field_words` reads it.
+        let mut chars = rest.chars().peekable();
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let mut name = String::new();
+        if chars.peek() == Some(&'"') {
+            chars.next();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' if chars.peek().is_some() => name.extend(chars.next()),
+                    c => name.push(c),
+                }
+            }
+        } else {
+            while let Some(&c) = chars.peek() {
+                if c.is_whitespace() || (c == '"' && !name.is_empty()) {
+                    break;
+                }
+                name.push(c);
+                chars.next();
+            }
+        }
+        Some(name)
+    }
+
+    /// Whether an instruction is a merge field the
+    /// engine resolves (its `placeholder` test): a
+    /// `MERGEFIELD`, address block, greeting line,
+    /// `NEXT` / `NEXTIF` / `SKIPIF` / `MERGEREC`, or
+    /// an `IF` testing a merge field. An `IF` on any
+    /// other field is not mail merge's to claim.
+    fn is_merge_field(instr: &str) -> bool {
+        if Self::mergefield_name(instr).is_some() {
+            return true;
+        }
+        let keyword = instr
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_ascii_uppercase();
+        match keyword.as_str() {
+            "ADDRESSBLOCK" | "GREETINGLINE" | "NEXT" | "NEXTIF" | "SKIPIF" | "MERGEREC" => true,
+            "IF" => instr
+                .split_once('{')
+                .and_then(|(_, rest)| rest.split('}').next())
+                .is_some_and(|nested| Self::mergefield_name(nested).is_some()),
+            _ => false,
+        }
+    }
+
+    /// The recipient column a merge field reads, by
+    /// the engine's match: an exact name ignoring
+    /// case, else underscores for spaces only when
+    /// exactly one header matches that way — an
+    /// ambiguous underscore name fills nothing, and
+    /// check-errors must say so rather than guess.
+    fn merge_field_column(headers: &[String], field: &str) -> Option<usize> {
+        headers
+            .iter()
+            .position(|header| header.eq_ignore_ascii_case(field))
+            .or_else(|| {
+                let normalize = |byte: u8| {
+                    if byte == b' ' {
+                        b'_'
+                    } else {
+                        byte.to_ascii_lowercase()
+                    }
+                };
+                let mut matches = headers.iter().enumerate().filter(|(_, header)| {
+                    header
+                        .bytes()
+                        .map(normalize)
+                        .eq(field.bytes().map(normalize))
+                });
+                let (index, _) = matches.next()?;
+                matches.next().is_none().then_some(index)
+            })
+    }
+
+    /// The mail merge that stands (see
+    /// [`MailMergeState`]). Read-only: the session's
+    /// merge state and the document's fields, never a
+    /// command — a pure command would still record
+    /// itself as the last command.
+    pub fn mail_merge_state(&self) -> MailMergeState {
+        use wordcraft_engine::doc::{InlineObject, PartKind};
+        let merge = &self.session.merge;
+        let mut doc_fields: Vec<String> = Vec::new();
+        let mut has_merge_fields = false;
+        let stories = std::iter::once(StoryRef::Body).chain(
+            self.session
+                .doc
+                .parts
+                .iter()
+                .filter(|(_, part)| matches!(part.kind, PartKind::Header | PartKind::Footer))
+                .map(|(id, _)| StoryRef::Part(*id)),
+        );
+        for story in stories {
+            for path in self.session.doc.para_paths(story) {
+                let Some(para) = self.session.doc.para(story, &path) else {
+                    continue;
+                };
+                for object in &para.objects {
+                    let InlineObject::Field { instr, .. } = object else {
+                        continue;
+                    };
+                    if Self::is_merge_field(instr) {
+                        has_merge_fields = true;
+                    }
+                    if let Some(name) = Self::mergefield_name(instr)
+                        && !doc_fields.contains(&name)
+                    {
+                        doc_fields.push(name);
+                    }
+                }
+            }
+        }
+        let unknown_fields = doc_fields
+            .iter()
+            .filter(|field| Self::merge_field_column(&merge.headers, field).is_none())
+            .cloned()
+            .collect();
+        MailMergeState {
+            kind: MailMergeKind::from_name(&merge.kind),
+            fields: merge.headers.clone(),
+            records: merge.rows.len(),
+            source_records: merge.source.len(),
+            preview: merge.preview && !merge.rows.is_empty(),
+            record: if merge.rows.is_empty() {
+                0
+            } else {
+                merge.record.min(merge.rows.len() - 1) + 1
+            },
+            doc_fields,
+            unknown_fields,
+            has_merge_fields,
+        }
+    }
+
+    /// Start mail merge as `kind` (engine
+    /// `mailings.start`, batch 29): a session choice,
+    /// no document change, so no revision moves. The
+    /// kind read back is what stands claimed.
+    pub fn set_mail_merge_kind(&mut self, kind: MailMergeKind) -> Result<MailMergeKind, String> {
+        self.session
+            .run(
+                "mailings.start",
+                &serde_json::json!({ "kind": kind.name() }),
+            )
+            .map_err(|e| e.to_string())?;
+        self.mail_merge_state()
+            .kind
+            .ok_or_else(|| "the mail merge kind did not stand".to_string())
+    }
+
+    /// Select recipients from a file (engine
+    /// `mailings.recipients`, batch 29): CSV/TSV/text
+    /// or a spreadsheet workbook, the engine's own
+    /// parsing and limits. `sheet` names the workbook
+    /// sheet after a [`MailMergeRecipients::ChooseSheet`]
+    /// answer. A loaded list rewrites the merge
+    /// fields' shown results (preview values or
+    /// placeholders), so the content revision moves
+    /// with it; a choose-sheet answer loads nothing
+    /// and moves nothing. In a protected document the
+    /// list still loads — session state — and the
+    /// shown results stay as they were, as the engine
+    /// leaves them; preview then refuses there.
+    pub fn load_mail_merge_recipients(
+        &mut self,
+        path: &Path,
+        sheet: Option<&str>,
+    ) -> Result<MailMergeRecipients, String> {
+        let extension = path
+            .extension()
+            .map(|e| e.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(
+            extension.as_str(),
+            "csv" | "tsv" | "txt" | "xlsx" | "xlsm" | "xls" | "ods"
+        ) {
+            return Err(format!(
+                "{}: recipients come from a .csv, .tsv, .txt, .xlsx, .xlsm, .xls, or .ods file",
+                path.display()
+            ));
+        }
+        let mut params = serde_json::json!({ "path": path.to_string_lossy() });
+        if let Some(sheet) = sheet {
+            params["sheet"] = serde_json::json!(sheet);
+        }
+        self.mail_merge_recipients(params)
+    }
+
+    /// Select recipients from CSV text (engine
+    /// `mailings.recipients` `csv`, batch 29): the
+    /// screenshot fixture's list, and any caller that
+    /// already holds the text. Same shown-results
+    /// revision rule as the file form.
+    pub fn load_mail_merge_csv(&mut self, csv: &str) -> Result<MailMergeRecipients, String> {
+        self.mail_merge_recipients(serde_json::json!({ "csv": csv }))
+    }
+
+    fn mail_merge_recipients(
+        &mut self,
+        params: serde_json::Value,
+    ) -> Result<MailMergeRecipients, String> {
+        let out = self
+            .session
+            .run("mailings.recipients", &params)
+            .map_err(|e| e.to_string())?;
+        if out.get("chooseSheet").and_then(serde_json::Value::as_bool) == Some(true) {
+            let sheets = out
+                .get("sheets")
+                .and_then(serde_json::Value::as_array)
+                .map(|sheets| {
+                    sheets
+                        .iter()
+                        .filter_map(|sheet| sheet.as_str().map(str::to_string))
+                        .collect()
+                })
+                .unwrap_or_default();
+            return Ok(MailMergeRecipients::ChooseSheet(sheets));
+        }
+        // The shown merge-field results are document
+        // content the load may have rewritten: layout
+        // and revision-keyed state must describe them.
+        self.change_target = None;
+        self.finish_mutation();
+        let state = self.mail_merge_state();
+        Ok(MailMergeRecipients::Loaded {
+            fields: state.fields,
+            records: state.records,
+            sheet: out
+                .get("sheet")
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string),
+        })
+    }
+
+    /// Insert a merge field at the caret (engine
+    /// `insertField` / `addressBlock` / `greetingLine`
+    /// / `rules`, batch 29), replacing the selection
+    /// as Word does. The field object the insert put
+    /// there is read back and checked against what
+    /// was asked — a neighbouring field the caret
+    /// lands beside never passes for it — and a
+    /// mismatch restores the exact document and
+    /// selection. Inside a generated list's entries,
+    /// or a selection crossing one, refuses: the next
+    /// update would delete the field with the old
+    /// entries. Undoable; a protected document
+    /// refuses through the engine guard.
+    fn insert_merge_field_command(
+        &mut self,
+        id: &str,
+        params: serde_json::Value,
+        what: &str,
+        stands: impl Fn(&str) -> bool,
+    ) -> Result<String, String> {
+        if let Some(blocker) = self.generated_span_blocker(what) {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_replace_blocker(what) {
+            return Err(blocker);
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if let Err(e) = self.session.run(id, &params) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e.to_string());
+        }
+        // The inserted field stands immediately before
+        // the caret the insert left.
+        use wordcraft_engine::doc::InlineObject;
+        let focus = self.session.sel.focus.clone();
+        let inserted = focus
+            .off
+            .checked_sub(wordcraft_engine::doc::para::OBJ.len_utf8())
+            .and_then(|off| {
+                self.session
+                    .doc
+                    .para(focus.story, &focus.path)
+                    .and_then(|para| para.object_at(off))
+            });
+        match inserted {
+            Some(InlineObject::Field { instr, result, .. }) if stands(instr) => {
+                let shown = result.clone();
+                self.change_target = None;
+                self.finish_mutation();
+                Ok(shown)
+            }
+            _ => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                Err("that merge field did not stand — nothing was inserted".into())
+            }
+        }
+    }
+
+    /// Insert `MERGEFIELD field` at the caret (batch
+    /// 29), returning what it shows: the current
+    /// record's value while previewing, `«field»`
+    /// otherwise — read back from the inserted field,
+    /// not assumed. The name is trimmed; empty, over
+    /// 200 characters, or carrying a control
+    /// character refuses before any command runs,
+    /// selection intact. A name the recipient list
+    /// cannot fill still inserts (check-errors names
+    /// it); the shell says so in its status.
+    pub fn insert_merge_field(&mut self, field: &str) -> Result<String, String> {
+        let field = field.trim();
+        if field.is_empty() {
+            return Err("type a merge field name first — for example Name".into());
+        }
+        if field.chars().count() > 200 {
+            return Err("a merge field name here is at most 200 characters".into());
+        }
+        if field
+            .chars()
+            .any(|c| c.is_control() || c == wordcraft_engine::doc::para::OBJ)
+        {
+            return Err("a merge field name is one line, without control characters".into());
+        }
+        let field = field.to_string();
+        self.insert_merge_field_command(
+            "mailings.insertField",
+            serde_json::json!({ "field": field }),
+            "insert a merge field",
+            |instr| Self::mergefield_name(instr).as_deref() == Some(field.as_str()),
+        )
+    }
+
+    /// Insert the address block at the caret (engine
+    /// `mailings.addressBlock`, batch 29), returning
+    /// what it shows for the current record or its
+    /// placeholder.
+    pub fn insert_address_block(&mut self) -> Result<String, String> {
+        self.insert_merge_field_command(
+            "mailings.addressBlock",
+            serde_json::json!({}),
+            "insert an address block",
+            |instr| {
+                instr
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|keyword| keyword.eq_ignore_ascii_case("ADDRESSBLOCK"))
+            },
+        )
+    }
+
+    /// Insert the greeting line at the caret (engine
+    /// `mailings.greetingLine`, batch 29), returning
+    /// what it shows.
+    pub fn insert_greeting_line(&mut self) -> Result<String, String> {
+        self.insert_merge_field_command(
+            "mailings.greetingLine",
+            serde_json::json!({}),
+            "insert a greeting line",
+            |instr| {
+                instr
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|keyword| keyword.eq_ignore_ascii_case("GREETINGLINE"))
+            },
+        )
+    }
+
+    /// Insert a rule at the caret (engine
+    /// `mailings.rules`, batch 29): `NEXT` moves the
+    /// fields after it to the next record, `MERGEREC`
+    /// shows the record number. Returning what it
+    /// shows (empty for `NEXT` outside preview).
+    pub fn insert_merge_rule(&mut self, rule: MailMergeRule) -> Result<String, String> {
+        self.insert_merge_field_command(
+            "mailings.rules",
+            serde_json::json!({ "rule": rule.name() }),
+            "insert a mail merge rule",
+            |instr| {
+                instr
+                    .split_whitespace()
+                    .next()
+                    .is_some_and(|keyword| keyword.eq_ignore_ascii_case(rule.name()))
+            },
+        )
+    }
+
+    /// Preview Results on or off (engine
+    /// `mailings.preview`, batch 29): the merge
+    /// fields show the current record's values, or
+    /// their `«Field»` placeholders again. This
+    /// rewrites field results in the document, so it
+    /// is an edit the engine checkpoints — undo
+    /// steps back through it, and a protected
+    /// document refuses it. No recipients refuses
+    /// before any command runs.
+    pub fn set_mail_merge_preview(&mut self, preview: bool) -> Result<MailMergeState, String> {
+        if self.session.merge.rows.is_empty() {
+            return Err("select recipients first — there is no record to preview".into());
+        }
+        self.run("mailings.preview", serde_json::json!({ "value": preview }))?;
+        Ok(self.mail_merge_state())
+    }
+
+    /// Show record `record` (1-based) in Preview
+    /// Results (engine `mailings.goToRecord`, batch
+    /// 29), clamped to the list as the engine clamps
+    /// it; the state read back names the record that
+    /// stands, never the one asked for past an end.
+    pub fn go_to_mail_merge_record(&mut self, record: usize) -> Result<MailMergeState, String> {
+        if self.session.merge.rows.is_empty() {
+            return Err("select recipients first — there is no record to show".into());
+        }
+        self.run(
+            "mailings.goToRecord",
+            serde_json::json!({ "record": record.max(1) }),
+        )?;
+        Ok(self.mail_merge_state())
+    }
+
+    /// Find the first recipient whose record contains
+    /// `text` (engine `mailings.findRecipient`, batch
+    /// 29) and preview it. No match refuses with the
+    /// record and preview as they were.
+    pub fn find_mail_merge_recipient(&mut self, text: &str) -> Result<MailMergeState, String> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("type text to find in a recipient record first".into());
+        }
+        if text.chars().count() > 200
+            || text
+                .chars()
+                .any(|c| c.is_control() || c == wordcraft_engine::doc::para::OBJ)
+        {
+            return Err("find text here is one line of at most 200 characters".into());
+        }
+        if self.session.merge.rows.is_empty() {
+            return Err("select recipients first — there is no record to find".into());
+        }
+        self.run(
+            "mailings.findRecipient",
+            serde_json::json!({ "text": text }),
+        )?;
+        Ok(self.mail_merge_state())
+    }
+
+    /// Finish & Merge to a `.docx` file (engine
+    /// `mailings.finish` with a path, batch 29): one
+    /// merged copy per record — page breaks between
+    /// letters, none in a directory — or only the
+    /// previewed record when `current_only`. Returns
+    /// how many records merged; a `SKIPIF` that drops
+    /// every record returns 0 and the file holds the
+    /// empty merged document, which the shell must
+    /// say plainly. The template document, its path,
+    /// and its selection stand exactly as they were.
+    ///
+    /// Refuses before writing anything: no kind
+    /// started, a kind this frontend does not finish
+    /// (e-mail, envelopes, labels, normal), no
+    /// recipients, no merge field in the document, a
+    /// merge field the recipient list cannot fill
+    /// (named — finishing would blank it silently), a
+    /// target that is not `.docx`, and the template's
+    /// own file as the target. A protected document
+    /// refuses through the engine guard.
+    pub fn finish_mail_merge(&mut self, path: &Path, current_only: bool) -> Result<usize, String> {
+        let state = self.mail_merge_state();
+        match state.kind {
+            Some(MailMergeKind::Letters | MailMergeKind::Directory) => {}
+            Some(kind) => {
+                return Err(format!(
+                    "this is a {} merge — finishing it is not wired here; \
+                     choose Letters or Directory to finish to a file",
+                    kind.label()
+                ));
+            }
+            None => {
+                return Err("start mail merge first — choose Letters or Directory".into());
+            }
+        }
+        if state.records == 0 {
+            return Err("select recipients first — there are no records to merge".into());
+        }
+        if !state.has_merge_fields {
+            return Err("no merge fields in the document — insert one before finishing".into());
+        }
+        if !state.unknown_fields.is_empty() {
+            return Err(format!(
+                "merge field{} {} not in the recipient list — fix the field or the list before finishing",
+                if state.unknown_fields.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                },
+                state
+                    .unknown_fields
+                    .iter()
+                    .map(|field| format!("«{field}»"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if path
+            .extension()
+            .is_none_or(|e| !e.to_string_lossy().eq_ignore_ascii_case("docx"))
+        {
+            return Err(format!(
+                "{}: the merged document is written as .docx",
+                path.display()
+            ));
+        }
+        if let Some(template) = &self.path {
+            let same = template == path
+                || matches!(
+                    (template.canonicalize(), path.canonicalize()),
+                    (Ok(a), Ok(b)) if a == b
+                );
+            if same {
+                return Err("that is this document's own file — the merged document \
+                     needs a different file, so the template stands"
+                    .into());
+            }
+        }
+        let out = self
+            .session
+            .run(
+                "mailings.finish",
+                &serde_json::json!({
+                    "path": path.to_string_lossy(),
+                    "records": if current_only { "current" } else { "all" },
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+        let records = out
+            .get("records")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| "the merge did not report its record count".to_string())?;
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(records as usize),
+            _ => Err(format!(
+                "the merged document was not written to {}",
+                path.display()
+            )),
+        }
+    }
+
     // --- Bibliography and citations (batch 26): the
     // engine's `references.sources` /
     // `references.citation` / `references.citationStyle`
@@ -11448,6 +12163,14 @@ mod authorities_tests;
 /// round-trip.
 #[cfg(test)]
 mod equation_tests;
+
+/// Batch 29 mail merge tests: recipient loading,
+/// merge field / address block / greeting line /
+/// rule insert, preview and record navigation,
+/// refusal and protected honesty, finish to a file,
+/// header fields, `.docx` round-trip.
+#[cfg(test)]
+mod mail_merge_tests;
 
 #[cfg(test)]
 mod tests {
