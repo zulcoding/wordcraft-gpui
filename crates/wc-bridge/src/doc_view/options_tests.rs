@@ -1245,6 +1245,27 @@ fn save_folder_refusals_change_nothing() {
             .is_err(),
         "a control character refuses"
     );
+    // Dot PR #65 P2: two real sibling
+    // folders differing only in terminal
+    // whitespace — setting the
+    // trailing-space one refuses rather
+    // than persisting its sibling, and
+    // leading whitespace refuses too.
+    let drafts = folder.join("Drafts");
+    let drafts_space = folder.join("Drafts ");
+    std::fs::create_dir_all(&drafts).unwrap();
+    std::fs::create_dir_all(&drafts_space).unwrap();
+    assert!(drafts.is_dir() && drafts_space.is_dir());
+    assert!(
+        v.set_default_file_location(Some(&drafts_space.to_string_lossy()))
+            .is_err(),
+        "a trailing-space folder refuses, never its sibling"
+    );
+    assert!(
+        v.set_default_file_location(Some(&format!(" {}", folder.to_string_lossy())))
+            .is_err(),
+        "leading whitespace refuses"
+    );
     assert_eq!(v.preferences_snapshot(), record);
     assert_eq!(v.content_revision(), revision);
     assert_eq!(

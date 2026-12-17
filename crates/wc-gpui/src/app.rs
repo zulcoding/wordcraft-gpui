@@ -3484,6 +3484,15 @@ struct TextField {
     text: String,
     cursor: usize,
     anchor: Option<usize>,
+    /// Monotonic edit count (batch 48,
+    /// Dot PR #65 P3): every insert /
+    /// backspace / delete bumps it, even
+    /// one that returns the text to
+    /// exactly its old value, so an
+    /// asynchronous result bound to an
+    /// earlier generation can tell a
+    /// newer draft from the one it saw.
+    edit_generation: u64,
 }
 
 impl TextField {
@@ -3493,6 +3502,7 @@ impl TextField {
             text,
             cursor,
             anchor: None,
+            edit_generation: 0,
         }
     }
 
@@ -3520,6 +3530,7 @@ impl TextField {
     /// stripped: the bar is single-line, so a pasted
     /// paragraph cannot smuggle a multi-line query in.
     fn insert(&mut self, text: &str) {
+        self.edit_generation = self.edit_generation.wrapping_add(1);
         let clean: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
         if let Some(range) = self.selected_range() {
             self.text.replace_range(range.clone(), &clean);
@@ -3532,6 +3543,7 @@ impl TextField {
     }
 
     fn backspace(&mut self) {
+        self.edit_generation = self.edit_generation.wrapping_add(1);
         if let Some(range) = self.selected_range() {
             self.cursor = range.start;
             self.text.replace_range(range, "");
@@ -3548,6 +3560,7 @@ impl TextField {
     }
 
     fn delete(&mut self) {
+        self.edit_generation = self.edit_generation.wrapping_add(1);
         if let Some(range) = self.selected_range() {
             self.cursor = range.start;
             self.text.replace_range(range, "");
@@ -4455,6 +4468,7 @@ struct SaveFolderBrowsePin {
     panel_instance: u64,
     request: u64,
     draft: String,
+    draft_generation: u64,
 }
 
 /// Which picture-panel field holds keyboard focus
@@ -12277,6 +12291,20 @@ impl Shell {
             self.caret_on.set(true);
             return;
         }
+        // Leading / trailing whitespace
+        // cannot be stored exactly (Dot
+        // PR #65 P2): a browsed folder
+        // named `Drafts ` must never
+        // persist its `Drafts` sibling, so
+        // the shell refuses before the
+        // bridge act, draft standing.
+        if typed != typed.trim() {
+            self.status =
+                "That folder path carries leading or trailing spaces and cannot be stored exactly — remove surrounding spaces, or rename a folder whose name ends with a space; nothing changed"
+                    .into();
+            self.caret_on.set(true);
+            return;
+        }
         let outcome = self
             .doc
             .borrow_mut()
@@ -12304,7 +12332,7 @@ impl Shell {
         let outcome = self.doc.borrow_mut().set_default_file_location(None);
         let result = outcome.map(|_| {
             format!(
-                "Default file location cleared — Save As starts in the working folder{}",
+                "Default file location cleared — Save As starts beside the document, or in the working folder when it has no folder{}",
                 self.persist_preferences("options")
             )
         });
@@ -12363,6 +12391,7 @@ impl Shell {
             panel_instance: panel.instance,
             request: panel.options_save_folder_browse_request,
             draft: panel.options_save_folder.text.clone(),
+            draft_generation: panel.options_save_folder.edit_generation,
         })
     }
 
@@ -12398,6 +12427,7 @@ impl Shell {
             && panel.instance == pin.panel_instance
             && panel.options_save_folder_browse_request == pin.request
             && panel.options_save_folder.text == pin.draft
+            && panel.options_save_folder.edit_generation == pin.draft_generation
         {
             panel.options_save_folder = TextField::new(path.to_string());
             panel.field = LinksField::SaveFolder;
@@ -24411,12 +24441,12 @@ LinksMode::AutoCorrect => {
                                     })
                                     .child(match &standing {
                                         Some(folder) if standing_unusable => format!(
-                                            "Default file location: {folder} — that saved folder cannot start Save As here (it must stand as an existing local folder), so Save As starts in the working folder until another is set"
+                                            "Default file location: {folder} — that saved folder cannot start Save As here (it must stand as an existing local folder), so Save As starts beside the document, or in the working folder when it has no folder, until another is set"
                                         ),
                                         Some(folder) => {
                                             format!("Default file location: {folder}")
                                         }
-                                        None => "Default file location: none set — Save As starts in the working folder (or beside the document, when it has a folder)"
+                                        None => "Default file location: none set — Save As starts beside the document, or in the working folder when it has no folder"
                                             .to_string(),
                                     }),
                             );
@@ -39041,6 +39071,30 @@ mod tests {
         };
         let status =
             |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        let temp = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(draft(cx), temp);
+
+        // Edit and return to exactly the
+        // old text while a request is
+        // pending: the edit generation
+        // moved, so the old result still
+        // fills nothing (Dot PR #65 P3).
+        click(cx, "options-save-folder-field");
+        let stale = view
+            .update(cx, |shell, _| shell.options_save_folder_browse_pin())
+            .expect("browse pin captured");
+        for keys in ["x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(draft(cx), temp, "the draft returned to its old text");
+        view.update(cx, |shell, cx| {
+            shell.options_save_folder_browse_path(Path::new("/browsed-edit-return"), &stale);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(draft(cx), temp);
+        assert!(status(cx).contains("draft changed"), "{}", status(cx));
 
         // A newer draft survives the older
         // request landing.
@@ -39115,5 +39169,98 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(draft(cx), "/browsed-final");
         assert!(status(cx).contains("typed"), "{}", status(cx));
+    }
+
+    /// Dot PR #65 P2: Browse picks a real
+    /// folder whose name ends with a space
+    /// while its trimmed sibling also
+    /// stands — Use this folder refuses
+    /// explicitly rather than persisting
+    /// the sibling: standing folder,
+    /// exact draft, and saved bytes all
+    /// stand.
+    #[gpui::test]
+    fn gpui_options_save_folder_browsed_trailing_space_refuses(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-batch48-trailing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("Drafts")).unwrap();
+        std::fs::create_dir_all(dir.join("Drafts ")).unwrap();
+        let path = dir.join("preferences.json");
+        let temp = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut source = DocumentView::sample();
+        source.set_default_file_location(Some(&temp)).unwrap();
+        save_preferences(&path, &source.preferences_snapshot()).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+        let picked = dir.join("Drafts ").to_string_lossy().into_owned();
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                None,
+                Some(path.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx, "toolbar-Options");
+        click(cx, "options-section-save");
+        // The picker lands the exact path,
+        // trailing space and all.
+        let pin = view
+            .update(cx, |shell, _| shell.options_save_folder_browse_pin())
+            .expect("browse pin captured");
+        view.update(cx, |shell, cx| {
+            shell.options_save_folder_browse_path(Path::new(&picked), &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .unwrap()
+                .options_save_folder
+                .text
+                .clone()),
+            picked,
+            "Browse fills the exact picked path"
+        );
+        click(cx, "options-save-folder-use");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.options_state.clone())
+                .expect("options captured")
+                .expect("options stand")
+                .default_file_location),
+            Some(temp),
+            "the sibling was not persisted"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .unwrap()
+                .options_save_folder
+                .text
+                .clone()),
+            picked,
+            "the exact refused draft stands"
+        );
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("trailing spaces"), "{status}");
+        assert!(status.contains("nothing changed"), "{status}");
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

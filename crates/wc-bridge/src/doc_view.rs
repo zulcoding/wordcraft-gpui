@@ -17438,7 +17438,10 @@ impl DocumentView {
     /// before the command runs, never
     /// read back from the act. A value
     /// this bridge cannot name exactly —
-    /// overlong, control characters, a
+    /// overlong, control characters,
+    /// leading or trailing whitespace
+    /// (a browsed `Drafts ` must never
+    /// persist its `Drafts` sibling), a
     /// `~/` with no home folder known —
     /// refuses before any command runs.
     /// No document edit and no undo step,
@@ -17452,10 +17455,27 @@ impl DocumentView {
         let chosen = match folder {
             None => None,
             Some(raw) => {
-                let raw = raw.trim();
-                if raw.is_empty() || raw.eq_ignore_ascii_case("auto") {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
                     None
                 } else {
+                    // A path carrying leading
+                    // or trailing whitespace
+                    // cannot be named exactly
+                    // through the engine's
+                    // trimming command (Dot
+                    // PR #65 P2): a browsed
+                    // folder named `Drafts `
+                    // must never persist its
+                    // `Drafts` sibling. Refuse
+                    // before any command runs.
+                    if raw != trimmed {
+                        return Err(
+                            "the default file location cannot stand with leading or trailing spaces — remove surrounding spaces, or rename a folder whose name ends with a space; nothing changed"
+                                .into(),
+                        );
+                    }
+                    let raw = trimmed;
                     if raw.chars().count() > 4096 || raw.chars().any(char::is_control) {
                         return Err(
                             "the default file location is a folder path of at most 4,096 characters with no control characters — nothing changed"

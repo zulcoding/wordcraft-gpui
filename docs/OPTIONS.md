@@ -248,20 +248,28 @@ persists the record between runs (batch
   reserved `auto` sentinel in any case
   — *Clear* is the only act that
   forgets the folder (Dot PR #65 P2).
-  A saved folder that has since gone,
-  and a restored relative or network
-  value typing would refuse, still read
-  as saved exactly as stored, the
-  section warns, and the dialogs fall
-  back to the working folder while it
-  does not stand eligible — never
-  silently rewritten, and a rejected
-  path class is never probed on the
-  filesystem to learn it is one. A
-  delayed *Browse…* result fills the
-  field only for the panel instance
-  and draft that asked;
-  a newer draft stands untouched. The
+  A path with leading or trailing
+  spaces refuses too, rather than
+  persisting a trimmed sibling of a
+  browsed folder whose name ends with
+  a space. A saved folder that has
+  since gone, and a restored relative
+  or network value typing would
+  refuse, still read as saved exactly
+  as stored, the section warns, and
+  the dialogs start beside the
+  document, or in the working folder
+  when it has no folder, while it does
+  not stand eligible — never silently
+  rewritten, and a rejected path class
+  is never probed on the filesystem to
+  learn it is one. A delayed
+  *Browse…* result fills the field
+  only for the panel instance, request,
+  and draft edit generation that asked;
+  a newer draft stands untouched, even
+  one edited back to the same text.
+  The
   Open picker takes no starting folder
   in this frontend (GPUI's
   `prompt_for_paths` has none), so it
