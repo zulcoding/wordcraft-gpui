@@ -269,12 +269,14 @@ pub struct ThemeState {
     /// visible on every section, and
     /// whether a toggle can take effect
     /// beside the borders as they now
-    /// stand. Where sections differ, or
-    /// inner borders stand beside the
-    /// sides, every side is disabled —
-    /// there is no one standing record a
-    /// toggle could keep the other sides
-    /// of — with the reason stated in
+    /// stand. Where sections differ, inner
+    /// borders stand beside the sides, or
+    /// an imported record stands that the
+    /// engine sides form cannot carry
+    /// exactly (Dot PR #75), every side is
+    /// disabled — a toggle there could
+    /// only rewrite sides it does not
+    /// state — with the reason stated in
     /// the row, never offered and then
     /// refused.
     pub border_sides: Vec<BorderSideChoice>,
@@ -394,8 +396,14 @@ pub struct BorderWidthChoice {
 /// it can take effect beside the borders
 /// as they now stand. `enabled` is false
 /// exactly where the sections' border
-/// records differ or inner borders stand
-/// beside the sides: a toggle there could
+/// records differ, inner borders stand
+/// beside the sides, or a standing side
+/// cannot be carried exactly by the
+/// engine sides form — a width outside
+/// its 0.25–6 pt, an inset other than
+/// its 24 pt, or a recorded side that
+/// paints nothing beside a standing one
+/// (Dot PR #75): a toggle there could
 /// only replace a record it does not
 /// state, so the row disables the sides
 /// with the reason beside them (as the
@@ -15946,10 +15954,16 @@ impl DocumentView {
         // the sides that paint on every
         // section, and it decides whether a
         // toggle can stand beside the record
-        // at all — mixed or inner borders
-        // disable every side, exactly where
-        // the side act would refuse.
+        // at all — mixed or inner borders,
+        // and an imported record the sides
+        // form cannot carry exactly (Dot
+        // PR #75), disable every side,
+        // exactly where the side act would
+        // refuse. The checked sides still
+        // state the record as it paints.
         let border_sides_standing = self.border_sides_standing();
+        let border_sides_enabled =
+            border_sides_standing.is_some_and(|sides| Self::border_sides_toggleable(&sides));
         Ok(ThemeState {
             current: settings.theme_name.clone(),
             themes,
@@ -16018,7 +16032,7 @@ impl DocumentView {
                     label: label.to_string(),
                     standing: border_sides_standing
                         .is_some_and(|sides| sides[index].is_some_and(|line| line.is_visible())),
-                    enabled: border_sides_standing.is_some(),
+                    enabled: border_sides_enabled,
                 })
                 .collect(),
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
@@ -16167,6 +16181,53 @@ impl DocumentView {
             }
         }
         standing
+    }
+
+    /// Whether a side toggle can keep the
+    /// standing record exactly (Dot
+    /// PR #75): the engine sides form
+    /// carries a line's style and colour
+    /// whole, but holds its width to
+    /// 0.25–6 pt and lays it 24 pt from
+    /// the page edge, and it has no form
+    /// for a recorded side that paints
+    /// nothing. So where a side paints,
+    /// every recorded side must already
+    /// stand in that form — visible, in
+    /// width, at the inset — or toggling
+    /// one side would silently rewrite
+    /// the others (an imported 12 pt box
+    /// at a 10 pt inset came back 6 pt at
+    /// 24 pt, and off/on never restored
+    /// it). Such a record stands checked
+    /// as it paints, with every side
+    /// disabled and the act refusing
+    /// without mutation; a whole-record
+    /// act (Box, None, style, width, or
+    /// colour) is the way in, as its row
+    /// states. Where no side paints, a
+    /// first toggle lays the standard
+    /// line alone: no standing line is
+    /// rewritten, and the invisible
+    /// record it replaces painted
+    /// nothing on any side.
+    fn border_sides_toggleable(
+        standing: &[Option<wordcraft_engine::doc::props::Border>; 4],
+    ) -> bool {
+        if !standing
+            .iter()
+            .any(|line| line.is_some_and(|line| line.is_visible()))
+        {
+            return true;
+        }
+        standing.iter().all(|line| match line {
+            None => true,
+            Some(line) => {
+                line.is_visible()
+                    && (0.25..=6.0).contains(&line.width)
+                    && line.space.to_bits() == 24.0f32.to_bits()
+            }
+        })
     }
 
     /// The uniform page border box as it
@@ -16984,29 +17045,36 @@ impl DocumentView {
     /// style, width, and recorded colour
     /// — or the standard single 1 pt
     /// automatic line where no side
-    /// paints, so toggling the fourth
-    /// side of a box off and on restores
-    /// the box exactly. The other sides
-    /// keep their line as recorded, laid
-    /// 24 pt from the page edge as the
-    /// engine command lays them, widths
-    /// held to the command's 0.25–6 pt;
-    /// a recorded side that paints
-    /// nothing — a `nil` line, a zero,
-    /// negative, or NaN width — is
-    /// dropped beside the act, never
-    /// carried into a width the command
-    /// would paint. Toggling the last
-    /// standing side off leaves no page
-    /// borders. Where the sections'
-    /// records differ, or inner borders
-    /// stand beside the sides, the act
-    /// refuses with nothing changed —
-    /// the row disables the sides there,
-    /// so this refusal is the guard
-    /// behind a disabled button — and a
-    /// side the panel does not offer
-    /// refuses likewise. One undo step,
+    /// paints, so toggling a box side off
+    /// and on restores the box exactly.
+    /// The other sides keep their line
+    /// exactly as recorded — style,
+    /// width, colour, and inset alike,
+    /// differing imported lines included
+    /// where they stand in the form the
+    /// engine command carries (visible,
+    /// 0.25–6 pt, 24 pt from the page
+    /// edge). A record outside that form
+    /// — an imported 12 pt box at a
+    /// 10 pt inset, a recorded side that
+    /// paints nothing beside a standing
+    /// one — refuses with nothing
+    /// changed (Dot PR #75): the command
+    /// could only rewrite the sides the
+    /// toggle does not state, and off/on
+    /// could never restore them. Where
+    /// no side paints, a first toggle
+    /// lays the standard line alone.
+    /// Toggling the last standing side
+    /// off leaves no page borders. Where
+    /// the sections' records differ, or
+    /// inner borders stand beside the
+    /// sides, the act refuses likewise —
+    /// the row disables the sides in
+    /// every refusal case, so this is the
+    /// guard behind a disabled button —
+    /// and a side the panel does not
+    /// offer refuses likewise. One undo step,
     /// held after the act to the sides
     /// standing exactly as left on every
     /// section and the theme unmoved; a
@@ -17030,26 +17098,24 @@ impl DocumentView {
                  a style, width, or colour first; nothing changed"
                 .into());
         };
-        // A kept side as the engine sides
-        // form lays it: the recorded style
-        // and colour, the width held to
-        // the command's clamp, 24 pt from
-        // the page edge. A side that
-        // paints nothing is dropped: the
-        // form would otherwise record it
-        // at a default or clamped width
-        // and paint a line nobody asked
-        // for (a NaN width is not even a
-        // JSON number the command could
-        // read).
-        let kept = |line: Option<Border>| {
-            line.filter(|line| line.is_visible()).map(|line| Border {
-                style: line.style,
-                width: line.width.clamp(0.25, 6.0),
-                color: line.color,
-                space: 24.0,
-            })
-        };
+        if !Self::border_sides_toggleable(&standing) {
+            return Err("imported page borders stand that a side toggle \
+                 cannot preserve exactly — a width outside 0.25–6 pt, an \
+                 inset other than 24 pt, or a recorded side that paints \
+                 nothing beside a standing side; apply Box, None, a \
+                 style, width, or colour first; nothing changed"
+                .into());
+        }
+        // A kept side exactly as recorded:
+        // toggleable above means every
+        // standing line already stands in
+        // the form the engine sides form
+        // carries, so keeping it is the
+        // identity, never a clamp or a new
+        // inset. Where no side paints, the
+        // invisible record drops beside
+        // the first standard line.
+        let kept = |line: Option<Border>| line.filter(|line| line.is_visible());
         let mut expected = standing.map(kept);
         expected[index] = match kept(standing[index]) {
             // Standing visible: off.

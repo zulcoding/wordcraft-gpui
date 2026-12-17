@@ -2920,36 +2920,167 @@ fn page_border_sides_paint_on_every_section() {
         "no side paints after the last toggle off"
     );
 
-    // An imported per-side record stands
-    // as stored: differing lines checked
-    // where they paint, a `nil` side
-    // unchecked, and a toggle keeps the
-    // standing lines (laid at 24 pt),
-    // adds the new side in the first
-    // standing line, and drops the
-    // recorded side that paints nothing.
+    // Dot PR #75: an imported uniform
+    // 12 pt box at a 10 pt inset stands
+    // checked as it paints, but every
+    // side stands disabled and a toggle
+    // refuses with nothing changed — the
+    // engine sides form could only
+    // rewrite the other sides to 6 pt at
+    // 24 pt, and off/on could never
+    // restore the imported box. A
+    // whole-record act is the way in.
+    let mut imported_box = view("Body text");
+    let end = imported_box.session.doc.sections()[0].0;
+    let imported_line = Border {
+        style: BorderStyle::Single,
+        width: 12.0,
+        color: None,
+        space: 10.0,
+    };
+    imported_box.session.doc.section_mut(end).page_borders = Some(Borders::box_(imported_line));
+    assert_eq!(
+        imported_box.themes().unwrap().page_borders,
+        PageBordersStanding::Uniform
+    );
+    assert_eq!(standing_sides(&mut imported_box), [true, true, true, true]);
+    assert!(
+        sides(&mut imported_box)
+            .iter()
+            .all(|(_, _, enabled)| !enabled),
+        "an imported box a toggle cannot preserve disables every side"
+    );
+    let revision = imported_box.content_revision();
+    for side in ["bottom", "top"] {
+        let err = imported_box.apply_page_border_side(side).unwrap_err();
+        assert!(err.contains("cannot preserve exactly"), "{side}: {err}");
+        assert!(err.contains("nothing changed"), "{side}: {err}");
+    }
+    assert_eq!(imported_box.content_revision(), revision);
+    assert_eq!(
+        imported_box.session.doc.sections()[0].1.page_borders,
+        Some(Borders::box_(imported_line)),
+        "both refused clicks leave the imported box exactly as stored"
+    );
+    assert!(imported_box.apply_page_borders(true).unwrap());
+    assert!(
+        sides(&mut imported_box)
+            .iter()
+            .all(|(_, _, enabled)| *enabled),
+        "the whole-record Box act re-enables the sides"
+    );
+
+    // Each way a standing record can
+    // fall outside the form the engine
+    // sides form carries refuses alone:
+    // removing any one guard — width
+    // above the clamp, inset off 24 pt,
+    // width under the floor, a recorded
+    // side that paints nothing beside a
+    // standing one, a NaN width — lets
+    // its case rewrite a side the toggle
+    // does not state.
+    let canonical = Border {
+        style: BorderStyle::Single,
+        width: 1.0,
+        color: None,
+        space: 24.0,
+    };
+    for (name, top) in [
+        (
+            "over-wide",
+            Border {
+                width: 12.0,
+                ..canonical
+            },
+        ),
+        (
+            "off-inset",
+            Border {
+                space: 10.0,
+                ..canonical
+            },
+        ),
+        (
+            "sub-floor",
+            Border {
+                width: 0.1,
+                ..canonical
+            },
+        ),
+        (
+            "nil beside standing",
+            Border {
+                style: BorderStyle::None,
+                ..canonical
+            },
+        ),
+        (
+            "NaN width",
+            Border {
+                width: f32::NAN,
+                ..canonical
+            },
+        ),
+    ] {
+        let mut v = view("Body text");
+        let end = v.session.doc.sections()[0].0;
+        let record = Borders {
+            top: Some(top),
+            left: Some(canonical),
+            ..Borders::default()
+        };
+        v.session.doc.section_mut(end).page_borders = Some(record);
+        assert!(
+            sides(&mut v).iter().all(|(_, _, enabled)| !enabled),
+            "{name}: every side stands disabled"
+        );
+        let revision = v.content_revision();
+        let err = v.apply_page_border_side("bottom").unwrap_err();
+        assert!(err.contains("nothing changed"), "{name}: {err}");
+        assert_eq!(v.content_revision(), revision, "{name}");
+        let after = v.session.doc.sections()[0]
+            .1
+            .page_borders
+            .expect("record stands");
+        assert_eq!(after.left, Some(canonical), "{name}: left unmoved");
+        assert_eq!(after.bottom, None, "{name}: no side laid");
+        assert_eq!(
+            after
+                .top
+                .map(|line| (line.style, line.width.to_bits(), line.space.to_bits())),
+            Some((top.style, top.width.to_bits(), top.space.to_bits())),
+            "{name}: the incompatible side stands bit for bit"
+        );
+    }
+
+    // An imported per-side record in the
+    // form the command carries stands as
+    // stored: differing lines checked
+    // where they paint, and a toggle
+    // keeps each standing line exactly —
+    // style, width, colour, and inset —
+    // adding the new side in the first
+    // standing line.
     let mut imported = view("Body text");
     let end = imported.session.doc.sections()[0].0;
+    let top_line = Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 24.0,
+    };
+    let left_line = Border {
+        style: BorderStyle::Single,
+        width: 1.0,
+        color: Some(Rgb(0x2E, 0x75, 0xB6)),
+        space: 24.0,
+    };
     imported.session.doc.section_mut(end).page_borders = Some(Borders {
-        top: Some(Border {
-            style: BorderStyle::Dashed,
-            width: 2.0,
-            color: Some(Rgb(0xC0, 0x00, 0x00)),
-            space: 10.0,
-        }),
-        left: Some(Border {
-            style: BorderStyle::Single,
-            width: 1.0,
-            color: Some(Rgb(0x2E, 0x75, 0xB6)),
-            space: 10.0,
-        }),
+        top: Some(top_line),
+        left: Some(left_line),
         bottom: None,
-        right: Some(Border {
-            style: BorderStyle::None,
-            width: 1.0,
-            color: None,
-            space: 24.0,
-        }),
+        right: None,
         between: None,
         inside_v: None,
     });
@@ -2964,26 +3095,14 @@ fn page_border_sides_paint_on_every_section() {
         .1
         .page_borders
         .expect("record stands");
+    assert_eq!(record.top, Some(top_line), "the top side stands exact");
+    assert_eq!(record.left, Some(left_line), "the left side stands exact");
     assert_eq!(
-        record.top,
-        Some(Border {
-            style: BorderStyle::Dashed,
-            width: 2.0,
-            color: Some(Rgb(0xC0, 0x00, 0x00)),
-            space: 24.0,
-        }),
-        "the top side keeps its line, laid at 24 pt"
-    );
-    assert_eq!(
-        record.left.map(|line| (line.style, line.width, line.color)),
-        Some((BorderStyle::Single, 1.0, Some(Rgb(0x2E, 0x75, 0xB6)))),
-        "the left side keeps its own line beside it"
-    );
-    assert_eq!(
-        record.bottom, record.top,
+        record.bottom,
+        Some(top_line),
         "the new side takes the standing line"
     );
-    assert_eq!(record.right, None, "the recorded nil side is dropped");
+    assert_eq!(record.right, None);
     assert_eq!(
         paints(&mut imported, 0, LineStroke::BorderDashed, 2.0),
         (true, false, true, false),
@@ -2994,61 +3113,27 @@ fn page_border_sides_paint_on_every_section() {
         (false, true, false, false),
         "the left side alone paints solid at 1 pt"
     );
-    // Undo restores the imported record
-    // whole, nil side and 10 pt inset
-    // included.
+    // Off and on restores the record
+    // exactly, and undo walks it back.
+    assert!(imported.apply_page_border_side("bottom").unwrap());
+    assert!(imported.apply_page_border_side("bottom").unwrap());
+    let record = imported.session.doc.sections()[0]
+        .1
+        .page_borders
+        .expect("record stands");
+    assert_eq!(record.top, Some(top_line));
+    assert_eq!(record.left, Some(left_line));
+    assert_eq!(record.bottom, Some(top_line));
+    imported.undo().unwrap();
+    imported.undo().unwrap();
     imported.undo().unwrap();
     let record = imported.session.doc.sections()[0]
         .1
         .page_borders
         .expect("record stands");
-    assert_eq!(record.top.map(|line| line.space), Some(10.0));
-    assert_eq!(record.right.map(|line| line.style), Some(BorderStyle::None));
-
-    // A hostile record: a NaN-width side
-    // paints nothing and checks nothing,
-    // an over-wide side stands as stored
-    // — and a toggle drops the NaN side
-    // rather than painting it at a
-    // default width, holding the kept
-    // and added sides to the command's
-    // 6 pt clamp.
-    let mut hostile = view("Body text");
-    let end = hostile.session.doc.sections()[0].0;
-    hostile.session.doc.section_mut(end).page_borders = Some(Borders {
-        top: Some(Border {
-            style: BorderStyle::Single,
-            width: f32::NAN,
-            color: None,
-            space: 24.0,
-        }),
-        left: Some(Border {
-            style: BorderStyle::Dashed,
-            width: 12.0,
-            color: Some(Rgb(0xC0, 0x00, 0x00)),
-            space: 10.0,
-        }),
-        ..Borders::default()
-    });
-    assert_eq!(standing_sides(&mut hostile), [false, true, false, false]);
-    assert!(hostile.apply_page_border_side("right").unwrap());
-    assert_eq!(standing_sides(&mut hostile), [false, true, false, true]);
-    let record = hostile.session.doc.sections()[0]
-        .1
-        .page_borders
-        .expect("record stands");
-    assert_eq!(record.top, None, "the NaN side is dropped, never painted");
-    assert_eq!(
-        record.left.map(|line| (line.width, line.space)),
-        Some((6.0, 24.0)),
-        "the kept side is held to the clamp at 24 pt"
-    );
-    assert_eq!(record.right, record.left);
-    assert_eq!(
-        paints(&mut hostile, 0, LineStroke::BorderDashed, 6.0),
-        (false, true, false, true),
-        "left and right paint dashed at the clamped 6 pt"
-    );
+    assert_eq!(record.top, Some(top_line));
+    assert_eq!(record.left, Some(left_line));
+    assert_eq!(record.bottom, None);
 
     // A recorded box that paints nothing,
     // and an empty record, stand with no

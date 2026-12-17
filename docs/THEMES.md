@@ -357,23 +357,34 @@ stands at the click.
   where no side paints), so a box
   side off and on restores the box
   exactly. The other sides keep their
-  line as recorded — differing
-  imported lines included — laid
-  24 pt from the page edge with
-  widths held to the command's
-  0.25–6 pt; a recorded side that
-  paints nothing (a `nil` line, a
-  zero, negative, or NaN width) is
-  dropped beside the act, never
-  painted at a default width.
-  Toggling the last side off leaves
-  no page borders. Where the
+  line exactly as recorded — style,
+  width, colour, and inset alike,
+  differing imported lines included
+  where they stand in the form the
+  command carries (visible, 0.25–6 pt,
+  24 pt from the page edge). A record
+  outside that form — an imported
+  12 pt box at a 10 pt inset, a
+  recorded side that paints nothing
+  (`nil`, zero, negative, or NaN
+  width) beside a standing one —
+  stands checked as it paints with
+  every side disabled and the reason
+  in the row, and a toggle refuses
+  with nothing changed (Dot PR #75):
+  the command could only rewrite the
+  sides the toggle does not state,
+  and off/on could never restore
+  them. Where no side paints, a first
+  toggle lays the standard line
+  alone. Toggling the last side off
+  leaves no page borders. Where the
   sections' records differ, or inner
   borders stand beside the sides,
-  every side stands disabled with the
-  reason in the row and the act
-  refuses with nothing changed, as a
-  side the panel does not offer does;
+  every side likewise stands disabled
+  and the act refuses with nothing
+  changed, as a side the panel does
+  not offer does;
   a style, width, or colour act over
   per-side borders still replaces
   them whole, as its row states.

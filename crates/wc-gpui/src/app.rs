@@ -11244,8 +11244,11 @@ impl Shell {
     /// lands; the bridge re-verifies the
     /// side against the offered list and
     /// refuses where mixed or inner
-    /// borders stand. The other sides
-    /// keep their line beside it.
+    /// borders stand, or an imported
+    /// record a toggle cannot preserve
+    /// exactly (Dot PR #75). The other
+    /// sides keep their line exactly
+    /// beside it.
     fn themes_page_border_side_click(&mut self, side: String, label: String, standing: bool) {
         if !self.links_pin_current() {
             return;
@@ -23837,21 +23840,28 @@ impl Render for Shell {
                             // side that paints
                             // nothing checks no
                             // button. A toggle keeps
-                            // the other sides' line,
-                            // lays the sides 24 pt
-                            // from the page edge,
-                            // and a side going on
-                            // takes the standing
-                            // line (the standard
-                            // line where none
-                            // paints). Where the
-                            // sections differ or
-                            // inner borders stand,
-                            // every side stands
-                            // disabled with the
-                            // reason in the row —
-                            // never offered and
-                            // then refused — and
+                            // the other sides' line
+                            // exactly, and a side
+                            // going on takes the
+                            // standing line (the
+                            // standard line where
+                            // none paints), so off
+                            // and on restores the
+                            // record. Where the
+                            // sections differ, inner
+                            // borders stand, or an
+                            // imported record stands
+                            // a toggle cannot
+                            // preserve exactly (a
+                            // width outside
+                            // 0.25–6 pt, an inset
+                            // other than 24 pt — Dot
+                            // PR #75), every side
+                            // stands checked as it
+                            // paints but disabled,
+                            // with the reason in the
+                            // row — never offered
+                            // and then refused — and
                             // the bridge refuses
                             // all the same.
                             let mut row = div()
@@ -23872,8 +23882,7 @@ impl Render for Shell {
                                     format!(
                                         "{} the {} page border side on every \
                                          section (one undo step; the other \
-                                         sides keep their line, 24 pt from \
-                                         the page edge)",
+                                         sides keep their line exactly)",
                                         if choice.standing {
                                             "Remove"
                                         } else {
@@ -23883,9 +23892,10 @@ impl Render for Shell {
                                     )
                                 } else {
                                     format!(
-                                        "Page border side {} — mixed or inner \
-                                         borders stand; apply Box, None, a \
-                                         style, width, or colour first",
+                                        "Page border side {} — borders stand \
+                                         that a side toggle cannot preserve \
+                                         exactly; apply Box, None, a style, \
+                                         width, or colour first",
                                         choice.label
                                     )
                                 };
@@ -23926,8 +23936,9 @@ impl Render for Shell {
                             }
                             if state.border_sides.iter().any(|c| !c.enabled) {
                                 row = row.child(div().child(
-                                    "(mixed or inner borders stand — sides \
-                                     are unavailable; apply Box, None, a \
+                                    "(borders stand that a side toggle \
+                                     cannot preserve exactly — sides are \
+                                     unavailable; apply Box, None, a \
                                      style, width, or colour first)",
                                 ));
                             }
