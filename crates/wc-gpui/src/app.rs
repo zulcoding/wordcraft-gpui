@@ -25,8 +25,9 @@ use wc_bridge::doc_view::{
     EquationFormat, EquationState, FONT_SIZES, FiguresOptions, FiguresState, FindStatus, FontColor,
     FontFamilies, FontState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState,
     IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PROOFING_LANGUAGES,
-    PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind, ProofingState,
+    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS,
+    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
+    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
     SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
     UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
@@ -321,6 +322,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Mail merge panel",
             "Start mail merge, select recipients, insert merge fields, preview records, finish to a file",
             None,
+        ),
+        "Print" => (
+            "Print panel",
+            "Print to PDF: pages, copies, collation, pages per sheet, paper, Print Markup (no printer wired yet)",
+            Some("Ctrl+P"),
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -753,13 +759,14 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// and cross-reference batch 24, table of figures and
 /// index batch 25, sources and bibliography batch 26,
 /// table of authorities batch 27, equations batch
-/// 28, mail merge batch 29): the hyperlink dialog,
+/// 28, mail merge batch 29, print batch 30): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
 /// dialog, the source manager, the authorities
-/// dialog, the equations dialog, or the mail merge
-/// dialog — one panel, eleven toolbar buttons, like
+/// dialog, the equations dialog, the mail merge
+/// dialog, or the print dialog — one panel, twelve
+/// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
 /// controls, and Mailings controls sharing a surface.
@@ -776,6 +783,7 @@ enum LinksMode {
     Authorities,
     Equations,
     MailMerge,
+    Print,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -1036,6 +1044,37 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
                 )
             };
             format!("Mail merge — {kind}, {list}{preview}; {fields}{unknown}{stale_note}")
+        }
+        LinksMode::Print => {
+            let state = &panel.print_state;
+            let selection = if state.has_selection {
+                if state.selection_first_page == state.selection_last_page {
+                    format!("selection on page {}", state.selection_first_page)
+                } else {
+                    format!(
+                        "selection on pages {}–{}",
+                        state.selection_first_page, state.selection_last_page
+                    )
+                }
+            } else {
+                "no selection".to_string()
+            };
+            let markup = if state.print_markup {
+                "; Print Markup on"
+            } else {
+                ""
+            };
+            let dirty = if state.dirty {
+                "; unsaved changes print as they stand and stay unsaved"
+            } else {
+                ""
+            };
+            format!(
+                "Print to PDF — {} page{} in this layout, caret on page {}, {selection}{markup}{dirty}{stale_note}",
+                state.pages,
+                if state.pages == 1 { "" } else { "s" },
+                state.caret_page,
+            )
         }
     }
 }
@@ -1298,6 +1337,7 @@ struct DemoFixture {
     batch27: bool,
     batch28: bool,
     batch29: bool,
+    batch30: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1331,6 +1371,7 @@ fn demo_fixture(
     demo_batch27: bool,
     demo_batch28: bool,
     demo_batch29: bool,
+    demo_batch30: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1354,7 +1395,8 @@ fn demo_fixture(
             || demo_batch26
             || demo_batch27
             || demo_batch28
-            || demo_batch29)
+            || demo_batch29
+            || demo_batch30)
     {
         return None;
     }
@@ -1380,6 +1422,7 @@ fn demo_fixture(
         batch27: demo_batch27,
         batch28: demo_batch28,
         batch29: demo_batch29,
+        batch30: demo_batch30,
     })
 }
 
@@ -1769,6 +1812,25 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
             "FirstName,LastName,City\nAda,Lovelace,London\nGrace,Hopper,Paris\n",
         );
         let _ = doc.set_mail_merge_preview(true);
+    }
+    if fixture.batch30 {
+        // Scripted evidence (screenshot): three pages
+        // and a comment on the first, Print Markup on
+        // — the print panel opens over it in
+        // `Shell::new` with a custom range typed and
+        // two collated copies chosen. Nothing prints;
+        // the panel is the evidence.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_text("Print panel fixture. ");
+        doc.set_paragraph_selection_bytes(0, 5);
+        let _ = doc.add_comment("Markup prints this.");
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.insert_page_break();
+        let _ = doc.insert_text("Second fixture page.");
+        let _ = doc.insert_page_break();
+        let _ = doc.insert_text("Third fixture page.");
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.set_print_markup(true);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3193,6 +3255,17 @@ struct LinksPanel {
     merge_state: MailMergeState,
     merge_pending: Option<PathBuf>,
     merge_sheets: Vec<String>,
+    /// Print mode (batch 30): the document as the
+    /// panel snapshot it, and the job settings the
+    /// panel holds. The custom page range rides in
+    /// `text`, starting empty — a selection is not a
+    /// page range, and prefill would claim it is;
+    /// `print_settings.pages` is filled from the
+    /// field when the job runs, so the field is the
+    /// one source. Settings start from the session:
+    /// Print Markup as the preference stands.
+    print_state: PrintState,
+    print_settings: PrintSettings,
 }
 
 impl LinksPanel {
@@ -3229,10 +3302,15 @@ impl LinksPanel {
             LinksMode::Authorities => LinksField::Text,
             LinksMode::Equations => LinksField::Text,
             LinksMode::MailMerge => LinksField::Text,
+            LinksMode::Print => LinksField::Text,
         };
         let text = if matches!(
             mode,
-            LinksMode::Caption | LinksMode::Figures | LinksMode::Sources | LinksMode::MailMerge
+            LinksMode::Caption
+                | LinksMode::Figures
+                | LinksMode::Sources
+                | LinksMode::MailMerge
+                | LinksMode::Print
         ) {
             String::new()
         } else {
@@ -3248,6 +3326,7 @@ impl LinksPanel {
         } else {
             text
         };
+        let print_state = doc.print_state();
         let caption_labels = doc.caption_labels();
         let xref_kind = CrossRefKind::Heading;
         let xref_targets = doc.cross_ref_targets(&xref_kind);
@@ -3298,6 +3377,11 @@ impl LinksPanel {
             merge_state: doc.mail_merge_state(),
             merge_pending: None,
             merge_sheets: Vec::new(),
+            print_state,
+            print_settings: PrintSettings {
+                markup: print_state.print_markup,
+                ..PrintSettings::default()
+            },
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3371,6 +3455,7 @@ impl LinksPanel {
         let eq_display = self.eq_display;
         let merge_pending = self.merge_pending.clone();
         let merge_sheets = self.merge_sheets.clone();
+        let print_settings = self.print_settings.clone();
         *self = Self::capture(doc, mode);
         self.levels = levels;
         self.field = field;
@@ -3418,6 +3503,10 @@ impl LinksPanel {
         self.eq_display = eq_display;
         self.merge_pending = merge_pending;
         self.merge_sheets = merge_sheets;
+        // Job settings survive an apply (a markup
+        // toggle, a print) like the other modes'
+        // choices; the state snapshot re-reads.
+        self.print_settings = print_settings;
         if let Some(text) = text {
             self.text = text;
         }
@@ -3740,6 +3829,12 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Equations))
         } else if fixture.is_some_and(|f| f.batch29) {
             Some(LinksPanel::capture(&mut doc, LinksMode::MailMerge))
+        } else if fixture.is_some_and(|f| f.batch30) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::Print);
+            panel.print_settings.range = PrintRange::Custom;
+            panel.print_settings.copies = 2;
+            panel.text = TextField::new("1-2".to_string());
+            Some(panel)
         } else {
             None
         };
@@ -6704,6 +6799,197 @@ impl Shell {
         self.apply_merge(result);
     }
 
+    /// Bookkeep one print apply (batch 30): like
+    /// `apply_merge`, a dialog landing after the
+    /// panel closed (or switched mode) only sets the
+    /// status.
+    fn apply_print(&mut self, result: Result<String, String>) {
+        if self
+            .links_panel
+            .as_ref()
+            .is_some_and(|panel| panel.mode == LinksMode::Print)
+        {
+            self.apply_links(result, true, true, true);
+        } else {
+            match result {
+                Ok(status) => self.status = status,
+                Err(e) => self.status = e,
+            }
+            self.caret_on.set(true);
+        }
+    }
+
+    /// Print settings are panel-local until the job
+    /// runs (batch 30): range, parity, copies,
+    /// collation, imposition, and paper clicks move
+    /// no document state. They still refuse on a
+    /// stale pin, like every panel control — the
+    /// heading describes a document that moved, and
+    /// settings chosen against it would print
+    /// against another.
+    fn print_range_click(&mut self, range: PrintRange) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.print_settings.range = range;
+        }
+    }
+
+    fn print_parity_click(&mut self, parity: PrintParity) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.print_settings.parity = parity;
+        }
+    }
+
+    fn print_per_sheet_click(&mut self, per_sheet: PagesPerSheet) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.print_settings.pages_per_sheet = per_sheet;
+        }
+    }
+
+    /// Copies stepper (batch 30): bounded 1–999 in
+    /// the panel, refused outside it in the bridge —
+    /// never clamped into a different job.
+    fn print_copies_click(&mut self, delta: i32) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            let copies = panel.print_settings.copies as i32 + delta;
+            panel.print_settings.copies = copies.clamp(1, 999) as u32;
+        }
+    }
+
+    fn print_collate_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.print_settings.collate = !panel.print_settings.collate;
+        }
+    }
+
+    /// Paper cycles document size → each standard
+    /// paper → document size (batch 30): one row,
+    /// every engine paper reachable, the label
+    /// always naming what stands.
+    fn print_paper_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.print_settings.paper = match &panel.print_settings.paper {
+                None => Some(PRINT_PAPERS[0].to_string()),
+                Some(current) => PRINT_PAPERS
+                    .iter()
+                    .position(|paper| paper == current)
+                    .and_then(|index| PRINT_PAPERS.get(index + 1))
+                    .map(|paper| paper.to_string()),
+            };
+        }
+    }
+
+    /// Print Markup toggle (batch 30): the session
+    /// preference through the bridge, and this job's
+    /// choice with it — later exports and jobs start
+    /// from it, as in Word. It acts on the session,
+    /// so a stale panel refuses like any apply.
+    fn print_markup_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let want = !panel.print_settings.markup;
+        let result = self.doc.borrow_mut().set_print_markup(want).map(|now| {
+            if now {
+                "Print Markup on — comments and tracked changes print".to_string()
+            } else {
+                "Print Markup off — comments and tracked changes do not print".to_string()
+            }
+        });
+        let applied = result.is_ok();
+        self.apply_print(result);
+        if applied && let Some(panel) = &mut self.links_panel {
+            panel.print_settings.markup = want;
+        }
+    }
+
+    /// Print to PDF (batch 30): the save picker,
+    /// pinned like the merge finish picker. The
+    /// custom range field is read at click time, so
+    /// what the field shows is what the job asks
+    /// for; the suggested name says print, and the
+    /// document stands exactly as it was.
+    fn print_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        // Settings as they stand at the click: a
+        // change while the picker is open does not
+        // silently become this job.
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let mut settings = panel.print_settings.clone();
+        settings.pages = panel.text.text.clone();
+        let suggested = {
+            let d = self.doc.borrow();
+            let stem = d
+                .name
+                .rsplit_once('.')
+                .map(|(stem, _)| stem)
+                .filter(|stem| !stem.is_empty())
+                .unwrap_or("untitled");
+            format!("{stem}-print.pdf")
+        };
+        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.print_path(&path, &pin, &settings);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn print_path(&mut self, path: &Path, pin: &ImagePickerPin, settings: &PrintSettings) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Nothing printed: the document or selection changed \
+                           while the picker was open — try again"
+                .into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .print_to_pdf(settings, path)
+            .map(|outcome| {
+                format!(
+                    "Printed {} page{} × {} cop{} to {} ({} bytes) — the document stands as it was",
+                    outcome.chosen,
+                    if outcome.chosen == 1 { "" } else { "s" },
+                    outcome.copies,
+                    if outcome.copies == 1 { "y" } else { "ies" },
+                    path.display(),
+                    outcome.bytes,
+                )
+            });
+        self.apply_print(result);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -6971,6 +7257,10 @@ impl Shell {
                     self.open_links_panel(LinksMode::Link, window, cx);
                     return;
                 }
+                "p" if !extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Print, window, cx);
+                    return;
+                }
                 "f5" if extend && !ks.modifiers.alt => {
                     self.open_links_panel(LinksMode::Bookmark, window, cx);
                     return;
@@ -7018,6 +7308,9 @@ impl Shell {
                         if panel.mode == LinksMode::Figures {
                             panel.figures_custom_label = true;
                         }
+                        if panel.mode == LinksMode::Print {
+                            panel.print_settings.range = PrintRange::Custom;
+                        }
                         panel.active_field().insert(line);
                     }
                 }
@@ -7062,6 +7355,7 @@ impl Shell {
                         }
                     }
                     Some(LinksMode::MailMerge) => self.merge_insert_field_click(None),
+                    Some(LinksMode::Print) => self.print_dialog(cx),
                     None => {}
                 }
                 cx.notify();
@@ -7098,6 +7392,7 @@ impl Shell {
                         (LinksMode::Authorities, _) => LinksField::Text,
                         (LinksMode::Equations, _) => LinksField::Text,
                         (LinksMode::MailMerge, _) => LinksField::Text,
+                        (LinksMode::Print, _) => LinksField::Text,
                     };
                     panel.active_field().select_all();
                 }
@@ -7140,6 +7435,11 @@ impl Shell {
             // behind the Figure/Table/Equation choice.
             if panel.mode == LinksMode::Figures {
                 panel.figures_custom_label = true;
+            }
+            // Typing a page range chooses Custom, so
+            // Enter never prints All behind typed text.
+            if panel.mode == LinksMode::Print {
+                panel.print_settings.range = PrintRange::Custom;
             }
             panel.active_field().insert(&text);
             cx.notify();
@@ -7703,6 +8003,11 @@ impl Shell {
                 "k" if (ks.modifiers.control || ks.modifiers.platform)
                     && !ks.modifiers.shift
                     && !ks.modifiers.alt => {}
+                // Ctrl+P print panel (batch 30) opens a
+                // panel, not an edit.
+                "p" if (ks.modifiers.control || ks.modifiers.platform)
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.alt => {}
                 "f5" if (ks.modifiers.control || ks.modifiers.platform)
                     && ks.modifiers.shift
                     && !ks.modifiers.alt => {}
@@ -7753,7 +8058,7 @@ impl Shell {
             let panel_key = if cmd_mod {
                 matches!(
                     ks.key.as_str(),
-                    "a" | "c" | "x" | "v" | "k" | "f5" | "s" | "z" | "y"
+                    "a" | "c" | "x" | "v" | "k" | "p" | "f5" | "s" | "z" | "y"
                 )
             } else {
                 ordinary_key_text(
@@ -8023,6 +8328,12 @@ impl Shell {
                 }
                 "f5" if extend && !ks.modifiers.alt => {
                     self.open_links_panel(LinksMode::Bookmark, window, cx);
+                    return;
+                }
+                // Print panel (Word: Ctrl+P, batch 30):
+                // print to PDF, no printer wired yet.
+                "p" if !extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Print, window, cx);
                     return;
                 }
                 // Track Changes (Word: Ctrl+Shift+E); plain
@@ -13150,6 +13461,282 @@ impl Render for Shell {
                              filtering/sorting/editing are not wired yet.",
                         ))
                 }
+                LinksMode::Print => {
+                    // Print (batch 30): range, custom
+                    // pages field, parity, copies,
+                    // collation, pages per sheet, paper,
+                    // Print Markup, and Print to PDF.
+                    // No printer is wired — the note
+                    // says so instead of dressing a PDF
+                    // up as a printout.
+                    let state = panel.print_state;
+                    let settings = panel.print_settings.clone();
+                    let mut range_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Pages:"));
+                    for range in PrintRange::ALL {
+                        let active = settings.range == range;
+                        let label = match range {
+                            PrintRange::Selection if !state.has_selection => {
+                                "Selection pages (caret page)".to_string()
+                            }
+                            _ => range.label().to_string(),
+                        };
+                        range_row = range_row.child(
+                            entry(
+                                format!(
+                                    "print-range-{}",
+                                    match range {
+                                        PrintRange::All => "all",
+                                        PrintRange::Current => "current",
+                                        PrintRange::Selection => "selection",
+                                        PrintRange::Custom => "custom",
+                                    }
+                                ),
+                                if active {
+                                    format!("✓ {label}")
+                                } else {
+                                    label.clone()
+                                },
+                                format!("Print: {label}"),
+                                !active,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.print_range_click(range);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let custom_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.text,
+                                "Custom pages (e.g. 1-3, 5)",
+                                panel.field == LinksField::Text,
+                                "print-pages",
+                                300.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::Text;
+                                    panel.print_settings.range = PrintRange::Custom;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "read only for Custom pages; Enter prints to PDF",
+                        ));
+                    let mut parity_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Print:"));
+                    for parity in PrintParity::ALL {
+                        let active = settings.parity == parity;
+                        parity_row = parity_row.child(
+                            entry(
+                                format!(
+                                    "print-parity-{}",
+                                    match parity {
+                                        PrintParity::All => "all",
+                                        PrintParity::Odd => "odd",
+                                        PrintParity::Even => "even",
+                                    }
+                                ),
+                                if active {
+                                    format!("✓ {}", parity.label())
+                                } else {
+                                    parity.label().to_string()
+                                },
+                                format!("Print {} pages", parity.label()),
+                                !active,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.print_parity_click(parity);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let copies_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Copies:"))
+                        .child(
+                            entry(
+                                "print-copies-minus".to_string(),
+                                "−".to_string(),
+                                "One fewer copy (1–999)".to_string(),
+                                settings.copies > 1,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.print_copies_click(-1);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().child(format!("{}", settings.copies)))
+                        .child(
+                            entry(
+                                "print-copies-plus".to_string(),
+                                "+".to_string(),
+                                "One more copy (1–999)".to_string(),
+                                settings.copies < 999,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.print_copies_click(1);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "print-collate".to_string(),
+                                if settings.collate {
+                                    "✓ Collated".to_string()
+                                } else {
+                                    "Collated".to_string()
+                                },
+                                "Collated: 1,2,3 1,2,3 — off: 1,1,2,2,3,3".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.print_collate_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let mut sheet_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Sheets:"));
+                    for per_sheet in PagesPerSheet::ALL {
+                        let active = settings.pages_per_sheet == per_sheet;
+                        sheet_row = sheet_row.child(
+                            entry(
+                                format!(
+                                    "print-sheet-{}",
+                                    match per_sheet {
+                                        PagesPerSheet::One => "one",
+                                        PagesPerSheet::Two => "two",
+                                        PagesPerSheet::Four => "four",
+                                        PagesPerSheet::Six => "six",
+                                        PagesPerSheet::Nine => "nine",
+                                        PagesPerSheet::Sixteen => "sixteen",
+                                        PagesPerSheet::Booklet => "booklet",
+                                        PagesPerSheet::BookletReverse => "booklet-reverse",
+                                    }
+                                ),
+                                if active {
+                                    format!("✓ {}", per_sheet.label())
+                                } else {
+                                    per_sheet.label().to_string()
+                                },
+                                format!("Impose: {}", per_sheet.label()),
+                                !active,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.print_per_sheet_click(per_sheet);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let paper_label = match &settings.paper {
+                        Some(paper) => format!("Paper: {paper}"),
+                        None => "Paper: document size".to_string(),
+                    };
+                    let finish_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "print-paper".to_string(),
+                                paper_label,
+                                "Scale every page to this paper; click to cycle (document keeps its size)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.print_paper_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "print-markup".to_string(),
+                                if settings.markup {
+                                    "✓ Print Markup".to_string()
+                                } else {
+                                    "Print Markup".to_string()
+                                },
+                                "Comments and tracked changes print; also the default for later exports"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.print_markup_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "print-to-pdf".to_string(),
+                                "Print to PDF…".to_string(),
+                                "Write the print job as a PDF file; the document stands as it was (Enter)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.print_dialog(cx);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(range_row)
+                        .child(custom_row)
+                        .child(parity_row)
+                        .child(copies_row)
+                        .child(sheet_row)
+                        .child(finish_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Print writes a PDF file — no printer, duplex, or tray is \
+                             wired yet, and the PDF is not a save: the document, its \
+                             path, and unsaved changes stand exactly as they were. \
+                             Print Markup can repaginate the job (comments beside \
+                             each page), so the heading counts this layout, and the \
+                             status reports the pages the engine chose.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -13953,6 +14540,9 @@ impl Render for Shell {
                     .child(toggle("Merge", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::MailMerge), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::MailMerge, window, cx);
                     })))
+                    .child(toggle("Print", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Print), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Print, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -14503,6 +15093,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH27"),
         env_flag_named("WC_DEMO_BATCH28"),
         env_flag_named("WC_DEMO_BATCH29"),
+        env_flag_named("WC_DEMO_BATCH30"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -14525,7 +15116,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH26")
             || env_flag_named("WC_DEMO_BATCH27")
             || env_flag_named("WC_DEMO_BATCH28")
-            || env_flag_named("WC_DEMO_BATCH29"))
+            || env_flag_named("WC_DEMO_BATCH29")
+            || env_flag_named("WC_DEMO_BATCH30"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -15767,7 +16359,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -15775,7 +16367,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -15783,7 +16375,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -15791,7 +16383,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -15815,12 +16407,13 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -15844,12 +16437,13 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -15873,12 +16467,13 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -15902,12 +16497,13 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -15931,6 +16527,7 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             })
         );
     }
@@ -16023,6 +16620,7 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -16062,6 +16660,7 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -16139,6 +16738,7 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -16540,6 +17140,7 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             },
         );
         assert_eq!(
@@ -17473,7 +18074,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -17497,6 +18098,7 @@ mod tests {
                 batch27: false,
                 batch28: false,
                 batch29: false,
+                batch30: false,
             })
         );
     }
@@ -17947,7 +18549,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -17982,7 +18584,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -18359,7 +18961,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -18791,7 +19393,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -19090,7 +19692,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false, false, false, false, false,
+            false, true, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -19243,7 +19845,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false, false, false, false, false,
+            false, false, true, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -19460,7 +20062,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false, false, false, false, false,
+            false, false, false, true, false, false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -19941,7 +20543,7 @@ mod tests {
     fn batch23_fixture_arms_links_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false, false, false, false, false,
+            false, false, false, false, true, false, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -20176,7 +20778,7 @@ mod tests {
     fn batch24_fixture_arms_xref_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false, false, false, false, false,
+            false, false, false, false, false, true, false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -20405,7 +21007,7 @@ mod tests {
     fn batch25_fixture_arms_index_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true, false, false, false, false,
+            false, false, false, false, false, false, true, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -20569,7 +21171,7 @@ mod tests {
     fn batch26_fixture_arms_sources_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, true, false, false, false,
+            false, false, false, false, false, false, false, true, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -20745,7 +21347,7 @@ mod tests {
     fn batch27_fixture_arms_authorities_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, true, false, false,
+            false, false, false, false, false, false, false, false, true, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -20922,7 +21524,7 @@ mod tests {
     fn batch28_fixture_arms_equations_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, true, false,
+            false, false, false, false, false, false, false, false, false, true, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -21086,7 +21688,7 @@ mod tests {
     fn batch29_fixture_arms_mail_merge_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, true,
+            false, false, false, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -21305,6 +21907,139 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the mail merge panel closed"
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+    #[test]
+    fn batch30_fixture_arms_print_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch30 fixture");
+        assert!(fixture.batch30);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.print_state();
+        assert!(state.pages >= 3, "fixture pages: {state:?}");
+        assert!(state.print_markup, "fixture markup on: {state:?}");
+        assert_eq!(control_spec("Print").0, "Print panel");
+        assert_eq!(control_spec("Print").2, Some("Ctrl+P"));
+    }
+
+    /// Batch 30 print through real GPUI dispatch:
+    /// toolbar opens it, range/parity/copies/sheet/
+    /// paper/markup clicks land in the settings,
+    /// typing stays in the custom-pages field, the
+    /// dialog landing spot writes the PDF, and a
+    /// stale-pin click refuses.
+    #[gpui::test]
+    fn gpui_dispatch_print_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let dir = std::env::temp_dir().join(format!("wc-gpui-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        click(cx, "toolbar-Print");
+        assert!(
+            cx.debug_bounds("print-to-pdf").is_some(),
+            "toolbar opens the print panel"
+        );
+        click(cx, "print-range-custom");
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("1");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        click(cx, "print-parity-odd");
+        click(cx, "print-copies-plus");
+        click(cx, "print-collate");
+        click(cx, "print-sheet-two");
+        click(cx, "print-paper");
+        let settings = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .map(|panel| (panel.print_settings.clone(), panel.text.text.clone()))
+        });
+        let (settings, pages) = settings.expect("print panel open");
+        assert_eq!(settings.range, PrintRange::Custom);
+        assert_eq!(pages, "1");
+        assert_eq!(settings.parity, PrintParity::Odd);
+        assert_eq!(settings.copies, 2);
+        assert!(!settings.collate);
+        assert_eq!(settings.pages_per_sheet, PagesPerSheet::Two);
+        assert_eq!(settings.paper.as_deref(), Some("Letter"));
+
+        click(cx, "print-markup");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Print Markup on"),
+            "markup status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // The dialog landing spot writes the PDF with
+        // the settings as they stood at the click.
+        let pdf = dir.join("job.pdf");
+        view.update(cx, |shell, cx| {
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            let mut settings = shell
+                .links_panel
+                .as_ref()
+                .map(|panel| panel.print_settings.clone())
+                .unwrap_or_default();
+            settings.pages = "1".to_string();
+            shell.print_path(&pdf, &pin, &settings);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Printed 1 page × 2 copies to"),
+            "print status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
+
+        // Stale pin: caret moves while the panel is
+        // open, a settings click refuses.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "print-copies-plus");
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .map(|panel| panel.print_settings.copies)
+            }),
+            Some(2),
+            "stale panel settings click changes nothing"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Print");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the print panel closed"
         );
         std::fs::remove_dir_all(&dir).ok();
     }
