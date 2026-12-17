@@ -32696,7 +32696,7 @@ mod tests {
         auto_added
             .autocorrect
             .exceptions
-            .push("approx.".to_string());
+            .push("approxq.".to_string());
         let unsaved = verified.standing(&auto_added);
         let heading = links_heading(&panel, false, &unsaved);
         assert!(heading.contains("unsaved preference changes"), "{heading}");
@@ -33199,7 +33199,7 @@ mod tests {
         // and a restart does not bring it back.
         view.update(cx, |shell, cx| {
             let mut prefs = shell.doc.borrow().preferences_snapshot();
-            prefs.autocorrect.exceptions.push("approx.".to_string());
+            prefs.autocorrect.exceptions.push("approxq.".to_string());
             shell.doc.borrow_mut().restore_preferences(prefs);
             cx.notify();
         });
@@ -33225,7 +33225,7 @@ mod tests {
                 .autocorrect
                 .exceptions
                 .iter()
-                .any(|w| w == "approx."),
+                .any(|w| w == "approxq."),
             "auto-added exception is not in the file yet"
         );
         // A restart loads what the file holds:
@@ -33238,7 +33238,7 @@ mod tests {
                 .unwrap()
                 .exceptions
                 .iter()
-                .any(|row| row.word == "approx."),
+                .any(|row| row.word == "approxq."),
             "unsaved auto-added exception does not survive restart"
         );
         // The next panel change saves the whole
@@ -33257,7 +33257,7 @@ mod tests {
                 .autocorrect
                 .exceptions
                 .iter()
-                .any(|w| w == "approx."),
+                .any(|w| w == "approxq."),
             "panel save carries the auto-added exception exact"
         );
         assert!(on_disk.autocorrect.smart_quotes);
