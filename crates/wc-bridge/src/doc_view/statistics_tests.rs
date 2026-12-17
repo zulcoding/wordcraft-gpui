@@ -114,8 +114,11 @@ fn a_selected_text_box_counts_the_document() {
     let mut v = view("one two ");
     v.nav("caret.end", false).unwrap();
     v.insert_text_box("three").unwrap();
-    // Select exactly the object marker, like
-    // clicking the box: not a text selection.
+    // Inserting the box left the caret inside it;
+    // back in the body, select exactly the object
+    // marker, like clicking the box: not a text
+    // selection.
+    v.nav("caret.docStart", false).unwrap();
     v.set_paragraph_selection_bytes(8, 8 + wordcraft_engine::doc::para::OBJ.len_utf8());
     let stats = v.document_statistics().unwrap();
     assert!(
