@@ -1626,6 +1626,22 @@ impl OptionsState {
         }
     }
 
+    /// Whether the standing default file
+    /// location may start a dialog (batch
+    /// 48, Dot PR #65 P2): the one
+    /// eligibility check the picker and
+    /// the panel warning both run, so a
+    /// restored relative or network value
+    /// is refused before any filesystem
+    /// probe, exactly as typing it would
+    /// refuse. The standing value itself
+    /// is retained verbatim either way.
+    pub fn default_file_location_usable(&self) -> bool {
+        self.default_file_location.as_deref().is_some_and(|folder| {
+            DocumentView::eligible_default_file_location(folder, |path| path.is_dir()).is_some()
+        })
+    }
+
     /// How lengths stand under this state.
     pub fn length_format(&self) -> LengthFormat {
         LengthFormat {
@@ -17330,20 +17346,76 @@ impl DocumentView {
     /// The folder the new-file dialogs
     /// start in (batch 48): the standing
     /// default local file location while
-    /// it still names a folder, else
+    /// it still stands eligible, else
     /// `None` — a saved folder that has
     /// since gone (or turned into a file)
-    /// starts no dialog nowhere; the
-    /// shell falls back and the panel
-    /// states the standing value with its
+    /// starts no dialog nowhere, and a
+    /// restored value typing would refuse
+    /// (relative, network, the `auto`
+    /// sentinel) starts none either (Dot
+    /// PR #65 P2); the shell falls back
+    /// and the panel states the standing
+    /// value, retained verbatim, with its
     /// warning. Reading mutates nothing.
     pub fn default_file_location_dir(&self) -> Option<std::path::PathBuf> {
         self.session
             .prefs
             .default_file_location
             .as_deref()
-            .map(std::path::PathBuf::from)
-            .filter(|folder| folder.is_dir())
+            .and_then(|folder| Self::eligible_default_file_location(folder, |path| path.is_dir()))
+    }
+
+    /// A standing default file location
+    /// as a dialog may use it (batch 48,
+    /// Dot PR #65 P2): the local /
+    /// absolute-path rules typing is held
+    /// to, applied at use time to a
+    /// restored record, which is retained
+    /// verbatim whether it passes or not.
+    /// The reserved `auto` sentinel, an
+    /// empty, overlong, or
+    /// control-carrying value, a network
+    /// spelling (`//…`, `\\…`, and the
+    /// mixed forms), and anything not
+    /// absolute after the engine's `~/`
+    /// expansion refuse before `probe`
+    /// runs — a rejected path class is
+    /// never probed on the filesystem,
+    /// so no network path is touched to
+    /// learn it is one. Only an eligible
+    /// local absolute folder reaches the
+    /// probe, and only a folder the probe
+    /// confirms stands is returned.
+    fn eligible_default_file_location(
+        folder: &str,
+        probe: impl FnOnce(&std::path::Path) -> bool,
+    ) -> Option<std::path::PathBuf> {
+        let network_spelling = |value: &str| {
+            value.starts_with("//")
+                || value.starts_with("\\\\")
+                || value.starts_with("/\\")
+                || value.starts_with("\\/")
+        };
+        if folder.trim().is_empty()
+            || folder.trim().eq_ignore_ascii_case("auto")
+            || folder.chars().count() > 4096
+            || folder.chars().any(char::is_control)
+            || network_spelling(folder)
+        {
+            return None;
+        }
+        let candidate = Self::expanded_folder(folder).ok()?;
+        if candidate.chars().count() > 4096
+            || candidate.chars().any(char::is_control)
+            || network_spelling(&candidate)
+        {
+            return None;
+        }
+        let candidate = std::path::PathBuf::from(candidate);
+        if !candidate.is_absolute() {
+            return None;
+        }
+        probe(&candidate).then_some(candidate)
     }
 
     /// Set the default local file

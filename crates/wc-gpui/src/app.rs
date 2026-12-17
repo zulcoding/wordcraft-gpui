@@ -1310,7 +1310,13 @@ fn options_heading(
             state.effective_unit.label().to_lowercase(),
             state.effective_region,
             match &state.default_file_location {
-                Some(folder) => folder.chars().take(40).collect::<String>(),
+                Some(folder) if state.default_file_location_usable() => {
+                    folder.chars().take(40).collect::<String>()
+                }
+                Some(folder) => format!(
+                    "{} (cannot start Save As here)",
+                    folder.chars().take(40).collect::<String>()
+                ),
                 None => "the working folder".to_string(),
             },
             preferences.heading_phrase(),
@@ -4430,6 +4436,27 @@ impl ImagePickerPin {
     }
 }
 
+/// Where a browsed default file
+/// location may land (batch 48, Dot
+/// PR #65 P3): the document pin, the
+/// exact Options panel instance that
+/// asked, and the field draft as it
+/// stood when Browse opened. A delayed
+/// picker result fills nothing if the
+/// panel was closed and reopened (a
+/// new instance, same document and
+/// selection included), refreshed, or
+/// the draft was edited meanwhile — a
+/// newer draft is never overwritten by
+/// an older request.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SaveFolderBrowsePin {
+    pin: ImagePickerPin,
+    panel_instance: u64,
+    request: u64,
+    draft: String,
+}
+
 /// Which picture-panel field holds keyboard focus
 /// (batch 19): Tab switches, Enter applies the active
 /// one, Esc closes — the find bar's model.
@@ -4847,6 +4874,16 @@ enum LinksField {
 /// selection prefills neither text claim.
 struct LinksPanel {
     pin: ImagePickerPin,
+    /// Which opening of the panel this
+    /// is (batch 48, Dot PR #65 P3): a
+    /// fresh capture — close and reopen
+    /// on the same document and
+    /// selection included — is a new
+    /// instance, so an asynchronous
+    /// Browse callback bound to an
+    /// earlier instance can never fill
+    /// this one's field.
+    instance: u64,
     mode: LinksMode,
     field: LinksField,
     text: TextField,
@@ -5170,6 +5207,12 @@ struct LinksPanel {
     /// refreshes nothing, so the typed
     /// draft stands beside its refusal.
     options_save_folder: TextField,
+    /// The latest Browse request this
+    /// panel instance issued (batch 48,
+    /// Dot PR #65 P3): each Browse bumps
+    /// it, so only the newest request's
+    /// delayed result may fill the field.
+    options_save_folder_browse_request: u64,
     /// Which options section paints
     /// (batch 44): 0 proofing, 1 editing —
     /// one at a time, like AutoCorrect.
@@ -5449,8 +5492,11 @@ impl LinksPanel {
         let caption_labels = doc.caption_labels();
         let xref_kind = CrossRefKind::Heading;
         let xref_targets = doc.cross_ref_targets(&xref_kind);
+        static NEXT_PANEL_INSTANCE: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(1);
         Self {
             pin: ImagePickerPin::capture(doc),
+            instance: NEXT_PANEL_INSTANCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             mode,
             field,
             text: TextField::new(text),
@@ -5574,6 +5620,7 @@ impl LinksPanel {
                     .and_then(|state| state.default_file_location.clone())
                     .unwrap_or_default(),
             ),
+            options_save_folder_browse_request: 0,
             options_state,
             options_section: 0,
             options_region_page: 0,
@@ -12196,11 +12243,17 @@ impl Shell {
     /// every panel act, the bridge and
     /// engine validate the folder, and
     /// the preferences save after the
-    /// act. An empty field sets nothing —
-    /// Clear is the act that forgets the
-    /// folder — so a stray Enter can
-    /// never silently drop the standing
-    /// choice.
+    /// act. An empty field sets nothing,
+    /// and neither does the engine's
+    /// reserved `auto` clear sentinel in
+    /// any case (Dot PR #65 P2) — Clear
+    /// is the act that forgets the
+    /// folder — so a stray Enter or Use
+    /// can never silently drop the
+    /// standing choice. Both refusals
+    /// leave the typed draft, the live
+    /// setting, and the saved record
+    /// exactly as they stood.
     fn options_save_folder_click(&mut self) {
         if !self.links_pin_current() {
             return;
@@ -12213,6 +12266,13 @@ impl Shell {
         if typed.trim().is_empty() {
             self.status =
                 "Type a folder for the default file location, or Browse — Clear forgets the standing folder"
+                    .into();
+            self.caret_on.set(true);
+            return;
+        }
+        if typed.trim().eq_ignore_ascii_case("auto") {
+            self.status =
+                "“auto” is not a folder — type a folder for the default file location, or Browse; Clear forgets the standing folder"
                     .into();
             self.caret_on.set(true);
             return;
@@ -12263,7 +12323,9 @@ impl Shell {
         if !self.links_pin_current() {
             return;
         }
-        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        let Some(pin) = self.options_save_folder_browse_pin() else {
+            return;
+        };
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -12283,15 +12345,41 @@ impl Shell {
         .detach();
     }
 
+    /// The pin a Browse request carries
+    /// (batch 48, Dot PR #65 P3): the
+    /// document, this panel instance, and
+    /// the draft as it stands now.
+    /// `None` when no Options panel is
+    /// open to ask.
+    fn options_save_folder_browse_pin(&mut self) -> Option<SaveFolderBrowsePin> {
+        let panel = self.links_panel.as_mut()?;
+        if panel.mode != LinksMode::Options {
+            return None;
+        }
+        panel.options_save_folder_browse_request =
+            panel.options_save_folder_browse_request.wrapping_add(1);
+        Some(SaveFolderBrowsePin {
+            pin: ImagePickerPin::capture(&self.doc.borrow()),
+            panel_instance: panel.instance,
+            request: panel.options_save_folder_browse_request,
+            draft: panel.options_save_folder.text.clone(),
+        })
+    }
+
     /// The browse landing spot (batch
     /// 48): fills the folder field only
     /// while the panel still describes
-    /// the document it snapshot, and only
-    /// on the Save section that paints
-    /// it — a folder chosen behind
-    /// another section fills nothing.
-    fn options_save_folder_browse_path(&mut self, path: &Path, pin: &ImagePickerPin) {
-        if !pin.is_current(&self.doc.borrow()) {
+    /// the document it snapshot, only on
+    /// the Save section that paints it,
+    /// and only for the panel instance
+    /// and draft that asked (Dot PR #65
+    /// P3) — a folder chosen behind
+    /// another section, after a close /
+    /// reopen or refresh, or over a
+    /// newer draft fills nothing and
+    /// leaves that draft untouched.
+    fn options_save_folder_browse_path(&mut self, path: &Path, pin: &SaveFolderBrowsePin) {
+        if !pin.pin.is_current(&self.doc.borrow()) {
             self.status = "Folder not chosen: the document or selection changed \
                            while the picker was open — try again"
                 .into();
@@ -12307,10 +12395,17 @@ impl Shell {
         if let Some(panel) = &mut self.links_panel
             && panel.mode == LinksMode::Options
             && panel.options_section == 5
+            && panel.instance == pin.panel_instance
+            && panel.options_save_folder_browse_request == pin.request
+            && panel.options_save_folder.text == pin.draft
         {
             panel.options_save_folder = TextField::new(path.to_string());
             panel.field = LinksField::SaveFolder;
             self.status = format!("Default file location: {path} typed — Use this folder sets it");
+        } else {
+            self.status = "Folder not chosen: the Options panel or its folder \
+                           draft changed while the picker was open — try again"
+                .into();
         }
     }
 
@@ -24292,19 +24387,39 @@ LinksMode::AutoCorrect => {
                             // field.
                             let standing =
                                 state.and_then(|state| state.default_file_location.clone());
-                            let standing_gone = standing
-                                .as_deref()
-                                .is_some_and(|folder| !Path::new(folder).is_dir());
-                            body = body.child(div().child(match &standing {
-                                Some(folder) if standing_gone => format!(
-                                    "Default file location: {folder} — that folder no longer stands, so Save As starts in the working folder until it returns or another is set"
-                                ),
-                                Some(folder) => {
-                                    format!("Default file location: {folder}")
-                                }
-                                None => "Default file location: none set — Save As starts in the working folder (or beside the document, when it has a folder)"
-                                    .to_string(),
-                            }));
+                            // The bridge's one
+                            // eligibility check
+                            // (Dot PR #65 P2): a
+                            // restored relative or
+                            // network value warns
+                            // here without ever
+                            // being probed, and a
+                            // folder that has gone
+                            // warns the same way.
+                            let standing_unusable = standing.is_some()
+                                && !state.is_some_and(|state| {
+                                    state.default_file_location_usable()
+                                });
+                            body = body.child(
+                                div()
+                                    .debug_selector(move || {
+                                        if standing_unusable {
+                                            "options-save-folder-warning".to_string()
+                                        } else {
+                                            "options-save-folder-standing".to_string()
+                                        }
+                                    })
+                                    .child(match &standing {
+                                        Some(folder) if standing_unusable => format!(
+                                            "Default file location: {folder} — that saved folder cannot start Save As here (it must stand as an existing local folder), so Save As starts in the working folder until another is set"
+                                        ),
+                                        Some(folder) => {
+                                            format!("Default file location: {folder}")
+                                        }
+                                        None => "Default file location: none set — Save As starts in the working folder (or beside the document, when it has a folder)"
+                                            .to_string(),
+                                    }),
+                            );
                             let folder_row = div()
                                 .flex()
                                 .flex_row()
@@ -38701,5 +38816,304 @@ mod tests {
             "the warning stands on Save too"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dot PR #65 P2: typing the engine's
+    /// reserved `auto` sentinel (any case)
+    /// and pressing Enter or Use this
+    /// folder refuses in the shell — the
+    /// draft, the live standing folder,
+    /// and the saved bytes all stand —
+    /// while Clear remains the act that
+    /// forgets the folder. A real
+    /// preferences file is seeded so the
+    /// saved bytes are held too.
+    #[gpui::test]
+    fn gpui_options_save_folder_auto_refuses_and_clear_still_works(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-batch48-auto-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let temp = std::env::temp_dir().to_string_lossy().into_owned();
+        let mut source = DocumentView::sample();
+        source.set_default_file_location(Some(&temp)).unwrap();
+        save_preferences(&path, &source.preferences_snapshot()).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                None,
+                Some(path.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let standing = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+                    .default_file_location
+            })
+        };
+        let draft = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .unwrap()
+                    .options_save_folder
+                    .text
+                    .clone()
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        click(cx, "toolbar-Options");
+        click(cx, "options-section-save");
+        assert_eq!(standing(cx), Some(temp.clone()));
+
+        // Enter over a case variant refuses.
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_save_folder = TextField::new(" AuTo ".to_string());
+            panel.field = LinksField::SaveFolder;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(standing(cx), Some(temp.clone()), "Enter kept the folder");
+        assert_eq!(draft(cx), " AuTo ", "the refused draft stands");
+        assert!(status(cx).contains("not a folder"), "{}", status(cx));
+        assert!(status(cx).contains("Clear"), "{}", status(cx));
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+
+        // Use this folder over `auto` refuses
+        // the same way.
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_save_folder = TextField::new("auto".to_string());
+            panel.field = LinksField::SaveFolder;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "options-save-folder-use");
+        assert_eq!(standing(cx), Some(temp), "Use kept the folder");
+        assert_eq!(draft(cx), "auto", "the refused draft stands");
+        assert!(status(cx).contains("not a folder"), "{}", status(cx));
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+
+        // Clear still forgets it, saved.
+        click(cx, "options-save-folder-clear");
+        assert_eq!(standing(cx), None);
+        assert!(
+            status(cx).contains("Default file location cleared"),
+            "{}",
+            status(cx)
+        );
+        let PreferencesLoad::Loaded(saved) = load_preferences(&path) else {
+            panic!("preferences file stands after Clear");
+        };
+        assert_eq!(saved.default_file_location, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dot PR #65 P2: a restored relative
+    /// folder is retained verbatim, warns
+    /// on the Save section, starts no
+    /// dialog, and opening the panel
+    /// rewrites nothing.
+    #[gpui::test]
+    fn gpui_options_restored_relative_folder_warns_and_starts_nothing(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir =
+            std::env::temp_dir().join(format!("wc-batch48-relative-ui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let source = DocumentView::sample();
+        let mut record = source.preferences_snapshot();
+        record.default_file_location = Some("relative/folder".to_string());
+        save_preferences(&path, &record).unwrap();
+        let file_before = std::fs::read(&path).unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                None,
+                Some(path.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx, "toolbar-Options");
+        click(cx, "options-section-save");
+        assert!(
+            cx.debug_bounds("options-save-folder-warning").is_some(),
+            "the ineligible restored folder warns"
+        );
+        assert!(
+            cx.debug_bounds("options-save-folder-standing").is_none(),
+            "it never paints as a standing usable folder"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.options_state.clone())
+                .expect("options captured")
+                .expect("options stand")
+                .default_file_location),
+            Some("relative/folder".to_string()),
+            "the restored value is retained verbatim"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .default_file_location_dir()),
+            None,
+            "it starts no dialog"
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), file_before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dot PR #65 P3: a delayed Browse
+    /// result is bound to the panel
+    /// instance and draft that asked — a
+    /// newer draft, and a close / reopen
+    /// on the same document and selection
+    /// with the same draft text, both
+    /// keep their field untouched; a
+    /// current request still fills it.
+    #[gpui::test]
+    fn gpui_options_save_folder_browse_stale_result_fills_nothing(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch48: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let draft = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .unwrap()
+                    .options_save_folder
+                    .text
+                    .clone()
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+
+        // A newer draft survives the older
+        // request landing.
+        let stale = view
+            .update(cx, |shell, _| shell.options_save_folder_browse_pin())
+            .expect("browse pin captured");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_save_folder = TextField::new("/newer-draft".to_string());
+            panel.field = LinksField::SaveFolder;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.options_save_folder_browse_path(Path::new("/browsed"), &stale);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(draft(cx), "/newer-draft");
+        assert!(status(cx).contains("draft changed"), "{}", status(cx));
+
+        // Close and reopen on the same
+        // document / selection, draft text
+        // restored to what the request saw:
+        // the new instance still refuses
+        // the old request.
+        let stale = view
+            .update(cx, |shell, _| shell.options_save_folder_browse_pin())
+            .expect("browse pin captured");
+        view.update(cx, |shell, cx| {
+            shell.links_panel = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Options");
+        click(cx, "options-section-save");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_save_folder = TextField::new("/newer-draft".to_string());
+            panel.field = LinksField::SaveFolder;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.options_save_folder_browse_path(Path::new("/browsed-again"), &stale);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(draft(cx), "/newer-draft");
+        assert!(status(cx).contains("draft changed"), "{}", status(cx));
+
+        // A superseded request fills
+        // nothing even with the draft
+        // untouched; the newest request
+        // fills the field.
+        let superseded = view
+            .update(cx, |shell, _| shell.options_save_folder_browse_pin())
+            .expect("browse pin captured");
+        let current = view
+            .update(cx, |shell, _| shell.options_save_folder_browse_pin())
+            .expect("browse pin captured");
+        view.update(cx, |shell, cx| {
+            shell.options_save_folder_browse_path(Path::new("/browsed-stale"), &superseded);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(draft(cx), "/newer-draft");
+        view.update(cx, |shell, cx| {
+            shell.options_save_folder_browse_path(Path::new("/browsed-final"), &current);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(draft(cx), "/browsed-final");
+        assert!(status(cx).contains("typed"), "{}", status(cx));
     }
 }

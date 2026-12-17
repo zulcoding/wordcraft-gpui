@@ -1317,6 +1317,114 @@ fn restored_save_folder_stands_and_a_gone_folder_falls_back() {
 }
 
 #[test]
+fn restored_ineligible_save_folder_is_retained_but_never_used() {
+    // Dot PR #65 P2: a legacy / imported
+    // record whose folder typing would
+    // refuse — a relative folder that
+    // happens to exist under the working
+    // directory, a network spelling, the
+    // `auto` sentinel — is retained
+    // verbatim in the state and the
+    // record, but starts no dialog and
+    // reads as not usable for the panel
+    // warning, exactly as typing it
+    // would refuse.
+    let relative_name = format!("wc-batch48-relative-{}", std::process::id());
+    let relative_dir = std::env::current_dir().unwrap().join(&relative_name);
+    let _ = std::fs::remove_dir_all(&relative_dir);
+    std::fs::create_dir_all(&relative_dir).unwrap();
+    assert!(
+        std::path::Path::new(&relative_name).is_dir(),
+        "the relative fixture really stands under the working directory"
+    );
+    for standing in [
+        relative_name.clone(),
+        "//server/share".to_string(),
+        "\\\\server\\share".to_string(),
+        "auto".to_string(),
+    ] {
+        let mut record = view("Body text").preferences_snapshot();
+        record.default_file_location = Some(standing.clone());
+        let mut v = view("Body text");
+        v.restore_preferences(record.clone());
+        let state = v.options_state().unwrap();
+        assert_eq!(
+            state.default_file_location,
+            Some(standing.clone()),
+            "the restored value is retained verbatim"
+        );
+        assert!(
+            !state.default_file_location_usable(),
+            "{standing:?} is not usable"
+        );
+        assert_eq!(
+            v.default_file_location_dir(),
+            None,
+            "{standing:?} starts no dialog"
+        );
+        assert_eq!(v.preferences_snapshot(), record);
+    }
+    let _ = std::fs::remove_dir_all(&relative_dir);
+}
+
+#[test]
+fn save_folder_eligibility_refuses_before_any_probe() {
+    // Dot PR #65 P2: a rejected path
+    // class is never probed — the fake
+    // probe would confirm every folder,
+    // and still nothing is eligible and
+    // the probe never runs, so no
+    // network path is touched to learn
+    // it is one. An eligible local
+    // absolute folder reaches the probe
+    // exactly once and stands or falls
+    // by its answer.
+    for rejected in [
+        "",
+        "  ",
+        "auto",
+        "AUTO",
+        "relative/folder",
+        "./folder",
+        "../folder",
+        "~other/folder",
+        "//server/share",
+        "\\\\server\\share",
+        "/\\server/share",
+        "https://example.invalid/folder",
+        "/tmp/bad\u{7}folder",
+    ] {
+        let probes = std::cell::Cell::new(0);
+        assert_eq!(
+            DocumentView::eligible_default_file_location(rejected, |_| {
+                probes.set(probes.get() + 1);
+                true
+            }),
+            None,
+            "{rejected:?} refuses"
+        );
+        assert_eq!(probes.get(), 0, "{rejected:?} is never probed");
+    }
+    let eligible = std::env::temp_dir().join("wc-batch48-eligible");
+    let eligible_text = eligible.to_string_lossy().into_owned();
+    let probes = std::cell::Cell::new(0);
+    assert_eq!(
+        DocumentView::eligible_default_file_location(&eligible_text, |path| {
+            probes.set(probes.get() + 1);
+            assert_eq!(path, eligible.as_path());
+            true
+        }),
+        Some(eligible.clone())
+    );
+    assert_eq!(probes.get(), 1, "an eligible folder is probed once");
+    assert_eq!(
+        DocumentView::eligible_default_file_location(&eligible_text, |_| false),
+        None,
+        "a folder the probe cannot confirm starts no dialog"
+    );
+}
+
+#[test]
 fn save_folder_home_prefix_expands_as_the_engine_stores_it() {
     // A leading `~/` expands against the
     // home folder and stands stored as
