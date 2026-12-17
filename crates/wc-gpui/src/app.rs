@@ -1991,7 +1991,7 @@ fn preferences_path_from(
 /// save; a blocked save — the file
 /// unusable at load, or the last save
 /// failed — stands named with its reason
-/// and the next panel change tries again,
+/// and the next preference or panel change tries again,
 /// the commit-time check in
 /// `save_preferences` protecting whatever
 /// then stands in the file. In each
@@ -2015,7 +2015,7 @@ enum PreferencesPersistence {
     /// Saving to this file stands blocked:
     /// it was unusable at load or the last
     /// save failed, for this reason. The
-    /// next panel change tries again; a
+    /// next preference or panel change tries again; a
     /// damaged or non-regular file is never
     /// overwritten. `saved` keeps the last
     /// verified record, if one ever stood.
@@ -2037,7 +2037,7 @@ impl PreferencesPersistence {
     /// exception the engine auto-added
     /// while typing, another preference
     /// changed outside the panel — stands
-    /// unsaved until the next panel change
+    /// unsaved until the next preference or panel change
     /// saves the whole record, and before
     /// the first save nothing is claimed
     /// saved at all. External changes to
@@ -2092,12 +2092,12 @@ enum PreferencesStanding {
     Saved { path: PathBuf },
     /// Nothing has been saved yet and
     /// nothing stands changed: options
-    /// will save when changed in the panel.
+    /// will save on the next preference or panel change.
     AwaitingFirstSave { path: PathBuf },
     /// The session record differs from the
     /// last verified saved snapshot (or
     /// from the defaults, before any save):
-    /// the next panel change saves it.
+    /// the next preference or panel change saves it.
     Unsaved {
         path: PathBuf,
         nothing_saved_yet: bool,
@@ -2124,18 +2124,18 @@ impl PreferencesStanding {
             PreferencesStanding::Saved { .. } => "options saved to preferences",
             PreferencesStanding::AwaitingFirstSave { .. } => {
                 "nothing saved yet — options will save to preferences \
-                 when changed in this panel"
+                 on the next preference or panel change"
             }
             PreferencesStanding::Unsaved {
                 nothing_saved_yet: true,
                 ..
             } => {
                 "unsaved changes, nothing saved yet — will save on \
-                 the next panel change"
+                 the next preference or panel change"
             }
             PreferencesStanding::Unsaved { .. } => {
                 "unsaved preference changes — will save on the next \
-                 AutoCorrect panel change"
+                 preference or panel change"
             }
             PreferencesStanding::SessionOnly { .. } | PreferencesStanding::Blocked { .. } => {
                 "options live in this session only, not saved"
@@ -2155,18 +2155,18 @@ impl PreferencesStanding {
             PreferencesStanding::Saved { .. } => " — saved to preferences".into(),
             PreferencesStanding::AwaitingFirstSave { .. } => format!(
                 " — nothing saved yet; {subject} will save to \
-                 preferences when changed in this panel"
+                 preferences on the next preference or panel change"
             ),
             PreferencesStanding::Unsaved {
                 nothing_saved_yet: true,
                 ..
             } => format!(
                 " — unsaved changes, nothing saved yet; {subject} \
-                 will save on the next panel change"
+                 will save on the next preference or panel change"
             ),
             PreferencesStanding::Unsaved { .. } => format!(
                 " — unsaved changes; {subject} will save on the \
-                 next panel change"
+                 next preference or panel change"
             ),
             PreferencesStanding::SessionOnly { reason }
             | PreferencesStanding::Blocked { reason, .. } => {
@@ -2189,14 +2189,15 @@ impl PreferencesStanding {
         match self {
             PreferencesStanding::Saved { path } => format!(
                 "{subject} stand saved in your preferences \
-                 file ({}) and in no document; changing them in \
-                 this panel saves the whole record again",
+                 file ({}) and in no document; changing a \
+                 preference saves the whole record again",
                 path.display()
             ),
             PreferencesStanding::AwaitingFirstSave { path } => format!(
                 "Nothing has been saved yet: {subject} \
-                 will save to your preferences file ({}) when they \
-                 change in this panel, and stand in no document",
+                 will save to your preferences file ({}) on the \
+                 next preference or panel change, and stand in \
+                 no document",
                 path.display()
             ),
             PreferencesStanding::Unsaved {
@@ -2205,7 +2206,7 @@ impl PreferencesStanding {
             } => format!(
                 "{subject} have unsaved changes{}: they \
                  stand in this session only until the next \
-                 AutoCorrect panel change saves the whole record \
+                 preference or panel change saves the whole record \
                  to your preferences file ({}), and closing now \
                  loses them; they stand in no document",
                 if *nothing_saved_yet {
@@ -2228,8 +2229,8 @@ impl PreferencesStanding {
                  the changes stand in this session only and are \
                  gone when it ends, in no file and not in the \
                  document{}; fix or remove a damaged file if that \
-                 is the reason, then change an option in this \
-                 panel to save again — a damaged or non-regular \
+                 is the reason, then change a preference to \
+                 save again — a damaged or non-regular \
                  file is never overwritten",
                 if *verified_before {
                     "; an earlier verified record is the last known \
@@ -2256,12 +2257,13 @@ impl PreferencesStanding {
                 nothing_saved_yet: true,
                 ..
             } => {
-                "Unsaved changes, nothing saved yet — the next panel \
-                 change saves, not in the document:"
+                "Unsaved changes, nothing saved yet — the next \
+                 preference or panel change saves, not in the \
+                 document:"
             }
             PreferencesStanding::Unsaved { .. } => {
-                "Unsaved preference changes — the next panel change \
-                 saves, not in the document:"
+                "Unsaved preference changes — the next preference \
+                 or panel change saves, not in the document:"
             }
             PreferencesStanding::SessionOnly { .. } | PreferencesStanding::Blocked { .. } => {
                 "Options for this session only — not saved, not in the document:"
@@ -5912,7 +5914,7 @@ impl Shell {
         // record carries into every document
         // opened after (see replace_doc). A
         // missing file is the ordinary first
-        // run — the first AutoCorrect change
+        // run — the first preference change
         // creates it, and until then nothing
         // is claimed saved. A damaged,
         // oversized, unreadable, or
@@ -5924,7 +5926,7 @@ impl Shell {
         // names it, the panel states
         // session-only, and saving stands
         // blocked until the file is fixed or
-        // removed and a panel change saves
+        // removed and a preference change saves
         // again. The
         // screenshot fixture reads and writes
         // no real preferences at all.
@@ -5949,7 +5951,7 @@ impl Shell {
                     // missing file has verified
                     // nothing yet, and the wording
                     // says will-save, not saved,
-                    // until the first panel change
+                    // until the first preference change
                     // actually saves (Dot PR #59 P2).
                     PreferencesLoad::Loaded(prefs) => {
                         doc.restore_preferences(prefs.clone());
@@ -5969,7 +5971,7 @@ impl Shell {
                     // good: the file stands
                     // untouched, and once it is
                     // fixed or removed the next
-                    // panel change saves again —
+                    // preference change saves again —
                     // the commit-time check in
                     // save_preferences protects
                     // whatever stands then, so no
@@ -5981,10 +5983,10 @@ impl Shell {
                             saved: None,
                         },
                         Some(format!(
-                            "Preferences not loaded: {reason} — AutoCorrect \
-                             options live in this session only, not saved; \
-                             fix or remove it, then change an option in \
-                             the AutoCorrect panel to save again"
+                            "Preferences not loaded: {reason} — \
+                             preferences live in this session only, not \
+                             saved; fix or remove it, then change a \
+                             preference to save again"
                         )),
                     ),
                 },
@@ -10846,6 +10848,58 @@ impl Shell {
             .standing(&self.doc.borrow().preferences_snapshot())
     }
 
+    /// Re-read the open preference panel's
+    /// snapshot after a preference changed
+    /// outside it (Dot PR #61 P2). The pin
+    /// covers document, content revision,
+    /// and selection only, so a paint-only
+    /// preference act — the toolbar
+    /// Spellcheck toggle above all — left an
+    /// open Options panel showing the old
+    /// state, and its next click repeated
+    /// the act instead of reversing it.
+    /// Audit of the other routes: the
+    /// AutoCorrect, Options, Print Markup,
+    /// and Statistics acts stand inside
+    /// their own mode-exclusive panel and
+    /// refresh it through `apply_links`, so
+    /// no second preference panel is open
+    /// beside them; the Insert key acts
+    /// only with no panel open. The toolbar
+    /// toggle is the one cross-surface act,
+    /// and this refresh covers whichever
+    /// preference snapshot stands open
+    /// (Options, AutoCorrect, Print,
+    /// Statistics) so it stays truthful
+    /// under any of them. Deliberately no
+    /// re-pin and no field or choice is
+    /// touched: a panel stale for another
+    /// reason stays stale, its acts still
+    /// refuse, and Reload remains its
+    /// recovery — only the preference
+    /// snapshot now stands as it is.
+    fn refresh_open_preference_panel(&mut self) {
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        match panel.mode {
+            LinksMode::Options => {
+                panel.options_state = Some(self.doc.borrow().options_state());
+            }
+            LinksMode::AutoCorrect => {
+                panel.autocorrect_state = Some(self.doc.borrow().autocorrect_state());
+            }
+            LinksMode::Print => {
+                panel.print_state = self.doc.borrow().print_state();
+                panel.print_settings.markup = panel.print_state.print_markup;
+            }
+            LinksMode::Statistics => {
+                panel.stats_state = Some(self.doc.borrow_mut().document_statistics());
+            }
+            _ => {}
+        }
+    }
+
     /// Save the standing preferences after a
     /// preference act that changed them
     /// (batch 42; Options, Statistics, Print
@@ -13551,6 +13605,14 @@ impl Shell {
             match outcome {
                 Ok(Some(on)) => {
                     let saved = self.persist_preferences("options");
+                    // No panel stands open on
+                    // this route (gated above);
+                    // refresh anyway so an
+                    // external preference act
+                    // can never leave an open
+                    // snapshot stale (Dot
+                    // PR #61 P2 audit).
+                    self.refresh_open_preference_panel();
                     self.status = format!("Overtype mode {}{saved}", if on { "on" } else { "off" });
                 }
                 Ok(None) => {}
@@ -16668,7 +16730,9 @@ impl Render for Shell {
                             || selector == "themes-reload"
                             || selector == "templates-reload"
                             || selector == "blocks-reload"
-                            || selector == "autocorrect-reload");
+                            || selector == "autocorrect-reload"
+                            || selector == "macros-reload"
+                            || selector == "options-reload");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -24225,6 +24289,15 @@ LinksMode::AutoCorrect => {
                         match outcome {
                             Ok(on) => {
                                 let saved = s.persist_preferences("options");
+                                // An open Options panel
+                                // shows this same
+                                // preference: refresh
+                                // its snapshot now, or
+                                // it stands stale and
+                                // its next click
+                                // repeats this act
+                                // (Dot PR #61 P2).
+                                s.refresh_open_preference_panel();
                                 s.status = format!(
                                     "Check spelling as you type {}{saved}",
                                     if on { "on" } else { "off" }
@@ -34180,6 +34253,24 @@ mod tests {
         let heading = links_heading(&panel, false, &unsaved);
         assert!(heading.contains("unsaved preference changes"), "{heading}");
         assert!(!heading.contains("options saved"), "{heading}");
+        // Every surface names the next
+        // preference or panel change — any
+        // preference act saves the whole
+        // record now, not only an AutoCorrect
+        // panel change (Dot PR #61 P3).
+        for surface in [
+            heading.clone(),
+            unsaved.panel_line().to_string(),
+            unsaved.panel_note("AutoCorrect options"),
+            unsaved.panel_note("Options"),
+            unsaved.standing_suffix("options"),
+        ] {
+            assert!(
+                surface.contains("next preference or panel change"),
+                "{surface}"
+            );
+            assert!(!surface.contains("AutoCorrect panel change"), "{surface}");
+        }
         assert!(unsaved.panel_line().contains("Unsaved preference changes"));
         assert!(
             unsaved
@@ -34190,13 +34281,6 @@ mod tests {
                     .contains("closing now loses them"),
             "{}",
             unsaved.panel_note("AutoCorrect options")
-        );
-        assert!(
-            unsaved
-                .standing_suffix("options")
-                .contains("unsaved changes; options will save on the next"),
-            "{}",
-            unsaved.standing_suffix("options")
         );
         let unsaved_first = fresh.standing(&auto_added);
         let heading = links_heading(&panel, false, &unsaved_first);
@@ -34525,7 +34609,7 @@ mod tests {
     /// restart restores entry and option, an
     /// auto-added exception stands unsaved,
     /// does not survive a restart, and saves
-    /// exact at the next panel change, a save
+    /// exact at the next preference or panel change, a save
     /// failure stands named with the change
     /// kept in session only, a damaged file
     /// at startup and one appearing after
@@ -34727,7 +34811,7 @@ mod tests {
                 .any(|row| row.word == "approxq."),
             "unsaved auto-added exception does not survive restart"
         );
-        // The next panel change saves the whole
+        // The next preference or panel change saves the whole
         // record exact, auto-added exception
         // included, and only then is saved
         // claimed again.
@@ -34831,7 +34915,7 @@ mod tests {
         // defaults stand, an act refuses at
         // commit time with the file preserved
         // byte for byte, and removing it lets
-        // the next panel change save — no
+        // the next preference or panel change save — no
         // restart owed.
         let corrupt_path = dir.join("corrupt-preferences.json");
         std::fs::write(&corrupt_path, "{damaged").unwrap();
@@ -35658,5 +35742,108 @@ mod tests {
             "toolbar toggle reopens the panel"
         );
         assert!(state(cx).is_on(OptionsToggle::Overtype));
+    }
+
+    /// Dot PR #61 P2 through real GPUI
+    /// dispatch: the toolbar Spellcheck
+    /// toggle is the same preference the
+    /// open Options panel shows, so turning
+    /// it off on the toolbar stands off in
+    /// the panel at once — the pin covers
+    /// document, revision, and selection
+    /// only and the paint-only act never
+    /// staled it — and one click in the
+    /// panel turns it back on instead of
+    /// repeating Off. Each act persists:
+    /// the preferences file reloads with
+    /// the flag as it stands, and a fresh
+    /// document restored from it follows.
+    #[gpui::test]
+    fn gpui_dispatch_options_follows_toolbar_spellcheck(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-options-toolbar-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                None,
+                Some(path.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let panel_on = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+                    .is_on(OptionsToggle::CheckSpelling)
+            })
+        };
+        let live_on = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().spellcheck_enabled())
+        };
+
+        click(cx, "toolbar-Options");
+        assert!(panel_on(cx), "check spelling on in the panel");
+        assert!(live_on(cx), "check spelling on live");
+
+        // Toolbar off: the open panel stands
+        // off immediately, without Reload or
+        // reopening, and the file holds it.
+        click(cx, "toolbar-Spellcheck");
+        assert!(!live_on(cx), "toolbar turned the live flag off");
+        assert!(!panel_on(cx), "open Options panel followed at once");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Check spelling as you type off"),
+            "{status}"
+        );
+        assert!(status.contains("saved to preferences"), "{status}");
+        let PreferencesLoad::Loaded(saved) = load_preferences(&path) else {
+            panic!("preferences file stands after the toolbar act");
+        };
+        assert!(!saved.check_spelling, "file reloads with spelling off");
+
+        // One click in the panel turns it
+        // back on — never a repeated Off
+        // against a stale snapshot.
+        click(cx, "options-opt-checkSpelling");
+        assert!(panel_on(cx), "one panel click turned it back on");
+        assert!(live_on(cx), "live flag followed the panel click");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Check spelling as you type on"), "{status}");
+        assert!(status.contains("saved to preferences"), "{status}");
+        let PreferencesLoad::Loaded(saved) = load_preferences(&path) else {
+            panic!("preferences file stands after the panel act");
+        };
+        assert!(saved.check_spelling, "file reloads with spelling on");
+        let mut restarted = DocumentView::sample();
+        restarted.restore_preferences(saved);
+        assert!(
+            restarted.spellcheck_enabled(),
+            "a document restored from the file follows it"
+        );
+        assert!(
+            restarted
+                .options_state()
+                .unwrap()
+                .is_on(OptionsToggle::CheckSpelling),
+            "restored options stand on"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

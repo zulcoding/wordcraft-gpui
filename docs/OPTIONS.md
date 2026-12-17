@@ -25,7 +25,9 @@ between runs (batch 42,
   re-pinned after each act; a stale click
   refuses with the reason and changes
   nothing; Esc closes; Reload re-snapshots
-  without the pin, keeping the section).
+  without the pin, keeping the section, and
+  stays available on a stale panel like the
+  other Reloads).
   Two sections, one at a time like
   AutoCorrect: **Proofing** and **Editing**.
   Neither paints a text field, so typing,
@@ -36,7 +38,12 @@ between runs (batch 42,
   *Check spelling as you type* (the live
   view flag the layout proofs from; the
   saved copy follows it, and the toolbar
-  Spellcheck toggle is the same preference),
+  Spellcheck toggle is the same preference —
+  turning it on the toolbar refreshes an
+  open Options panel's snapshot at once, so
+  the panel never stands stale against the
+  live flag and its next click reverses the
+  act instead of repeating it),
   *Mark grammar errors as you type*, and
   the three spelling skips — *Ignore words
   in UPPERCASE*, *Ignore words that contain
@@ -86,7 +93,8 @@ between runs (batch 42,
   change no act saved — an exception the
   engine auto-adds while typing — still
   stands as unsaved changes until the next
-  panel change saves the whole record.
+  preference or panel change saves the
+  whole record.
 
 ## Honest limits
 

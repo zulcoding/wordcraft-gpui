@@ -163,9 +163,9 @@ record after its act.
   counts as missing. Until that first save
   actually lands, nothing is claimed saved:
   the heading, panel line and note, and
-  Reload state that options *will* save when
-  changed in the panel, with nothing saved
-  yet.
+  Reload state that options *will* save on
+  the next preference or panel change, with
+  nothing saved yet.
 - **"Saved" means the disk holds it.** The
   shell keeps the last record verified in
   the file — loaded at startup, or read back
@@ -176,9 +176,9 @@ record after its act.
   (an exception the engine auto-adds while
   typing, another preference changed outside
   the panel) stands as **unsaved changes**
-  that will save on the next panel
-  change, and closing before then
-  loses them; the next panel change saves
+  that will save on the next preference or
+  panel change, and closing before then
+  loses them; that change saves
   the whole record, auto-added exception
   included, and only then is "saved" claimed
   again. External changes to the file after
@@ -198,9 +198,9 @@ record after its act.
   non-blocking open whose opened object is
   verified a regular file before any read,
   so startup never hangs on it. Fix or
-  remove the file and change an option in
-  the panel to save again; no restart is
-  owed. Loading never creates, truncates, or
+  remove the file and change a preference
+  to save again; no restart is owed.
+  Loading never creates, truncates, or
   rewrites the file, and never crashes.
 - **The standing target is protected at
   commit time, not only at startup.** A file
@@ -258,8 +258,9 @@ record after its act.
   change no act saved — an exception the
   engine auto-adds while typing — rides
   along whole in the file when the next
-  panel change saves, and stands as unsaved
-  changes in the panels' wording until
+  preference or panel change saves, and
+  stands as unsaved changes in the panels'
+  wording until
   then; it is never claimed saved before
   that save lands.
 - Beyond AutoCorrect and Options there is
