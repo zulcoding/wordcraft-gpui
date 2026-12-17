@@ -43,9 +43,11 @@ stands at the click.
 - **Applying** is one undo step and does not move
   the selection: the engine sets the theme name,
   the heading/body theme fonts, and the accent
-  colours, and rewrites the fonts of the
-  document's styles (custom styles included) and
-  the heading styles' accent colour to match.
+  colours, and rewrites the fonts the document's
+  styles carry (custom styles included; a style
+  that inherits follows the document default,
+  which also moves) and the heading styles'
+  accent colour to match.
   Direct run formatting stands — a word set in
   Courier New by hand stays Courier New. The
   bridge refuses a name the panel does not offer

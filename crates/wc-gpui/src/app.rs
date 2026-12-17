@@ -17950,8 +17950,9 @@ impl Render for Shell {
                          no custom-theme creation or import here, and no separate \
                          theme-colour, theme-font, or style-set controls. Applying \
                          one sets the heading and body theme fonts and accent \
-                         colours and rewrites the fonts of the document's styles \
-                         (custom styles included) and the heading styles' accent \
+                         colours and rewrites the fonts the document's styles \
+                         carry (custom styles included; inheriting styles follow \
+                         the document default) and the heading styles' accent \
                          colour to match; direct run formatting stands. The \
                          checked theme is the exact name the document carries — \
                          a custom or variant name matches no button until a \

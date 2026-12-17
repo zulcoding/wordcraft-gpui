@@ -94,8 +94,15 @@ fn apply_sets_fonts_and_accent_in_one_undo_step() {
             wordcraft_engine::doc::props::Rgb(0x8C, 0x2F, 0x39)
         ))
     );
+    // Normal carries no font of its own: it
+    // inherits the document default, which the
+    // theme moves to the body font.
     let normal = v.session.doc.styles.get("Normal").unwrap();
-    assert_eq!(normal.chr.font.as_deref(), Some("Georgia"));
+    assert_eq!(normal.chr.font, None);
+    assert_eq!(
+        v.session.doc.styles.default_chr.font.as_deref(),
+        Some("Georgia")
+    );
     assert!(v.dirty());
     assert_eq!(
         v.paragraph_selection_bytes(),

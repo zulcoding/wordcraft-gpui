@@ -12341,9 +12341,11 @@ impl DocumentView {
     /// offered). A real apply is one undo step: the
     /// engine sets the theme name, heading/body
     /// theme fonts, and accent colours, and
-    /// rewrites the fonts of the document's styles
-    /// (custom styles included) and the heading
-    /// styles' accent colour to match — direct run
+    /// rewrites the fonts the document's styles
+    /// carry (custom styles included; a style that
+    /// inherits follows the document default, which
+    /// also moves) and the heading styles' accent
+    /// colour to match — direct run
     /// formatting stands. A protected document
     /// refuses through the engine guard. The
     /// selection does not move.
