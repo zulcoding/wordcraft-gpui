@@ -1301,7 +1301,7 @@ fn options_heading(
 ) -> String {
     match &panel.options_state {
         Some(Ok(state)) => format!(
-            "Options — {} of {} proofing and editing options on, {} of {} tracking options on; paper {}, lengths in {} ({}); {}{stale_note}",
+            "Options — {} of {} proofing and editing options on, {} of {} tracking options on; paper {}, lengths in {} ({}), save folder {}; {}{stale_note}",
             state.options.iter().filter(|(_, on)| *on).count(),
             state.options.len(),
             state.tracking.iter().filter(|(_, on)| *on).count(),
@@ -1309,6 +1309,10 @@ fn options_heading(
             state.paper.label().to_lowercase(),
             state.effective_unit.label().to_lowercase(),
             state.effective_region,
+            match &state.default_file_location {
+                Some(folder) => folder.chars().take(40).collect::<String>(),
+                None => "the working folder".to_string(),
+            },
             preferences.heading_phrase(),
         ),
         Some(Err(e)) => format!("Options — options unavailable: {e}{stale_note}"),
@@ -1977,6 +1981,46 @@ fn nav_page_range(page: usize, total: usize, size: usize) -> (usize, usize) {
 /// `None` when no home/config folder is known — added
 /// words then live in memory only and the status bar
 /// says so.
+/// Where a new-file dialog starts
+/// (batch 48): the document's own
+/// folder when it has one — Save As
+/// beside the file it came from —
+/// else the default local file
+/// location while it still stands,
+/// else the working folder. Pure, so
+/// the order stands locked by test;
+/// the bridge has already refused a
+/// saved folder that no longer stands
+/// (`default_file_location_dir`).
+fn dialog_start_dir(
+    document_folder: Option<PathBuf>,
+    default_folder: Option<PathBuf>,
+    working_folder: PathBuf,
+) -> PathBuf {
+    document_folder.or(default_folder).unwrap_or(working_folder)
+}
+
+/// [`dialog_start_dir`] for the
+/// document as it stands (batch 48):
+/// Save As, Export PDF, Print to PDF,
+/// and the merged document all start
+/// where this says. The Open picker
+/// cannot follow — GPUI's
+/// `prompt_for_paths` takes no
+/// starting folder — and the panel
+/// states that limit rather than
+/// dressing the setting as Open's too.
+fn new_file_dialog_dir(doc: &DocumentView) -> PathBuf {
+    dialog_start_dir(
+        doc.path()
+            .and_then(|path| path.parent())
+            .filter(|folder| folder.is_dir())
+            .map(Path::to_path_buf),
+        doc.default_file_location_dir(),
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    )
+}
+
 fn custom_dictionary_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("WC_CUSTOM_DICTIONARY").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(path));
@@ -2575,6 +2619,7 @@ struct DemoFixture {
     batch45: bool,
     batch46: bool,
     batch47: bool,
+    batch48: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2625,6 +2670,7 @@ fn demo_fixture(
     demo_batch45: bool,
     demo_batch46: bool,
     demo_batch47: bool,
+    demo_batch48: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2665,7 +2711,8 @@ fn demo_fixture(
             || demo_batch44
             || demo_batch45
             || demo_batch46
-            || demo_batch47)
+            || demo_batch47
+            || demo_batch48)
     {
         return None;
     }
@@ -2708,6 +2755,7 @@ fn demo_fixture(
         batch45: demo_batch45,
         batch46: demo_batch46,
         batch47: demo_batch47,
+        batch48: demo_batch48,
     })
 }
 
@@ -3391,6 +3439,17 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.set_markup_colour(MarkupColourTarget::ChangedLines, Some(0x0000FF));
         let _ = doc.set_move_from_mark(DeleteMarkChoice::Strikethrough);
         let _ = doc.set_move_to_mark(InsertMarkChoice::Underline);
+    }
+    if fixture.batch48 {
+        // Scripted evidence (screenshot):
+        // the default file location standing
+        // on the temp folder — the Options
+        // panel opens over it in
+        // `Shell::new` on Save, session-only
+        // (the fixture saves no
+        // preferences).
+        let _ = doc.set_default_file_location(std::env::temp_dir().to_str());
+        let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -4769,6 +4828,10 @@ enum LinksField {
     // under, painted in the create section
     // only.
     MacroName,
+    // Options mode (batch 48): the default
+    // local file location folder, painted
+    // in the Save section only.
+    SaveFolder,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -5097,10 +5160,22 @@ struct LinksPanel {
     /// paints no text field in either
     /// section.
     options_state: Option<Result<OptionsState, String>>,
+    /// The Save section's folder field
+    /// (batch 48), prefilled with the
+    /// standing default file location at
+    /// capture and re-prefilled on every
+    /// refresh, so the field always shows
+    /// the folder as it stands after an
+    /// act or a Reload; a refused act
+    /// refreshes nothing, so the typed
+    /// draft stands beside its refusal.
+    options_save_folder: TextField,
     /// Which options section paints
     /// (batch 44): 0 proofing, 1 editing —
     /// one at a time, like AutoCorrect.
-    /// Batch 45 adds 2 view and 3 regional.
+    /// Batch 45 adds 2 view and 3 regional,
+    /// batch 46 adds 4 tracking, and
+    /// batch 48 adds 5 save.
     options_section: u8,
     /// Which page of region choices paints
     /// in the Regional section (batch 45),
@@ -5183,9 +5258,12 @@ impl LinksPanel {
             LinksMode::Blocks => LinksField::BlockName,
             LinksMode::AutoCorrect => LinksField::AcFrom,
             LinksMode::Macros => LinksField::MacroName,
-            // Options paints no field; the
+            // Options opens on Proofing,
+            // which paints no field; the
             // parked field never takes typing
             // (see `active_field_visible`).
+            // The Save section switches to
+            // its folder field when shown.
             LinksMode::Options => LinksField::Text,
         };
         let text = if matches!(
@@ -5489,6 +5567,13 @@ impl LinksPanel {
             macro_draft: Vec::new(),
             macros_page: 0,
             macros_section: 0,
+            options_save_folder: TextField::new(
+                options_state
+                    .as_ref()
+                    .and_then(|state| state.as_ref().ok())
+                    .and_then(|state| state.default_file_location.clone())
+                    .unwrap_or_default(),
+            ),
             options_state,
             options_section: 0,
             options_region_page: 0,
@@ -5932,6 +6017,7 @@ impl LinksPanel {
             LinksField::AcTo => &mut self.ac_to,
             LinksField::AcException => &mut self.ac_exception,
             LinksField::MacroName => &mut self.macro_name,
+            LinksField::SaveFolder => &mut self.options_save_folder,
         }
     }
 
@@ -5945,9 +6031,10 @@ impl LinksPanel {
     /// paints no field and record / create
     /// paints the name — so a field from a
     /// hidden section must never take typing,
-    /// Tab, or Enter. Options paints no
-    /// field at all. Every other mode paints
-    /// its fields whole.
+    /// Tab, or Enter. Options paints its
+    /// folder field in Save only (batch 48).
+    /// Every other mode paints its fields
+    /// whole.
     fn active_field_visible(&self) -> bool {
         match self.mode {
             LinksMode::AutoCorrect => match self.autocorrect_section {
@@ -5962,11 +6049,13 @@ impl LinksPanel {
             // there can never take typing, Tab,
             // or Enter from behind the list.
             LinksMode::Macros => self.macros_section == 1 && self.field == LinksField::MacroName,
-            // Options paints no field in
-            // either section (batch 44): the
-            // parked field must never take
-            // typing, Tab, or Enter.
-            LinksMode::Options => false,
+            // Options paints its folder
+            // field in the Save section only
+            // (batch 48): in every other
+            // section the parked field must
+            // never take typing, Tab, or
+            // Enter from behind the choices.
+            LinksMode::Options => self.options_section == 5 && self.field == LinksField::SaveFolder,
             _ => true,
         }
     }
@@ -6411,6 +6500,11 @@ impl Shell {
             let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
             panel.options_section = 4;
             panel.options_tracking_page = 1;
+            Some(panel)
+        } else if fixture.is_some_and(|f| f.batch48) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+            panel.options_section = 5;
+            panel.field = LinksField::SaveFolder;
             Some(panel)
         } else {
             None
@@ -9390,7 +9484,7 @@ impl Shell {
                 .unwrap_or("untitled");
             format!("{stem}-merged.docx")
         };
-        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let dir = new_file_dialog_dir(&self.doc.borrow());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
@@ -9598,7 +9692,7 @@ impl Shell {
                 .unwrap_or("untitled");
             format!("{stem}-print.pdf")
         };
-        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let dir = new_file_dialog_dir(&self.doc.borrow());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
@@ -11707,11 +11801,18 @@ impl Shell {
         }
         if let Some(panel) = &mut self.links_panel {
             panel.options_section = section;
+            // The Save section paints the
+            // folder field (batch 48): it
+            // takes typing only while shown.
+            if section == 5 {
+                panel.field = LinksField::SaveFolder;
+            }
             self.status = match section {
                 1 => "Editing options".into(),
                 2 => "View options".into(),
                 3 => "Regional options".into(),
                 4 => "Tracking options".into(),
+                5 => "Save options".into(),
                 _ => "Proofing options".into(),
             };
         }
@@ -12087,6 +12188,130 @@ impl Shell {
             )
         });
         self.apply_links(result, true, true, true);
+    }
+
+    /// Set the default local file
+    /// location from the Save section's
+    /// field (batch 48): pin-gated like
+    /// every panel act, the bridge and
+    /// engine validate the folder, and
+    /// the preferences save after the
+    /// act. An empty field sets nothing —
+    /// Clear is the act that forgets the
+    /// folder — so a stray Enter can
+    /// never silently drop the standing
+    /// choice.
+    fn options_save_folder_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let typed = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.options_save_folder.text.clone())
+            .unwrap_or_default();
+        if typed.trim().is_empty() {
+            self.status =
+                "Type a folder for the default file location, or Browse — Clear forgets the standing folder"
+                    .into();
+            self.caret_on.set(true);
+            return;
+        }
+        let outcome = self
+            .doc
+            .borrow_mut()
+            .set_default_file_location(Some(&typed));
+        let result = outcome.map(|folder| {
+            format!(
+                "Default file location: {}{}",
+                folder.as_deref().unwrap_or("the dialog's own choice"),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Forget the default local file
+    /// location (batch 48): the new-file
+    /// dialogs start in the dialog's own
+    /// choice again (the working folder
+    /// here). Pin-gated, verified, and
+    /// saved like the set.
+    fn options_save_folder_clear_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_default_file_location(None);
+        let result = outcome.map(|_| {
+            format!(
+                "Default file location cleared — Save As starts in the working folder{}",
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Browse for the default file
+    /// location (batch 48): the folder
+    /// picker, pinned like the template
+    /// picker — it only fills the field;
+    /// Use this folder is the act that
+    /// runs. GPUI's open picker takes no
+    /// starting folder, here or for Open
+    /// itself, and the panel says so.
+    fn options_save_folder_browse_dialog(&mut self, cx: &mut Context<Self>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let pin = ImagePickerPin::capture(&self.doc.borrow());
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("Default file location".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await
+                && let Some(path) = paths.into_iter().next()
+            {
+                let _ = this.update(cx, |shell, cx| {
+                    shell.options_save_folder_browse_path(&path, &pin);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// The browse landing spot (batch
+    /// 48): fills the folder field only
+    /// while the panel still describes
+    /// the document it snapshot, and only
+    /// on the Save section that paints
+    /// it — a folder chosen behind
+    /// another section fills nothing.
+    fn options_save_folder_browse_path(&mut self, path: &Path, pin: &ImagePickerPin) {
+        if !pin.is_current(&self.doc.borrow()) {
+            self.status = "Folder not chosen: the document or selection changed \
+                           while the picker was open — try again"
+                .into();
+            return;
+        }
+        let Some(path) = path.to_str() else {
+            self.status = format!(
+                "{} has a non-UTF-8 path and cannot stand as the default file location — choose a different folder",
+                path.display()
+            );
+            return;
+        };
+        if let Some(panel) = &mut self.links_panel
+            && panel.mode == LinksMode::Options
+            && panel.options_section == 5
+        {
+            panel.options_save_folder = TextField::new(path.to_string());
+            panel.field = LinksField::SaveFolder;
+            self.status = format!("Default file location: {path} typed — Use this folder sets it");
+        }
     }
 
     /// Reload (batch 43): re-snapshot the
@@ -13175,12 +13400,24 @@ impl Shell {
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
                     Some(LinksMode::Thesaurus) => self.thesaurus_recheck_click(),
                     Some(LinksMode::Themes) => self.themes_reload_click(),
-                    // Enter reloads (batch 44):
-                    // the panel paints no field,
-                    // so Enter submits nothing
-                    // and re-reads the options as
-                    // they stand, like Themes.
-                    Some(LinksMode::Options) => self.options_reload_click(),
+                    // Enter sets the folder from
+                    // the Save section's field
+                    // (batch 48), the one field
+                    // the panel paints; in every
+                    // other section Enter reloads
+                    // (batch 44), submitting
+                    // nothing, like Themes.
+                    Some(LinksMode::Options) => {
+                        if self
+                            .links_panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.active_field_visible())
+                        {
+                            self.options_save_folder_click();
+                        } else {
+                            self.options_reload_click();
+                        }
+                    }
                     Some(LinksMode::Blocks) => {
                         // Enter in the name field saves
                         // the selection into this
@@ -13318,15 +13555,23 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                // Options Tab does nothing
-                // (batch 44): neither section
-                // paints a field, so Tab never
-                // lands in the parked field.
+                // Options Tab stays in the
+                // Save section's folder field
+                // while it paints (batch 48)
+                // and does nothing in every
+                // other section (batch 44) —
+                // never into the parked field.
                 if self
                     .links_panel
                     .as_ref()
                     .is_some_and(|panel| panel.mode == LinksMode::Options)
                 {
+                    if let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
+                    {
+                        panel.field = LinksField::SaveFolder;
+                        panel.active_field().select_all();
+                    }
                     cx.notify();
                     return;
                 }
@@ -15136,7 +15381,7 @@ impl Shell {
                 _ => "untitled.docx".into(),
             }
         };
-        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let dir = new_file_dialog_dir(&self.doc.borrow());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
@@ -15160,7 +15405,7 @@ impl Shell {
                 .unwrap_or("untitled");
             format!("{stem}.pdf")
         };
-        let dir = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+        let dir = new_file_dialog_dir(&self.doc.borrow());
         let rx = cx.prompt_for_new_path(&dir, Some(&suggested));
         cx.spawn(async move |this, cx| {
             if let Ok(Ok(Some(path))) = rx.await {
@@ -23278,6 +23523,7 @@ LinksMode::AutoCorrect => {
                         (2, "View", "options-section-view"),
                         (3, "Regional", "options-section-regional"),
                         (4, "Tracking", "options-section-tracking"),
+                        (5, "Save", "options-section-save"),
                     ] {
                         section_row = section_row.child(
                             entry(
@@ -23312,6 +23558,38 @@ LinksMode::AutoCorrect => {
                             .gap_2()
                             .child(div().child(label))
                     };
+                    // The balloons warning
+                    // stands on every section
+                    // while Revisions hides
+                    // deletions (batch 48, Dot
+                    // PR #64 P3): a saved
+                    // Revisions preference
+                    // restored at startup must
+                    // warn on the panel's first
+                    // render — Proofing, where
+                    // it opens — not only after
+                    // the person finds Tracking.
+                    if state.is_some_and(|state| {
+                        state.balloons == BalloonChoice::Revisions
+                    }) {
+                        body = body.child(
+                            div()
+                                .debug_selector(|| {
+                                    "options-balloons-warning".to_string()
+                                })
+                                .text_color(rgb(palette::TEXT_DIM))
+                                .child(
+                                    "Revisions in balloons stands, and no \
+                                     balloons area paints here — tracked \
+                                     deletions stand hidden on the page \
+                                     even while Insertions and deletions \
+                                     stands shown. Choose All inline or \
+                                     Comments and formatting in balloons \
+                                     on the Tracking section's Marks page \
+                                     to see deletions in the text.",
+                                ),
+                        );
+                    }
                     match section {
                         2 => {
                             // View (batch 45): paper
@@ -23585,37 +23863,6 @@ LinksMode::AutoCorrect => {
                                 );
                             }
                             body = body.child(page_row);
-                            // The balloons warning
-                            // stands on every
-                            // Tracking page while
-                            // Revisions hides
-                            // deletions (Dot PR #64
-                            // P3): switching to
-                            // Colours or Moves must
-                            // not leave them hidden
-                            // behind only the
-                            // generic note.
-                            if state.is_some_and(|state| {
-                                state.balloons == BalloonChoice::Revisions
-                            }) {
-                                body = body.child(
-                                    div()
-                                        .debug_selector(|| {
-                                            "options-balloons-warning".to_string()
-                                        })
-                                        .text_color(rgb(palette::TEXT_DIM))
-                                        .child(
-                                            "Revisions in balloons stands, and no \
-                                             balloons area paints here — tracked \
-                                             deletions stand hidden on the page \
-                                             even while Insertions and deletions \
-                                             stands shown. Choose All inline or \
-                                             Comments and formatting in balloons \
-                                             on the Marks page to see deletions \
-                                             in the text.",
-                                        ),
-                                );
-                            }
                             // One colour row: the
                             // automatic standing,
                             // the preset colours,
@@ -24028,6 +24275,106 @@ LinksMode::AutoCorrect => {
                                 }
                             }
                         }
+                        5 => {
+                            // Save (batch 48): the
+                            // default local file
+                            // location — where Save
+                            // As and the other
+                            // new-file dialogs start
+                            // when the document
+                            // names no better
+                            // folder. The field
+                            // prefills with the
+                            // standing folder; Use
+                            // this folder sets it,
+                            // Clear forgets it, and
+                            // Browse only fills the
+                            // field.
+                            let standing =
+                                state.and_then(|state| state.default_file_location.clone());
+                            let standing_gone = standing
+                                .as_deref()
+                                .is_some_and(|folder| !Path::new(folder).is_dir());
+                            body = body.child(div().child(match &standing {
+                                Some(folder) if standing_gone => format!(
+                                    "Default file location: {folder} — that folder no longer stands, so Save As starts in the working folder until it returns or another is set"
+                                ),
+                                Some(folder) => {
+                                    format!("Default file location: {folder}")
+                                }
+                                None => "Default file location: none set — Save As starts in the working folder (or beside the document, when it has a folder)"
+                                    .to_string(),
+                            }));
+                            let folder_row = div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child("Folder:"))
+                                .child(
+                                    field_el(
+                                        &panel.options_save_folder,
+                                        "Default file location folder",
+                                        panel.field == LinksField::SaveFolder,
+                                        "options-save-folder-field",
+                                        340.0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        if let Some(panel) = &mut s.links_panel {
+                                            panel.field = LinksField::SaveFolder;
+                                        }
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    entry(
+                                        "options-save-folder-browse".to_string(),
+                                        "Browse…".to_string(),
+                                        "Browse for the default file location folder; fills the field, Use this folder sets it"
+                                            .to_string(),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(|s, _, _, cx| {
+                                        s.options_save_folder_browse_dialog(cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    entry(
+                                        "options-save-folder-use".to_string(),
+                                        "Use this folder".to_string(),
+                                        format!(
+                                            "Start Save As and the other new-file dialogs in this folder — {}",
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.options_save_folder_click();
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    entry(
+                                        "options-save-folder-clear".to_string(),
+                                        "Clear".to_string(),
+                                        format!(
+                                            "Forget the default file location — {}",
+                                            preferences.heading_phrase()
+                                        ),
+                                        standing.is_some(),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.options_save_folder_clear_click();
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            body = body.child(folder_row);
+                        }
                         _ => {
                             let toggles: &[OptionsToggle] = if section == 1 {
                                 &OptionsToggle::EDITING
@@ -24107,7 +24454,13 @@ LinksMode::AutoCorrect => {
                              deletions on the page (the panel warns where \
                              it stands), and All inline or Comments and \
                              formatting in balloons returns them to the \
-                             text. There are no detect-language, Read \
+                             text. The default file location is where Save \
+                             As, Export PDF, Print to PDF, and the merged \
+                             document start when the document has no folder \
+                             of its own (beside the document wins); the Open \
+                             picker takes no starting folder in this frontend, \
+                             so it does not follow the setting. There are no \
+                             detect-language, Read \
                              Mode page-colour, dictionary-folder, ink, or \
                              comment display settings here — nothing in \
                              this frontend would honour them yet (no ink \
@@ -24118,8 +24471,10 @@ LinksMode::AutoCorrect => {
                              is the toolbar Language menu, AutoCorrect has its \
                              own panel, Print Markup stands in the Print panel, \
                              and the word-count scope in Statistics. Enter \
-                             reloads; Tab does nothing — no section paints a \
-                             field.",
+                             sets the folder in Save and reloads in every \
+                             other section; Tab stays in the folder field in \
+                             Save and does nothing elsewhere — no other \
+                             section paints a field.",
                             preferences.panel_note("Options")
                         ),
                     ))
@@ -26403,6 +26758,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH45"),
         env_flag_named("WC_DEMO_BATCH46"),
         env_flag_named("WC_DEMO_BATCH47"),
+        env_flag_named("WC_DEMO_BATCH48"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -26442,7 +26798,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH44")
             || env_flag_named("WC_DEMO_BATCH45")
             || env_flag_named("WC_DEMO_BATCH46")
-            || env_flag_named("WC_DEMO_BATCH47"))
+            || env_flag_named("WC_DEMO_BATCH47")
+            || env_flag_named("WC_DEMO_BATCH48"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -27694,7 +28051,7 @@ mod tests {
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             None
         );
@@ -27704,7 +28061,7 @@ mod tests {
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             None
         );
@@ -27714,7 +28071,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             None
         );
@@ -27724,7 +28081,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27765,6 +28122,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             })
         );
         assert_eq!(
@@ -27772,7 +28130,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -27813,6 +28171,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             })
         );
         assert_eq!(
@@ -27820,7 +28179,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27861,6 +28220,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             })
         );
         assert_eq!(
@@ -27868,7 +28228,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27909,6 +28269,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             })
         );
         assert_eq!(
@@ -27916,7 +28277,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27957,6 +28318,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             })
         );
     }
@@ -28066,6 +28428,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -28122,6 +28485,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -28216,6 +28580,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -28634,6 +28999,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             },
         );
         assert_eq!(
@@ -29569,7 +29935,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -29610,6 +29976,7 @@ mod tests {
                 batch45: false,
                 batch46: false,
                 batch47: false,
+                batch48: false,
             })
         );
     }
@@ -30062,7 +30429,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -30099,7 +30466,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -30478,7 +30845,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -30918,7 +31285,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -31249,7 +31616,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -31411,7 +31778,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -31630,7 +31997,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -32134,7 +32501,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -32378,7 +32745,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -32609,7 +32976,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -32775,7 +33142,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -32953,7 +33320,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -33132,7 +33499,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -33298,7 +33665,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -33526,7 +33893,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -33662,7 +34029,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -33803,7 +34170,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -33950,7 +34317,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -34301,7 +34668,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -34653,7 +35020,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -34829,7 +35196,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -35078,7 +35445,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -35234,7 +35601,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -35410,7 +35777,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -35611,7 +35978,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -35992,7 +36359,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -36927,7 +37294,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -37213,7 +37580,8 @@ mod tests {
             links_heading(&panel, false, &standing),
             "Options — 6 of 8 proofing and editing options on, 4 of 4 tracking \
              options on; paper document background, lengths in inches \
-             (en-US); options live in this session only, not saved"
+             (en-US), save folder the working folder; options live in this \
+             session only, not saved"
         );
         doc.set_options_toggle(OptionsToggle::IgnoreInternet, false)
             .unwrap();
@@ -37230,11 +37598,23 @@ mod tests {
         );
         assert_eq!(control_spec("Options").0, "Options panel");
         assert_eq!(control_spec("Options").2, None);
-        // No field paints in any section.
-        for section in 0..=4 {
+        // No field paints outside Save
+        // (batch 48): the parked field
+        // never takes typing there, and
+        // Save's folder field paints only
+        // while Save stands.
+        for section in 0..=5 {
             panel.options_section = section;
             assert!(!panel.active_field_visible(), "section {section}");
         }
+        panel.field = LinksField::SaveFolder;
+        panel.options_section = 5;
+        assert!(panel.active_field_visible(), "Save paints its field");
+        panel.options_section = 0;
+        assert!(
+            !panel.active_field_visible(),
+            "the folder field is parked behind Proofing"
+        );
     }
 
     #[test]
@@ -37243,7 +37623,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false,
+            true, false, false, false, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);
@@ -38089,6 +38469,236 @@ mod tests {
             restarted.options_state().unwrap().units,
             Some(MeasurementUnit::Points),
             "the file reloads with points standing"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dialog_start_dir_order_stands() {
+        // Batch 48: beside the document
+        // wins, then the default file
+        // location, then the working
+        // folder — never nowhere.
+        let document = PathBuf::from("/docs");
+        let default = PathBuf::from("/saved");
+        let working = PathBuf::from("/work");
+        assert_eq!(
+            dialog_start_dir(
+                Some(document.clone()),
+                Some(default.clone()),
+                working.clone()
+            ),
+            document
+        );
+        assert_eq!(
+            dialog_start_dir(None, Some(default.clone()), working.clone()),
+            default
+        );
+        assert_eq!(dialog_start_dir(None, None, working.clone()), working);
+    }
+
+    #[test]
+    fn batch48_fixture_arms_save_panel() {
+        let fixture = DemoFixture {
+            batch48: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.options_state().unwrap();
+        assert_eq!(
+            state.default_file_location,
+            std::env::temp_dir().to_str().map(str::to_string),
+            "fixture stands on the temp folder"
+        );
+        assert_eq!(doc.default_file_location_dir(), Some(std::env::temp_dir()));
+    }
+
+    /// Batch 48 Save options through real
+    /// GPUI dispatch: the fixture panel
+    /// stands on Save over the temp
+    /// folder, Clear forgets it, typing a
+    /// folder and Enter sets it, a missing
+    /// folder refuses with the draft
+    /// standing, and typing in another
+    /// section submits nothing. The
+    /// fixture saves no preferences, so
+    /// every status states session-only.
+    #[gpui::test]
+    fn gpui_dispatch_options_save_folder(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch48: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        let temp = std::env::temp_dir().to_string_lossy().into_owned();
+        assert_eq!(state(cx).default_file_location, Some(temp.clone()));
+        assert!(
+            cx.debug_bounds("options-save-folder-field").is_some(),
+            "fixture opens the panel on Save"
+        );
+
+        click(cx, "options-save-folder-clear");
+        assert_eq!(state(cx).default_file_location, None);
+        assert!(
+            status(cx).contains("Default file location cleared"),
+            "{}",
+            status(cx)
+        );
+        assert!(status(cx).contains("this session only"), "{}", status(cx));
+        // The field re-prefills from the
+        // standing choice after the act.
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .unwrap()
+                .options_save_folder
+                .text
+                .is_empty()),
+            "field shows the cleared standing"
+        );
+
+        // Type the folder back and set it
+        // with Enter from the field.
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_save_folder = TextField::new(temp.clone());
+            panel.field = LinksField::SaveFolder;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(state(cx).default_file_location, Some(temp.clone()));
+        assert!(
+            status(cx).contains("Default file location:"),
+            "{}",
+            status(cx)
+        );
+
+        // A missing folder refuses; the
+        // standing folder and the typed
+        // draft both stand.
+        let missing = format!("{temp}/wc-batch48-no-such-folder");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_save_folder = TextField::new(missing.clone());
+            panel.field = LinksField::SaveFolder;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "options-save-folder-use");
+        assert_eq!(state(cx).default_file_location, Some(temp.clone()));
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .unwrap()
+                .options_save_folder
+                .text
+                == missing),
+            "the refused draft stands beside its refusal"
+        );
+
+        // Typing and Enter in another
+        // section submit nothing: the
+        // folder field is parked there.
+        click(cx, "options-section-proofing");
+        for keys in ["tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(state(cx).default_file_location, Some(temp));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(status(cx).contains("Options:"), "{}", status(cx));
+    }
+
+    /// Dot PR #64 P3: Options opened from
+    /// a saved Revisions preference warns
+    /// on its first render. The record is
+    /// seeded into a temporary preferences
+    /// file, a fresh shell restores it at
+    /// startup, and the panel opens on
+    /// Proofing — the warning stands there
+    /// before Tracking is ever visited,
+    /// and on Save beside it.
+    #[gpui::test]
+    fn gpui_options_saved_revisions_warns_on_first_render(cx: &mut gpui::TestAppContext) {
+        let dir = std::env::temp_dir().join(format!("wc-batch48-p3-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("preferences.json");
+        let mut source = DocumentView::sample();
+        source.set_balloons(BalloonChoice::Revisions).unwrap();
+        save_preferences(&path, &source.preferences_snapshot()).unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                None,
+                Some(path.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx, "toolbar-Options");
+        // First render, on Proofing: the
+        // warning already stands.
+        assert!(
+            cx.debug_bounds("options-opt-checkSpelling").is_some(),
+            "the panel opens on Proofing"
+        );
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "saved Revisions warns on the first render"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.options_state.clone())
+                .expect("options captured")
+                .expect("options stand")
+                .balloons),
+            BalloonChoice::Revisions
+        );
+        click(cx, "options-section-save");
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "the warning stands on Save too"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

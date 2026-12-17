@@ -1,10 +1,11 @@
-# Options (batches 44–47)
+# Options (batches 44–48)
 
 An Options panel in the GPUI frontend: the
-proofing, editing, view, regional, and
-tracking preferences of Word's File ›
-Options over the engine's own
-`file.options`, `view.paperColor`,
+proofing, editing, view, regional,
+tracking, and save preferences of
+Word's File › Options over the
+engine's own `file.options`,
+`view.paperColor`,
 `view.textSmoothing`, and
 `review.trackingOptions`. No preference logic
 is reimplemented in the bridge or shell —
@@ -36,16 +37,19 @@ persists the record between runs (batch
   the pin, keeping the section, and stays
   available on a stale panel like the other
   Reloads).
-  Five sections, one at a time like
+  Six sections, one at a time like
   AutoCorrect: **Proofing**, **Editing**,
-  **View**, **Regional** (batch 45), and
+  **View**, **Regional** (batch 45),
   **Tracking** (batch 46; colours and
   moves pages batch 47 — Marks, Colours,
   and Moves one at a time inside the
-  section).
-  None paints a text field, so typing, Tab,
-  and Backspace submit nothing; Enter
-  reloads, like Themes.
+  section), and **Save** (batch 48).
+  Only Save paints a text field (the
+  folder): typing, Tab, and Backspace
+  submit nothing in every other section
+  and Enter reloads there, like Themes;
+  in Save, Enter sets the folder and Tab
+  stays in the field.
 - **Proofing toggles**, each with a live
   consumer verified in the engine/layout:
   *Check spelling as you type* (the live
@@ -223,6 +227,41 @@ persists the record between runs (batch
   unexposed fields included, so a side
   change refuses as a report instead of
   persisting unclaimed.
+- **Save choice** (batch 48): *Default
+  local file location* — the folder
+  Save As, Export PDF, Print to PDF,
+  and the merged document start in when
+  the document has no folder of its own
+  (beside the document wins, then the
+  standing folder, then the working
+  folder). The field prefills with the
+  standing folder; *Use this folder*
+  (or Enter) sets it, *Clear* forgets
+  it, and *Browse…* only fills the
+  field. The engine validates the
+  folder — an existing local folder,
+  never a network one — and expands a
+  leading `~/`; a missing, relative, or
+  network folder refuses with the
+  standing choice and the typed draft
+  both left standing. A saved folder
+  that has since gone still reads as
+  saved, the section warns, and the
+  dialogs fall back to the working
+  folder until it returns or another is
+  set — never silently rewritten. The
+  Open picker takes no starting folder
+  in this frontend (GPUI's
+  `prompt_for_paths` has none), so it
+  does not follow the setting; the
+  panel states that rather than
+  dressing the setting as Open's too.
+  While balloons stand on Revisions,
+  the warning that tracked deletions
+  stand hidden paints on every section
+  — including the first render from a
+  restored record, on Proofing where
+  the panel opens (Dot PR #64 P3).
 - **Persistence, stated where it stands.**
   The heading, the line above the sections,
   the panel note (which names the file when
@@ -237,8 +276,8 @@ persists the record between runs (batch
   named and never dressed as saved.
 - **The save trigger covers every
   preference act this frontend offers**
-  (batches 44–47): Options toggles and
-  choices, the Insert key switch, the
+  (batches 44–48): Options toggles,
+  choices, and the save folder, the Insert key switch, the
   toolbar Spellcheck toggle, Print Markup
   in the Print panel, and the word-count
   scope (Include text boxes, footnotes and
@@ -272,8 +311,7 @@ persists the record between runs (batch
   values still ride the record whole),
   and the
   dictionaries / custom-dictionary /
-  user-templates / default-file-location
-  folders. There are no language or
+  user-templates folders. There are no language or
   dictionary-folder pickers in this panel:
   the proofing language itself is the
   toolbar Language menu, AutoCorrect has
@@ -295,7 +333,8 @@ persists the record between runs (batch
 - Alpha HOLD #6 (real display/GPU) and #11
   (IME) unchanged. The screenshot fixtures
   (`WC_DEMO_BATCH44`, `WC_DEMO_BATCH45`,
-  `WC_DEMO_BATCH46`, `WC_DEMO_BATCH47`)
+  `WC_DEMO_BATCH46`, `WC_DEMO_BATCH47`,
+  `WC_DEMO_BATCH48`)
   open the panel on Proofing over a
   scripted misspelling, on View over
   warm-cream paper with spaces and
@@ -304,7 +343,9 @@ persists the record between runs (batch
   on Tracking over a tracked insertion
   and deletion under bold / caret marks
   with the changed-lines bar on the left,
-  and on Tracking's Colours page over a
+  on Tracking's Colours page over a
   tracked insertion and deletion in
-  chosen colours, session-only: they
+  chosen colours, and on Save over the
+  temp folder standing as the default
+  file location, session-only: they
   read and write no real preferences.
