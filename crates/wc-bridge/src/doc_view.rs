@@ -5594,11 +5594,13 @@ impl DocumentView {
             Vec::new()
         };
         let inside_entries = |path: &wordcraft_engine::doc::Path, off: usize| {
-            regions.iter().any(|(start_path, start_off, end_path, end_off)| {
-                (path.0.as_slice(), off) > (start_path.0.as_slice(), *start_off)
-                    && (path.0.as_slice(), off) <= (end_path.0.as_slice(), *end_off)
-                    && path != start_path
-            })
+            regions
+                .iter()
+                .any(|(start_path, start_off, end_path, end_off)| {
+                    (path.0.as_slice(), off) > (start_path.0.as_slice(), *start_off)
+                        && (path.0.as_slice(), off) <= (end_path.0.as_slice(), *end_off)
+                        && path != start_path
+                })
         };
         let mapped = |pos: &Pos| -> Result<Pos, String> {
             if pos.story != StoryRef::Body || pos.path.depth() != 0 {
@@ -5625,13 +5627,11 @@ impl DocumentView {
                             path: path.clone(),
                             off: 0,
                         }),
-                        None => Err(
-                            "update the table with the caret outside its entries — \
+                        None => Err("update the table with the caret outside its entries — \
                              the entries end the document, so there is no text \
                              after them for the caret to move to; move the caret \
                              into the main text first"
-                                .into(),
-                        ),
+                            .into()),
                     };
                 }
             }
@@ -5718,11 +5718,9 @@ impl DocumentView {
                         pos.clone()
                     }
                     None => {
-                        return Err(
-                            "the table of authorities rebuild lost the selection — \
+                        return Err("the table of authorities rebuild lost the selection — \
                              nothing was changed"
-                                .into(),
-                        );
+                            .into());
                     }
                 },
                 (None, None) => self.session.doc.clamp(&self.session.sel.focus),

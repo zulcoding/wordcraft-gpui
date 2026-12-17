@@ -881,12 +881,10 @@ fn empty_paragraph_insert_lists_page_without_the_probe_head() {
             break;
         }
     }
-    let (mut v, caret) =
-        chosen.expect("fixture never puts the mark on page 1's last line");
+    let (mut v, caret) = chosen.expect("fixture never puts the mark on page 1's last line");
     assert_eq!(actual_page(&mut v, "Smith v. Jones held"), 1);
     assert!(
-        body_text(&v).contains("Smith v. Jones\t1")
-            && !body_text(&v).contains("Smith v. Jones\t2"),
+        body_text(&v).contains("Smith v. Jones\t1") && !body_text(&v).contains("Smith v. Jones\t2"),
         "entry lists the page without the probe head: {:?}",
         body_text(&v)
     );
@@ -1042,7 +1040,11 @@ fn entry_caret_before_a_table_lands_in_its_first_cell_and_at_doc_end_refuses() {
         .unwrap();
     v.session.touch();
     let entry = block_of(&v, "Smith v. Jones\t");
-    assert_eq!(entry, v.session.doc.body.len() - 1, "entries end the document");
+    assert_eq!(
+        entry,
+        v.session.doc.body.len() - 1,
+        "entries end the document"
+    );
     v.session.sel = Selection::caret(Pos {
         story: StoryRef::Body,
         path: Path::top(entry),
@@ -1052,10 +1054,7 @@ fn entry_caret_before_a_table_lands_in_its_first_cell_and_at_doc_end_refuses() {
     let content = v.content_revision();
     let selection = v.session.sel.clone();
     let err = v.update_authorities().unwrap_err();
-    assert!(
-        err.contains("end the document"),
-        "refusal says why: {err}"
-    );
+    assert!(err.contains("end the document"), "refusal says why: {err}");
     assert_eq!(body_text(&v), before, "doc-end refusal mutates nothing");
     assert_eq!(v.content_revision(), content);
     assert_eq!(v.session.sel, selection, "selection stands exactly");
@@ -1066,7 +1065,10 @@ fn entry_caret_before_a_table_lands_in_its_first_cell_and_at_doc_end_refuses() {
         path: Path::top(smith),
         off: 0,
     });
-    assert!(v.update_authorities().unwrap(), "update works from main text");
+    assert!(
+        v.update_authorities().unwrap(),
+        "update works from main text"
+    );
     assert!(
         body_text(&v).contains("Doe v. Roe\t1"),
         "grown entry listed: {:?}",
