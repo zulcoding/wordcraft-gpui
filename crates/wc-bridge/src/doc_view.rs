@@ -262,6 +262,22 @@ pub struct ThemeState {
     /// recorded, and lays the box 24 pt from
     /// the page edge.
     pub border_standing: Option<BorderStanding>,
+    /// The page border sides the panel
+    /// offers (batch 58, the engine
+    /// `design.pageBorders` sides form):
+    /// id, label, whether that side stands
+    /// visible on every section, and
+    /// whether a toggle can take effect
+    /// beside the borders as they now
+    /// stand. Where sections differ, or
+    /// inner borders stand beside the
+    /// sides, every side is disabled —
+    /// there is no one standing record a
+    /// toggle could keep the other sides
+    /// of — with the reason stated in
+    /// the row, never offered and then
+    /// refused.
+    pub border_sides: Vec<BorderSideChoice>,
     /// The document watermark as it stands
     /// (batch 52, engine `design.watermark`),
     /// or `None` for none. An imported or
@@ -369,6 +385,32 @@ pub struct BorderWidthChoice {
     pub enabled: bool,
 }
 
+/// One page border side the panel offers
+/// (batch 58): id and label, whether that
+/// side stands visible on every section
+/// (`standing` — a recorded line that
+/// paints nothing checks no side, as it
+/// checks no style), and whether toggling
+/// it can take effect beside the borders
+/// as they now stand. `enabled` is false
+/// exactly where the sections' border
+/// records differ or inner borders stand
+/// beside the sides: a toggle there could
+/// only replace a record it does not
+/// state, so the row disables the sides
+/// with the reason beside them (as the
+/// sub-floor widths stand disabled,
+/// batch 56) and the bridge act refuses
+/// all the same, so a click that somehow
+/// lands changes nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BorderSideChoice {
+    pub id: String,
+    pub label: String,
+    pub standing: bool,
+    pub enabled: bool,
+}
+
 /// The uniform page border box as it stands
 /// (batch 55): one line on all four sides of
 /// every section, no inner borders. `style`
@@ -423,8 +465,18 @@ pub enum PageBordersStanding {
     /// in `border_standing`, checked where
     /// the panel offers them.
     Uniform,
-    /// Anything else: some sections bordered,
-    /// or sides that differ.
+    /// One per-side record on every
+    /// section (batch 58): the same sides
+    /// stand on each, no inner borders,
+    /// but no one line stands on all four
+    /// — some sides absent, differing, or
+    /// recorded invisible. The side row
+    /// checks the sides that paint; the
+    /// box buttons claim neither.
+    Sides,
+    /// Anything else: sections whose
+    /// border records differ, or inner
+    /// borders beside the sides.
     Mixed,
 }
 
@@ -606,6 +658,23 @@ const BORDER_COLORS: &[(&str, u32)] = &[
     ("Red", 0xC0_0000),
     ("Green", 0x1A_7F37),
     ("Purple", 0x70_30A0),
+];
+
+/// The page border sides the panel offers
+/// (batch 58, the engine
+/// `design.pageBorders` sides form): id
+/// and the label the panel shows, in the
+/// engine's own side order. A side the
+/// panel does not offer — a case variant,
+/// an inner border — refuses with nothing
+/// changed: the engine alone would read
+/// only the four sides it knows and drop
+/// the rest of the record beside them.
+const BORDER_SIDES: &[(&str, &str)] = &[
+    ("top", "Top"),
+    ("left", "Left"),
+    ("bottom", "Bottom"),
+    ("right", "Right"),
 ];
 
 /// One style as the Organizer lists it (batch 39,
@@ -15872,6 +15941,15 @@ impl DocumentView {
         let thick_standing = border_standing
             .as_ref()
             .is_some_and(|border| border.style == "thick");
+        // The per-side record as it stands
+        // (batch 58), read once: it checks
+        // the sides that paint on every
+        // section, and it decides whether a
+        // toggle can stand beside the record
+        // at all — mixed or inner borders
+        // disable every side, exactly where
+        // the side act would refuse.
+        let border_sides_standing = self.border_sides_standing();
         Ok(ThemeState {
             current: settings.theme_name.clone(),
             themes,
@@ -15932,6 +16010,17 @@ impl DocumentView {
                 })
                 .collect(),
             border_standing,
+            border_sides: BORDER_SIDES
+                .iter()
+                .enumerate()
+                .map(|(index, (id, label))| BorderSideChoice {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    standing: border_sides_standing
+                        .is_some_and(|sides| sides[index].is_some_and(|line| line.is_visible())),
+                    enabled: border_sides_standing.is_some(),
+                })
+                .collect(),
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
                 text: wm.text.clone(),
                 diagonal: wm.diagonal,
@@ -16016,9 +16105,68 @@ impl DocumentView {
             PageBordersStanding::Box
         } else if self.border_standing().is_some() {
             PageBordersStanding::Uniform
+        } else if self.border_sides_standing().is_some() {
+            PageBordersStanding::Sides
         } else {
             PageBordersStanding::Mixed
         }
+    }
+
+    /// The per-side page border record as
+    /// it stands (batch 58): the same four
+    /// sides — top, left, bottom, right,
+    /// each a line or none — on every
+    /// section, no inner borders recorded
+    /// beside them. A section with no
+    /// border record stands as four absent
+    /// sides, as an empty record does:
+    /// neither paints, and a side act over
+    /// either lays the same sides. `None`
+    /// where the sections' records differ
+    /// or an inner border stands — there a
+    /// toggle could only replace a record
+    /// the row does not state, so the
+    /// sides stand disabled and the act
+    /// refuses. Compared by value on the
+    /// stored record, bit for bit, NaN
+    /// width or space included, as the
+    /// uniform box is: two sections
+    /// carrying the same hostile record
+    /// stand as one record and state it.
+    fn border_sides_standing(&self) -> Option<[Option<wordcraft_engine::doc::props::Border>; 4]> {
+        let same =
+            |a: &Option<wordcraft_engine::doc::props::Border>,
+             b: &Option<wordcraft_engine::doc::props::Border>| match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => {
+                    a.style == b.style
+                        && a.width.to_bits() == b.width.to_bits()
+                        && a.color == b.color
+                        && a.space.to_bits() == b.space.to_bits()
+                }
+                _ => false,
+            };
+        let mut standing: Option<[Option<wordcraft_engine::doc::props::Border>; 4]> = None;
+        for (_, section) in self.session.doc.sections() {
+            let sides = match section.page_borders {
+                None => [None, None, None, None],
+                Some(borders) => {
+                    if borders.between.is_some() || borders.inside_v.is_some() {
+                        return None;
+                    }
+                    [borders.top, borders.left, borders.bottom, borders.right]
+                }
+            };
+            match &standing {
+                None => standing = Some(sides),
+                Some(first) => {
+                    if !first.iter().zip(&sides).all(|(a, b)| same(a, b)) {
+                        return None;
+                    }
+                }
+            }
+        }
+        standing
     }
 
     /// The uniform page border box as it
@@ -16821,6 +16969,154 @@ impl DocumentView {
             return Err("the engine applied the page border style, width, or \
                  colour but it does not stand across every section as the \
                  act left it, or the theme moved beside it — reload the panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
+    /// Toggle one page border side on the
+    /// whole document (batch 58, engine
+    /// `design.pageBorders` sides form):
+    /// a side that stands visible comes
+    /// off; a side absent or recorded
+    /// invisible goes on in the standing
+    /// line — the first visible side's
+    /// style, width, and recorded colour
+    /// — or the standard single 1 pt
+    /// automatic line where no side
+    /// paints, so toggling the fourth
+    /// side of a box off and on restores
+    /// the box exactly. The other sides
+    /// keep their line as recorded, laid
+    /// 24 pt from the page edge as the
+    /// engine command lays them, widths
+    /// held to the command's 0.25–6 pt;
+    /// a recorded side that paints
+    /// nothing — a `nil` line, a zero,
+    /// negative, or NaN width — is
+    /// dropped beside the act, never
+    /// carried into a width the command
+    /// would paint. Toggling the last
+    /// standing side off leaves no page
+    /// borders. Where the sections'
+    /// records differ, or inner borders
+    /// stand beside the sides, the act
+    /// refuses with nothing changed —
+    /// the row disables the sides there,
+    /// so this refusal is the guard
+    /// behind a disabled button — and a
+    /// side the panel does not offer
+    /// refuses likewise. One undo step,
+    /// held after the act to the sides
+    /// standing exactly as left on every
+    /// section and the theme unmoved; a
+    /// protected document refuses through
+    /// the engine guard. The layout draws
+    /// each standing side on every page,
+    /// so the scene lines stand where
+    /// the act put them — and nowhere
+    /// else.
+    pub fn apply_page_border_side(&mut self, side: &str) -> Result<bool, String> {
+        use wordcraft_engine::doc::props::{Border, BorderStyle};
+        let Some(index) = BORDER_SIDES.iter().position(|(id, _)| *id == side) else {
+            return Err(format!(
+                "{side:?} is not a page border side the panel offers — \
+                 nothing changed"
+            ));
+        };
+        let state = self.themes()?;
+        let Some(standing) = self.border_sides_standing() else {
+            return Err("mixed or inner page borders stand — apply Box, None, \
+                 a style, width, or colour first; nothing changed"
+                .into());
+        };
+        // A kept side as the engine sides
+        // form lays it: the recorded style
+        // and colour, the width held to
+        // the command's clamp, 24 pt from
+        // the page edge. A side that
+        // paints nothing is dropped: the
+        // form would otherwise record it
+        // at a default or clamped width
+        // and paint a line nobody asked
+        // for (a NaN width is not even a
+        // JSON number the command could
+        // read).
+        let kept = |line: Option<Border>| {
+            line.filter(|line| line.is_visible()).map(|line| Border {
+                style: line.style,
+                width: line.width.clamp(0.25, 6.0),
+                color: line.color,
+                space: 24.0,
+            })
+        };
+        let mut expected = standing.map(kept);
+        expected[index] = match kept(standing[index]) {
+            // Standing visible: off.
+            Some(_) => None,
+            // Absent or invisible: on, in
+            // the standing line where one
+            // paints, else the standard
+            // line a first side takes.
+            None => Some(
+                standing
+                    .iter()
+                    .find_map(|line| kept(*line))
+                    .unwrap_or(Border {
+                        style: BorderStyle::Single,
+                        width: 1.0,
+                        color: None,
+                        space: 24.0,
+                    }),
+            ),
+        };
+        let mut sides = serde_json::Map::new();
+        for ((id, _), line) in BORDER_SIDES.iter().zip(&expected) {
+            if let Some(line) = line {
+                let mut form = serde_json::json!({
+                    "style": line.style.ooxml(),
+                    "width": line.width,
+                });
+                if let Some(color) = line.color {
+                    form["color"] =
+                        serde_json::json!(format!("{:02X}{:02X}{:02X}", color.0, color.1, color.2));
+                }
+                sides.insert(id.to_string(), form);
+            }
+        }
+        let changed = self.design_act(
+            "design.pageBorders",
+            serde_json::json!({
+                "sides": sides,
+                "applyTo": "document",
+            }),
+        )?;
+        let now = self.themes()?;
+        let stands = self.border_sides_standing().is_some_and(|after| {
+            after
+                .iter()
+                .zip(&expected)
+                .all(|(after, expected)| match (after, expected) {
+                    (None, None) => true,
+                    (Some(after), Some(expected)) => {
+                        after.style == expected.style
+                            && after.width.to_bits() == expected.width.to_bits()
+                            && after.color == expected.color
+                            && after.space.to_bits() == expected.space.to_bits()
+                    }
+                    _ => false,
+                })
+        });
+        if !stands
+            || now.page_borders == PageBordersStanding::Mixed
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine toggled the page border side but the sides \
+                 do not stand across every section as the act left them, or \
+                 the theme moved beside them — reload the panel"
                 .into());
         }
         Ok(changed)

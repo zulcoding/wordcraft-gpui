@@ -2696,6 +2696,7 @@ struct DemoFixture {
     batch55: bool,
     batch56: bool,
     batch57: bool,
+    batch58: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2756,6 +2757,7 @@ fn demo_fixture(
     demo_batch55: bool,
     demo_batch56: bool,
     demo_batch57: bool,
+    demo_batch58: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2806,7 +2808,8 @@ fn demo_fixture(
             || demo_batch54
             || demo_batch55
             || demo_batch56
-            || demo_batch57)
+            || demo_batch57
+            || demo_batch58)
     {
         return None;
     }
@@ -2859,6 +2862,7 @@ fn demo_fixture(
         batch55: demo_batch55,
         batch56: demo_batch56,
         batch57: demo_batch57,
+        batch58: demo_batch58,
     })
 }
 
@@ -3647,6 +3651,21 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.apply_page_border_style("dashed");
         let _ = doc.apply_page_border_width(24);
         let _ = doc.apply_page_border_color(Some(0xC0_0000));
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch58 {
+        // Scripted evidence (screenshot):
+        // the page border dashed at 3 pt
+        // in red with the bottom side off
+        // on every section — the themes
+        // panel opens over it in
+        // `Shell::new` with Top, Left, and
+        // Right checked and Bottom
+        // unchecked (batch 58).
+        let _ = doc.apply_page_border_style("dashed");
+        let _ = doc.apply_page_border_width(24);
+        let _ = doc.apply_page_border_color(Some(0xC0_0000));
+        let _ = doc.apply_page_border_side("bottom");
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch48 {
@@ -6849,6 +6868,7 @@ impl Shell {
                 || f.batch55
                 || f.batch56
                 || f.batch57
+                || f.batch58
         }) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
         } else {
@@ -11212,6 +11232,39 @@ impl Shell {
                     )
                 } else {
                     format!("Page border colour {label} already stands — nothing changed")
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Toggle the clicked page border side
+    /// on the whole document (batch 58):
+    /// pin-gated, so `standing` is the
+    /// side as it stands when the click
+    /// lands; the bridge re-verifies the
+    /// side against the offered list and
+    /// refuses where mixed or inner
+    /// borders stand. The other sides
+    /// keep their line beside it.
+    fn themes_page_border_side_click(&mut self, side: String, label: String, standing: bool) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .apply_page_border_side(&side)
+            .map(|_| {
+                if standing {
+                    format!(
+                        "Removed the {label} page border side from the whole \
+                         document (Undo restores)"
+                    )
+                } else {
+                    format!(
+                        "Applied the {label} page border side to the whole \
+                         document (Undo restores)"
+                    )
                 }
             });
         self.apply_links(result, true, true, true);
@@ -23376,6 +23429,13 @@ impl Render for Shell {
                                      neither button claims them)",
                                 ));
                             }
+                            if state.page_borders == PageBordersStanding::Sides {
+                                row = row.child(div().child(
+                                    "(per-side borders stand — neither \
+                                     button claims them; the sides are \
+                                     below)",
+                                ));
+                            }
                             body = body.child(row);
                             // Page border style and
                             // width (batch 55): the
@@ -23448,7 +23508,14 @@ impl Render for Shell {
                                 None if state.page_borders
                                     == PageBordersStanding::Mixed =>
                                 {
-                                    "mixed or per-side borders stand — a style, \
+                                    "mixed borders stand — a style, width, \
+                                     or colour replaces them whole"
+                                        .to_string()
+                                }
+                                None if state.page_borders
+                                    == PageBordersStanding::Sides =>
+                                {
+                                    "per-side borders stand — a style, \
                                      width, or colour replaces them whole"
                                         .to_string()
                                 }
@@ -23761,6 +23828,110 @@ impl Render for Shell {
                                 _ => {}
                             }
                             body = body.child(row);
+                            // Page border sides
+                            // (batch 58): Top, Left,
+                            // Bottom, Right, checked
+                            // where that side stands
+                            // visible on every
+                            // section — a recorded
+                            // side that paints
+                            // nothing checks no
+                            // button. A toggle keeps
+                            // the other sides' line,
+                            // lays the sides 24 pt
+                            // from the page edge,
+                            // and a side going on
+                            // takes the standing
+                            // line (the standard
+                            // line where none
+                            // paints). Where the
+                            // sections differ or
+                            // inner borders stand,
+                            // every side stands
+                            // disabled with the
+                            // reason in the row —
+                            // never offered and
+                            // then refused — and
+                            // the bridge refuses
+                            // all the same.
+                            let mut row = div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child("Page border sides:"));
+                            for (index, choice) in state.border_sides.iter().enumerate() {
+                                let label = if choice.standing {
+                                    format!("✓ {}", choice.label)
+                                } else {
+                                    choice.label.clone()
+                                };
+                                let enabled = choice.enabled;
+                                let aria = if enabled {
+                                    format!(
+                                        "{} the {} page border side on every \
+                                         section (one undo step; the other \
+                                         sides keep their line, 24 pt from \
+                                         the page edge)",
+                                        if choice.standing {
+                                            "Remove"
+                                        } else {
+                                            "Apply"
+                                        },
+                                        choice.label
+                                    )
+                                } else {
+                                    format!(
+                                        "Page border side {} — mixed or inner \
+                                         borders stand; apply Box, None, a \
+                                         style, width, or colour first",
+                                        choice.label
+                                    )
+                                };
+                                let shown = choice.id.clone();
+                                let shown_label = choice.label.clone();
+                                let standing = choice.standing;
+                                row = row.child(
+                                    entry(
+                                        format!("themes-border-side-{index}"),
+                                        label,
+                                        aria,
+                                        enabled,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            // A disabled
+                                            // side is a
+                                            // true no-op,
+                                            // as a disabled
+                                            // width is
+                                            // (batch 56):
+                                            // no act, and
+                                            // no focus
+                                            // transfer
+                                            // either.
+                                            if enabled {
+                                                s.themes_page_border_side_click(
+                                                    shown.clone(),
+                                                    shown_label.clone(),
+                                                    standing,
+                                                );
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            }
+                                        },
+                                    )),
+                                );
+                            }
+                            if state.border_sides.iter().any(|c| !c.enabled) {
+                                row = row.child(div().child(
+                                    "(mixed or inner borders stand — sides \
+                                     are unavailable; apply Box, None, a \
+                                     style, width, or colour first)",
+                                ));
+                            }
+                            body = body.child(row);
                             // Watermark (batch 52): the
                             // gallery texts and Remove,
                             // checked where that text
@@ -24063,8 +24234,11 @@ impl Render for Shell {
                          standard box or none on every section, in an \
                          offered style, width, and colour (or automatic, \
                          no colour recorded) laid 24 pt from the \
-                         page edge — and mixed or per-side borders \
-                         check neither box button, while a uniform \
+                         page edge — and each side toggles alone beside \
+                         the others' line, checked where it paints; \
+                         mixed borders check neither box button and \
+                         leave the sides unavailable, per-side borders \
+                         check neither box button either, while a uniform \
                          imported line stands in its own words and \
                          matches no style, width, or colour it is not. A \
                          watermark text paints under the body on \
@@ -28998,6 +29172,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH55"),
         env_flag_named("WC_DEMO_BATCH56"),
         env_flag_named("WC_DEMO_BATCH57"),
+        env_flag_named("WC_DEMO_BATCH58"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -29047,7 +29222,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH54")
             || env_flag_named("WC_DEMO_BATCH55")
             || env_flag_named("WC_DEMO_BATCH56")
-            || env_flag_named("WC_DEMO_BATCH57"))
+            || env_flag_named("WC_DEMO_BATCH57")
+            || env_flag_named("WC_DEMO_BATCH58"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -30398,6 +30574,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             })
         );
         assert_eq!(
@@ -30457,6 +30634,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             })
         );
         assert_eq!(
@@ -30516,6 +30694,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             })
         );
         assert_eq!(
@@ -30575,6 +30754,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             })
         );
         assert_eq!(
@@ -30634,6 +30814,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             })
         );
     }
@@ -30753,6 +30934,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -30819,6 +31001,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -30923,6 +31106,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -31351,6 +31535,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             },
         );
         assert_eq!(
@@ -32338,6 +32523,7 @@ mod tests {
                 batch55: false,
                 batch56: false,
                 batch57: false,
+                batch58: false,
             })
         );
     }
@@ -37965,6 +38151,7 @@ mod tests {
             border_widths: Vec::new(),
             border_colors: Vec::new(),
             border_standing: None,
+            border_sides: Vec::new(),
             watermark: None,
             watermarks: Vec::new(),
             watermark_colors: Vec::new(),
@@ -37993,6 +38180,7 @@ mod tests {
             border_widths: Vec::new(),
             border_colors: Vec::new(),
             border_standing: None,
+            border_sides: Vec::new(),
             watermark: None,
             watermarks: Vec::new(),
             watermark_colors: Vec::new(),
@@ -39072,6 +39260,126 @@ mod tests {
         );
         click(cx, "themes-reload");
         assert_eq!(state(cx).current, "Gallery");
+    }
+
+    #[test]
+    fn batch58_fixture_arms_page_border_sides_row() {
+        let fixture = DemoFixture {
+            batch58: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.themes().unwrap();
+        assert_eq!(state.page_borders, PageBordersStanding::Sides);
+        assert_eq!(state.border_standing, None);
+        assert_eq!(
+            state
+                .border_sides
+                .iter()
+                .map(|c| (c.id.as_str(), c.standing, c.enabled))
+                .collect::<Vec<_>>(),
+            [
+                ("top", true, true),
+                ("left", true, true),
+                ("bottom", false, true),
+                ("right", true, true),
+            ]
+        );
+    }
+
+    /// Batch 58 page border sides row
+    /// through real GPUI dispatch: the
+    /// fixture panel stands over the red
+    /// dashed 3 pt border with the bottom
+    /// side off; clicking Bottom restores
+    /// the box whole in that line,
+    /// clicking Top takes that side off
+    /// alone, and a stale click refuses.
+    #[gpui::test]
+    fn gpui_dispatch_page_border_sides_row(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch58: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.themes_state.clone())
+                    .expect("themes captured")
+                    .expect("theme list stands")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        let standing = |cx: &mut gpui::VisualTestContext| {
+            state(cx)
+                .border_sides
+                .iter()
+                .map(|c| c.standing)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(standing(cx), [true, true, false, true]);
+        assert_eq!(state(cx).page_borders, PageBordersStanding::Sides);
+
+        // Bottom is the third offered side:
+        // on again, in the standing line,
+        // the box whole.
+        click(cx, "themes-border-side-2");
+        assert!(
+            status(cx).contains("Applied the Bottom page border side"),
+            "bottom status: {}",
+            status(cx)
+        );
+        assert_eq!(standing(cx), [true, true, true, true]);
+        let box_ = state(cx).border_standing.expect("box stands whole");
+        assert_eq!(
+            (box_.style.as_str(), box_.width, box_.color),
+            ("dashed", 3.0, Some(0xC0_0000)),
+            "the restored side takes the standing line"
+        );
+
+        // Top comes off alone; the other
+        // three sides stand.
+        click(cx, "themes-border-side-0");
+        assert!(
+            status(cx).contains("Removed the Top page border side"),
+            "top status: {}",
+            status(cx)
+        );
+        assert_eq!(standing(cx), [false, true, true, true]);
+        assert_eq!(state(cx).page_borders, PageBordersStanding::Sides);
+
+        // Stale panel: a side click refuses.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().apply_theme("Gallery").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            shell.themes_page_border_side_click("top".into(), "Top".into(), false)
+        });
+        assert!(
+            status(cx).contains("changed since the panel opened"),
+            "stale side refuse: {}",
+            status(cx)
+        );
+        click(cx, "themes-reload");
+        assert_eq!(state(cx).current, "Gallery");
+        assert_eq!(standing(cx), [false, true, true, true]);
     }
 
     /// Batch 39 heading honesty: the heading names
