@@ -37644,7 +37644,7 @@ mod tests {
         apply_demo_fixture(&mut doc, fixture);
         let state = doc.themes().unwrap();
         assert_eq!(
-            state.font_size_standing, "Normal 13 pt · Heading 1 18 pt",
+            state.font_size_standing, "Normal 14 pt · Heading 1 22 pt",
             "the fixture stepped every style 2 pt larger"
         );
     }
@@ -37686,7 +37686,7 @@ mod tests {
             |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
         assert_eq!(
             state(cx).font_size_standing,
-            "Normal 13 pt · Heading 1 18 pt"
+            "Normal 14 pt · Heading 1 22 pt"
         );
 
         // -1 pt is the second offered step.
@@ -37698,7 +37698,7 @@ mod tests {
         );
         assert_eq!(
             state(cx).font_size_standing,
-            "Normal 12 pt · Heading 1 17 pt"
+            "Normal 13 pt · Heading 1 21 pt"
         );
 
         // +2 pt is the fourth offered step.
@@ -37710,7 +37710,7 @@ mod tests {
         );
         assert_eq!(
             state(cx).font_size_standing,
-            "Normal 14 pt · Heading 1 19 pt"
+            "Normal 15 pt · Heading 1 23 pt"
         );
 
         // Stale panel: a font-scale click refuses.

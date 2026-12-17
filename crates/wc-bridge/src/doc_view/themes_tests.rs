@@ -1453,11 +1453,11 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
     v.set_paragraph_selection_bytes(0, 0);
     v.set_para_style(ParaStyle::Heading1).unwrap();
     // Direct formatting on the third
-    // paragraph's first word: 20 pt by hand.
+    // paragraph's first word: 24 pt by hand.
     v.nav("caret.paraDown", false).unwrap();
     v.nav("caret.paraDown", false).unwrap();
     v.set_paragraph_selection_bytes(0, 6);
-    v.set_font_size(20.0).unwrap();
+    v.set_font_size(24.0).unwrap();
     v.nav("caret.docStart", false).unwrap();
     v.set_paragraph_selection_bytes(0, 0);
     let selection = v.paragraph_selection_bytes();
@@ -1497,7 +1497,7 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
             .collect::<Vec<_>>(),
         [(-2, "-2 pt"), (-1, "-1 pt"), (1, "+1 pt"), (2, "+2 pt")]
     );
-    assert_eq!(state.font_size_standing, "Normal 11 pt · Heading 1 16 pt");
+    assert_eq!(state.font_size_standing, "Normal 12 pt · Heading 1 20 pt");
 
     // Scene glyph sizes as they paint: the
     // heading, the body, and the direct
@@ -1509,11 +1509,11 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
         sizes.dedup();
         sizes
     };
-    assert_eq!(glyph_sizes(&mut v), [11.0, 16.0, 20.0]);
+    assert_eq!(glyph_sizes(&mut v), [12.0, 20.0, 24.0]);
 
     assert!(v.apply_font_scale(2).unwrap());
     let state = v.themes().unwrap();
-    assert_eq!(state.font_size_standing, "Normal 13 pt · Heading 1 18 pt");
+    assert_eq!(state.font_size_standing, "Normal 14 pt · Heading 1 22 pt");
     assert_eq!(state.current, "Craft", "the theme name stands");
     assert_eq!(state.accent, Some(0x156082), "the accent stands");
     assert_eq!(
@@ -1522,9 +1522,9 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
         "scaling does not move the selection"
     );
     // The consumer: body and heading glyphs
-    // paint 2 pt larger; the direct 20 pt
+    // paint 2 pt larger; the direct 24 pt
     // words stand where the hand put them.
-    assert_eq!(glyph_sizes(&mut v), [13.0, 18.0, 20.0]);
+    assert_eq!(glyph_sizes(&mut v), [14.0, 22.0, 24.0]);
     let custom = v.session.doc.styles.get("Big").unwrap();
     assert_eq!(custom.chr.size, Some(22.0), "custom style size moves");
     assert_eq!(custom.chr.size_cs, Some(24.0), "complex-script size moves");
@@ -1540,22 +1540,22 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
     v.undo().unwrap();
     assert_eq!(
         v.themes().unwrap().font_size_standing,
-        "Normal 11 pt · Heading 1 16 pt"
+        "Normal 12 pt · Heading 1 20 pt"
     );
-    assert_eq!(glyph_sizes(&mut v), [11.0, 16.0, 20.0]);
+    assert_eq!(glyph_sizes(&mut v), [12.0, 20.0, 24.0]);
     v.redo().unwrap();
     assert_eq!(
         v.themes().unwrap().font_size_standing,
-        "Normal 13 pt · Heading 1 18 pt"
+        "Normal 14 pt · Heading 1 22 pt"
     );
 
     // A step back down lands between: the
-    // sizes stand at 12 and 17, stated as
+    // sizes stand at 13 and 21, stated as
     // they are, never rounded to a preset.
     assert!(v.apply_font_scale(-1).unwrap());
     assert_eq!(
         v.themes().unwrap().font_size_standing,
-        "Normal 12 pt · Heading 1 17 pt"
+        "Normal 13 pt · Heading 1 21 pt"
     );
 
     // The stepped sizes are document state,
@@ -1568,10 +1568,10 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
     let mut reopened = DocumentView::open_path(&path).unwrap();
     assert_eq!(
         reopened.themes().unwrap().font_size_standing,
-        "Normal 12 pt · Heading 1 17 pt",
+        "Normal 13 pt · Heading 1 21 pt",
         "the stepped sizes stand whole on reopen"
     );
-    assert_eq!(glyph_sizes(&mut reopened), [12.0, 17.0, 20.0]);
+    assert_eq!(glyph_sizes(&mut reopened), [13.0, 21.0, 24.0]);
     let _ = std::fs::remove_dir_all(&dir);
 
     // At the 1 pt floor a step down can
