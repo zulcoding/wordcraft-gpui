@@ -2327,7 +2327,7 @@ fn page_border_colour_paints_on_every_section() {
         let (page_w, page_h) = v.page_size(page);
         let scene = v.scene(page).expect("page scene");
         let tol = 2.0 + width / 2.0;
-        let painted = |line: &crate::page_scene::Line| {
+        let painted = |line: &crate::page_scene::LineSeg| {
             line.stroke == stroke
                 && (line.width - width).abs() < 0.01
                 && ((u32::from(line.color.r) << 16)
