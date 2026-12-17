@@ -46,9 +46,11 @@ looked up.
   inserts. A mixed-case word keeps the synonym
   as listed.
 - **Selection honesty**: a caret in a word, the
-  word itself selected, or the word plus its
-  trailing space (as a double-click selects) all
-  look up that word. A wider selection is
+  word itself selected, the word plus its
+  trailing space (as a double-click selects —
+  its focus stands on the next word, so the
+  bridge probes the selection's own ends), or
+  the quoted word all look up that word. A wider selection is
   refused with the reason — the engine answers
   for the word at the selection's focus, and
   presenting that as the selection's synonyms,

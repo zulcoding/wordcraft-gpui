@@ -12022,6 +12022,30 @@ impl DocumentView {
         Ok(())
     }
 
+    /// The engine's thesaurus word range at `at`
+    /// (batch 37): `thesaurus_word` reads the
+    /// selection focus, so the focus stands at `at`
+    /// for the probe and is restored after — the
+    /// selection the caller found is the selection
+    /// it keeps.
+    fn thesaurus_range_at(&mut self, at: &Pos) -> Option<(Pos, Pos, String)> {
+        let before = self.session.sel.clone();
+        self.session.sel = Selection {
+            anchor: at.clone(),
+            focus: at.clone(),
+        };
+        let range = wordcraft_engine::cmd::review::thesaurus_word(&self.session);
+        self.session.sel = before;
+        let (a, b) = range?;
+        let word = self
+            .session
+            .doc
+            .para_at(&a)
+            .and_then(|p| p.text.get(a.off..b.off))?
+            .to_string();
+        Some((a, b, word))
+    }
+
     /// The word range the thesaurus acts on (batch
     /// 37): the engine's own `thesaurus_word` — the
     /// word unit at the caret without the quotes
@@ -12029,49 +12053,59 @@ impl DocumentView {
     /// inside the word kept — verified to hold a
     /// word. A caret between words, on punctuation,
     /// or in an empty paragraph is an error the panel
-    /// shows, never an empty entry. A selection wider
-    /// than that one word (its trailing space, as a
-    /// double-click selects, aside) is refused too:
-    /// the engine looks up the word at the selection's
-    /// focus, and presenting that as the selection's
-    /// synonyms — then replacing only it — would
-    /// misdescribe what was selected.
-    fn thesaurus_range(&self) -> Result<(Pos, Pos, String), String> {
-        let (a, b) = wordcraft_engine::cmd::review::thesaurus_word(&self.session)
-            .ok_or_else(|| "no word at the caret — click in a word first".to_string())?;
-        let word = self
-            .session
-            .doc
-            .para_at(&a)
-            .and_then(|p| p.text.get(a.off..b.off))
-            .unwrap_or_default()
-            .to_string();
-        if !word.chars().any(|c| c.is_alphanumeric()) {
-            return Err("no word at the caret — click in a word first".into());
-        }
+    /// shows, never an empty entry. A selection
+    /// stands for its one word when everything it
+    /// holds beside that word is whitespace or
+    /// quotes — the word itself, the word plus its
+    /// trailing space as a double-click selects, or
+    /// the quoted word. A wider selection is
+    /// refused: presenting one word's synonyms as
+    /// the selection's — then replacing only it —
+    /// would misdescribe what was selected. The
+    /// probes stand at the selection's own ends,
+    /// never only at its focus: a double-click
+    /// selection's focus sits on the next word.
+    fn thesaurus_range(&mut self) -> Result<(Pos, Pos, String), String> {
         let (start, end) = self.session.sel.ordered();
-        if start != end {
-            let same_word = start.story == a.story
-                && start.path == a.path
-                && end.story == b.story
-                && end.path == b.path
-                && start.off == a.off
-                && (end.off == b.off
-                    || self
-                        .session
-                        .doc
-                        .para_at(&a)
-                        .and_then(|p| p.text.get(b.off..end.off))
-                        .is_some_and(|tail| {
-                            !tail.is_empty() && tail.chars().all(|c| c.is_whitespace())
-                        }));
-            if !same_word {
-                return Err("the selection is not a single word — click in one word, \
-                     or select just it, then look again"
-                    .into());
+        if start == end {
+            let (a, b, word) = self
+                .thesaurus_range_at(&start)
+                .ok_or_else(|| "no word at the caret — click in a word first".to_string())?;
+            if !word.chars().any(|c| c.is_alphanumeric()) {
+                return Err("no word at the caret — click in a word first".into());
+            }
+            return Ok((a, b, word));
+        }
+        for at in [&start, &end] {
+            let Some((a, b, word)) = self.thesaurus_range_at(at) else {
+                continue;
+            };
+            if !word.chars().any(|c| c.is_alphanumeric())
+                || a.story != start.story
+                || a.path != start.path
+                || b.story != end.story
+                || b.path != end.path
+                || a.off < start.off
+                || b.off > end.off
+            {
+                continue;
+            }
+            let beside = self.session.doc.para_at(&a).and_then(|p| {
+                let head = p.text.get(start.off..a.off)?;
+                let tail = p.text.get(b.off..end.off)?;
+                Some(
+                    head.chars()
+                        .chain(tail.chars())
+                        .all(|c| c.is_whitespace() || matches!(c, '’' | '‘' | '\'')),
+                )
+            });
+            if beside == Some(true) {
+                return Ok((a, b, word));
             }
         }
-        Ok((a, b, word))
+        Err("the selection is not a single word — click in one word, \
+             or select just it, then look again"
+            .into())
     }
 
     /// Thesaurus for the word at the caret (batch
@@ -12087,8 +12121,21 @@ impl DocumentView {
     /// Reading mutates nothing: no revision bump, no
     /// dirty flag, no undo step, selection unmoved.
     pub fn thesaurus(&mut self) -> Result<ThesaurusEntry, String> {
-        let (_, _, word) = self.thesaurus_range()?;
-        let value = self.run("review.thesaurus", serde_json::json!({}))?;
+        let (a, _, word) = self.thesaurus_range()?;
+        // The engine answers for the word at the
+        // selection focus, which for a double-click
+        // selection stands on the next word: the
+        // focus stands inside the verified word for
+        // the pure command and is restored after,
+        // whatever the command answers.
+        let before = self.session.sel.clone();
+        self.session.sel = Selection {
+            anchor: a.clone(),
+            focus: a,
+        };
+        let answer = self.run("review.thesaurus", serde_json::json!({}));
+        self.session.sel = before;
+        let value = answer?;
         let answered = value
             .get("word")
             .and_then(serde_json::Value::as_str)

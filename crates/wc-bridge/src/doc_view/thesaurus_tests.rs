@@ -118,6 +118,16 @@ fn a_wide_selection_is_refused_but_the_word_itself_stands() {
     // Backwards selection of the word.
     v.set_paragraph_selection_bytes(6, 2);
     assert_eq!(v.thesaurus().unwrap().word, "good");
+    // The quoted word, quotes included in the
+    // selection: the word inside still stands.
+    let mut v = view("a ‘good’ day");
+    v.set_paragraph_selection_bytes(2, 12);
+    assert_eq!(v.thesaurus().unwrap().word, "good");
+    // A selection spanning two words refuses
+    // whichever end the focus stands on.
+    let mut v = view("a good day");
+    v.set_paragraph_selection_bytes(10, 2);
+    assert!(v.thesaurus().is_err());
 }
 
 #[test]
@@ -194,7 +204,7 @@ fn protected_document_refuses_and_leaves_the_selection() {
     // not reading.
     assert_eq!(v.thesaurus().unwrap().word, "good");
     let err = v.apply_synonym("good", "fine").unwrap_err();
-    assert!(err.contains("stop protection"), "{err}");
+    assert!(err.contains("protected"), "{err}");
     assert_eq!(body_text(&v).trim(), "a good day");
     assert_eq!(
         v.paragraph_selection_bytes(),
