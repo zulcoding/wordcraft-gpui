@@ -1119,3 +1119,352 @@ fn restored_balloons_revisions_hides_deletions_until_inline() {
         "balloons acts edit no document"
     );
 }
+
+/// A fresh folder under the temp dir
+/// for the Save tests, removed by the
+/// caller.
+fn save_folder(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("wc-batch48-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn save_folder_defaults_none_and_set_clear_move_alone() {
+    // Batch 48: the default local file
+    // location reads as none by default,
+    // setting it moves exactly that
+    // choice (the whole record beside it
+    // stands, verified in the act), and
+    // clearing forgets it. No document
+    // edit, no undo step, the content
+    // revision unmoved.
+    let folder = save_folder("set");
+    let folder_text = folder.to_string_lossy().into_owned();
+    let mut v = view("Body text");
+    let revision = v.content_revision();
+    assert_eq!(v.options_state().unwrap().default_file_location, None);
+    assert_eq!(v.default_file_location_dir(), None);
+
+    let record_before = v.preferences_snapshot();
+    assert_eq!(
+        v.set_default_file_location(Some(&folder_text)).unwrap(),
+        Some(folder_text.clone())
+    );
+    assert_eq!(
+        v.options_state().unwrap().default_file_location,
+        Some(folder_text.clone())
+    );
+    assert_eq!(v.default_file_location_dir(), Some(folder.clone()));
+    let mut record_expected = record_before.clone();
+    record_expected.default_file_location = Some(folder_text);
+    assert_eq!(v.preferences_snapshot(), record_expected);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), "Body text");
+
+    // Setting the standing folder again
+    // still runs and verifies.
+    let standing = folder.to_string_lossy().into_owned();
+    assert_eq!(
+        v.set_default_file_location(Some(&standing)).unwrap(),
+        Some(standing)
+    );
+    // An act beside it verifies it
+    // standing in the answer whole.
+    v.set_options_toggle(OptionsToggle::IgnoreNumbers, false)
+        .unwrap();
+    assert_eq!(
+        v.options_state().unwrap().default_file_location,
+        Some(folder.to_string_lossy().into_owned())
+    );
+
+    assert_eq!(v.set_default_file_location(None).unwrap(), None);
+    assert_eq!(v.options_state().unwrap().default_file_location, None);
+    assert_eq!(v.default_file_location_dir(), None);
+    // Empty and `auto` forget it too,
+    // as the engine states.
+    v.set_default_file_location(Some(&folder.to_string_lossy()))
+        .unwrap();
+    assert_eq!(v.set_default_file_location(Some("  ")).unwrap(), None);
+    v.set_default_file_location(Some(&folder.to_string_lossy()))
+        .unwrap();
+    assert_eq!(v.set_default_file_location(Some("auto")).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn save_folder_refusals_change_nothing() {
+    // A folder that does not stand, a
+    // file where a folder belongs, a
+    // relative path, and a network
+    // folder refuse through the engine;
+    // an overlong or control-carrying
+    // value refuses before any command
+    // runs. Every refusal leaves the
+    // standing choice and the whole
+    // record exactly as they stood.
+    let folder = save_folder("refuse");
+    let mut v = view("Body text");
+    v.set_default_file_location(Some(&folder.to_string_lossy()))
+        .unwrap();
+    let record = v.preferences_snapshot();
+    let revision = v.content_revision();
+
+    let missing = folder.join("no-such-folder");
+    assert!(
+        v.set_default_file_location(Some(&missing.to_string_lossy()))
+            .is_err(),
+        "a missing folder refuses"
+    );
+    let file = folder.join("a-file.txt");
+    std::fs::write(&file, "x").unwrap();
+    assert!(
+        v.set_default_file_location(Some(&file.to_string_lossy()))
+            .is_err(),
+        "a file is not a folder"
+    );
+    assert!(
+        v.set_default_file_location(Some("relative/folder"))
+            .is_err(),
+        "a relative path refuses"
+    );
+    assert!(
+        v.set_default_file_location(Some("//server/share")).is_err(),
+        "a network folder refuses"
+    );
+    assert!(
+        v.set_default_file_location(Some(&"x".repeat(4097)))
+            .is_err(),
+        "an overlong path refuses"
+    );
+    assert!(
+        v.set_default_file_location(Some("/tmp/bad\u{7}folder"))
+            .is_err(),
+        "a control character refuses"
+    );
+    // Dot PR #65 P2: two real sibling
+    // folders differing only in terminal
+    // whitespace — setting the
+    // trailing-space one refuses rather
+    // than persisting its sibling, and
+    // leading whitespace refuses too.
+    let drafts = folder.join("Drafts");
+    let drafts_space = folder.join("Drafts ");
+    std::fs::create_dir_all(&drafts).unwrap();
+    std::fs::create_dir_all(&drafts_space).unwrap();
+    assert!(drafts.is_dir() && drafts_space.is_dir());
+    assert!(
+        v.set_default_file_location(Some(&drafts_space.to_string_lossy()))
+            .is_err(),
+        "a trailing-space folder refuses, never its sibling"
+    );
+    assert!(
+        v.set_default_file_location(Some(&format!(" {}", folder.to_string_lossy())))
+            .is_err(),
+        "leading whitespace refuses"
+    );
+    assert_eq!(v.preferences_snapshot(), record);
+    assert_eq!(v.content_revision(), revision);
+    assert_eq!(
+        v.default_file_location_dir(),
+        Some(folder.clone()),
+        "the standing folder still starts the dialogs"
+    );
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn protected_document_save_folder_still_changes() {
+    // The folder is the user's session
+    // preference, not the document's:
+    // the command is pure and protection
+    // bars none of it.
+    let folder = save_folder("protected");
+    let mut v = view("Body text");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    assert_eq!(v.options_state().unwrap().default_file_location, None);
+    assert_eq!(
+        v.set_default_file_location(Some(&folder.to_string_lossy()))
+            .unwrap(),
+        Some(folder.to_string_lossy().into_owned())
+    );
+    assert_eq!(v.set_default_file_location(None).unwrap(), None);
+    let _ = std::fs::remove_dir_all(&folder);
+}
+
+#[test]
+fn restored_save_folder_stands_and_a_gone_folder_falls_back() {
+    // A saved record restored whole
+    // (batch 42) stands in the state the
+    // panel reads and starts the dialogs
+    // while the folder stands; when the
+    // folder goes, the standing value
+    // still reads as saved — never
+    // silently rewritten — but no dialog
+    // starts nowhere.
+    let folder = save_folder("restored");
+    let mut source = view("Body text");
+    source
+        .set_default_file_location(Some(&folder.to_string_lossy()))
+        .unwrap();
+    let record = source.preferences_snapshot();
+
+    let mut v = view("Body text");
+    v.restore_preferences(record.clone());
+    assert_eq!(
+        v.options_state().unwrap().default_file_location,
+        Some(folder.to_string_lossy().into_owned())
+    );
+    assert_eq!(v.default_file_location_dir(), Some(folder.clone()));
+
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(
+        v.options_state().unwrap().default_file_location,
+        Some(folder.to_string_lossy().into_owned()),
+        "the standing value reads as saved"
+    );
+    assert_eq!(
+        v.default_file_location_dir(),
+        None,
+        "a gone folder starts no dialog"
+    );
+    assert_eq!(v.preferences_snapshot(), record);
+    // Clearing the gone folder still
+    // stands as the path back.
+    assert_eq!(v.set_default_file_location(None).unwrap(), None);
+}
+
+#[test]
+fn restored_ineligible_save_folder_is_retained_but_never_used() {
+    // Dot PR #65 P2: a legacy / imported
+    // record whose folder typing would
+    // refuse — a relative folder that
+    // happens to exist under the working
+    // directory, a network spelling, the
+    // `auto` sentinel — is retained
+    // verbatim in the state and the
+    // record, but starts no dialog and
+    // reads as not usable for the panel
+    // warning, exactly as typing it
+    // would refuse.
+    let relative_name = format!("wc-batch48-relative-{}", std::process::id());
+    let relative_dir = std::env::current_dir().unwrap().join(&relative_name);
+    let _ = std::fs::remove_dir_all(&relative_dir);
+    std::fs::create_dir_all(&relative_dir).unwrap();
+    assert!(
+        std::path::Path::new(&relative_name).is_dir(),
+        "the relative fixture really stands under the working directory"
+    );
+    for standing in [
+        relative_name.clone(),
+        "//server/share".to_string(),
+        "\\\\server\\share".to_string(),
+        "auto".to_string(),
+    ] {
+        let mut record = view("Body text").preferences_snapshot();
+        record.default_file_location = Some(standing.clone());
+        let mut v = view("Body text");
+        v.restore_preferences(record.clone());
+        let state = v.options_state().unwrap();
+        assert_eq!(
+            state.default_file_location,
+            Some(standing.clone()),
+            "the restored value is retained verbatim"
+        );
+        assert!(
+            !state.default_file_location_usable(),
+            "{standing:?} is not usable"
+        );
+        assert_eq!(
+            v.default_file_location_dir(),
+            None,
+            "{standing:?} starts no dialog"
+        );
+        assert_eq!(v.preferences_snapshot(), record);
+    }
+    let _ = std::fs::remove_dir_all(&relative_dir);
+}
+
+#[test]
+fn save_folder_eligibility_refuses_before_any_probe() {
+    // Dot PR #65 P2: a rejected path
+    // class is never probed — the fake
+    // probe would confirm every folder,
+    // and still nothing is eligible and
+    // the probe never runs, so no
+    // network path is touched to learn
+    // it is one. An eligible local
+    // absolute folder reaches the probe
+    // exactly once and stands or falls
+    // by its answer.
+    for rejected in [
+        "",
+        "  ",
+        "auto",
+        "AUTO",
+        "relative/folder",
+        "./folder",
+        "../folder",
+        "~other/folder",
+        "//server/share",
+        "\\\\server\\share",
+        "/\\server/share",
+        "https://example.invalid/folder",
+        "/tmp/bad\u{7}folder",
+    ] {
+        let probes = std::cell::Cell::new(0);
+        assert_eq!(
+            DocumentView::eligible_default_file_location(rejected, |_| {
+                probes.set(probes.get() + 1);
+                true
+            }),
+            None,
+            "{rejected:?} refuses"
+        );
+        assert_eq!(probes.get(), 0, "{rejected:?} is never probed");
+    }
+    let eligible = std::env::temp_dir().join("wc-batch48-eligible");
+    let eligible_text = eligible.to_string_lossy().into_owned();
+    let probes = std::cell::Cell::new(0);
+    assert_eq!(
+        DocumentView::eligible_default_file_location(&eligible_text, |path| {
+            probes.set(probes.get() + 1);
+            assert_eq!(path, eligible.as_path());
+            true
+        }),
+        Some(eligible.clone())
+    );
+    assert_eq!(probes.get(), 1, "an eligible folder is probed once");
+    assert_eq!(
+        DocumentView::eligible_default_file_location(&eligible_text, |_| false),
+        None,
+        "a folder the probe cannot confirm starts no dialog"
+    );
+}
+
+#[test]
+fn save_folder_home_prefix_expands_as_the_engine_stores_it() {
+    // A leading `~/` expands against the
+    // home folder and stands stored as
+    // the absolute folder, exactly as
+    // the engine states it.
+    let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) else {
+        return;
+    };
+    if cfg!(windows) {
+        return;
+    }
+    let home = std::path::PathBuf::from(home);
+    if !home.is_dir() {
+        return;
+    }
+    let mut v = view("Body text");
+    assert_eq!(
+        v.set_default_file_location(Some("~/")).unwrap(),
+        Some(home.join("").to_string_lossy().into_owned())
+    );
+    assert_eq!(v.default_file_location_dir(), Some(home));
+}

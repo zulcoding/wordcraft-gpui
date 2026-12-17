@@ -1574,6 +1574,18 @@ pub struct OptionsState {
     /// deletions here — see
     /// [`BalloonChoice`].
     pub balloons: BalloonChoice,
+    /// The default local file location
+    /// (batch 48): the folder Save As and
+    /// the other new-file dialogs start
+    /// in when the document names no
+    /// better one; `None` is the system
+    /// dialog's own choice (here, the
+    /// working folder). The standing
+    /// value as stored — it may name a
+    /// folder that has since gone; the
+    /// panel says so and the dialogs fall
+    /// back rather than starting nowhere.
+    pub default_file_location: Option<String>,
 }
 
 impl OptionsState {
@@ -1612,6 +1624,22 @@ impl OptionsState {
             MarkupColourTarget::MoveFrom => self.move_from_colour,
             MarkupColourTarget::MoveTo => self.move_to_colour,
         }
+    }
+
+    /// Whether the standing default file
+    /// location may start a dialog (batch
+    /// 48, Dot PR #65 P2): the one
+    /// eligibility check the picker and
+    /// the panel warning both run, so a
+    /// restored relative or network value
+    /// is refused before any filesystem
+    /// probe, exactly as typing it would
+    /// refuse. The standing value itself
+    /// is retained verbatim either way.
+    pub fn default_file_location_usable(&self) -> bool {
+        self.default_file_location.as_deref().is_some_and(|folder| {
+            DocumentView::eligible_default_file_location(folder, |path| path.is_dir()).is_some()
+        })
     }
 
     /// How lengths stand under this state.
@@ -16823,6 +16851,7 @@ impl DocumentView {
             move_to_mark: InsertMarkChoice::from_engine(prefs.markup.move_to_mark),
             move_to_colour: prefs.markup.move_to_color.map(rgb_u32),
             balloons: BalloonChoice::from_engine(prefs.markup.balloons),
+            default_file_location: prefs.default_file_location.clone(),
         })
     }
 
@@ -16951,6 +16980,21 @@ impl DocumentView {
             || region.get("decimal").and_then(serde_json::Value::as_str) != Some(decimal.as_str())
         {
             return Err(bad("does not describe the region as it now stands".into()));
+        }
+        // The default file location stands
+        // in the answer whole (batch 48):
+        // a folder string, or null for the
+        // dialog's own choice — never a
+        // value the state does not carry.
+        let answered_location = match value.get("defaultFileLocation") {
+            Some(serde_json::Value::Null) => None,
+            Some(serde_json::Value::String(folder)) => Some(folder.as_str()),
+            _ => return Err(bad("named no default file location".into())),
+        };
+        if answered_location != after.default_file_location.as_deref() {
+            return Err(bad(
+                "does not describe the default file location as it now stands".into(),
+            ));
         }
         Ok(())
     }
@@ -17297,6 +17341,213 @@ impl DocumentView {
         record_expected.region = chosen;
         let after = self.verified_preference_act("the region", expected, record_expected)?;
         Ok(after.region)
+    }
+
+    /// The folder the new-file dialogs
+    /// start in (batch 48): the standing
+    /// default local file location while
+    /// it still stands eligible, else
+    /// `None` — a saved folder that has
+    /// since gone (or turned into a file)
+    /// starts no dialog nowhere, and a
+    /// restored value typing would refuse
+    /// (relative, network, the `auto`
+    /// sentinel) starts none either (Dot
+    /// PR #65 P2); the shell falls back
+    /// and the panel states the standing
+    /// value, retained verbatim, with its
+    /// warning. Reading mutates nothing.
+    pub fn default_file_location_dir(&self) -> Option<std::path::PathBuf> {
+        self.session
+            .prefs
+            .default_file_location
+            .as_deref()
+            .and_then(|folder| Self::eligible_default_file_location(folder, |path| path.is_dir()))
+    }
+
+    /// A standing default file location
+    /// as a dialog may use it (batch 48,
+    /// Dot PR #65 P2): the local /
+    /// absolute-path rules typing is held
+    /// to, applied at use time to a
+    /// restored record, which is retained
+    /// verbatim whether it passes or not.
+    /// The reserved `auto` sentinel, an
+    /// empty, overlong, or
+    /// control-carrying value, a network
+    /// spelling (`//…`, `\\…`, and the
+    /// mixed forms), and anything not
+    /// absolute after the engine's `~/`
+    /// expansion refuse before `probe`
+    /// runs — a rejected path class is
+    /// never probed on the filesystem,
+    /// so no network path is touched to
+    /// learn it is one. Only an eligible
+    /// local absolute folder reaches the
+    /// probe, and only a folder the probe
+    /// confirms stands is returned.
+    fn eligible_default_file_location(
+        folder: &str,
+        probe: impl FnOnce(&std::path::Path) -> bool,
+    ) -> Option<std::path::PathBuf> {
+        let network_spelling = |value: &str| {
+            value.starts_with("//")
+                || value.starts_with("\\\\")
+                || value.starts_with("/\\")
+                || value.starts_with("\\/")
+        };
+        if folder.trim().is_empty()
+            || folder.trim().eq_ignore_ascii_case("auto")
+            || folder.chars().count() > 4096
+            || folder.chars().any(char::is_control)
+            || network_spelling(folder)
+        {
+            return None;
+        }
+        let candidate = Self::expanded_folder(folder).ok()?;
+        if candidate.chars().count() > 4096
+            || candidate.chars().any(char::is_control)
+            || network_spelling(&candidate)
+        {
+            return None;
+        }
+        let candidate = std::path::PathBuf::from(candidate);
+        if !candidate.is_absolute() {
+            return None;
+        }
+        probe(&candidate).then_some(candidate)
+    }
+
+    /// Set the default local file
+    /// location (batch 48, engine
+    /// `file.options` `defaultFileLocation`):
+    /// the folder Save As and the other
+    /// new-file dialogs start in when the
+    /// document names no better one, or
+    /// `None` for the dialog's own choice
+    /// again. Exactly that choice moves —
+    /// the answer is held to the whole
+    /// state and the record beside it
+    /// stands. The engine validates the
+    /// folder itself (an existing local
+    /// folder, never a network one, read
+    /// root honoured) and expands a
+    /// leading `~/` against the home
+    /// folder; the value expected standing
+    /// is computed by that same rule
+    /// before the command runs, never
+    /// read back from the act. A value
+    /// this bridge cannot name exactly —
+    /// overlong, control characters,
+    /// leading or trailing whitespace
+    /// (a browsed `Drafts ` must never
+    /// persist its `Drafts` sibling), a
+    /// `~/` with no home folder known —
+    /// refuses before any command runs.
+    /// No document edit and no undo step,
+    /// a protected document no bar; the
+    /// host saves the record after the
+    /// act (batch 42).
+    pub fn set_default_file_location(
+        &mut self,
+        folder: Option<&str>,
+    ) -> Result<Option<String>, String> {
+        let chosen = match folder {
+            None => None,
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    // A path carrying leading
+                    // or trailing whitespace
+                    // cannot be named exactly
+                    // through the engine's
+                    // trimming command (Dot
+                    // PR #65 P2): a browsed
+                    // folder named `Drafts `
+                    // must never persist its
+                    // `Drafts` sibling. Refuse
+                    // before any command runs.
+                    if raw != trimmed {
+                        return Err(
+                            "the default file location cannot stand with leading or trailing spaces — remove surrounding spaces, or rename a folder whose name ends with a space; nothing changed"
+                                .into(),
+                        );
+                    }
+                    let raw = trimmed;
+                    if raw.chars().count() > 4096 || raw.chars().any(char::is_control) {
+                        return Err(
+                            "the default file location is a folder path of at most 4,096 characters with no control characters — nothing changed"
+                                .into(),
+                        );
+                    }
+                    Some(Self::expanded_folder(raw)?)
+                }
+            }
+        };
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        let value = self.run(
+            "file.options",
+            serde_json::json!({
+                "defaultFileLocation": folder.map_or("auto", str::trim)
+            }),
+        )?;
+        expected.default_file_location = chosen.clone();
+        Self::verified_options_answer(&value, &expected)?;
+        record_expected.default_file_location = chosen;
+        let after =
+            self.verified_preference_act("the default file location", expected, record_expected)?;
+        Ok(after.default_file_location)
+    }
+
+    /// A folder path as the engine stores
+    /// it (batch 48): a leading `~/` (on
+    /// Windows also `~\`) expanded
+    /// against the home folder — the
+    /// engine's own rule, mirrored so the
+    /// act's expected standing is known
+    /// before the command runs. Anything
+    /// else stands as typed, as a path.
+    fn expanded_folder(raw: &str) -> Result<String, String> {
+        let prefix = if cfg!(windows) && raw.starts_with("~\\") {
+            "~\\"
+        } else {
+            "~/"
+        };
+        let Some(rest) = raw.strip_prefix(prefix) else {
+            return Ok(std::path::PathBuf::from(raw).to_string_lossy().into_owned());
+        };
+        let home = {
+            let (first, second) = if cfg!(windows) {
+                ("USERPROFILE", "HOME")
+            } else {
+                ("HOME", "USERPROFILE")
+            };
+            [first, second]
+                .into_iter()
+                .filter_map(std::env::var_os)
+                .find(|value| !value.is_empty())
+                .map(std::path::PathBuf::from)
+        };
+        let Some(home) = home else {
+            return Err(format!(
+                "cannot expand `{prefix}` because HOME or USERPROFILE is not set — nothing changed"
+            ));
+        };
+        if prefix == "~\\"
+            && matches!(
+                std::path::Path::new(rest).components().next(),
+                Some(std::path::Component::Prefix(_) | std::path::Component::RootDir)
+            )
+        {
+            return Err(
+                "the default file location must be relative to the home folder — nothing changed"
+                    .into(),
+            );
+        }
+        Ok(home.join(rest).to_string_lossy().into_owned())
     }
 
     /// Hold a `review.trackingOptions`
