@@ -899,6 +899,29 @@ pub struct IndexEntryOptions {
     pub all: bool,
 }
 
+/// The table of authorities the document holds
+/// (batch 27): how many stand in the main text where
+/// the rebuild reaches them, the same locked /
+/// unreachable blockers as the other generated lists
+/// (see [`FiguresState`]), and the marked citations
+/// the table collects — distinct `TA` entries in the
+/// body in first-marked order, each with its mark
+/// count, parsed exactly as the engine's rebuild
+/// parses them (the first quoted string of a `TA…`
+/// field; category and short-form switches are not
+/// grouped or shown separately, because the engine
+/// does not group by them). Marks in headers,
+/// footers, and notes are not collected and not
+/// counted; marks in table cells are.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AuthoritiesState {
+    pub present: usize,
+    pub unreachable: bool,
+    pub locked: bool,
+    pub marked: usize,
+    pub entries: Vec<(String, usize)>,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -1604,6 +1627,13 @@ enum TocAction {
     Remove,
 }
 
+/// One selection endpoint tracked through a
+/// generated-list rebuild (see
+/// `DocumentView::probe_selection`): whether it is
+/// the anchor, its probe bookmark's name, and the
+/// position to keep when no probe was placed.
+type SelProbe = (bool, Option<String>, Option<Pos>);
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -1699,6 +1729,7 @@ struct GeneratedScan {
     figures: Vec<String>,
     index_present: bool,
     bibliography: usize,
+    authorities: usize,
     unreachable: bool,
     locked: bool,
 }
@@ -4700,6 +4731,7 @@ impl DocumentView {
         let mut figures: Vec<(usize, usize, String)> = Vec::new();
         let mut index_present = false;
         let mut bibliography = 0usize;
+        let mut authorities = 0usize;
         let mut unreachable = false;
         let mut locked = false;
         for story in doc.shown_stories() {
@@ -4802,6 +4834,9 @@ impl DocumentView {
                         if instr.trim_start().starts_with("BIBLIOGRAPHY") {
                             bibliography += 1;
                         }
+                        if instr.trim_start().starts_with("TOA") {
+                            authorities += 1;
+                        }
                     } else if !*field_locked {
                         unreachable = true;
                     }
@@ -4813,6 +4848,7 @@ impl DocumentView {
             figures: figures.into_iter().map(|(_, _, label)| label).collect(),
             index_present,
             bibliography,
+            authorities,
             unreachable,
             locked,
         }
@@ -5407,6 +5443,1118 @@ impl DocumentView {
             self.change_target = change_target;
             return Err(e);
         }
+        Ok(true)
+    }
+
+    /// The entry a `TA` mark field carries, parsed
+    /// exactly as the engine's table-of-authorities
+    /// rebuild parses it: a field whose instruction,
+    /// trimmed, starts with `TA`, and its first quoted
+    /// string (empty when it has none — the rebuild
+    /// lists that as an empty entry, so the state
+    /// counts it too instead of hiding it). `None`
+    /// for any other field, range fields included:
+    /// the rebuild collects inline `TA` fields only.
+    fn ta_entry(instr: &str) -> Option<String> {
+        let trimmed = instr.trim_start();
+        trimmed
+            .starts_with("TA")
+            .then(|| trimmed.split('"').nth(1).unwrap_or("").to_string())
+    }
+
+    /// The table of authorities the document holds
+    /// and its marked citations (see
+    /// [`AuthoritiesState`]). Read-only.
+    pub fn authorities_state(&self) -> AuthoritiesState {
+        use wordcraft_engine::doc::InlineObject;
+        let scan = self.generated_scan();
+        let mut entries: Vec<(String, usize)> = Vec::new();
+        let mut marked = 0usize;
+        for path in self.session.doc.para_paths(StoryRef::Body) {
+            let Some(para) = self.session.doc.para(StoryRef::Body, &path) else {
+                continue;
+            };
+            for object in &para.objects {
+                if let InlineObject::Field { instr, .. } = object
+                    && let Some(entry) = Self::ta_entry(instr)
+                {
+                    marked += 1;
+                    match entries.iter_mut().find(|(existing, _)| *existing == entry) {
+                        Some((_, count)) => *count += 1,
+                        None => entries.push((entry, 1)),
+                    }
+                }
+            }
+        }
+        AuthoritiesState {
+            present: scan.authorities,
+            unreachable: scan.unreachable,
+            locked: scan.locked,
+            marked,
+            entries,
+        }
+    }
+
+    /// Mark a citation for the table of authorities
+    /// at the selection (engine
+    /// `references.markCitation`, batch 27), returning
+    /// how many marks of this entry now stand in the
+    /// body — marking the same authority again is how
+    /// its page list grows, so the count is reported,
+    /// never refused as a duplicate. The selection's
+    /// text is kept; the hidden `TA` mark stands at
+    /// its end, as Word's. A caret outside the body
+    /// is refused: the table collects body marks
+    /// only, so a header/note mark would never be
+    /// listed (marking in a table cell works and is
+    /// collected). Entry text the engine would
+    /// silently rewrite — quotes it strips, a
+    /// backslash its field parse would read as a
+    /// switch, control characters, over 200
+    /// characters — refuses before any command runs.
+    /// Marking rebuilds nothing, so it still works
+    /// beside a locked or unreachable generated list;
+    /// a standing table lists the new mark only after
+    /// Update, and the panel says so.
+    pub fn mark_authority_citation(&mut self, entry: &str) -> Result<usize, String> {
+        if self.session.sel.focus.story != StoryRef::Body
+            || self.session.sel.anchor.story != StoryRef::Body
+        {
+            return Err("mark a citation from the body text — marks in headers, \
+                 footers, and notes are not collected into the table of \
+                 authorities"
+                .into());
+        }
+        if let Some(blocker) = self.generated_span_blocker("mark a citation") {
+            return Err(blocker);
+        }
+        let entry = entry.trim();
+        if entry.is_empty() {
+            return Err("type the citation to mark, or select it first".into());
+        }
+        if entry.chars().count() > 200
+            || entry
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err("citation entry must be at most 200 characters without \
+                 quotes, backslashes, or control characters"
+                .into());
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        if let Err(e) = self.run(
+            "references.markCitation",
+            serde_json::json!({ "entry": entry }),
+        ) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        Ok(self
+            .authorities_state()
+            .entries
+            .into_iter()
+            .find(|(existing, _)| existing == entry)
+            .map(|(_, count)| count)
+            .unwrap_or(0))
+    }
+
+    /// One selection endpoint tracked through a
+    /// generated-list rebuild by a probe bookmark (see
+    /// [`DocumentView::probe_selection`]): the probe's
+    /// name, or the position to keep when no probe was
+    /// placed (an endpoint outside the body, whose
+    /// story the rebuild never shifts).
+    fn probe_selection(
+        &mut self,
+        endpoints: &[(bool, Pos)],
+        map_inside_entries: bool,
+    ) -> Result<Vec<SelProbe>, String> {
+        use wordcraft_engine::doc::InlineObject;
+        // An endpoint inside a generated list's entries
+        // has no paragraph to survive in: the rebuild
+        // deletes the old entries. It moves to the
+        // first paragraph after the list that is not
+        // itself inside a list's entries — the text
+        // following the table, or the first cell when
+        // a table follows — so typing after an update
+        // lands there, never in a stale entry the next
+        // update deletes. When no such paragraph
+        // stands after the list (the entries end the
+        // document) there is no surviving position to
+        // move to, and the update refuses before any
+        // probe is placed rather than falling back to
+        // the engine's pre-rebuild selection path,
+        // which the rebuilt entries have shifted under
+        // it (Dot PR #44, second P2 round).
+        let regions = if map_inside_entries {
+            self.generated_regions()
+        } else {
+            Vec::new()
+        };
+        let inside_entries = |path: &wordcraft_engine::doc::Path, off: usize| {
+            regions
+                .iter()
+                .any(|(start_path, start_off, end_path, end_off)| {
+                    (path.0.as_slice(), off) > (start_path.0.as_slice(), *start_off)
+                        && (path.0.as_slice(), off) <= (end_path.0.as_slice(), *end_off)
+                        && path != start_path
+                })
+        };
+        let mapped = |pos: &Pos| -> Result<Pos, String> {
+            if pos.story != StoryRef::Body || pos.path.depth() != 0 {
+                return Ok(pos.clone());
+            }
+            for (start_path, start_off, end_path, end_off) in &regions {
+                let inside = (pos.path.0.as_slice(), pos.off)
+                    > (start_path.0.as_slice(), *start_off)
+                    && (pos.path.0.as_slice(), pos.off) <= (end_path.0.as_slice(), *end_off)
+                    && pos.path != *start_path;
+                if inside {
+                    let paths = self.session.doc.para_paths(StoryRef::Body);
+                    let after = paths
+                        .iter()
+                        .position(|path| path == end_path)
+                        .and_then(|end| {
+                            paths[end + 1..]
+                                .iter()
+                                .find(|path| !inside_entries(path, 0))
+                        });
+                    return match after {
+                        Some(path) => Ok(Pos {
+                            story: StoryRef::Body,
+                            path: path.clone(),
+                            off: 0,
+                        }),
+                        None => Err("update the table with the caret outside its entries — \
+                             the entries end the document, so there is no text \
+                             after them for the caret to move to; move the caret \
+                             into the main text first"
+                            .into()),
+                    };
+                }
+            }
+            Ok(pos.clone())
+        };
+        let taken: HashSet<String> = self
+            .session
+            .doc
+            .bookmarks()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect();
+        let mut probes: Vec<SelProbe> = Vec::new();
+        let mut to_insert: Vec<(usize, Pos, String)> = Vec::new();
+        for (index, (is_anchor, pos)) in endpoints.iter().enumerate() {
+            let pos = mapped(pos)?;
+            if pos.story != StoryRef::Body {
+                probes.push((*is_anchor, None, Some(pos)));
+                continue;
+            }
+            let base = if *is_anchor {
+                "_BridgeAuthProbeA"
+            } else {
+                "_BridgeAuthProbeF"
+            };
+            let mut name = base.to_string();
+            let mut n = 0;
+            while taken.contains(&name)
+                || probes
+                    .iter()
+                    .any(|(_, used, _)| used.as_deref() == Some(name.as_str()))
+            {
+                n += 1;
+                name = format!("{base}{n}");
+            }
+            to_insert.push((index, pos, name.clone()));
+            probes.push((*is_anchor, Some(name), None));
+        }
+        // Later endpoints first, so inserting a probe
+        // never shifts the offset an earlier probe is
+        // placed at in the same paragraph.
+        to_insert.sort_by(|a, b| {
+            (b.1.path.0.as_slice(), b.1.off).cmp(&(a.1.path.0.as_slice(), a.1.off))
+        });
+        for (_, pos, name) in to_insert {
+            self.session
+                .doc
+                .insert_object(
+                    &pos,
+                    InlineObject::BookmarkStart { name },
+                    &wordcraft_engine::doc::props::CharProps::default(),
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        self.session.touch();
+        Ok(probes)
+    }
+
+    /// Put the selection back where the probes stand
+    /// after a rebuild and take the probes out. A
+    /// probe that did not survive the rebuild is an
+    /// error, never a fallback to the engine's
+    /// selection: that path still names the document
+    /// as it stood before the rebuild, and clamping
+    /// it into the rebuilt one lands the caret on
+    /// whatever paragraph the shifted entries left
+    /// there (Dot PR #44, second P2 round). The
+    /// caller restores its snapshot, so the refusal
+    /// changes nothing. Anchor and focus are restored
+    /// independently, so a backward selection stays
+    /// backward however the entries above it grew or
+    /// shrank.
+    fn restore_probed_selection(&mut self, probes: &[SelProbe]) -> Result<(), String> {
+        let obj = wordcraft_engine::doc::para::OBJ.len_utf8();
+        let bookmarks = self.session.doc.bookmarks();
+        let mut found: Vec<(bool, Pos)> = Vec::new();
+        let mut to_delete: Vec<Pos> = Vec::new();
+        for (is_anchor, name, keep) in probes {
+            let pos = match (name, keep) {
+                (_, Some(keep)) => keep.clone(),
+                (Some(name), None) => match bookmarks.iter().find(|(n, _)| n == name) {
+                    Some((_, pos)) => {
+                        to_delete.push(pos.clone());
+                        pos.clone()
+                    }
+                    None => {
+                        return Err("the table of authorities rebuild lost the selection — \
+                             nothing was changed"
+                            .into());
+                    }
+                },
+                (None, None) => self.session.doc.clamp(&self.session.sel.focus),
+            };
+            found.push((*is_anchor, pos));
+        }
+        // Delete later probes first; an endpoint after
+        // a deleted probe in its paragraph shifts back
+        // by the probe object's width.
+        to_delete.sort_by(|a, b| (b.path.0.as_slice(), b.off).cmp(&(a.path.0.as_slice(), a.off)));
+        for pos in &to_delete {
+            if let Ok(para) = self.session.doc.para_mut(pos.story, &pos.path) {
+                let _ = para.delete(pos.off, pos.off + obj);
+            }
+            for (_, endpoint) in &mut found {
+                if endpoint.story == pos.story
+                    && endpoint.path == pos.path
+                    && endpoint.off > pos.off
+                {
+                    endpoint.off -= obj;
+                }
+            }
+        }
+        let anchor = found
+            .iter()
+            .find(|(is_anchor, _)| *is_anchor)
+            .map(|(_, pos)| pos.clone());
+        let focus = found
+            .iter()
+            .find(|(is_anchor, _)| !*is_anchor)
+            .map(|(_, pos)| pos.clone());
+        if let Some(anchor) = anchor {
+            self.session.sel.anchor = self.session.doc.clamp(&anchor);
+        }
+        // A collapsed selection probed once: both ends
+        // stand where the one probe stood.
+        let focus = focus.or_else(|| {
+            found
+                .iter()
+                .find(|(is_anchor, _)| *is_anchor)
+                .map(|(_, pos)| pos.clone())
+        });
+        if let Some(focus) = focus {
+            self.session.sel.focus = self.session.doc.clamp(&focus);
+        }
+        self.session.touch();
+        Ok(())
+    }
+
+    /// Body blocks carrying a generated list's field
+    /// (table of authorities, table of figures, index,
+    /// or bibliography), frozen ones included (see
+    /// [`DocumentView::rebuild_generated_fixpoint`]), in
+    /// document order. Only main-text lists stand here
+    /// when the fixpoint runs: a locked or unreachable
+    /// one refused the insert/update before it, and the
+    /// engine rebuild that ran first converted every
+    /// wrapped range list to this inline carrier form.
+    fn generated_carriers(&self, frozen_prefix: &str) -> Vec<usize> {
+        use wordcraft_engine::doc::InlineObject;
+        self.session
+            .doc
+            .body
+            .iter()
+            .enumerate()
+            .filter(|(_, block)| {
+                block.as_para().is_some_and(|para| {
+                    para.objects.iter().any(|object| {
+                        matches!(object, InlineObject::Field { instr, .. }
+                            if Self::is_generated_instr(instr)
+                                || (!frozen_prefix.is_empty()
+                                    && instr.starts_with(frozen_prefix)))
+                    })
+                })
+            })
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// Whether `para` is a generated list's entry: a
+    /// paragraph in `entry_style` carrying no list
+    /// field of its own — a following list's carrier
+    /// styled `ListEntry` (an imported table of
+    /// figures or index standing immediately after
+    /// this list's entries) is that list's heading,
+    /// never this list's entry to placeholder or
+    /// remove. A *frozen* carrier counts too: its
+    /// prefixed instruction is no longer a generated
+    /// list's field by
+    /// [`DocumentView::is_generated_instr`], so
+    /// without the frozen check this scan would run
+    /// straight through the carrier and its entries,
+    /// placeholdering them and stripping the frozen
+    /// field with the placeholders (Dot PR #44 P2,
+    /// frozen-carrier round). The engine rebuild has
+    /// the same blind spot — its entry test is
+    /// `ListEntry` with no recognized list field —
+    /// so during the fixpoint every `ListEntry`
+    /// paragraph in the main text wears one temporary
+    /// clone of the style instead, carriers included
+    /// (see
+    /// [`DocumentView::rebuild_generated_fixpoint`]);
+    /// the boundary must hold on both sides, and
+    /// `entry_style` names whichever of the two the
+    /// entries currently wear.
+    fn is_generated_entry(
+        para: &wordcraft_engine::doc::Paragraph,
+        frozen_prefix: &str,
+        entry_style: &str,
+    ) -> bool {
+        use wordcraft_engine::doc::InlineObject;
+        para.props.style.as_deref() == Some(entry_style)
+            && !para.objects.iter().any(|object| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if Self::is_generated_instr(instr)
+                        || (!frozen_prefix.is_empty()
+                            && instr
+                                .strip_prefix(frozen_prefix)
+                                .is_some_and(Self::is_generated_instr)))
+            })
+    }
+
+    /// The entry texts of every generated list, list by
+    /// list: the consecutive entry paragraphs after
+    /// each carrier, exactly the paragraphs the
+    /// engine rebuild removes and rewrites. Frozen
+    /// carriers are carriers here too, so the lists
+    /// line up whether or not a pass has frozen them.
+    fn generated_entry_texts(&self, frozen_prefix: &str, entry_style: &str) -> Vec<Vec<String>> {
+        self.generated_carriers(frozen_prefix)
+            .into_iter()
+            .map(|carrier| {
+                self.session.doc.body[carrier + 1..]
+                    .iter()
+                    .map_while(|block| {
+                        block.as_para().filter(|para| {
+                            Self::is_generated_entry(para, frozen_prefix, entry_style)
+                        })
+                    })
+                    .map(|para| para.text.clone())
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// Freeze every generated list in the main text
+    /// except the carrier at `except` (or every one,
+    /// with `None`) by prefixing its field instruction
+    /// with a name the engine rebuild does not
+    /// recognize, so a fixpoint pass rebuilds only the
+    /// list it is correcting. The excepted carrier is
+    /// unfrozen: an earlier pass froze it while
+    /// correcting another list, and a pass that left
+    /// its own list frozen would delete the
+    /// placeholders and rebuild nothing in their
+    /// place. Lists already frozen keep their single
+    /// prefix.
+    ///
+    /// A frozen carrier styled `ListEntry` — an
+    /// imported table of figures or index standing
+    /// immediately after the entries of the list a
+    /// pass is correcting — needs no restyling here:
+    /// it already wears the fixpoint's temporary
+    /// clone of `ListEntry`, as every `ListEntry`
+    /// paragraph in the main text does while the
+    /// fixpoint runs, so the engine rebuild — whose
+    /// entry test is `ListEntry` with no recognized
+    /// list field, and whose frozen instruction is
+    /// unrecognized — cannot delete it as the
+    /// preceding list's next entry. The clone holds
+    /// the boundary on the engine side, as the frozen
+    /// check in [`DocumentView::is_generated_entry`]
+    /// holds it on the bridge side.
+    fn freeze_generated_except(&mut self, prefix: &str, except: Option<usize>) {
+        use wordcraft_engine::doc::InlineObject;
+        for index in 0..self.session.doc.body.len() {
+            let Ok(para) = self
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
+            else {
+                continue;
+            };
+            let mut changed = false;
+            for object in &mut para.objects {
+                let InlineObject::Field { instr, .. } = object else {
+                    continue;
+                };
+                if except == Some(index) {
+                    if let Some(rest) = instr.strip_prefix(prefix) {
+                        *instr = rest.to_string();
+                        changed = true;
+                    }
+                } else if Self::is_generated_instr(instr) {
+                    *instr = format!("{prefix}{instr}");
+                    changed = true;
+                }
+            }
+            if changed {
+                para.touch();
+            }
+        }
+        self.session.touch();
+    }
+
+    /// Unfreeze every generated list exactly as it
+    /// stood before
+    /// [`DocumentView::freeze_generated_except`]:
+    /// every prefixed instruction restored.
+    fn unfreeze_generated(&mut self, prefix: &str) {
+        use wordcraft_engine::doc::InlineObject;
+        for index in 0..self.session.doc.body.len() {
+            let Ok(para) = self
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
+            else {
+                continue;
+            };
+            let mut changed = false;
+            for object in &mut para.objects {
+                if let InlineObject::Field { instr, .. } = object
+                    && let Some(rest) = instr.strip_prefix(prefix)
+                {
+                    *instr = rest.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
+                para.touch();
+            }
+        }
+        self.session.touch();
+    }
+
+    /// Restyle every main-text paragraph wearing
+    /// `from` to `to`, and nothing else. The fixpoint
+    /// renames `ListEntry` to its temporary clone and
+    /// back with this: one identity for every
+    /// paragraph that stood in the entry style —
+    /// entries, carriers styled as entries, and the
+    /// user's own `ListEntry` paragraphs bounding
+    /// them — so same-style adjacency in a pass
+    /// layout is exactly the adjacency of the
+    /// restored document.
+    fn restyle_main_text(&mut self, from: &str, to: &str) {
+        for index in 0..self.session.doc.body.len() {
+            let Ok(para) = self
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
+            else {
+                continue;
+            };
+            if para.props.style.as_deref() == Some(from) {
+                para.props.style = Some(to.to_string());
+                para.touch();
+            }
+        }
+        self.session.touch();
+    }
+
+    /// Rebuild every generated list until its page
+    /// numbers are the pages its marks and captions
+    /// stand on in the rebuilt document (Dot PR #44
+    /// P2, both rounds). The engine reads a list's
+    /// page numbers from a layout with that list's own
+    /// entries removed, so a table inserted or grown
+    /// above a mark lists the page the mark stood on
+    /// before the entries pushed it on — repeating the
+    /// engine update alone recomputes from that same
+    /// entry-less layout and never converges on the
+    /// true page. Correcting only the table of
+    /// authorities is not enough either: a corrected
+    /// entry in any list can wrap to another line (an
+    /// index entry's comma page list gaining a page)
+    /// or grow, and push a
+    /// figure caption (or an index mark) across a page
+    /// boundary, leaving a table of figures or index
+    /// held still during the correction listing the
+    /// page the caption stood on before the wrap. The
+    /// bibliography carries no page numbers, but its
+    /// entries stand in the same layout, so it is
+    /// rebuilt and verified in the same sequence
+    /// rather than assumed unchanged.
+    ///
+    /// Each pass therefore holds one list's entries in
+    /// place as placeholders, with every other list
+    /// frozen at the height it currently stands at,
+    /// then deletes the placeholders the new entries
+    /// stand in front of. The placeholders wear a
+    /// temporary clone of the entry style, so the
+    /// engine rebuild does not remove them and its
+    /// page calculation includes their height — and
+    /// so does every other main-text paragraph that
+    /// stood in `ListEntry`, for the whole fixpoint:
+    /// entries of frozen lists, a carrier styled as
+    /// an entry, the user's own `ListEntry`
+    /// paragraphs bounding a list. One clone identity
+    /// for all of them is what makes a pass layout
+    /// the restored document's layout. Layout drops a
+    /// contextual-spacing gap only between paragraphs
+    /// of the same style, so a placeholder or frozen
+    /// carrier wearing its own clone id invented a
+    /// gap at every same-style bound — the entry
+    /// style's gap, where it carries one with
+    /// contextual spacing — laid the marks out below
+    /// height the restored document does not have,
+    /// and listed a page after the one they stand on,
+    /// stably, because every sequence recomputed the
+    /// label from the same over-tall layout (Dot PR
+    /// #44, 89/100 round). Renaming the whole style
+    /// at once keeps every same-style bound
+    /// same-style and every other bound different,
+    /// exactly as restored; the new entries each pass
+    /// writes in `ListEntry` join the clone before
+    /// the next pass, and everything still wearing it
+    /// is renamed back before this returns. A whole
+    /// sequence corrects
+    /// each list once in document order, and sequences
+    /// repeat while any list's entry texts still
+    /// change: the final, unchanged sequence is the
+    /// proof, because every label in it was computed
+    /// with placeholders and frozen lists at exactly
+    /// the heights the document finally stands at. The
+    /// sequence bound grows with the list count (a
+    /// correction can propagate from list to list
+    /// against document order), capped; past it the
+    /// insert/update refuses with the caller's snapshot
+    /// restored rather than leaving a stale label
+    /// standing. Placeholders, frozen instructions,
+    /// and the temporary style are all gone before
+    /// this returns, and every engine pass joins the
+    /// caller's undo step. A frozen carrier styled
+    /// `ListEntry` standing immediately after the
+    /// corrected list's entries is a boundary on both
+    /// sides of the pass, never an entry of that
+    /// list (see [`DocumentView::is_generated_entry`]
+    /// and [`DocumentView::freeze_generated_except`]).
+    fn rebuild_generated_fixpoint(&mut self) -> Result<(), String> {
+        use wordcraft_engine::doc::InlineObject;
+        if self
+            .generated_entry_texts("", "ListEntry")
+            .iter()
+            .all(|entries| entries.is_empty())
+        {
+            return Ok(());
+        }
+        // Temporary names nothing in the document
+        // already carries, so cleanup can never take
+        // a user's style, field, or paragraph with it.
+        let mut frozen_prefix = "_BridgeFrozenList ".to_string();
+        let mut n = 0;
+        while self.session.doc.body.iter().any(|block| {
+            block.as_para().is_some_and(|para| {
+                para.objects.iter().any(|object| {
+                    matches!(object, InlineObject::Field { instr, .. }
+                        if instr.starts_with(&frozen_prefix))
+                })
+            })
+        }) {
+            n += 1;
+            frozen_prefix = format!("_BridgeFrozenList{n} ");
+        }
+        let mut placeholder_style = "_BridgeListPlaceholder".to_string();
+        let mut n = 0;
+        while self.session.doc.styles.get(&placeholder_style).is_some()
+            || self.session.doc.body.iter().any(|block| {
+                block
+                    .as_para()
+                    .is_some_and(|para| para.props.style.as_deref() == Some(&placeholder_style))
+            })
+        {
+            n += 1;
+            placeholder_style = format!("_BridgeListPlaceholder{n}");
+        }
+        let Some(entry_style) = self.session.doc.styles.get("ListEntry").cloned() else {
+            // Entries stand under a style the document
+            // does not define; there is no formatting
+            // to clone for placeholders of the same
+            // height, so leave the engine's rebuild as
+            // it stands rather than guess.
+            return Ok(());
+        };
+        let mut placeholder = entry_style;
+        placeholder.id = placeholder_style.clone();
+        placeholder.name = placeholder_style.clone();
+        placeholder.next = None;
+        placeholder.linked = None;
+        std::sync::Arc::make_mut(&mut self.session.doc.styles).upsert(placeholder);
+        // Every main-text `ListEntry` paragraph wears
+        // the clone from here to the rename back
+        // below, so style identity — and with it every
+        // contextual-spacing bound — is the restored
+        // document's in every pass layout.
+        self.restyle_main_text("ListEntry", &placeholder_style);
+        let lists = self.generated_carriers("").len();
+        let max_sequences = (lists + 4).clamp(4, 12);
+        let attempt = (|| -> Result<(), String> {
+            for _sequence in 0..max_sequences {
+                let before = self.generated_entry_texts(&frozen_prefix, &placeholder_style);
+                for list in 0..lists {
+                    let carriers = self.generated_carriers(&frozen_prefix);
+                    let Some(&carrier) = carriers.get(list) else {
+                        return Err("the generated-list rebuild lost a list — \
+                             nothing was changed"
+                            .into());
+                    };
+                    // Only this list rebuilds in its
+                    // pass; the rest stand frozen at
+                    // their current height, corrected
+                    // lists included, so no pass counts
+                    // another list's entries twice or
+                    // rebuilds it entry-less again.
+                    self.freeze_generated_except(&frozen_prefix, Some(carrier));
+                    let is_index = self.session.doc.body[carrier]
+                        .as_para()
+                        .is_some_and(|para| {
+                            para.objects.iter().any(|object| {
+                                matches!(object, InlineObject::Field { instr, .. }
+                                    if instr.trim_start().starts_with("INDEX"))
+                            })
+                        });
+                    // The entries' tab leader is read by
+                    // the engine from the first entry it
+                    // is about to remove; placeholders
+                    // hide it, and the rebuilt entries
+                    // would fall back to a dot leader,
+                    // losing a chosen hyphen or
+                    // underscore. Capture it and put it
+                    // back on the new entries below.
+                    let leader = self.session.doc.body[carrier + 1..]
+                        .iter()
+                        .map_while(|block| {
+                            block.as_para().filter(|para| {
+                                Self::is_generated_entry(para, &frozen_prefix, &placeholder_style)
+                            })
+                        })
+                        .find_map(|para| {
+                            para.props
+                                .tabs
+                                .as_ref()
+                                .and_then(|tabs| tabs.last().map(|tab| tab.leader))
+                        });
+                    // Hold this list's entries as
+                    // placeholders: they already wear
+                    // the clone, so holding them is
+                    // stripping what the rebuild would
+                    // delete with the old entries. The
+                    // scan stops at a frozen carrier
+                    // styled `ListEntry` standing
+                    // immediately after them:
+                    // placeholdering it would strip its
+                    // frozen field and delete that list
+                    // with the placeholders. Their
+                    // inline objects go with them: a mark
+                    // or bookmark inside an entry is
+                    // deleted with the old entries by
+                    // the rebuild, and counting it in
+                    // this pass would list a mark whose
+                    // text no longer stands.
+                    let entry_count = self.session.doc.body[carrier + 1..]
+                        .iter()
+                        .take_while(|block| {
+                            block.as_para().is_some_and(|para| {
+                                Self::is_generated_entry(para, &frozen_prefix, &placeholder_style)
+                            })
+                        })
+                        .count();
+                    let mut placeholder_revs = Vec::with_capacity(entry_count);
+                    for index in carrier + 1..=carrier + entry_count {
+                        let para = self
+                            .session
+                            .doc
+                            .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
+                            .map_err(|e| e.to_string())?;
+                        if !is_index {
+                            // The rebuilt entries carry no
+                            // section break; a placeholder
+                            // keeping one would paginate
+                            // the pass differently from
+                            // the document it stands in
+                            // for. An index's last entry
+                            // does carry its column
+                            // section, which the rebuild
+                            // reapplies to the new last
+                            // entry, so its placeholders
+                            // keep it and the pass lays
+                            // the entries out in their
+                            // columns.
+                            para.section = None;
+                        }
+                        let offsets: Vec<usize> =
+                            para.objects_with_offsets().map(|(off, _)| off).collect();
+                        for off in offsets.into_iter().rev() {
+                            para.delete(off, off + wordcraft_engine::doc::para::OBJ.len_utf8())
+                                .map_err(|e| e.to_string())?;
+                        }
+                        para.touch();
+                        placeholder_revs.push(para.rev);
+                    }
+                    self.session.touch();
+                    self.session.join_next_undo();
+                    self.session
+                        .run("references.updateAuthorities", &serde_json::json!({}))
+                        .map_err(|e| e.to_string())?;
+                    // The new entries stand in front of
+                    // the placeholders; take the
+                    // placeholders out. They are found
+                    // by the revision each was left at,
+                    // not by the clone style: every
+                    // `ListEntry` paragraph in the main
+                    // text wears that style now, and a
+                    // style scan would take frozen
+                    // entries, carriers, and the user's
+                    // own paragraphs with the
+                    // placeholders. A placeholder the
+                    // rebuild moved or rewrote is a
+                    // lost list, refused rather than
+                    // deleted by guess.
+                    let placeholders: Vec<usize> = self
+                        .session
+                        .doc
+                        .body
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, block)| {
+                            block
+                                .as_para()
+                                .is_some_and(|para| placeholder_revs.contains(&para.rev))
+                        })
+                        .map(|(index, _)| index)
+                        .collect();
+                    if placeholders.len() != entry_count {
+                        return Err("the generated-list rebuild lost a list — \
+                             nothing was changed"
+                            .into());
+                    }
+                    for index in placeholders.into_iter().rev() {
+                        self.session
+                            .doc
+                            .remove_block(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
+                            .map_err(|e| e.to_string())?;
+                    }
+                    self.session.touch();
+                    // Put the captured leader back on
+                    // the new entries and rename them
+                    // into the clone — the engine wrote
+                    // them in `ListEntry`, and a later
+                    // pass laying them out under that
+                    // id beside clone-wearing bounds
+                    // would invent the contextual gap
+                    // again — then freeze the corrected
+                    // list for the rest of the sequence.
+                    let carriers = self.generated_carriers(&frozen_prefix);
+                    let Some(&carrier) = carriers.get(list) else {
+                        return Err("the generated-list rebuild lost a list — \
+                             nothing was changed"
+                            .into());
+                    };
+                    let mut index = carrier + 1;
+                    while self.session.doc.body.get(index).is_some_and(|block| {
+                        block.as_para().is_some_and(|para| {
+                            Self::is_generated_entry(para, &frozen_prefix, "ListEntry")
+                        })
+                    }) {
+                        let para = self
+                            .session
+                            .doc
+                            .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
+                            .map_err(|e| e.to_string())?;
+                        if let Some(leader) = leader
+                            && let Some(tab) =
+                                para.props.tabs.as_mut().and_then(|tabs| tabs.last_mut())
+                        {
+                            tab.leader = leader;
+                        }
+                        para.props.style = Some(placeholder_style.clone());
+                        para.touch();
+                        index += 1;
+                    }
+                    self.session.touch();
+                    self.freeze_generated_except(&frozen_prefix, None);
+                }
+                // Unfreeze every list exactly as it
+                // stood, then judge stability on all
+                // the entry texts the sequence
+                // produced, not only the table of
+                // authorities'.
+                self.unfreeze_generated(&frozen_prefix);
+                if self.generated_entry_texts(&frozen_prefix, &placeholder_style) == before {
+                    return Ok(());
+                }
+            }
+            Err("the generated-list page numbers did not stabilize — \
+                 nothing was changed"
+                .into())
+        })();
+        self.unfreeze_generated(&frozen_prefix);
+        // Rename everything still wearing the clone
+        // back to the entry style it stood in, then
+        // take the clone itself out.
+        self.restyle_main_text(&placeholder_style, "ListEntry");
+        std::sync::Arc::make_mut(&mut self.session.doc.styles).remove(&placeholder_style);
+        self.session.touch();
+        attempt
+    }
+
+    /// Insert a table of authorities at the caret
+    /// (engine `references.tableOfAuthorities`,
+    /// batch 27), returning how many already stood —
+    /// inserting again adds another, as with the
+    /// bibliography, and the heading/status count
+    /// them. The engine writes its fixed
+    /// "Table of Authorities" heading, so no title is
+    /// offered. A selection is never deleted by the
+    /// insert: it collapses to its end first, and a
+    /// refusal restores it exactly. The caret lands
+    /// after the table, at the text the insert split
+    /// from, however a list above it grew or shrank
+    /// in the rebuild every insert runs (Dot PR #44
+    /// P2) — a probe bookmark at the collapsed caret
+    /// rides the split paragraph through the rebuild
+    /// and is taken out before this returns. Every
+    /// generated list's page numbers are rebuilt to
+    /// the fixpoint the inserted entries repaginate
+    /// to — a corrected entry that wraps can push a
+    /// caption or index mark across a page, and those
+    /// lists are recomputed on the final layout too,
+    /// never left frozen at their pre-wrap labels
+    /// (see
+    /// [`DocumentView::rebuild_generated_fixpoint`]).
+    /// The insert rebuilds every generated list, so
+    /// a locked or unreachable one refuses it.
+    pub fn insert_authorities(&mut self) -> Result<usize, String> {
+        if !self.selection_in_main_text() {
+            return Err("insert a table of authorities in the main text — a \
+                 list in a table, header, footer, or note cannot be updated"
+                .into());
+        }
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert a table of authorities") {
+            return Err(blocker);
+        }
+        let present = self.authorities_state().present;
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let (_, end) = self.session.sel.ordered();
+        self.session.sel = Selection::caret(end.clone());
+        // A probe in an empty paragraph makes it
+        // non-empty, so the engine splits it and
+        // leaves the empty head above the heading
+        // where an unprobed insert puts the heading
+        // in the empty paragraph's place; that head
+        // is taken back out below, before any page
+        // numbers are settled on the final structure.
+        let empty_para = self
+            .session
+            .doc
+            .para(StoryRef::Body, &end.path)
+            .is_some_and(|para| para.is_empty());
+        // The undo step is taken on the clean document
+        // before any probe stands in it, and every
+        // engine pass joins it: one undo takes the
+        // table back, probe in neither direction.
+        self.session.checkpoint("Insert Table of Authorities");
+        let attempt = (|| -> Result<(), String> {
+            let probes = self.probe_selection(&[(true, end)], false)?;
+            self.session.join_next_undo();
+            self.session
+                .run("references.tableOfAuthorities", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            if empty_para {
+                // Structural cleanup before labels:
+                // the empty head comes out first, then
+                // every generated list rebuilds on the
+                // structure that will stand, and only
+                // then does the fixpoint settle this
+                // table's page numbers. Removing the
+                // head after the fixpoint left the
+                // listed page counting a paragraph the
+                // document no longer had — a mark the
+                // head had pushed across a page
+                // boundary listed the page after the
+                // one it stood on (Dot PR #44, second
+                // P2 round). The extra rebuild is also
+                // what re-settles the other lists,
+                // whose labels the insert computed with
+                // the head still standing.
+                self.remove_authorities_empty_head(&probes);
+                self.session.join_next_undo();
+                self.session
+                    .run("references.updateAuthorities", &serde_json::json!({}))
+                    .map_err(|e| e.to_string())?;
+            }
+            self.rebuild_generated_fixpoint()?;
+            self.restore_probed_selection(&probes)?;
+            Ok(())
+        })();
+        if let Err(e) = attempt {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        self.change_target = None;
+        self.finish_mutation();
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(present)
+    }
+
+    /// Take out the empty paragraph head a probed
+    /// insert into an empty paragraph split off above
+    /// the new heading (see
+    /// [`DocumentView::insert_authorities`]), when it
+    /// stands exactly there: probe paragraph, entries
+    /// and carrier before it, an empty paragraph with
+    /// no objects and no section break before that.
+    /// Anything else is left as it stands.
+    fn remove_authorities_empty_head(&mut self, probes: &[SelProbe]) {
+        let Some(name) = probes.first().and_then(|(_, name, _)| name.as_deref()) else {
+            return;
+        };
+        let Some((_, probe)) = self
+            .session
+            .doc
+            .bookmarks()
+            .into_iter()
+            .find(|(bookmark, _)| bookmark == name)
+        else {
+            return;
+        };
+        if probe.path.depth() != 0 {
+            return;
+        }
+        let mut carrier = probe.path.last();
+        while carrier > 0
+            && self.session.doc.body[carrier - 1]
+                .as_para()
+                .is_some_and(|para| para.props.style.as_deref() == Some("ListEntry"))
+        {
+            carrier -= 1;
+        }
+        // `carrier` is now the first entry, or the
+        // probe paragraph itself with no entries; the
+        // heading stands one block before it.
+        if carrier < 2 {
+            return;
+        }
+        let heading = carrier - 1;
+        let is_table = self.session.doc.body[heading]
+            .as_para()
+            .is_some_and(|para| {
+                para.objects.iter().any(|object| {
+                    matches!(object, wordcraft_engine::doc::InlineObject::Field { instr, .. }
+                        if instr.trim_start().starts_with("TOA"))
+                })
+            });
+        let empty_head = self.session.doc.body[heading - 1]
+            .as_para()
+            .is_some_and(|para| {
+                para.is_empty() && para.objects.is_empty() && para.section.is_none()
+            });
+        if is_table && empty_head {
+            let _ = self.session.doc.remove_block(
+                StoryRef::Body,
+                &wordcraft_engine::doc::Path::top(heading - 1),
+            );
+            self.session.touch();
+        }
+    }
+
+    /// Rebuild the table of authorities' entries and
+    /// page numbers (engine
+    /// `references.updateAuthorities`, batch 27),
+    /// wherever the caret is — except inside entries
+    /// that end the document, where no text after
+    /// them stands for the caret to move to and the
+    /// update refuses, mutating nothing. With no
+    /// table this is `Ok(false)` and changes nothing.
+    /// The rebuild covers every generated list, so a
+    /// locked or unreachable one refuses and mutates
+    /// nothing. The selection stands on the same text
+    /// after the rebuild however the entries above it
+    /// grew or shrank, backward selections included;
+    /// an endpoint inside the entries moves to the
+    /// first paragraph after them (the following
+    /// table's first cell when a table follows); and
+    /// every generated list's page numbers are rebuilt
+    /// to the fixpoint the new entries repaginate to,
+    /// so an entry that wraps or grows on correction
+    /// does not leave the other lists listing
+    /// pre-wrap pages (Dot PR #44 P2; see
+    /// [`DocumentView::probe_selection`] and
+    /// [`DocumentView::rebuild_generated_fixpoint`]).
+    pub fn update_authorities(&mut self) -> Result<bool, String> {
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Err(blocker);
+        }
+        if self.authorities_state().present == 0 {
+            return Ok(false);
+        }
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let anchor = self.session.sel.anchor.clone();
+        let focus = self.session.sel.focus.clone();
+        // One undo step on the clean document; the
+        // probes and every rebuild pass join it.
+        self.session.checkpoint("Update Table");
+        let attempt = (|| -> Result<(), String> {
+            let endpoints: Vec<(bool, Pos)> = if anchor == focus {
+                vec![(true, anchor)]
+            } else {
+                vec![(true, anchor), (false, focus)]
+            };
+            let probes = self.probe_selection(&endpoints, true)?;
+            self.session.join_next_undo();
+            self.session
+                .run("references.updateAuthorities", &serde_json::json!({}))
+                .map_err(|e| e.to_string())?;
+            self.rebuild_generated_fixpoint()?;
+            self.restore_probed_selection(&probes)?;
+            Ok(())
+        })();
+        if let Err(e) = attempt {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        self.change_target = None;
+        self.finish_mutation();
         Ok(true)
     }
 
@@ -9861,6 +11009,13 @@ mod figures_index_tests;
 /// refusals, protected honesty, `.docx` round-trips.
 #[cfg(test)]
 mod bibliography_tests;
+
+/// Batch 27 table-of-authorities tests: citation
+/// marking, table insert/update, wrapped-range
+/// conversion, locked/unreachable generated-list
+/// refusals, protected honesty, `.docx` round-trips.
+#[cfg(test)]
+mod authorities_tests;
 
 #[cfg(test)]
 mod tests {

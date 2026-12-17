@@ -152,12 +152,12 @@ list.
 
 ## Known gaps
 
-- No table of authorities panel yet (mark citation /
-  insert table), no source import from a Word
+- No source import from a Word
   bibliography file (`Sources.xml`) or export, and no
   remove for a bibliography (the engine has no remove
   command; delete the field paragraph and its entries
-  by hand).
+  by hand). The table of authorities panel shipped
+  in batch 27 (`docs/AUTHORITIES.md`).
 - The form shows the common fields; the rest (see
   above) are preserved on edit but not editable here
   yet. There is no placeholder citation and no

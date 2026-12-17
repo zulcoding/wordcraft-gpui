@@ -143,7 +143,8 @@ of figures here.
 
 ## Known gaps
 
-- No table of authorities panel yet, no AutoCaption,
+- No AutoCaption (the table of authorities panel
+  shipped in batch 27, `docs/AUTHORITIES.md`),
   and no remove for a
   table of figures or index (the engine has no remove
   command; delete the field paragraph and its entries
