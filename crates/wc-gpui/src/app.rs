@@ -20,12 +20,13 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    AccessibilityState, Alignment, AuthoritiesState, BibliographyState, CaptionFormat,
-    CaptionOptions, CitationStyle, CommentEntry, CompareSettings, CompareShowIn, CrossRefKind,
-    CrossRefShow, DocFormat, DocumentProperties, DocumentPropertyEdit, DocumentStatistics,
-    DocumentVersion, DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES,
-    FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
-    FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
+    AccessibilityState, Alignment, AuthoritiesState, BibliographyState, BuildingBlockGallery,
+    BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat, CaptionOptions,
+    CitationStyle, CommentEntry, CompareSettings, CompareShowIn, CrossRefKind, CrossRefShow,
+    DocFormat, DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion,
+    DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind,
+    FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState,
+    FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
     IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
     LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
     MailMergeState, MarginPreset, NoteKind, OrganizerFile, OrganizerStyle, PRINT_PAPERS,
@@ -370,6 +371,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Templates" => (
             "Templates and styles organizer panel",
             "Attach a template, update styles from it, copy styles from another file, rename or delete custom styles",
+            None,
+        ),
+        "Blocks" => (
+            "Building blocks panel",
+            "Save the selection as a Quick Part or AutoText entry, in this session or in this document; insert or delete entries",
             None,
         ),
         "Print" => (
@@ -826,8 +832,9 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// properties dialog, the statistics
 /// dialog, the compare and versions
 /// dialog, the thesaurus dialog, the themes
-/// dialog, or the templates dialog — one panel,
-/// twenty-one
+/// dialog, the templates dialog, or the
+/// building blocks dialog — one panel,
+/// twenty-two
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -855,6 +862,7 @@ enum LinksMode {
     Thesaurus,
     Themes,
     Templates,
+    Blocks,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -1042,6 +1050,58 @@ fn templates_heading(panel: &LinksPanel, stale_note: &str) -> String {
         }
         None => format!("Templates{stale_note}"),
     }
+}
+
+/// Building blocks heading (batch 40): the
+/// chosen gallery, how many blocks stand in
+/// this session and in this document's gallery,
+/// and whether a selection stands to save. A
+/// failed read stands as its reason, never as
+/// "none".
+fn blocks_heading(panel: &LinksPanel, stale_note: &str) -> String {
+    match &panel.blocks_state {
+        Some(Ok(state)) => format!(
+            "Building blocks — {}: {} in this session, {} in this \
+             document; {}{stale_note}",
+            state.gallery.label(),
+            state.session.len(),
+            state.document.len(),
+            if state.has_selection {
+                "selection ready to save"
+            } else {
+                "select content to save it"
+            }
+        ),
+        Some(Err(e)) => {
+            format!("Building blocks — block lists unavailable: {e}{stale_note}")
+        }
+        None => format!("Building blocks{stale_note}"),
+    }
+}
+
+/// One building-block row's label (batch 40):
+/// the name as it stands (an unnamed imported
+/// entry says so), and for a document entry
+/// the category and description the document
+/// carries — the facts the row's buttons act
+/// on, nothing invented.
+fn block_row_label(row: &BuildingBlockRow) -> String {
+    let name: String = row.name.chars().take(48).collect();
+    let name = if name.trim().is_empty() {
+        "(unnamed)".to_string()
+    } else {
+        name
+    };
+    let mut label = name;
+    if row.where_ == BuildingBlockWhere::Document && !row.category.trim().is_empty() {
+        let category: String = row.category.chars().take(32).collect();
+        label = format!("{label} · {category}");
+    }
+    if !row.description.trim().is_empty() {
+        let description: String = row.description.chars().take(48).collect();
+        label = format!("{label} — {description}");
+    }
+    label
 }
 
 /// One Organizer row's label (batch 39): the
@@ -1572,6 +1632,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
         LinksMode::Thesaurus => thesaurus_heading(panel, stale_note),
         LinksMode::Themes => themes_heading(panel, stale_note),
         LinksMode::Templates => templates_heading(panel, stale_note),
+        LinksMode::Blocks => blocks_heading(panel, stale_note),
     }
 }
 
@@ -1606,6 +1667,11 @@ const VERSIONS_PAGE_ROWS: usize = 8;
 /// and every one stays reachable with its
 /// absolute index.
 const ORGANIZER_PAGE_ROWS: usize = 6;
+/// Building-block rows a page in the blocks
+/// panel (batch 40), paged like the organizer
+/// lists: each store's rows stay reachable with
+/// their absolute index.
+const BLOCKS_PAGE_ROWS: usize = 6;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -1893,6 +1959,7 @@ struct DemoFixture {
     batch37: bool,
     batch38: bool,
     batch39: bool,
+    batch40: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1936,6 +2003,7 @@ fn demo_fixture(
     demo_batch37: bool,
     demo_batch38: bool,
     demo_batch39: bool,
+    demo_batch40: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1969,7 +2037,8 @@ fn demo_fixture(
             || demo_batch36
             || demo_batch37
             || demo_batch38
-            || demo_batch39)
+            || demo_batch39
+            || demo_batch40)
     {
         return None;
     }
@@ -2005,6 +2074,7 @@ fn demo_fixture(
         batch37: demo_batch37,
         batch38: demo_batch38,
         batch39: demo_batch39,
+        batch40: demo_batch40,
     })
 }
 
@@ -2563,6 +2633,24 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         // styles.
         let _ = doc.attach_template("Report.dotx");
         let _ = doc.set_link_styles(true);
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch40 {
+        // Scripted evidence (screenshot): the
+        // intro paragraph saved as a Quick Part in
+        // this document and a closing in this
+        // session — the blocks panel opens over
+        // them in `Shell::new` listing both
+        // stores.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.select_paragraph();
+        let _ = doc.save_building_block("Intro", BuildingBlockGallery::QuickParts, true);
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Kind regards, Ann");
+        let _ = doc.select_paragraph();
+        let _ = doc.save_building_block("Closing", BuildingBlockGallery::QuickParts, false);
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -3894,6 +3982,9 @@ enum LinksField {
     // organizer file path and the rename target.
     TemplatePath,
     StyleName,
+    // Building blocks mode (batch 40): the name
+    // a save stores the selection under.
+    BlockName,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -4156,6 +4247,20 @@ struct LinksPanel {
     style_name: TextField,
     templates_doc_page: usize,
     templates_file_page: usize,
+    /// Building blocks mode (batch 40): the
+    /// session and document blocks in the chosen
+    /// gallery as captured, or the read's
+    /// refusal. `None` in every other mode. The
+    /// gallery choice, the name field, and the
+    /// pages survive a refresh like the other
+    /// modes' choices; the name starts empty — a
+    /// selection is not a block name, and prefill
+    /// would claim it is.
+    blocks_state: Option<Result<BuildingBlocksState, String>>,
+    blocks_gallery: BuildingBlockGallery,
+    block_name: TextField,
+    blocks_session_page: usize,
+    blocks_doc_page: usize,
 }
 
 impl LinksPanel {
@@ -4202,6 +4307,7 @@ impl LinksPanel {
             LinksMode::Thesaurus => LinksField::Text,
             LinksMode::Themes => LinksField::Text,
             LinksMode::Templates => LinksField::TemplatePath,
+            LinksMode::Blocks => LinksField::BlockName,
         };
         let text = if matches!(
             mode,
@@ -4219,6 +4325,7 @@ impl LinksPanel {
                 | LinksMode::Thesaurus
                 | LinksMode::Themes
                 | LinksMode::Templates
+                | LinksMode::Blocks
         ) {
             String::new()
         } else {
@@ -4317,6 +4424,14 @@ impl LinksPanel {
         // Reading it never reads the attached file.
         let templates_state = if mode == LinksMode::Templates {
             Some(doc.templates_state())
+        } else {
+            None
+        };
+        // The block lists read only for their own
+        // panel (batch 40), like the template
+        // state.
+        let blocks_state = if mode == LinksMode::Blocks {
+            Some(doc.building_blocks_state(BuildingBlockGallery::QuickParts))
         } else {
             None
         };
@@ -4430,6 +4545,11 @@ impl LinksPanel {
             style_name: TextField::new(String::new()),
             templates_doc_page: 0,
             templates_file_page: 0,
+            blocks_state,
+            blocks_gallery: BuildingBlockGallery::QuickParts,
+            block_name: TextField::new(String::new()),
+            blocks_session_page: 0,
+            blocks_doc_page: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4568,6 +4688,14 @@ impl LinksPanel {
         let style_name = self.style_name.clone();
         let templates_doc_page = self.templates_doc_page;
         let templates_file_page = self.templates_file_page;
+        // Building blocks choices survive a
+        // refresh like the templates choices:
+        // saving or deleting must not flip the
+        // gallery or erase a typed name.
+        let blocks_gallery = self.blocks_gallery;
+        let block_name = self.block_name.clone();
+        let blocks_session_page = self.blocks_session_page;
+        let blocks_doc_page = self.blocks_doc_page;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -4617,6 +4745,31 @@ impl LinksPanel {
                 .and_then(|state| state.as_ref().ok())
                 .map_or(0, |state| state.document_styles.len()),
             ORGANIZER_PAGE_ROWS,
+        );
+        self.blocks_gallery = blocks_gallery;
+        self.block_name = block_name;
+        // The capture read the Quick Parts
+        // gallery; a surviving AutoText choice
+        // re-reads its own gallery so the lists
+        // shown are the gallery chosen.
+        if self.mode == LinksMode::Blocks && blocks_gallery != BuildingBlockGallery::QuickParts {
+            self.blocks_state = Some(doc.building_blocks_state(blocks_gallery));
+        }
+        self.blocks_session_page = nav_clamped_page(
+            blocks_session_page,
+            self.blocks_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map_or(0, |state| state.session.len()),
+            BLOCKS_PAGE_ROWS,
+        );
+        self.blocks_doc_page = nav_clamped_page(
+            blocks_doc_page,
+            self.blocks_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map_or(0, |state| state.document.len()),
+            BLOCKS_PAGE_ROWS,
         );
         self.templates_file_page = nav_clamped_page(
             templates_file_page,
@@ -4750,6 +4903,7 @@ impl LinksPanel {
             LinksField::CompareAuthor => &mut self.compare_author,
             LinksField::TemplatePath => &mut self.template_path,
             LinksField::StyleName => &mut self.style_name,
+            LinksField::BlockName => &mut self.block_name,
         }
     }
 
@@ -5068,6 +5222,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
         } else if fixture.is_some_and(|f| f.batch39) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Templates))
+        } else if fixture.is_some_and(|f| f.batch40) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Blocks))
         } else {
             None
         };
@@ -9500,6 +9656,236 @@ impl Shell {
         self.caret_on.set(true);
     }
 
+    /// Reload (batch 40): re-snapshot the block
+    /// lists as they now stand, keeping the
+    /// gallery choice and typed name.
+    /// Deliberately not pin-gated — it is how a
+    /// stale panel recovers without closing,
+    /// like Reload in the templates panel — and
+    /// it edits nothing.
+    fn blocks_reload_click(&mut self) {
+        if let Some(panel) = &mut self.links_panel {
+            panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            self.status = match panel
+                .blocks_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+            {
+                Some(state) => format!(
+                    "{}: {} in this session, {} in this document",
+                    state.gallery.label(),
+                    state.session.len(),
+                    state.document.len()
+                ),
+                None => "Block lists unavailable — see the panel heading".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Switch the gallery shown (batch 40):
+    /// panel state only — the document lists
+    /// re-read for the chosen gallery, the
+    /// session list stands in both. Pin-gated
+    /// like every panel act, so the lists shown
+    /// are the lists the pin describes.
+    fn blocks_gallery_click(&mut self, gallery: BuildingBlockGallery) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.blocks_gallery = gallery;
+            panel.blocks_doc_page = 0;
+            panel.blocks_state = Some(self.doc.borrow().building_blocks_state(gallery));
+            self.status = match panel
+                .blocks_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+            {
+                Some(state) => format!(
+                    "{}: {} in this session, {} in this document",
+                    gallery.label(),
+                    state.session.len(),
+                    state.document.len()
+                ),
+                None => "Block lists unavailable — see the panel heading".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Save the selection as a building block
+    /// (batch 40; Enter in the name field saves
+    /// into this document): pin-gated, and the
+    /// bridge refuses without a selection or a
+    /// usable name before anything runs. The
+    /// status names the store and says when a
+    /// standing block was replaced; a session
+    /// save says it lives in this session only.
+    fn block_save_click(&mut self, in_document: bool) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let name = panel.block_name.text.trim().to_string();
+        let gallery = panel.blocks_gallery;
+        if name.is_empty() {
+            self.status = "Type a building block name first".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .save_building_block(&name, gallery, in_document)
+            .map(|report| {
+                let replaced = if report.replaced {
+                    " — replaced the block of that name already standing there"
+                } else {
+                    ""
+                };
+                if in_document {
+                    format!(
+                        "Saved “{}” into this document's {} gallery — kept \
+                         in its file{replaced} (Undo removes it)",
+                        report.name,
+                        gallery.label()
+                    )
+                } else {
+                    format!(
+                        "Saved “{}” in this session only — gone when the \
+                         session ends, in no file{replaced}",
+                        report.name
+                    )
+                }
+            });
+        let saved = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if saved && let Some(panel) = &mut self.links_panel {
+            panel.block_name = TextField::new(String::new());
+        }
+    }
+
+    /// Insert the clicked building block at the
+    /// caret (batch 40): the button captures the
+    /// whole row it shows and the bridge
+    /// re-verifies it as it stands now — a
+    /// document row a session block shadows
+    /// refuses there, named. One undo step; the
+    /// selection it replaced is the status's to
+    /// say.
+    fn block_insert_click(&mut self, row: BuildingBlockRow) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let replacing = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.blocks_state.as_ref())
+            .and_then(|state| state.as_ref().ok())
+            .is_some_and(|state| state.has_selection);
+        let result = self.doc.borrow_mut().insert_building_block(&row).map(|()| {
+            format!(
+                "Inserted “{}” from {} {} (Undo restores)",
+                row.name,
+                row.where_.label(),
+                if replacing {
+                    "— replaced the selection"
+                } else {
+                    "at the caret"
+                }
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Delete the clicked building block
+    /// (batch 40): the captured row is
+    /// re-verified by the bridge; the status
+    /// names the store and any same-name entry
+    /// still standing in this document.
+    fn block_delete_click(&mut self, row: BuildingBlockRow) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .delete_building_block(&row)
+            .map(|report| {
+                let remaining = if report.remaining_in_document > 0 {
+                    format!(
+                        " — {} entr{} of that name still stand{} in this \
+                     document's {} gallery",
+                        report.remaining_in_document,
+                        if report.remaining_in_document == 1 {
+                            "y"
+                        } else {
+                            "ies"
+                        },
+                        if report.remaining_in_document == 1 {
+                            "s"
+                        } else {
+                            ""
+                        },
+                        report.gallery.label()
+                    )
+                } else {
+                    String::new()
+                };
+                if report.where_ == BuildingBlockWhere::Document {
+                    format!(
+                        "Deleted “{}” from this document{remaining} (Undo restores)",
+                        report.name
+                    )
+                } else {
+                    format!("Deleted “{}” from this session{remaining}", report.name)
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Page one building-block list (batch 40),
+    /// pin-gated like the organizer pager.
+    fn blocks_page_click(&mut self, session: bool, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let (total, page) = if session {
+            (
+                panel
+                    .blocks_state
+                    .as_ref()
+                    .and_then(|state| state.as_ref().ok())
+                    .map_or(0, |state| state.session.len()),
+                &mut panel.blocks_session_page,
+            )
+        } else {
+            (
+                panel
+                    .blocks_state
+                    .as_ref()
+                    .and_then(|state| state.as_ref().ok())
+                    .map_or(0, |state| state.document.len()),
+                &mut panel.blocks_doc_page,
+            )
+        };
+        let wanted = (*page as isize + delta).max(0) as usize;
+        *page = nav_clamped_page(wanted, total, BLOCKS_PAGE_ROWS);
+        let (first, last) = nav_page_range(*page, total, BLOCKS_PAGE_ROWS);
+        self.status = format!(
+            "{} building blocks {first}–{last} of {total} (page {} of {})",
+            if session { "Session" } else { "Document" },
+            *page + 1,
+            nav_page_count(total, BLOCKS_PAGE_ROWS)
+        );
+        self.caret_on.set(true);
+    }
+
     /// Save a version snapshot (batch 36; Enter in
     /// the label field): the document as it stands,
     /// under the typed label. Session-only and not
@@ -10255,6 +10641,14 @@ impl Shell {
                     Some(LinksMode::Statistics) => self.stats_recount_click(),
                     Some(LinksMode::Thesaurus) => self.thesaurus_recheck_click(),
                     Some(LinksMode::Themes) => self.themes_reload_click(),
+                    Some(LinksMode::Blocks) => {
+                        // Enter in the name field saves
+                        // the selection into this
+                        // document's gallery — the
+                        // durable store; the session
+                        // save is its button.
+                        self.block_save_click(true);
+                    }
                     Some(LinksMode::Templates) => {
                         // Enter in the name field
                         // renames the selected style;
@@ -10349,6 +10743,7 @@ impl Shell {
                         (LinksMode::Themes, _) => LinksField::Text,
                         (LinksMode::Templates, LinksField::TemplatePath) => LinksField::StyleName,
                         (LinksMode::Templates, _) => LinksField::TemplatePath,
+                        (LinksMode::Blocks, _) => LinksField::BlockName,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
                         (LinksMode::Compare, _) => LinksField::VersionLabel,
@@ -10399,6 +10794,21 @@ impl Shell {
                 // keyboard; the file list pages by
                 // its buttons.
                 self.templates_page_click(false, if ks.key == "pagedown" { 1 } else { -1 });
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Blocks) =>
+            {
+                // Page the document block list
+                // (batch 40): PageDown reaches entry
+                // 7 and past without leaving the
+                // keyboard; the session list pages
+                // by its buttons.
+                self.blocks_page_click(false, if ks.key == "pagedown" { 1 } else { -1 });
                 cx.notify();
                 return;
             }
@@ -19074,6 +19484,338 @@ impl Render for Shell {
                              document styles.",
                         ))
                 }
+                LinksMode::Blocks => {
+                    // Building blocks (batch 40):
+                    // Quick Parts / AutoText over the
+                    // session store and this
+                    // document's glossary. Every
+                    // button captures the whole row
+                    // it shows, never an index into a
+                    // refreshed list.
+                    let mut body = div().flex().flex_col().gap_2();
+                    let state = panel
+                        .blocks_state
+                        .as_ref()
+                        .and_then(|state| state.as_ref().ok());
+                    let has_selection = state.is_some_and(|state| state.has_selection);
+                    let gallery = panel.blocks_gallery;
+                    let gallery_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Gallery:"))
+                        .child(
+                            entry(
+                                "blocks-gallery-quick".to_string(),
+                                format!(
+                                    "{} Quick Parts",
+                                    if gallery == BuildingBlockGallery::QuickParts {
+                                        "✓"
+                                    } else {
+                                        "○"
+                                    }
+                                ),
+                                "Show the Quick Parts gallery — this session's blocks and this document's Quick Parts entries"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.blocks_gallery_click(BuildingBlockGallery::QuickParts);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "blocks-gallery-auto".to_string(),
+                                format!(
+                                    "{} AutoText",
+                                    if gallery == BuildingBlockGallery::AutoText {
+                                        "✓"
+                                    } else {
+                                        "○"
+                                    }
+                                ),
+                                "Show the AutoText gallery — this session's blocks and this document's AutoText entries"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.blocks_gallery_click(BuildingBlockGallery::AutoText);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "blocks-reload".to_string(),
+                                "Reload".to_string(),
+                                "Re-read the block lists as they now stand, keeping the gallery and typed name"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.blocks_reload_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    body = body.child(gallery_row);
+                    let save_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Name:"))
+                        .child(
+                            field_el(
+                                &panel.block_name,
+                                "Building block name",
+                                panel.field == LinksField::BlockName,
+                                "block-name-field",
+                                240.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::BlockName;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "blocks-save-document".to_string(),
+                                "Save in document".to_string(),
+                                format!(
+                                    "Save the selection into this document's {} gallery, kept in its file (Enter in the name field, one undo step)",
+                                    gallery.label()
+                                ),
+                                has_selection,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.block_save_click(true);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "blocks-save-session".to_string(),
+                                "Save in session".to_string(),
+                                "Save the selection in this session only — gone when the session ends, in no file"
+                                    .to_string(),
+                                has_selection,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.block_save_click(false);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    body = body.child(save_row);
+                    if let Some(Err(e)) = &panel.blocks_state {
+                        body = body.child(div().child(e.clone()));
+                    }
+                    // One store's list, paged, with
+                    // Insert / Delete beside each
+                    // row. The session list and the
+                    // document list differ only in
+                    // which rows and page they hold.
+                    for (session, rows, page_at) in [
+                        (
+                            true,
+                            state.map(|state| &state.session),
+                            panel.blocks_session_page,
+                        ),
+                        (
+                            false,
+                            state.map(|state| &state.document),
+                            panel.blocks_doc_page,
+                        ),
+                    ] {
+                        let Some(rows) = rows else { continue };
+                        let page = nav_clamped_page(page_at, rows.len(), BLOCKS_PAGE_ROWS);
+                        let mut list = div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().child(if session {
+                                format!("In this session ({}):", rows.len())
+                            } else {
+                                format!(
+                                    "In this document's {} gallery ({}):",
+                                    gallery.label(),
+                                    rows.len()
+                                )
+                            }));
+                        if rows.is_empty() {
+                            list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                if session {
+                                    "No session blocks yet — select content, name it, Save in session."
+                                } else {
+                                    "No entries in this gallery yet — select content, name it, Save in document."
+                                },
+                            ));
+                        }
+                        for (offset, row) in rows
+                            .iter()
+                            .skip(page * BLOCKS_PAGE_ROWS)
+                            .take(BLOCKS_PAGE_ROWS)
+                            .enumerate()
+                        {
+                            let index = page * BLOCKS_PAGE_ROWS + offset;
+                            let store = if session { "session" } else { "doc" };
+                            let insert_row = row.clone();
+                            let delete_row = row.clone();
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().child(block_row_label(row)))
+                                    .child(
+                                        entry(
+                                            format!("blocks-{store}-{index}-insert"),
+                                            "Insert".to_string(),
+                                            format!(
+                                                "Insert “{}” from {} {} (one undo step)",
+                                                row.name,
+                                                row.where_.label(),
+                                                if has_selection {
+                                                    "replacing the selection"
+                                                } else {
+                                                    "at the caret"
+                                                }
+                                            ),
+                                            true,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.block_insert_click(insert_row.clone());
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                    .child(
+                                        entry(
+                                            format!("blocks-{store}-{index}-delete"),
+                                            "Delete".to_string(),
+                                            format!(
+                                                "Delete “{}” from {}{}",
+                                                row.name,
+                                                row.where_.label(),
+                                                if session {
+                                                    ""
+                                                } else {
+                                                    " (one undo step)"
+                                                }
+                                            ),
+                                            true,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.block_delete_click(delete_row.clone());
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                    ),
+                            );
+                        }
+                        if rows.len() > BLOCKS_PAGE_ROWS {
+                            let (first, last) =
+                                nav_page_range(page, rows.len(), BLOCKS_PAGE_ROWS);
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        entry(
+                                            format!(
+                                                "blocks-{}-prev",
+                                                if session { "session" } else { "doc" }
+                                            ),
+                                            "Previous".to_string(),
+                                            if session {
+                                                "Previous page of session blocks".to_string()
+                                            } else {
+                                                "Previous page of document blocks (PageUp / PageDown)"
+                                                    .to_string()
+                                            },
+                                            page > 0,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.blocks_page_click(session, -1);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                    )
+                                    .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                        format!(
+                                            "{first}–{last} of {} (page {} of {})",
+                                            rows.len(),
+                                            page + 1,
+                                            nav_page_count(rows.len(), BLOCKS_PAGE_ROWS)
+                                        ),
+                                    ))
+                                    .child(
+                                        entry(
+                                            format!(
+                                                "blocks-{}-next",
+                                                if session { "session" } else { "doc" }
+                                            ),
+                                            "Next".to_string(),
+                                            if session {
+                                                "Next page of session blocks".to_string()
+                                            } else {
+                                                "Next page of document blocks (PageUp / PageDown)"
+                                                    .to_string()
+                                            },
+                                            page + 1
+                                                < nav_page_count(rows.len(), BLOCKS_PAGE_ROWS),
+                                        )
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.blocks_page_click(session, 1);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                    ),
+                            );
+                        }
+                        body = body.child(list);
+                    }
+                    body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                        "Save in document keeps the block in this \
+                         document's gallery in its file; Save in \
+                         session keeps it in this session only, in \
+                         no file, and the session store stands in \
+                         both galleries. Saving over a name replaces \
+                         the block standing there. Insert replaces \
+                         the selection, or lands at the caret; a \
+                         session block shadows a document entry of \
+                         the same name, and inserting that document \
+                         entry refuses until the session block is \
+                         deleted. There is no building-block \
+                         organizer here — no copying blocks between \
+                         files, and no category or description \
+                         editing. Enter in the name field saves in \
+                         the document; PageUp / PageDown page the \
+                         document list.",
+                    ))
+                }
                 LinksMode::Compare => {
                     // Compare & versions (batch 36):
                     // session version snapshots with
@@ -20291,6 +21033,9 @@ impl Render for Shell {
                     .child(toggle("Templates", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Templates), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Templates, window, cx);
                     })))
+                    .child(toggle("Blocks", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Blocks), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Blocks, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -20876,6 +21621,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH37"),
         env_flag_named("WC_DEMO_BATCH38"),
         env_flag_named("WC_DEMO_BATCH39"),
+        env_flag_named("WC_DEMO_BATCH40"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -20908,7 +21654,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH36")
             || env_flag_named("WC_DEMO_BATCH37")
             || env_flag_named("WC_DEMO_BATCH38")
-            || env_flag_named("WC_DEMO_BATCH39"))
+            || env_flag_named("WC_DEMO_BATCH39")
+            || env_flag_named("WC_DEMO_BATCH40"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -22151,7 +22898,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -22160,7 +22907,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -22169,7 +22916,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -22178,7 +22925,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -22212,13 +22959,14 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -22252,13 +23000,14 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -22292,13 +23041,14 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -22332,13 +23082,14 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -22372,6 +23123,7 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             })
         );
     }
@@ -22474,6 +23226,7 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -22523,6 +23276,7 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -22610,6 +23364,7 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -23021,6 +23776,7 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             },
         );
         assert_eq!(
@@ -23955,7 +24711,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -23989,6 +24745,7 @@ mod tests {
                 batch37: false,
                 batch38: false,
                 batch39: false,
+                batch40: false,
             })
         );
     }
@@ -24440,7 +25197,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -24476,7 +25233,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -24854,7 +25611,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -25287,7 +26044,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -25587,7 +26344,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -25741,7 +26498,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -25959,7 +26716,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -26441,7 +27198,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -26677,7 +27434,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -26907,7 +27664,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -27072,7 +27829,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -27249,7 +28006,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -27427,7 +28184,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -27592,7 +28349,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -27819,7 +28576,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -27954,7 +28711,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -28094,7 +28851,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false, false, false,
+            false, true, false, false, false, false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -28240,7 +28997,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false, false, false,
+            false, false, true, false, false, false, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -28590,7 +29347,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false, false, false,
+            false, false, false, true, false, false, false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -28941,7 +29698,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false, false, false,
+            false, false, false, false, true, false, false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -29116,7 +29873,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false, false, false,
+            false, false, false, false, false, true, false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -29364,7 +30121,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true, false, false,
+            false, false, false, false, false, false, true, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -29519,7 +30276,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, true, false,
+            false, false, false, false, false, false, false, true, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -29694,7 +30451,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, true,
+            false, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -29809,6 +30566,185 @@ mod tests {
         assert!(
             cx.debug_bounds("templates-reload").is_some(),
             "toolbar toggle reopens the templates panel"
+        );
+    }
+
+    #[test]
+    fn batch40_blocks_heading_states() {
+        let mut doc = DocumentView::sample();
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::Blocks);
+        let heading = links_heading(&panel, false);
+        assert!(
+            heading.starts_with(
+                "Building blocks — Quick Parts: 0 in this session, \
+                 0 in this document; select content to save it"
+            ),
+            "{heading}"
+        );
+        panel.blocks_state = Some(Ok(BuildingBlocksState {
+            gallery: BuildingBlockGallery::AutoText,
+            session: vec![BuildingBlockRow {
+                name: "Closing".into(),
+                gallery: BuildingBlockGallery::AutoText,
+                where_: BuildingBlockWhere::Session,
+                category: String::new(),
+                description: String::new(),
+            }],
+            document: vec![BuildingBlockRow {
+                name: "Signature".into(),
+                gallery: BuildingBlockGallery::AutoText,
+                where_: BuildingBlockWhere::Document,
+                category: "General".into(),
+                description: "Sign-off".into(),
+            }],
+            has_selection: true,
+        }));
+        assert_eq!(
+            links_heading(&panel, false),
+            "Building blocks — AutoText: 1 in this session, 1 in this \
+             document; selection ready to save"
+        );
+        assert_eq!(
+            block_row_label(
+                &panel
+                    .blocks_state
+                    .as_ref()
+                    .unwrap()
+                    .as_ref()
+                    .unwrap()
+                    .document[0]
+            ),
+            "Signature · General — Sign-off"
+        );
+        panel.blocks_state = Some(Err("lists refused".into()));
+        assert_eq!(
+            links_heading(&panel, false),
+            "Building blocks — block lists unavailable: lists refused"
+        );
+        assert_eq!(control_spec("Blocks").0, "Building blocks panel");
+        assert_eq!(control_spec("Blocks").2, None);
+    }
+
+    #[test]
+    fn batch40_fixture_arms_blocks_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch40 fixture");
+        assert!(fixture.batch40);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc
+            .building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap();
+        assert_eq!(state.document.len(), 1);
+        assert_eq!(state.document[0].name, "Intro");
+        assert_eq!(state.session.len(), 1);
+        assert_eq!(state.session[0].name, "Closing");
+    }
+
+    /// Batch 40 building blocks through real
+    /// GPUI dispatch: the fixture panel lists
+    /// both stores, the gallery switch re-reads,
+    /// Insert lands the session block at the
+    /// caret, Delete takes it, a stale act
+    /// refuses, Reload recovers, and the toolbar
+    /// toggle closes and reopens it.
+    #[gpui::test]
+    fn gpui_dispatch_blocks_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch40: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("blocks-reload").is_some(),
+            "fixture opens the blocks panel"
+        );
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.blocks_state.clone())
+                    .expect("blocks captured")
+                    .expect("block lists stand")
+            })
+        };
+        assert_eq!(state(cx).document.len(), 1);
+        assert_eq!(state(cx).session.len(), 1);
+
+        // The AutoText gallery carries no document
+        // entries; the session block stands there
+        // too.
+        click(cx, "blocks-gallery-auto");
+        assert_eq!(state(cx).gallery, BuildingBlockGallery::AutoText);
+        assert_eq!(state(cx).document.len(), 0);
+        assert_eq!(state(cx).session.len(), 1);
+        click(cx, "blocks-gallery-quick");
+        assert_eq!(state(cx).document.len(), 1);
+
+        // Insert the session block at the caret.
+        click(cx, "blocks-session-0-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Inserted “Closing” from this session"),
+            "insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Delete it; the document entry stands.
+        click(cx, "blocks-session-0-delete");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Deleted “Closing” from this session"),
+            "delete status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(state(cx).session.len(), 0);
+        assert_eq!(state(cx).document.len(), 1);
+
+        // Stale panel: an act refuses and changes
+        // nothing; Reload recovers.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            shell.blocks_gallery_click(BuildingBlockGallery::AutoText)
+        });
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale gallery switch refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "blocks-reload");
+        assert_eq!(state(cx).gallery, BuildingBlockGallery::QuickParts);
+
+        // The toolbar toggle closes and reopens it.
+        click(cx, "toolbar-Blocks");
+        assert!(
+            cx.debug_bounds("blocks-reload").is_none(),
+            "toolbar toggle closes the panel"
+        );
+        click(cx, "toolbar-Blocks");
+        assert!(
+            cx.debug_bounds("blocks-reload").is_some(),
+            "toolbar toggle reopens the blocks panel"
         );
     }
 }

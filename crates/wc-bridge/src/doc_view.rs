@@ -265,6 +265,148 @@ pub struct StyleDeleteReport {
     pub restyled: u64,
 }
 
+/// Which building-block gallery the panel shows
+/// (batch 40, engine `insert.quickParts` /
+/// `insert.autoText`): Quick Parts or AutoText.
+/// The document keeps each in its own gallery in
+/// its glossary; this session's blocks are one
+/// store the engine looks in first for either
+/// gallery, so a session block stands in both
+/// listings — the panel says so rather than
+/// pretending the session keeps two.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuildingBlockGallery {
+    #[default]
+    QuickParts,
+    AutoText,
+}
+
+impl BuildingBlockGallery {
+    /// The gallery's name as the panel shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            BuildingBlockGallery::QuickParts => "Quick Parts",
+            BuildingBlockGallery::AutoText => "AutoText",
+        }
+    }
+
+    /// The engine command that saves, inserts,
+    /// and deletes in this gallery.
+    fn command(self) -> &'static str {
+        match self {
+            BuildingBlockGallery::QuickParts => "insert.quickParts",
+            BuildingBlockGallery::AutoText => "insert.autoText",
+        }
+    }
+
+    /// The glossary gallery value (`w:gallery`)
+    /// this gallery's document entries carry.
+    fn glossary_gallery(self) -> &'static str {
+        match self {
+            BuildingBlockGallery::QuickParts => "docParts",
+            BuildingBlockGallery::AutoText => "autoTxt",
+        }
+    }
+}
+
+/// Where a building block stands (batch 40):
+/// this session only (gone when the session
+/// ends, in no file), or in this document's own
+/// glossary (kept in its file, saved and
+/// reopened with it).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuildingBlockWhere {
+    #[default]
+    Session,
+    Document,
+}
+
+impl BuildingBlockWhere {
+    /// The store's name as the panel shows it.
+    pub fn label(self) -> &'static str {
+        match self {
+            BuildingBlockWhere::Session => "this session",
+            BuildingBlockWhere::Document => "this document",
+        }
+    }
+}
+
+/// One building block as the panel lists it
+/// (batch 40): its name exactly as stored, the
+/// gallery it was listed under, where it
+/// stands, and — for a document entry — the
+/// category and description the document itself
+/// carries (empty for a session block, which
+/// carries neither; never a category invented
+/// for the panel). Rows carry the whole record,
+/// never an index, so a click can be
+/// re-verified against the lists as they stand
+/// when it lands. A name may stand twice in a
+/// document gallery (an imported glossary can
+/// carry duplicates): the rows stand as listed,
+/// and only the first entry of a duplicated
+/// name may act — the engine targets by name,
+/// so a later duplicate (or one identical to
+/// another row) refuses rather than silently
+/// inserting or deleting the first instead.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuildingBlockRow {
+    pub name: String,
+    pub gallery: BuildingBlockGallery,
+    pub where_: BuildingBlockWhere,
+    pub category: String,
+    pub description: String,
+}
+
+/// Building blocks for the panel (batch 40):
+/// this session's blocks in the engine's own
+/// (sorted) order and this document's entries
+/// in the chosen gallery in file order, plus
+/// whether a selection stands to save. Read
+/// from the engine's own stores — the session
+/// map and the document glossary — because the
+/// engine's listing command is a mutating
+/// command: running it to read would checkpoint
+/// and a protected document would refuse the
+/// read, while reading here mutates nothing
+/// and a read-only document still lists.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuildingBlocksState {
+    pub gallery: BuildingBlockGallery,
+    pub session: Vec<BuildingBlockRow>,
+    pub document: Vec<BuildingBlockRow>,
+    pub has_selection: bool,
+}
+
+/// What a building-block save did (batch 40):
+/// the name as stored (trimmed), the gallery
+/// and store it landed in, and whether it
+/// replaced a block of that name already
+/// standing there — saving over a name replaces
+/// its content, and the status says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuildingBlockSaveReport {
+    pub name: String,
+    pub gallery: BuildingBlockGallery,
+    pub where_: BuildingBlockWhere,
+    pub replaced: bool,
+}
+
+/// What a building-block delete did (batch 40):
+/// the name and store removed from, and how
+/// many entries of that name still stand in
+/// this document's gallery afterwards — a
+/// duplicate the delete did not take, or the
+/// document entry a deleted session block was
+/// shadowing. Zero is the ordinary case.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BuildingBlockDeleteReport {
+    pub name: String,
+    pub gallery: BuildingBlockGallery,
+    pub where_: BuildingBlockWhere,
+    pub remaining_in_document: usize,
+}
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -13031,6 +13173,440 @@ impl DocumentView {
         Ok(StyleDeleteReport { deleted, restyled })
     }
 
+    /// Most building blocks one list shows
+    /// (batch 40): a glossary or session past
+    /// this refuses as a whole, named — never a
+    /// list silently truncated to fit the panel.
+    const MAX_BUILDING_BLOCKS: usize = 10_000;
+
+    /// Building blocks for the panel (batch 40):
+    /// this session's blocks and this document's
+    /// entries in `gallery`, read from the
+    /// engine's own stores (see
+    /// [`BuildingBlocksState`] for why the
+    /// listing command does not run to read).
+    /// Reading mutates nothing: no revision
+    /// bump, no dirty flag, no undo step,
+    /// selection unmoved, and a protected
+    /// document still lists. Session rows stand
+    /// in both galleries (the engine keeps one
+    /// session store and looks there first for
+    /// either); document rows are this gallery's
+    /// entries in file order, duplicates and
+    /// unnamed entries as the file carries them.
+    pub fn building_blocks_state(
+        &self,
+        gallery: BuildingBlockGallery,
+    ) -> Result<BuildingBlocksState, String> {
+        if self.session.building_blocks.len() > Self::MAX_BUILDING_BLOCKS {
+            return Err(format!(
+                "this session carries {} building blocks, more than the \
+                 {} the panel lists — nothing changed",
+                self.session.building_blocks.len(),
+                Self::MAX_BUILDING_BLOCKS
+            ));
+        }
+        let session = self
+            .session
+            .building_blocks
+            .keys()
+            .map(|name| BuildingBlockRow {
+                name: name.clone(),
+                gallery,
+                where_: BuildingBlockWhere::Session,
+                category: String::new(),
+                description: String::new(),
+            })
+            .collect();
+        let document: Vec<BuildingBlockRow> = self
+            .session
+            .doc
+            .glossary
+            .iter()
+            .filter(|entry| entry.gallery == gallery.glossary_gallery())
+            .map(|entry| BuildingBlockRow {
+                name: entry.name.clone(),
+                gallery,
+                where_: BuildingBlockWhere::Document,
+                category: entry.category.clone(),
+                description: entry.description.clone(),
+            })
+            .collect();
+        if document.len() > Self::MAX_BUILDING_BLOCKS {
+            return Err(format!(
+                "this document's {} gallery carries {} building blocks, \
+                 more than the {} the panel lists — nothing changed",
+                gallery.label(),
+                document.len(),
+                Self::MAX_BUILDING_BLOCKS
+            ));
+        }
+        Ok(BuildingBlocksState {
+            gallery,
+            session,
+            document,
+            has_selection: self.has_selection(),
+        })
+    }
+
+    /// A building-block name as the panel may
+    /// save it (batch 40): trimmed, 1–255
+    /// characters, no control characters. The
+    /// engine stores a session name exactly as
+    /// typed — an empty or whitespace name would
+    /// stand unfindable in the list — so the
+    /// check stands here, before any command
+    /// runs, and the trimmed name is the name
+    /// stored and reported.
+    fn checked_building_block_name(name: &str) -> Result<&str, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 255 || name.chars().any(char::is_control) {
+            return Err("a building block name has 1 to 255 characters and no \
+                 control characters — nothing changed"
+                .into());
+        }
+        Ok(name)
+    }
+
+    /// Parse a building-block command's answer
+    /// strictly (batch 40): the `parts` and
+    /// `document` name lists, each an array of
+    /// names, `parts` naming nothing twice and
+    /// every document name standing in it. The
+    /// answer is checked after the act it
+    /// reports, so a report that does not stand
+    /// says the act may have landed and to
+    /// reload — never "nothing changed" over a
+    /// change that happened.
+    fn parse_building_block_answer(
+        value: &serde_json::Value,
+    ) -> Result<(Vec<String>, Vec<String>), String> {
+        let names = |key: &str| {
+            value
+                .get(key)
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| {
+                    format!(
+                        "the engine's building-block answer had no {key:?} \
+                         list — the act may have landed; reload the panel"
+                    )
+                })?
+                .iter()
+                .map(|name| {
+                    name.as_str().map(str::to_string).ok_or_else(|| {
+                        "the engine's building-block answer named a non-text \
+                         block — the act may have landed; reload the panel"
+                            .to_string()
+                    })
+                })
+                .collect::<Result<Vec<String>, String>>()
+        };
+        let parts = names("parts")?;
+        let document = names("document")?;
+        let mut seen = HashSet::new();
+        if parts.iter().any(|name| !seen.insert(name)) {
+            return Err("the engine's building-block answer named a block twice — \
+                 the act may have landed; reload the panel"
+                .into());
+        }
+        if document.iter().any(|name| !seen.contains(name)) {
+            return Err("the engine's building-block answer listed a document \
+                 block outside its parts — the act may have landed; \
+                 reload the panel"
+                .into());
+        }
+        Ok((parts, document))
+    }
+
+    /// Run one building-block command (batch 40)
+    /// and hold it to its answer: an act that
+    /// changes the document (insert, a document
+    /// save or delete) runs through the bridge's
+    /// own command route, so layout, revision,
+    /// and the navigated-change target bookkeep
+    /// as for every edit; a session-only save or
+    /// delete changes no document, so it runs on
+    /// the session directly and books no revision
+    /// bump, dirty flag, or undo step — the
+    /// engine's own no-op for an unchanged
+    /// document, kept honest in the bridge too.
+    fn run_building_block(
+        &mut self,
+        gallery: BuildingBlockGallery,
+        params: serde_json::Value,
+        changes_document: bool,
+    ) -> Result<(), String> {
+        let value = if changes_document {
+            self.run(gallery.command(), params)?
+        } else {
+            self.session
+                .run(gallery.command(), &params)
+                .map_err(|e| e.to_string())?
+        };
+        Self::parse_building_block_answer(&value)?;
+        Ok(())
+    }
+
+    /// Save the selection as a building block
+    /// (batch 40, engine `insert.quickParts` /
+    /// `insert.autoText`): into this session
+    /// only, or into this document's glossary
+    /// in `gallery`, kept in its file. No
+    /// selection, or a name the panel may not
+    /// save, refuses before any command runs.
+    /// Saving over a name already standing in
+    /// that store replaces its content, and the
+    /// report says it replaced. A new name into
+    /// a store already at the panel's list limit
+    /// refuses before any command runs, so the
+    /// save can never land and then lock the
+    /// lists it overflowed. A document save
+    /// is one undo step and marks the document
+    /// changed; a session save is neither — it
+    /// lives in this session only and is gone
+    /// when the session ends, which the status
+    /// states. The selection does not move. A
+    /// protected document refuses through the
+    /// engine guard, a session save included:
+    /// the guard is the engine's, and this panel
+    /// does not route around it.
+    pub fn save_building_block(
+        &mut self,
+        name: &str,
+        gallery: BuildingBlockGallery,
+        in_document: bool,
+    ) -> Result<BuildingBlockSaveReport, String> {
+        let name = Self::checked_building_block_name(name)?;
+        if !self.has_selection() {
+            return Err("select the content to save as a building block first — \
+                 nothing changed"
+                .into());
+        }
+        let before = self.building_blocks_state(gallery)?;
+        let target = if in_document {
+            &before.document
+        } else {
+            &before.session
+        };
+        let replaced = target.iter().any(|row| row.name == name);
+        // Capacity is checked before the command
+        // runs: a new name at the list limit would
+        // otherwise land first and only then make
+        // every list refuse — mutated, reported as
+        // unchanged, and (in the session store)
+        // with no undo to recover it. Replacing a
+        // standing name adds no row, so it stands
+        // allowed at the limit.
+        if !replaced && target.len() >= Self::MAX_BUILDING_BLOCKS {
+            return Err(format!(
+                "{} already carries {} building blocks, the most the \
+                 panel lists — delete one before saving a new name; \
+                 nothing changed",
+                if in_document {
+                    "this document's gallery"
+                } else {
+                    "this session"
+                },
+                Self::MAX_BUILDING_BLOCKS
+            ));
+        }
+        let mut params = serde_json::json!({ "save": name });
+        if in_document {
+            params["in"] = serde_json::json!("document");
+        }
+        self.run_building_block(gallery, params, in_document)?;
+        let after = self.building_blocks_state(gallery)?;
+        let stands = if in_document {
+            after.document.iter().any(|row| row.name == name)
+        } else {
+            after.session.iter().any(|row| row.name == name)
+        };
+        if !stands {
+            return Err(format!(
+                "the engine saved a building block but {name:?} does not \
+                 stand in {} — reload the panel",
+                if in_document {
+                    "this document"
+                } else {
+                    "this session"
+                }
+            ));
+        }
+        Ok(BuildingBlockSaveReport {
+            name: name.to_string(),
+            gallery,
+            where_: if in_document {
+                BuildingBlockWhere::Document
+            } else {
+                BuildingBlockWhere::Session
+            },
+            replaced,
+        })
+    }
+
+    /// The building-block row a panel click
+    /// names, as it stands now (batch 40): the
+    /// whole row — name, gallery, store, and a
+    /// document entry's category and description
+    /// — must still stand exactly in its list,
+    /// or the act refuses with nothing changed.
+    /// The engine inserts and deletes by name
+    /// alone and takes the first entry of that
+    /// name, so a duplicated name may act only
+    /// through its first entry, and only when
+    /// that row stands exactly once: a click on
+    /// a later duplicate — or on a row another
+    /// entry matches exactly, where the click
+    /// cannot say which was meant — refuses
+    /// rather than landing on the first entry
+    /// instead. Deleting the first duplicate
+    /// (counted in the report) leaves the next
+    /// one first, so duplicates stay reachable
+    /// one at a time. Insert and delete share
+    /// this gate so neither can land on a block
+    /// the panel did not show.
+    fn verified_building_block(
+        &self,
+        row: &BuildingBlockRow,
+        act: &str,
+    ) -> Result<BuildingBlocksState, String> {
+        let state = self.building_blocks_state(row.gallery)?;
+        let listed = match row.where_ {
+            BuildingBlockWhere::Session => &state.session,
+            BuildingBlockWhere::Document => &state.document,
+        };
+        let exact: Vec<usize> = listed
+            .iter()
+            .enumerate()
+            .filter(|(_, standing)| *standing == row)
+            .map(|(index, _)| index)
+            .collect();
+        if exact.is_empty() {
+            return Err(format!(
+                "building block {:?} no longer stands in {} as shown — \
+                 reload the panel; nothing {act}",
+                row.name,
+                row.where_.label()
+            ));
+        }
+        let first_of_name = listed
+            .iter()
+            .position(|standing| standing.name == row.name)
+            .expect("an exact row stands, so its name stands");
+        if exact.len() > 1 || exact[0] != first_of_name {
+            return Err(format!(
+                "building block {:?} stands more than once in {} and \
+                 this row is not its first entry — inserting or \
+                 deleting by name would take the first entry instead; \
+                 delete the first entry first, then reload — nothing \
+                 {act}",
+                row.name,
+                row.where_.label()
+            ));
+        }
+        Ok(state)
+    }
+
+    /// Insert a building block at the caret
+    /// (batch 40, engine `insert.quickParts` /
+    /// `insert.autoText`): the captured row is
+    /// re-verified as it stands now, and the
+    /// block's content replaces the selection
+    /// (or lands at the caret), one undo step,
+    /// the caret after it. The engine looks a
+    /// name up in this session first, so a
+    /// document row a session block of the same
+    /// name shadows refuses here — inserting it
+    /// would silently insert the session block
+    /// instead; delete or rename the session
+    /// block first. A later duplicate of a name
+    /// refuses at the shared row gate. A
+    /// protected document refuses through the
+    /// engine guard.
+    pub fn insert_building_block(&mut self, row: &BuildingBlockRow) -> Result<(), String> {
+        let state = self.verified_building_block(row, "inserted")?;
+        if row.where_ == BuildingBlockWhere::Document
+            && state
+                .session
+                .iter()
+                .any(|standing| standing.name == row.name)
+        {
+            return Err(format!(
+                "a building block named {:?} stands in this session and \
+                 shadows this document's — inserting would insert the \
+                 session block; delete it first, then insert — nothing \
+                 changed",
+                row.name
+            ));
+        }
+        self.run_building_block(row.gallery, serde_json::json!({ "insert": row.name }), true)
+    }
+
+    /// Delete a building block (batch 40,
+    /// engine `insert.quickParts` /
+    /// `insert.autoText`): the captured row is
+    /// re-verified as it stands now — the
+    /// engine's delete of a name that stands
+    /// nowhere is a silent success, so the
+    /// refusal for a stale row stands here. A
+    /// session delete takes the session block
+    /// only and books no undo step or dirty
+    /// flag; a document delete takes this
+    /// gallery's first entry of that name (a
+    /// later duplicate's row refuses at the
+    /// shared gate; the duplicate stands, and
+    /// the report counts what remains), is one
+    /// undo step, and
+    /// leaves a same-name session block
+    /// standing. A protected document refuses
+    /// through the engine guard.
+    pub fn delete_building_block(
+        &mut self,
+        row: &BuildingBlockRow,
+    ) -> Result<BuildingBlockDeleteReport, String> {
+        let before = self.verified_building_block(row, "deleted")?;
+        let document_before = before
+            .document
+            .iter()
+            .filter(|standing| standing.name == row.name)
+            .count();
+        let mut params = serde_json::json!({ "delete": row.name });
+        let in_document = row.where_ == BuildingBlockWhere::Document;
+        if in_document {
+            params["in"] = serde_json::json!("document");
+        }
+        self.run_building_block(row.gallery, params, in_document)?;
+        let after = self.building_blocks_state(row.gallery)?;
+        let remaining_in_document = after
+            .document
+            .iter()
+            .filter(|standing| standing.name == row.name)
+            .count();
+        let gone = match row.where_ {
+            BuildingBlockWhere::Session => {
+                !after
+                    .session
+                    .iter()
+                    .any(|standing| standing.name == row.name)
+                    && remaining_in_document == document_before
+            }
+            BuildingBlockWhere::Document => remaining_in_document + 1 == document_before,
+        };
+        if !gone {
+            return Err(format!(
+                "the engine deleted a building block but {:?} does not \
+                 stand as the delete left it — reload the panel",
+                row.name
+            ));
+        }
+        Ok(BuildingBlockDeleteReport {
+            name: row.name.clone(),
+            gallery: row.gallery,
+            where_: row.where_,
+            remaining_in_document,
+        })
+    }
+
     fn checked_family(family: &str) -> Result<&str, String> {
         let family = family.trim();
         if family.is_empty() || family.len() > 128 {
@@ -16602,6 +17178,19 @@ mod themes_tests;
 /// built-in, duplicate, and protected refusals.
 #[cfg(test)]
 mod templates_tests;
+
+/// Batch 40 building blocks tests: the session
+/// and document stores read without mutating
+/// (galleries apart, a protected document still
+/// listing), save with its selection / name /
+/// replace honesty (a document save undoable
+/// and kept in the file, a session save
+/// neither), and insert / delete with whole-row
+/// re-verification, the session shadow refused,
+/// duplicates counted, and stale-row /
+/// protected refusals.
+#[cfg(test)]
+mod building_blocks_tests;
 
 #[cfg(test)]
 mod tests {

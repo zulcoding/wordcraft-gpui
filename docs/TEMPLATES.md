@@ -121,7 +121,11 @@ that listing stands on.
 
 - No add-ins: the panel is templates and the
   styles Organizer only — there is no add-in
-  loading, no macro or building-block copy, and
+  loading, no macro or building-block copy
+  (batch 40 shipped Quick Parts / AutoText as
+  their own panel — see
+  `docs/BUILDING-BLOCKS.md`; copying blocks
+  between files is still not offered), and
   no copying styles out to another file; the
   Organizer here copies in, renames, and
   deletes. Creating or modifying a style's
