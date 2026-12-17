@@ -351,10 +351,20 @@ pub struct BorderWidthChoice {
 /// all — a `nil` or zero-width box stands
 /// recorded and checks no style or width
 /// button, as a blank watermark checks none.
+/// `effective_width` is the width the page
+/// actually paints (batch 55, Dot PR #72
+/// P2): the engine draws a Thick line at
+/// 1.5 pt however thin it stands recorded,
+/// and any line at 0.25 pt however thin —
+/// so a stored width under its floor stands
+/// in the row with the painted width beside
+/// it, and checks no width button the page
+/// does not paint at.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BorderStanding {
     pub style: String,
     pub width: f32,
+    pub effective_width: f32,
     pub color: Option<u32>,
     pub space: f32,
     pub visible: bool,
@@ -15977,6 +15987,15 @@ impl DocumentView {
         uniform.then(|| BorderStanding {
             style: line.style.ooxml().to_string(),
             width: line.width,
+            // The engine's drawn width
+            // (`rule_width`): Thick floors at
+            // 1.5 pt, every other line at
+            // 0.25 pt.
+            effective_width: if line.style == wordcraft_engine::doc::props::BorderStyle::Thick {
+                line.width.max(1.5)
+            } else {
+                line.width.max(0.25)
+            },
             color: line
                 .color
                 .map(|c| (u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)),
@@ -16518,7 +16537,13 @@ impl DocumentView {
     /// variant, a compound line the engine
     /// knows — refuses with nothing
     /// changed: the engine alone would read
-    /// an unknown style as Single. The
+    /// an unknown style as Single. Thick
+    /// paints at 1.5 pt however thin it
+    /// stands recorded, so laying Thick
+    /// over a thinner standing width lays
+    /// it at 1.5 pt, as the row states —
+    /// never a checked width the page does
+    /// not paint at. The
     /// standing whole is an honest no-op
     /// keeping redo; one undo step, held
     /// after the act to the box standing
@@ -16550,8 +16575,12 @@ impl DocumentView {
     /// panel does not offer standing, the
     /// act applies the box whole in Single,
     /// as the row states. A width the panel
-    /// does not offer refuses with nothing
-    /// changed. The standing whole is an
+    /// panel does not offer refuses with nothing
+    /// changed, and so does a width under
+    /// 1.5 pt where Thick stands: the page
+    /// would still paint 1.5 pt, so the
+    /// act could only record a width no
+    /// page shows. The standing whole is an
     /// honest no-op keeping redo; one undo
     /// step, held after the act as the
     /// style act is.
@@ -16561,6 +16590,16 @@ impl DocumentView {
                 "{eighths} eighths of a point is not a page border width \
                  the panel offers — nothing changed"
             ));
+        }
+        if eighths < 12
+            && self
+                .themes()?
+                .border_standing
+                .is_some_and(|border| border.style == "thick")
+        {
+            return Err("a Thick page border paints at least 1.5 pt — pick \
+                 1.5 pt or wider, or another style first; nothing changed"
+                .into());
         }
         self.apply_page_border_format(None, Some(eighths))
     }
@@ -16602,6 +16641,17 @@ impl DocumentView {
                 })
             })
             .unwrap_or(8);
+        // Thick paints at 1.5 pt however
+        // thin it stands recorded (Dot
+        // PR #72 P2): laying it over a
+        // thinner width lays it at the
+        // floor, so the checked width is
+        // the painted width.
+        let eighths = if style == "thick" && eighths < 12 {
+            12
+        } else {
+            eighths
+        };
         let color = standing.as_ref().and_then(|b| b.color);
         let mut params = serde_json::json!({
             "kind": "box",
@@ -16617,6 +16667,7 @@ impl DocumentView {
         let stands = now.border_standing.as_ref().is_some_and(|after| {
             after.style == style
                 && after.width.to_bits() == (eighths as f32 / 8.0).to_bits()
+                && after.effective_width.to_bits() == after.width.to_bits()
                 && after.color == color
                 && after.space.to_bits() == 24.0f32.to_bits()
                 && after.visible

@@ -23323,7 +23323,12 @@ impl Render for Shell {
                             // that paints nothing
                             // checks neither. Either
                             // act keeps the other
-                            // field and the recorded
+                            // field (Thick laid at
+                            // its 1.5 pt painted
+                            // floor over a thinner
+                            // width, a thinner width
+                            // refused under Thick)
+                            // and the recorded
                             // colour where they stand
                             // offered or recorded,
                             // lays the box 24 pt from
@@ -23343,9 +23348,19 @@ impl Render for Shell {
                                         Some(rgb) => format!("#{rgb:06X}"),
                                         None => "automatic colour".to_string(),
                                     };
+                                    let paints = if border.effective_width
+                                        != border.width
+                                    {
+                                        format!(
+                                            " (paints {} pt)",
+                                            pt_label(border.effective_width)
+                                        )
+                                    } else {
+                                        String::new()
+                                    };
                                     format!(
-                                        "standing: {style} · {} pt · {colour} · \
-                                         {} pt from the page edge",
+                                        "standing: {style} · {} pt{paints} · \
+                                         {colour} · {} pt from the page edge",
                                         pt_label(border.width),
                                         pt_label(border.space)
                                     )
@@ -23427,6 +23442,8 @@ impl Render for Shell {
                                         border.visible
                                             && border.width
                                                 == choice.eighths as f32 / 8.0
+                                            && border.effective_width
+                                                == border.width
                                     });
                                 let label = if checked {
                                     format!("✓ {}", choice.label)

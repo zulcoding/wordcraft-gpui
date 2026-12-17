@@ -1888,6 +1888,94 @@ fn page_border_style_and_width_paint_on_every_section() {
         "the reopened box paints dashed at 3 pt"
     );
 
+    // Thick paints at 1.5 pt however thin
+    // it stands recorded (Dot PR #72 P2):
+    // laying it over the standing 3 pt
+    // keeps 3 pt and paints solid at 3 pt;
+    // a width under the floor then refuses
+    // with nothing changed, rather than
+    // recording a width no page shows.
+    assert!(v.apply_page_border_style("thick").unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.effective_width),
+        ("thick", 3.0, 3.0)
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Solid, 3.0),
+        (true, true, true, true),
+        "thick lines paint solid at the standing width"
+    );
+    let revision = v.content_revision();
+    for eighths in [2, 4, 6, 8] {
+        let err = v.apply_page_border_width(eighths).unwrap_err();
+        assert!(err.contains("at least 1.5 pt"), "{eighths}: {err}");
+        assert!(err.contains("nothing changed"), "{eighths}: {err}");
+    }
+    assert_eq!(
+        v.content_revision(),
+        revision,
+        "refused widths change nothing"
+    );
+    assert_eq!(standing(&mut v).width, 3.0);
+    // At the floor it stands; below it a
+    // style act lays Thick at the floor.
+    assert!(v.apply_page_border_width(12).unwrap());
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Solid, 1.5),
+        (true, true, true, true),
+        "thick lines paint at the 1.5 pt floor"
+    );
+    assert!(v.apply_page_border_style("dashed").unwrap());
+    assert!(v.apply_page_border_width(4).unwrap());
+    assert_eq!(standing(&mut v).width, 0.5);
+    assert!(v.apply_page_border_style("thick").unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.effective_width),
+        ("thick", 1.5, 1.5),
+        "Thick over a thinner width lays at the painted floor"
+    );
+    assert_eq!(
+        sides(&mut v, 1, LineStroke::Solid, 1.5),
+        (true, true, true, true),
+        "the floored thick box paints 1.5 pt on the second page"
+    );
+    v.undo().unwrap();
+    let box_ = standing(&mut v);
+    assert_eq!((box_.style.as_str(), box_.width), ("dashed", 0.5));
+    v.redo().unwrap();
+    assert_eq!(standing(&mut v).style, "thick");
+
+    // An imported Thick line recorded
+    // under the floor stands with its
+    // painted width beside the stored
+    // one, and the scene paints the floor.
+    let mut thin_thick = view("Body text");
+    let end = thin_thick.session.doc.sections()[0].0;
+    thin_thick.session.doc.section_mut(end).page_borders = Some(
+        wordcraft_engine::doc::props::Borders::box_(wordcraft_engine::doc::props::Border {
+            style: wordcraft_engine::doc::props::BorderStyle::Thick,
+            width: 0.5,
+            color: None,
+            space: 24.0,
+        }),
+    );
+    let box_ = standing(&mut thin_thick);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.effective_width),
+        ("thick", 0.5, 1.5)
+    );
+    assert_eq!(
+        sides(&mut thin_thick, 0, LineStroke::Solid, 1.5),
+        (true, true, true, true),
+        "imported thin Thick paints at the floor, not as recorded"
+    );
+    assert!(thin_thick.apply_page_border_width(6).is_err());
+    assert!(thin_thick.apply_page_border_style("thick").unwrap());
+    let box_ = standing(&mut thin_thick);
+    assert_eq!((box_.width, box_.effective_width), (1.5, 1.5));
+
     // An imported uniform box outside the
     // offered lists stands whole and
     // unmatched — a compound line at

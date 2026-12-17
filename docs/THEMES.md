@@ -273,7 +273,17 @@ stands at the click.
   act moves that field alone where the
   other stands offered, keeping the
   recorded colour, and lays the box 24 pt
-  from the page edge; with no border, a
+  from the page edge. Thick paints at
+  1.5 pt however thin it stands recorded,
+  so laying Thick over a thinner width
+  lays it at 1.5 pt, a width under 1.5 pt
+  under Thick refuses rather than record
+  a width no page shows, and an imported
+  line under its painted floor (Thick
+  1.5 pt, any line 0.25 pt) stands with
+  the painted width beside the stored
+  one, checking no width button it does
+  not paint at. With no border, a
   mixed or per-side one, or the other field
   unoffered standing, the act applies the
   box whole at the standard other field
