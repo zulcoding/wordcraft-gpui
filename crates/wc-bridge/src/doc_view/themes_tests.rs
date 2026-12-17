@@ -1,0 +1,225 @@
+//! Batch 38 tests: themes panel engine (engine
+//! `design.themes` / `design.theme`) through the
+//! bridge API the shell uses. Read honesty (the
+//! engine's list in its order, the document's own
+//! current name/fonts/accent, custom names standing
+//! unmatched, reading never mutating) and apply
+//! honesty (exact offered names only, the current
+//! theme an honest no-op, one undo step, style
+//! fonts and heading accent following while direct
+//! run formatting stands, protected refusals) are
+//! all pinned here.
+
+use super::*;
+
+fn view(text: &str) -> DocumentView {
+    let mut v = DocumentView::from_session(
+        Session::new(wordcraft_engine::doc::Document::from_text(text)),
+        "b38".into(),
+    );
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+#[test]
+fn read_offers_the_engines_themes_without_mutating() {
+    let mut v = view("A heading\n\nBody text");
+    v.set_paragraph_selection_bytes(2, 2);
+    let revision = v.content_revision();
+    let selection = v.paragraph_selection_bytes();
+    let state = v.themes().unwrap();
+    // The engine's built-in list, in its order —
+    // never a list reimplemented in the bridge.
+    assert_eq!(
+        state.themes,
+        [
+            "Craft",
+            "Studio",
+            "Gallery",
+            "Atelier",
+            "Darkroom",
+            "Sketchbook"
+        ]
+    );
+    assert_eq!(state.current, "Craft");
+    assert_eq!(state.heading_font, "Inter");
+    assert_eq!(state.body_font, "Inter");
+    assert_eq!(state.accent, Some(0x156082));
+    // Reading is pure: no revision, dirty, undo, or
+    // selection move.
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+}
+
+#[test]
+fn a_custom_current_name_stands_unmatched() {
+    let mut v = view("Body text");
+    // An imported/custom theme name, and a variant
+    // name, stand exactly as stored: neither is
+    // dressed up as a built-in theme it is not.
+    for name in ["Office", "Craft (Subtle)", ""] {
+        v.session.doc.settings.theme_name = name.into();
+        let state = v.themes().unwrap();
+        assert_eq!(state.current, name);
+        assert!(
+            !state.themes.iter().any(|theme| theme == &state.current),
+            "no button claims {name:?}: {state:?}"
+        );
+    }
+    // No accent slot recorded: none is invented.
+    v.session.doc.settings.theme_colors.clear();
+    assert_eq!(v.themes().unwrap().accent, None);
+}
+
+#[test]
+fn apply_sets_fonts_and_accent_in_one_undo_step() {
+    let mut v = view("A heading\n\nBody text");
+    v.set_paragraph_selection_bytes(2, 2);
+    let selection = v.paragraph_selection_bytes();
+    assert!(v.apply_theme("Studio").unwrap());
+    let state = v.themes().unwrap();
+    assert_eq!(state.current, "Studio");
+    assert_eq!(state.heading_font, "Georgia");
+    assert_eq!(state.body_font, "Georgia");
+    assert_eq!(state.accent, Some(0x8C2F39));
+    // The styles follow: heading and body style
+    // fonts, and the heading style's accent colour.
+    let heading = v.session.doc.styles.get("Heading1").unwrap();
+    assert_eq!(heading.chr.font.as_deref(), Some("Georgia"));
+    assert_eq!(
+        heading.chr.color,
+        Some(wordcraft_engine::doc::props::TextColor::Rgb(
+            wordcraft_engine::doc::props::Rgb(0x8C, 0x2F, 0x39)
+        ))
+    );
+    // Normal carries no font of its own: it
+    // inherits the document default, which the
+    // theme moves to the body font.
+    let normal = v.session.doc.styles.get("Normal").unwrap();
+    assert_eq!(normal.chr.font, None);
+    assert_eq!(
+        v.session.doc.styles.default_chr.font.as_deref(),
+        Some("Georgia")
+    );
+    assert!(v.dirty());
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "applying a theme does not move the selection"
+    );
+    // One undo step restores the theme as it stood.
+    v.undo().unwrap();
+    let state = v.themes().unwrap();
+    assert_eq!(state.current, "Craft");
+    assert_eq!(state.heading_font, "Inter");
+    assert_eq!(state.accent, Some(0x156082));
+    assert!(!v.can_undo(), "one undo step for the apply");
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().current, "Studio");
+}
+
+#[test]
+fn apply_rewrites_custom_style_fonts_but_not_direct_formatting() {
+    let mut v = view("Body text here");
+    // A custom style carrying its own font: the
+    // engine's theme apply rewrites style fonts,
+    // custom styles included — the panel note says
+    // so, and this pins that it is true.
+    let mut custom = wordcraft_engine::doc::Style {
+        id: "MyStyle".into(),
+        name: "My Style".into(),
+        kind: wordcraft_engine::doc::StyleKind::Paragraph,
+        ..Default::default()
+    };
+    custom.chr.font = Some("Courier New".into());
+    std::sync::Arc::make_mut(&mut v.session.doc.styles)
+        .styles
+        .push(custom);
+    // Direct run formatting on the selection.
+    v.set_paragraph_selection_bytes(0, 4);
+    v.set_font_family("Courier New").unwrap();
+    assert_eq!(v.font_state().family.as_deref(), Some("Courier New"));
+
+    assert!(v.apply_theme("Studio").unwrap());
+    let custom = v.session.doc.styles.get("MyStyle").unwrap();
+    assert_eq!(
+        custom.chr.font.as_deref(),
+        Some("Georgia"),
+        "custom style fonts follow the theme"
+    );
+    v.set_paragraph_selection_bytes(0, 4);
+    assert_eq!(
+        v.font_state().family.as_deref(),
+        Some("Courier New"),
+        "direct run formatting stands"
+    );
+}
+
+#[test]
+fn applying_the_current_theme_is_an_honest_no_op() {
+    let mut v = view("Body text");
+    // A style font tweaked since the theme was
+    // picked: clicking the current theme must not
+    // silently overwrite it, nor dirty the document
+    // or add an undo step for no change.
+    std::sync::Arc::make_mut(&mut v.session.doc.styles)
+        .get_mut("Normal")
+        .unwrap()
+        .chr
+        .font = Some("Courier New".into());
+    let revision = v.content_revision();
+    assert!(!v.apply_theme("Craft").unwrap());
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(
+        v.session
+            .doc
+            .styles
+            .get("Normal")
+            .unwrap()
+            .chr
+            .font
+            .as_deref(),
+        Some("Courier New"),
+        "the tweak stands"
+    );
+}
+
+#[test]
+fn a_theme_the_panel_does_not_offer_is_refused() {
+    let mut v = view("Body text");
+    let revision = v.content_revision();
+    // Free text, a case variant (the engine alone
+    // would accept it — the panel shows exact
+    // names, so only exact names apply), an empty
+    // name, and a name with padding.
+    for name in ["Office", "studio", "STUDIO", "", " Studio"] {
+        let err = v.apply_theme(name).unwrap_err();
+        assert!(err.contains("nothing changed"), "{name:?}: {err}");
+    }
+    assert_eq!(v.themes().unwrap().current, "Craft");
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+}
+
+#[test]
+fn protected_document_refuses_and_changes_nothing() {
+    let mut v = view("Body text");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    // Reading still reads: protection guards
+    // editing, not reading.
+    assert_eq!(v.themes().unwrap().current, "Craft");
+    let revision = v.content_revision();
+    let err = v.apply_theme("Studio").unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert_eq!(v.themes().unwrap().current, "Craft");
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.can_undo());
+    v.session.doc.settings.protection = None;
+    assert!(v.apply_theme("Studio").unwrap());
+    assert_eq!(v.themes().unwrap().current, "Studio");
+}
