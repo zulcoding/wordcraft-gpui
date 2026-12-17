@@ -38,8 +38,8 @@ use wc_bridge::doc_view::{
     PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState, ProofingIssue,
     ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection, SmoothingChoice, SourceKind,
     SourceOptions, StyleCopyReport, TableState, TemplateState, ThemeState, ThesaurusEntry,
-    TrackedChange, TrackedChangeKind, TrackedResolve, TrackingToggle, UNSUPPORTED_SCAN_BUDGET,
-    autosave_due, load_preferences, save_preferences,
+    TrackedChange, TrackedResolve, TrackingToggle, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    load_preferences, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -37009,13 +37009,17 @@ mod tests {
         // The fixture document carries the
         // tracked insertion and deletion the
         // marks stand over.
-        let kinds: Vec<_> = doc.tracked_changes().iter().map(|c| c.kind).collect();
+        let kinds: Vec<_> = doc
+            .tracked_changes()
+            .iter()
+            .map(|c| c.kind.clone())
+            .collect();
         assert!(
-            kinds.contains(&TrackedChangeKind::Insert),
+            kinds.contains(&wc_bridge::doc_view::TrackedChangeKind::Insert),
             "tracked insertion stands: {kinds:?}"
         );
         assert!(
-            kinds.contains(&TrackedChangeKind::Delete),
+            kinds.contains(&wc_bridge::doc_view::TrackedChangeKind::Delete),
             "tracked deletion stands: {kinds:?}"
         );
     }
