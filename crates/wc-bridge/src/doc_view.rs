@@ -1627,6 +1627,13 @@ enum TocAction {
     Remove,
 }
 
+/// One selection endpoint tracked through a
+/// generated-list rebuild (see
+/// `DocumentView::probe_selection`): whether it is
+/// the anchor, its probe bookmark's name, and the
+/// position to keep when no probe was placed.
+type SelProbe = (bool, Option<String>, Option<Pos>);
+
 pub struct DocumentView {
     /// Process-unique identity, kept for #11: future IME
     /// composition binds to it so it can never leak into a
@@ -5563,7 +5570,7 @@ impl DocumentView {
         &mut self,
         endpoints: &[(bool, Pos)],
         map_inside_entries: bool,
-    ) -> Result<Vec<(bool, Option<String>, Option<Pos>)>, String> {
+    ) -> Result<Vec<SelProbe>, String> {
         use wordcraft_engine::doc::InlineObject;
         // An endpoint inside a generated list's entries
         // has no paragraph to survive in: the rebuild
@@ -5617,7 +5624,7 @@ impl DocumentView {
             .into_iter()
             .map(|(name, _)| name)
             .collect();
-        let mut probes: Vec<(bool, Option<String>, Option<Pos>)> = Vec::new();
+        let mut probes: Vec<SelProbe> = Vec::new();
         let mut to_insert: Vec<(usize, Pos, String)> = Vec::new();
         for (index, (is_anchor, pos)) in endpoints.iter().enumerate() {
             let pos = mapped(pos);
@@ -5671,7 +5678,7 @@ impl DocumentView {
     /// restored independently, so a backward selection
     /// stays backward however the entries above it
     /// grew or shrank.
-    fn restore_probed_selection(&mut self, probes: &[(bool, Option<String>, Option<Pos>)]) {
+    fn restore_probed_selection(&mut self, probes: &[SelProbe]) {
         let obj = wordcraft_engine::doc::para::OBJ.len_utf8();
         let bookmarks = self.session.doc.bookmarks();
         let mut found: Vec<(bool, Pos)> = Vec::new();
@@ -6090,7 +6097,7 @@ impl DocumentView {
     /// and carrier before it, an empty paragraph with
     /// no objects and no section break before that.
     /// Anything else is left as it stands.
-    fn remove_authorities_empty_head(&mut self, probes: &[(bool, Option<String>, Option<Pos>)]) {
+    fn remove_authorities_empty_head(&mut self, probes: &[SelProbe]) {
         let Some(name) = probes.first().and_then(|(_, name, _)| name.as_deref()) else {
             return;
         };
