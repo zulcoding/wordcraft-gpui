@@ -104,9 +104,19 @@ persists the record between runs (batch
   the act and swallows a save failure, so
   the status verifies the file itself
   under the loader's exact rules and
-  states saved-to-the-dictionary-file or
-  session-only, never claiming a save
-  that did not land. The list is the
+  states saved-to-the-dictionary-file,
+  session-only (no file configured), or
+  not saved although a file is wired,
+  never claiming a save that did not
+  land. Each act first syncs memory to
+  the file as it now stands — a word
+  another instance removed leaves memory
+  before this act's save can re-append
+  it — so the latest file plus the
+  explicit delta is what stands (Dot
+  PR #66 P2). An invalid draft refuses
+  before wiring is retried, creating no
+  dictionary file. The list is the
   process's user dictionary — the same
   one the suggestions panel's *Add to
   Dictionary* feeds — not a document's;

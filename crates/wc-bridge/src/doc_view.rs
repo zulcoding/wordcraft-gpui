@@ -1658,19 +1658,34 @@ impl OptionsState {
 /// the standing list (a word already
 /// standing adds nothing; a word not
 /// standing removes nothing), and
-/// whether the change persisted to the
-/// wired dictionary file, verified
-/// against the file itself under the
-/// engine loader's exact rules — never
-/// assumed from wiring, and never a
-/// substring match. Without a wired
-/// file the word stands for this
-/// process only and `persisted` says so.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// where the change stands
+/// ([`DictionaryPersistence`]), verified
+/// against the wired file itself under
+/// the engine loader's exact rules —
+/// never assumed from wiring, and never
+/// a substring match.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DictionaryWordReport {
     pub word: String,
     pub changed: bool,
-    pub persisted: bool,
+    pub persistence: DictionaryPersistence,
+}
+
+/// Where a custom-dictionary act
+/// stands (batch 49, Dot PR #66 P3):
+/// saved to the wired dictionary file
+/// (verified against the file itself),
+/// session-only because no dictionary
+/// file is configured, or not saved
+/// although a file is wired — the
+/// engine swallowed the save failure
+/// and the file does not hold the act.
+/// The three never share a status.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DictionaryPersistence {
+    SavedToFile,
+    SessionOnly,
+    NotSaved,
 }
 
 /// Most words the custom dictionary
@@ -14932,6 +14947,11 @@ impl DocumentView {
                 "{expected:?} is a grammar issue — Add to Dictionary is for spelling only"
             ));
         }
+        // Latest file first (Dot PR #66
+        // P2): a word another instance
+        // removed must not ride this add's
+        // save back into the file.
+        self.sync_dictionary_to_disk()?;
         self.run(
             "review.addToDictionary",
             serde_json::json!({ "word": issue.text }),
@@ -17556,6 +17576,10 @@ impl DocumentView {
     /// at most 64 characters. Anything
     /// else refuses before any command
     /// runs, naming the rule.
+    pub fn custom_dictionary_word_key(typed: &str) -> Result<String, String> {
+        Self::checked_dictionary_word(typed)
+    }
+
     fn checked_dictionary_word(typed: &str) -> Result<String, String> {
         wordcraft_engine::proof::custom_word(typed).ok_or_else(|| {
             let shown: String = typed.trim().chars().take(40).collect();
@@ -17626,6 +17650,55 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Sync the in-memory dictionary to
+    /// the wired file as it now stands
+    /// (batch 49, Dot PR #66 P2): words
+    /// another instance removed from the
+    /// file leave memory before this
+    /// act's save can re-append them —
+    /// the engine's save merges the disk
+    /// entries with the whole in-memory
+    /// set, excluding only the current
+    /// command's removals, so a stale
+    /// memory would resurrect a confirmed
+    /// removal on the next unrelated add.
+    /// The latest file plus this act's
+    /// explicit delta is what stands. A
+    /// file that no longer decodes syncs
+    /// nothing: the act then reports not
+    /// saved, as before. Words another
+    /// instance added need no sync here:
+    /// the engine's save merges them in.
+    fn sync_dictionary_to_disk(&mut self) -> Result<(), String> {
+        let Some(path) = self.custom_dictionary.clone() else {
+            return Ok(());
+        };
+        let Ok(on_disk) =
+            wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(&path)
+        else {
+            return Ok(());
+        };
+        let disk: std::collections::HashSet<&str> = on_disk.iter().map(String::as_str).collect();
+        let stale: Vec<String> = self
+            .custom_dictionary_words()
+            .into_iter()
+            .filter(|word| !disk.contains(word.as_str()))
+            .collect();
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let before = self.options_state()?;
+        for chunk in stale.chunks(1000) {
+            let value = self.run("file.options", serde_json::json!({ "removeWords": chunk }))?;
+            Self::verified_options_answer(&value, &before)?;
+            for word in chunk {
+                Self::verified_dictionary_answer(&value, word, false)?;
+            }
+        }
+        self.refresh_proofing_paint();
+        Ok(())
+    }
+
     /// Run one custom-dictionary act
     /// (batch 49, engine `file.options`
     /// `addWords` / `removeWords`):
@@ -17661,6 +17734,7 @@ impl DocumentView {
         add: bool,
     ) -> Result<DictionaryWordReport, String> {
         let word = Self::checked_dictionary_word(typed)?;
+        self.sync_dictionary_to_disk()?;
         let before_words = self.custom_dictionary_words();
         let standing_before = before_words.iter().any(|standing| standing == &word);
         if add && !standing_before && before_words.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
@@ -17711,20 +17785,29 @@ impl DocumentView {
         // when a wired file no longer holds
         // it. Unwired, both stand in this
         // process only.
-        let persisted = self.custom_dictionary.as_ref().is_some_and(|path| {
-            // The checked reader, not a plain
-            // contains: a file that no longer
-            // decodes reads as holding
-            // nothing, and a removal over it
-            // must not claim persistence from
-            // that silence.
-            wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
-                .is_ok_and(|words| words.iter().any(|w| w == &word) == add)
-        });
+        let persistence = match &self.custom_dictionary {
+            None => DictionaryPersistence::SessionOnly,
+            Some(path) => {
+                // The checked reader, not a
+                // plain contains: a file that
+                // no longer decodes reads as
+                // holding nothing, and a
+                // removal over it must not
+                // claim persistence from that
+                // silence.
+                if wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+                    .is_ok_and(|words| words.iter().any(|w| w == &word) == add)
+                {
+                    DictionaryPersistence::SavedToFile
+                } else {
+                    DictionaryPersistence::NotSaved
+                }
+            }
+        };
         Ok(DictionaryWordReport {
             word,
             changed: standing_before != add,
-            persisted,
+            persistence,
         })
     }
 

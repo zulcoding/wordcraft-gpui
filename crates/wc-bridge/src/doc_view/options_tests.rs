@@ -1508,7 +1508,7 @@ fn dictionary_add_remove_live_and_move_alone() {
         DictionaryWordReport {
             word: word.to_string(),
             changed: true,
-            persisted: false,
+            persistence: DictionaryPersistence::SessionOnly,
         },
         "stored as the engine keys it, session-only unwired"
     );
@@ -1536,7 +1536,7 @@ fn dictionary_add_remove_live_and_move_alone() {
         DictionaryWordReport {
             word: word.to_string(),
             changed: true,
-            persisted: false,
+            persistence: DictionaryPersistence::SessionOnly,
         }
     );
     assert!(squiggles(&mut v) >= 1, "removed word flags again");
@@ -1704,7 +1704,12 @@ fn dictionary_wired_add_remove_persist_and_reload() {
     let record_before = v.preferences_snapshot();
 
     let report = v.add_custom_dictionary_word(word).unwrap();
-    assert!(report.changed && report.persisted, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert!(report.changed, "{report:?}");
     assert_eq!(squiggles(&mut v), 0);
     let saved = std::fs::read_to_string(&dict).unwrap();
     assert!(
@@ -1718,7 +1723,12 @@ fn dictionary_wired_add_remove_persist_and_reload() {
     assert_eq!(squiggles(&mut reopened), 0, "dictionary reloads");
 
     let report = reopened.remove_custom_dictionary_word(word).unwrap();
-    assert!(report.changed && report.persisted, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert!(report.changed, "{report:?}");
     assert!(squiggles(&mut reopened) >= 1, "flags again at once");
     let saved = std::fs::read_to_string(&dict).unwrap();
     assert!(
@@ -1756,7 +1766,12 @@ fn dictionary_remove_forced_save_failure_not_persisted() {
     let mut v = view(&format!("A {word} word."));
     v.wire_custom_dictionary(&dict).unwrap();
     let report = v.add_custom_dictionary_word(word).unwrap();
-    assert!(report.changed && report.persisted, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert!(report.changed, "{report:?}");
     assert_eq!(squiggles(&mut v), 0);
 
     let mut corrupt = std::fs::read(&dict).unwrap();
@@ -1765,9 +1780,10 @@ fn dictionary_remove_forced_save_failure_not_persisted() {
 
     let report = v.remove_custom_dictionary_word(word).unwrap();
     assert!(report.changed, "{report:?}");
-    assert!(
-        !report.persisted,
-        "forced save failure is not persistence: {report:?}"
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "forced save failure is not persistence, and not session-only either: {report:?}"
     );
     assert!(squiggles(&mut v) >= 1, "removed in memory at once");
     assert_eq!(
@@ -1784,5 +1800,85 @@ fn dictionary_remove_forced_save_failure_not_persisted() {
     reopened.wire_custom_dictionary(&dict).unwrap();
     assert_eq!(squiggles(&mut reopened), 0, "word reloads");
     reopened.remove_custom_dictionary_word(word).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn dictionary_removal_survives_another_instances_add() {
+    // Batch 49 (Dot PR #66 P2): two
+    // instances share the dictionary
+    // file. Both load "alpha"; instance
+    // A removes it (the file no longer
+    // holds it); instance B, whose
+    // memory still holds "alpha", adds
+    // an unrelated word. B's act syncs
+    // to the latest file first, so its
+    // save cannot resurrect "alpha" —
+    // a fresh load holds B's word and
+    // not A's removal. Simulated at the
+    // file level, as the two processes
+    // share nothing but the file.
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqalphadictzz";
+    let beta = "zxqbetadictzz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-two-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+
+    // Instance B loads the file as it
+    // stands, alpha included.
+    let mut b = view(&format!("A {alpha} and {beta} here."));
+    b.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        b.custom_dictionary_words().iter().any(|w| w == alpha),
+        "B loaded alpha"
+    );
+
+    // Instance A removes alpha: its
+    // confirmed act leaves the file
+    // without it. B's memory is stale.
+    std::fs::write(&dict, "").unwrap();
+    assert!(
+        b.custom_dictionary_words().iter().any(|w| w == alpha),
+        "B's memory still holds alpha"
+    );
+
+    // B adds beta. The act syncs to the
+    // latest file plus its own delta.
+    let report = b.add_custom_dictionary_word(beta).unwrap();
+    assert!(report.changed, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        saved.lines().any(|line| line == beta),
+        "beta saved: {saved:?}"
+    );
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha not resurrected: {saved:?}"
+    );
+    assert!(
+        !b.custom_dictionary_words().iter().any(|w| w == alpha),
+        "alpha left B's memory too"
+    );
+
+    // A fresh load holds beta, not alpha.
+    let mut fresh = view(&format!("A {alpha} and {beta} again."));
+    fresh.wire_custom_dictionary(&dict).unwrap();
+    assert!(
+        !fresh.custom_dictionary_words().iter().any(|w| w == alpha),
+        "fresh load: alpha stays removed"
+    );
+    assert!(
+        fresh.custom_dictionary_words().iter().any(|w| w == beta),
+        "fresh load: beta stands"
+    );
+    fresh.remove_custom_dictionary_word(beta).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

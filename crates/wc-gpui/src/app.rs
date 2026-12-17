@@ -25,14 +25,14 @@ use wc_bridge::doc_view::{
     AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BalloonChoice, BibliographyState,
     BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
     CaptionOptions, ChangedLinesChoice, CitationStyle, CommentEntry, CompareSettings,
-    CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DocFormat, DocumentProperties,
-    DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView, EQUATION_BUILTINS,
-    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
-    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
-    FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState,
-    IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets, ListKind,
-    ListTabLeader, MARKUP_COLOUR_PRESETS, MacroPreset, MacroRow, MacrosState, MailMergeKind,
-    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
+    CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DictionaryPersistence, DocFormat,
+    DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView,
+    EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState,
+    FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind,
+    FormProperties, FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions,
+    IndexState, IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets,
+    ListKind, ListTabLeader, MARKUP_COLOUR_PRESETS, MacroPreset, MacroRow, MacrosState,
+    MailMergeKind, MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
     MarkupColourTarget, MeasurementUnit, NoteKind, OptionsState, OptionsToggle, OrganizerFile,
     OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, PaperChoice,
     ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings,
@@ -12058,26 +12058,33 @@ impl Shell {
             self.caret_on.set(true);
             return;
         }
+        // Validate before wiring (Dot PR
+        // #66 P3): an invalid draft must
+        // not create or load the configured
+        // dictionary file on its way to
+        // refusal.
+        if let Err(e) = DocumentView::custom_dictionary_word_key(&typed) {
+            self.status = e;
+            self.caret_on.set(true);
+            return;
+        }
         if !self.ensure_dictionary_wired() {
             return;
         }
         let outcome = self.doc.borrow_mut().add_custom_dictionary_word(&typed);
         let result = outcome.map(|report| {
-            if !report.changed {
-                format!(
-                    "{:?} already stands in the custom dictionary{}",
-                    report.word,
-                    if report.persisted {
-                        " (saved to the dictionary file)"
-                    } else {
-                        " for this session only (no dictionary file)"
-                    }
-                )
-            } else if report.persisted {
-                format!("Added {:?} to the custom dictionary (saved to the dictionary file)", report.word)
+            let standing = match report.persistence {
+                DictionaryPersistence::SavedToFile => " (saved to the dictionary file)",
+                DictionaryPersistence::SessionOnly => " for this session only (no dictionary file)",
+                DictionaryPersistence::NotSaved => {
+                    " for this session only (the dictionary file could not be saved)"
+                }
+            };
+            if report.changed {
+                format!("Added {:?} to the custom dictionary{standing}", report.word)
             } else {
                 format!(
-                    "Added {:?} to the custom dictionary for this session only (no dictionary file)",
+                    "{:?} already stands in the custom dictionary{standing}",
                     report.word
                 )
             }
@@ -12111,15 +12118,22 @@ impl Shell {
         let outcome = self.doc.borrow_mut().remove_custom_dictionary_word(word);
         let result = outcome.map(|report| {
             if !report.changed {
-                format!("{:?} does not stand in the custom dictionary — nothing removed", report.word)
-            } else if report.persisted {
                 format!(
-                    "Removed {:?} from the custom dictionary (saved to the dictionary file)",
+                    "{:?} does not stand in the custom dictionary — nothing removed",
                     report.word
                 )
             } else {
+                let standing = match report.persistence {
+                    DictionaryPersistence::SavedToFile => " (saved to the dictionary file)",
+                    DictionaryPersistence::SessionOnly => {
+                        " for this session only (no dictionary file)"
+                    }
+                    DictionaryPersistence::NotSaved => {
+                        " for this session only (the dictionary file could not be saved)"
+                    }
+                };
                 format!(
-                    "Removed {:?} from the custom dictionary for this session only (no dictionary file)",
+                    "Removed {:?} from the custom dictionary{standing}",
                     report.word
                 )
             }
@@ -39296,6 +39310,58 @@ mod tests {
     /// no dictionary file and saves no
     /// preferences, so every status
     /// states session-only.
+    /// Batch 49 (Dot PR #66 P3): an
+    /// invalid dictionary draft refuses
+    /// before wiring is retried, so it
+    /// creates no dictionary file and
+    /// mutates no list on its way to
+    /// refusal.
+    #[gpui::test]
+    fn gpui_dispatch_options_dictionary_invalid_draft_wires_nothing(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
+        let dir = std::env::temp_dir().join(format!("wc-batch49-invalid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dict = dir.join("custom-dictionary.txt");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                Some(dict.clone()),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(!dict.exists(), "no dictionary file at startup");
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        click(cx, "toolbar-Options");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.options_dictionary_word = TextField::new("two words".into());
+            panel.field = LinksField::DictionaryWord;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let words_before =
+            view.read_with(cx, |shell, _| shell.doc.borrow().custom_dictionary_words());
+        click(cx, "options-dictionary-add");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("is not a dictionary word"), "{status}");
+        assert!(!dict.exists(), "invalid draft created no dictionary file");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().custom_dictionary_words()),
+            words_before,
+            "invalid draft mutated no dictionary"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[gpui::test]
     fn gpui_dispatch_options_dictionary(cx: &mut gpui::TestAppContext) {
         let _guard = dictionary_wire_guard();
