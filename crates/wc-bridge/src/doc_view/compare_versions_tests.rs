@@ -429,7 +429,8 @@ fn cleared_list_generation_refuses_the_old_row() {
     // A new-document compare clears the snapshots;
     // a fresh snapshot under the same label and
     // second then stands at the old row's index.
-    v.compare_with_text("Other words entirely.", &CompareSettings::default()).unwrap();
+    v.compare_with_text("Other words entirely.", &CompareSettings::default())
+        .unwrap();
     assert!(v.document_versions().unwrap().is_empty());
     set_body(&mut v, "snap-2");
     v.save_document_version("dup").unwrap();
@@ -459,7 +460,8 @@ fn raw_versions_save_outside_the_typed_api_stales_shown_rows() {
     // twins after the fact, so shown rows stand
     // stale until reloaded — never a guess.
     set_body(&mut v, "snap-3");
-    v.run("file.versions", serde_json::json!({ "save": "dup" })).unwrap();
+    v.run("file.versions", serde_json::json!({ "save": "dup" }))
+        .unwrap();
     let err = v.restore_document_version(&shown[0]).unwrap_err();
     assert!(err.contains("reload"), "{err}");
     assert_eq!(body_text(&v).trim(), "snap-3");
