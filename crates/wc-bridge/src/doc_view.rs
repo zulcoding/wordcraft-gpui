@@ -5615,7 +5615,7 @@ impl DocumentView {
                     let paths = self.session.doc.para_paths(StoryRef::Body);
                     let after = paths
                         .iter()
-                        .position(|path| *path == end_path)
+                        .position(|path| path == end_path)
                         .and_then(|end| {
                             paths[end + 1..]
                                 .iter()
