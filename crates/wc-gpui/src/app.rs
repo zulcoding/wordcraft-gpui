@@ -6751,9 +6751,7 @@ impl Shell {
             panel.options_dictionary_word = TextField::new("zxqbatchzz".to_string());
             panel.field = LinksField::DictionaryWord;
             Some(panel)
-        } else if fixture.is_some_and(|f| f.batch50) {
-            Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
-        } else if fixture.is_some_and(|f| f.batch51) {
+        } else if fixture.is_some_and(|f| f.batch50 || f.batch51) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
         } else {
             None

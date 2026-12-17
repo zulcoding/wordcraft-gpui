@@ -751,11 +751,16 @@ fn paragraph_spacing_presets_stand_whole_and_move_layout() {
     );
     // A custom paragraph style with its own
     // spacing: the command never moves it.
-    let mut custom = wordcraft_engine::doc::Style::default();
-    custom.id = "MyStyle".into();
-    custom.name = "My Style".into();
-    custom.kind = wordcraft_engine::doc::StyleKind::Paragraph;
-    custom.para.space_after = Some(24.0);
+    let custom = wordcraft_engine::doc::Style {
+        id: "MyStyle".into(),
+        name: "My Style".into(),
+        kind: wordcraft_engine::doc::StyleKind::Paragraph,
+        para: wordcraft_engine::doc::props::ParaProps {
+            space_after: Some(24.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     std::sync::Arc::make_mut(&mut v.session.doc.styles)
         .styles
         .push(custom);
