@@ -259,7 +259,12 @@ fn stale_rows_refuse_run_and_delete() {
 #[test]
 fn dangerous_unknown_and_password_steps_block_the_run() {
     let mut v = view("Body text");
-    let cases: Vec<(&str, Vec<(&str, serde_json::Value)>, &str)> = vec![
+    type Case = (
+        &'static str,
+        Vec<(&'static str, serde_json::Value)>,
+        &'static str,
+    );
+    let cases: Vec<Case> = vec![
         (
             "Recursive",
             vec![("tools.macros", serde_json::json!({ "run": "Recursive" }))],
