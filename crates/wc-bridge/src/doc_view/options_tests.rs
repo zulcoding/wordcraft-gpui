@@ -628,10 +628,10 @@ fn tracking_marks_paint_and_clear_live() {
     assert_eq!(tracking_painted(&mut v), (fills, lines, glyphs));
 
     // The changed-lines bar: None clears
-    // the bar fill, Outside restores it.
+    // the bar line, Outside restores it.
     v.set_changed_lines(ChangedLinesChoice::None).unwrap();
     assert!(
-        tracking_painted(&mut v).0 < fills,
+        tracking_painted(&mut v).1 < lines,
         "no changed-lines bar while None"
     );
     v.set_changed_lines(ChangedLinesChoice::Outside).unwrap();
@@ -667,16 +667,16 @@ fn comments_and_formatting_toggles_paint_live() {
     v.set_paragraph_selection_bytes(0, 5);
     v.toggle_bold().unwrap();
     v.nav("caret.docStart", false).unwrap();
-    let fills = tracking_painted(&mut v).0;
+    let lines = tracking_painted(&mut v).1;
     v.set_tracking_toggle(TrackingToggle::Formatting, false)
         .unwrap();
     assert!(
-        tracking_painted(&mut v).0 < fills,
+        tracking_painted(&mut v).1 < lines,
         "formatting changed line cleared while off"
     );
     v.set_tracking_toggle(TrackingToggle::Formatting, true)
         .unwrap();
-    assert_eq!(tracking_painted(&mut v).0, fills);
+    assert_eq!(tracking_painted(&mut v).1, lines);
 }
 
 #[test]
@@ -729,15 +729,18 @@ fn restored_record_stands_in_tracking_state_and_paints() {
     record.markup.move_to_mark = wordcraft_engine::layout::display::InsertMark::Italic;
 
     let mut v = tracked_view();
-    let lines = tracking_painted(&mut v).1;
+    let glyphs = tracking_painted(&mut v).2;
     v.restore_preferences(record);
     let state = v.options_state().unwrap();
     assert!(!state.tracking_on(TrackingToggle::Comments));
     assert_eq!(state.insert_mark, InsertMarkChoice::Bold);
     assert_eq!(state.delete_mark, DeleteMarkChoice::Caret);
     assert_eq!(state.changed_lines, ChangedLinesChoice::Left);
+    // The caret mark stands where the
+    // deleted text was instead of the
+    // text, so its glyphs leave the page.
     assert!(
-        tracking_painted(&mut v).1 < lines,
+        tracking_painted(&mut v).2 < glyphs,
         "restored marks paint as they stand, not as the defaults"
     );
     // An act beside the restored
