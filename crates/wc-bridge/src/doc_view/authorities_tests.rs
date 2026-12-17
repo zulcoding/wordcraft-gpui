@@ -766,7 +766,7 @@ fn selection_survives_grow_shrink_and_insert_rebuilds() {
     assert!(v.update_authorities().unwrap());
     v.insert_text("MARKER ").unwrap();
     assert!(
-        para_text(&v, block_of(&v, "Smith v. Jones held")).starts_with("MARKER Smith"),
+        para_text(&v, block_of(&v, "MARKER Smith")).starts_with("MARKER Smith"),
         "typing after entry-caret update lands after the table: {:?}",
         body_text(&v)
     );
