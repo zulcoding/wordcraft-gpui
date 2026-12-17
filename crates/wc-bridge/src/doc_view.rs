@@ -5826,7 +5826,9 @@ impl DocumentView {
                 self.session.doc.body[carrier + 1..]
                     .iter()
                     .map_while(|block| {
-                        block.as_para().filter(|para| Self::is_generated_entry(para))
+                        block
+                            .as_para()
+                            .filter(|para| Self::is_generated_entry(para))
                     })
                     .map(|para| para.text.clone())
                     .collect()
@@ -6032,7 +6034,9 @@ impl DocumentView {
                     let leader = self.session.doc.body[carrier + 1..]
                         .iter()
                         .map_while(|block| {
-                            block.as_para().filter(|para| Self::is_generated_entry(para))
+                            block
+                                .as_para()
+                                .filter(|para| Self::is_generated_entry(para))
                         })
                         .find_map(|para| {
                             para.props
@@ -6135,10 +6139,7 @@ impl DocumentView {
                             let para = self
                                 .session
                                 .doc
-                                .para_mut(
-                                    StoryRef::Body,
-                                    &wordcraft_engine::doc::Path::top(index),
-                                )
+                                .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
                                 .map_err(|e| e.to_string())?;
                             if let Some(tab) =
                                 para.props.tabs.as_mut().and_then(|tabs| tabs.last_mut())

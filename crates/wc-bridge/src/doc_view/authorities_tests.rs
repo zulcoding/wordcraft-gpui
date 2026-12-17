@@ -1154,14 +1154,13 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
             else {
                 continue;
             };
-            let Ok(para) = v
-                .session
-                .doc
-                .para_mut(StoryRef::Body, &Path::top(index))
-            else {
+            let Ok(para) = v.session.doc.para_mut(StoryRef::Body, &Path::top(index)) else {
                 continue;
             };
-            if matches!(text.as_str(), "Table of Authorities" | "Index" | "References") {
+            if matches!(
+                text.as_str(),
+                "Table of Authorities" | "Index" | "References"
+            ) {
                 para.props.style = Some("Heading1".into());
             } else if text.starts_with(name)
                 || text == "Figure 1: The bridge\t1"
@@ -1279,9 +1278,7 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
     'search: for count in 1..80 {
         for spacer in [0.0, 3.0, 6.0, 9.0, 12.0] {
             let mut standing = build(&name, count, spacer, Some(format!("{name}\t1")));
-            if caption_page(&mut standing) != 1
-                || actual_page(&mut standing, "Late holding") != 2
-            {
+            if caption_page(&mut standing) != 1 || actual_page(&mut standing, "Late holding") != 2 {
                 continue;
             }
             let mut entryless = build(&name, count, spacer, None);
@@ -1289,9 +1286,7 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
                 continue;
             }
             let mut wrapped = build(&name, count, spacer, Some(format!("{name}\t1, 2")));
-            if caption_page(&mut wrapped) == 2
-                && actual_page(&mut wrapped, "Late holding") == 2
-            {
+            if caption_page(&mut wrapped) == 2 && actual_page(&mut wrapped, "Late holding") == 2 {
                 fixture = Some((count, spacer));
                 break 'search;
             }
@@ -1314,8 +1309,7 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
         "authority lists both literal pages: {text:?}"
     );
     assert!(
-        text.contains("Figure 1: The bridge\t2\n")
-            && !text.contains("Figure 1: The bridge\t1"),
+        text.contains("Figure 1: The bridge\t2\n") && !text.contains("Figure 1: The bridge\t1"),
         "figure entry recomputed to literal page 2, not frozen at 1: {text:?}"
     );
     assert!(
