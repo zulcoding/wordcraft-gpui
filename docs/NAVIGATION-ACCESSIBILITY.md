@@ -123,9 +123,10 @@ screen-reader session claim.
 - Findings without an engine action are fixed
   where they stand (the Picture panel's alt
   text, the heading style buttons, the link
-  panel), not from this panel; there is no
-  document-title or default-language editor here
-  yet, so those two findings only report.
+  panel), not from this panel; the document title
+  is set in the Properties panel (batch 34), and
+  there is no default-language editor yet, so that
+  finding only reports.
 - The checker is the engine's rule set, not a
   WCAG conformance audit: "no findings" means
   this checker reports nothing, not that the

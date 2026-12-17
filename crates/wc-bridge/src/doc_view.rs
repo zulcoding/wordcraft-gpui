@@ -1749,6 +1749,72 @@ impl AccessibilityState {
     }
 }
 
+/// One custom document property (batch 34, File ›
+/// Info › Properties › Custom): its name as the file
+/// spells it, the OOXML variant kind (`lpwstr` text,
+/// `i4`, `bool`, `filetime`, `raw` verbatim XML…),
+/// the value as stored, and the bookmark it is linked
+/// to, if any. Only `lpwstr` text properties are
+/// editable here — setting a typed one through the
+/// engine's text command would silently convert it
+/// to text, so the bridge refuses and the panel
+/// lists it read-only under its kind. An ODF user
+/// field stands in the same list and says so.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CustomDocumentProperty {
+    pub name: String,
+    pub kind: String,
+    pub value: String,
+    pub link_target: Option<String>,
+    pub odf_user_field: bool,
+}
+
+impl CustomDocumentProperty {
+    /// Whether this property holds editable text.
+    pub fn is_text(&self) -> bool {
+        self.kind == "lpwstr"
+    }
+}
+
+/// The document's properties (batch 34, engine core
+/// properties + custom properties): title, subject,
+/// author, keywords, comments, and category are the
+/// editable six (`file.properties`); last modified
+/// by, created, modified, and revision are the
+/// file's own record and stand read-only in the
+/// inspector — the engine offers no command to set
+/// them, and the panel must not pretend otherwise.
+/// Empty strings are "not recorded", never a claim
+/// the file holds an empty value on purpose.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentProperties {
+    pub title: String,
+    pub subject: String,
+    pub author: String,
+    pub keywords: String,
+    pub comments: String,
+    pub category: String,
+    pub last_modified_by: String,
+    pub created: String,
+    pub modified: String,
+    pub revision: u32,
+    pub custom: Vec<CustomDocumentProperty>,
+}
+
+/// The editable six, as the properties panel applies
+/// them (batch 34): exactly the fields the engine's
+/// `file.properties` sets, nothing read-only riding
+/// along to be silently dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DocumentPropertyEdit {
+    pub title: String,
+    pub subject: String,
+    pub author: String,
+    pub keywords: String,
+    pub comments: String,
+    pub category: String,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -14016,6 +14082,285 @@ impl DocumentView {
         Ok((label, self.accessibility_state().total()))
     }
 
+    // --- Document properties / inspector (batch 34):
+    // the engine's core + custom properties
+    // (`file.properties`). Reading goes to the
+    // document the session holds, never through the
+    // command: `file.properties` is a mutating spec,
+    // so even an empty call would checkpoint undo
+    // and bump revisions behind a read-only panel.
+    // Every write runs the command, so undo, dirty,
+    // and the protected-document refusal stay the
+    // engine's; this bridge validates what the
+    // engine would store unchecked (core text past
+    // its stated 1 MiB, characters that cannot go
+    // into the saved XML) and refuses a
+    // typed custom property instead of converting
+    // it to text behind a success claim.
+
+    /// The document's properties as they stand
+    /// (batch 34, see [`DocumentProperties`]).
+    /// Read-only: selection, dirty flag, undo, and
+    /// revisions stand exactly as they were.
+    pub fn document_properties(&self) -> DocumentProperties {
+        let core = &self.session.doc.core;
+        DocumentProperties {
+            title: core.title.clone(),
+            subject: core.subject.clone(),
+            author: core.creator.clone(),
+            keywords: core.keywords.clone(),
+            comments: core.description.clone(),
+            category: core.category.clone(),
+            last_modified_by: core.last_modified_by.clone(),
+            created: core.created.clone(),
+            modified: core.modified.clone(),
+            revision: core.revision,
+            custom: self
+                .session
+                .doc
+                .custom_props
+                .iter()
+                .map(|prop| CustomDocumentProperty {
+                    name: prop.name.clone(),
+                    kind: prop.kind.clone(),
+                    value: prop.value.clone(),
+                    link_target: prop.link_target.clone(),
+                    odf_user_field: prop.odf_user_field,
+                })
+                .collect(),
+        }
+    }
+
+    /// A property value, validated before any
+    /// command runs: at most 1 MiB (the engine's
+    /// stated cap for property text), no control
+    /// characters but tab and line breaks — an
+    /// existing comments value may carry those, and
+    /// an untouched field must preserve it exactly —
+    /// no object markers, and no U+FFFE / U+FFFF.
+    /// Those two are not control characters, but
+    /// XML 1.0 cannot carry them even as character
+    /// references, so the saved file's serializer
+    /// drops them silently; accepting them here
+    /// would claim a value the next save loses.
+    /// The refusal set matches what the serializer
+    /// drops (its `is_xml_char`), plus the object
+    /// marker and the other controls this panel
+    /// already refused. A refusal changes nothing.
+    fn property_text(what: &str, text: &str) -> Result<(), String> {
+        if text.len() > 1024 * 1024 {
+            return Err(format!("the {what} here is at most 1 MiB of text"));
+        }
+        if text.chars().any(|c| {
+            (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+                || matches!(c, '\u{fffc}' | '\u{fffe}' | '\u{ffff}')
+        }) {
+            return Err(format!(
+                "the {what} holds characters the saved XML cannot carry"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Apply the editable six (batch 34, engine
+    /// `file.properties`). Returns whether anything
+    /// changed: an edit that already stands is a
+    /// no-op — no command, no undo step, no dirty
+    /// flag, even on a protected document, because
+    /// nothing was asked to change. A real change
+    /// is one undo step; a protected document
+    /// refuses through the engine guard with its
+    /// reason and changes nothing. Values stand
+    /// literally — leading and trailing spaces are
+    /// the user's, never trimmed behind their back.
+    pub fn apply_document_properties(
+        &mut self,
+        edit: &DocumentPropertyEdit,
+    ) -> Result<bool, String> {
+        for (what, text) in [
+            ("title", &edit.title),
+            ("subject", &edit.subject),
+            ("author", &edit.author),
+            ("keywords", &edit.keywords),
+            ("comments", &edit.comments),
+            ("category", &edit.category),
+        ] {
+            Self::property_text(what, text)?;
+        }
+        let now = self.document_properties();
+        if now.title == edit.title
+            && now.subject == edit.subject
+            && now.author == edit.author
+            && now.keywords == edit.keywords
+            && now.comments == edit.comments
+            && now.category == edit.category
+        {
+            return Ok(false);
+        }
+        self.run(
+            "file.properties",
+            serde_json::json!({
+                "title": edit.title,
+                "subject": edit.subject,
+                "author": edit.author,
+                "keywords": edit.keywords,
+                "comments": edit.comments,
+                "category": edit.category,
+            }),
+        )?;
+        let after = self.document_properties();
+        if after.title != edit.title
+            || after.subject != edit.subject
+            || after.author != edit.author
+            || after.keywords != edit.keywords
+            || after.comments != edit.comments
+            || after.category != edit.category
+        {
+            return Err(
+                "the properties applied but do not read back as typed — recheck the panel".into(),
+            );
+        }
+        Ok(true)
+    }
+
+    /// The custom properties matching `name` the way
+    /// Word and the engine match them:
+    /// case-insensitively. More than one is a file
+    /// this panel will not guess at — the engine's
+    /// set would update only the first and its
+    /// removal would delete every match, either way
+    /// acting on a property the row did not show.
+    fn custom_matches(&self, name: &str) -> Vec<CustomDocumentProperty> {
+        self.document_properties()
+            .custom
+            .into_iter()
+            .filter(|prop| prop.name.eq_ignore_ascii_case(name))
+            .collect()
+    }
+
+    /// Add or update a custom text property (batch
+    /// 34, engine `file.properties` custom). The
+    /// name is trimmed (the engine would store the
+    /// spaces and match past them) and must stand
+    /// 1–255 characters with no control characters
+    /// and no U+FFFE / U+FFFF (the name is saved as
+    /// an XML attribute value, whose serializer
+    /// drops those two silently, like a value);
+    /// the value stands literally. An existing
+    /// property of the same name in another case
+    /// keeps its file spelling — the returned
+    /// property is the one that now stands, so the
+    /// status names it as the file does. A linked
+    /// property keeps its bookmark link (the
+    /// engine's string form). A typed (non-text)
+    /// property of that name refuses instead of
+    /// being converted to text; delete it first if
+    /// that is really meant. Setting the value that
+    /// already stands is a no-op. One undo step; a
+    /// protected document refuses through the
+    /// engine guard.
+    pub fn set_custom_document_property(
+        &mut self,
+        name: &str,
+        value: &str,
+    ) -> Result<CustomDocumentProperty, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 255 {
+            return Err("a custom property name here is 1–255 characters".into());
+        }
+        if name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{fffc}' | '\u{fffe}' | '\u{ffff}'))
+        {
+            return Err(
+                "the custom property name holds characters the saved XML cannot carry".into(),
+            );
+        }
+        Self::property_text("custom property value", value)?;
+        // Match past surrounding spaces too: a file
+        // property spelled " Project" is the one the
+        // row showed, and setting the trimmed name
+        // must update it — not add a second property
+        // beside it. The command then runs under the
+        // file's exact spelling, which stands.
+        let matches: Vec<CustomDocumentProperty> = self
+            .document_properties()
+            .custom
+            .into_iter()
+            .filter(|prop| prop.name.trim().eq_ignore_ascii_case(name))
+            .collect();
+        if matches.len() > 1 {
+            return Err(format!(
+                "more than one custom property is named {name} (names match \
+                 ignoring case) — this panel will not guess which one to change"
+            ));
+        }
+        if let Some(existing) = matches.first() {
+            if !existing.is_text() {
+                return Err(format!(
+                    "custom property {} holds {} data, not text — setting it \
+                     here would convert it to text; delete it first if that \
+                     is really meant",
+                    existing.name, existing.kind
+                ));
+            }
+            if existing.value == value {
+                return Ok(existing.clone());
+            }
+        }
+        let key = matches
+            .first()
+            .map(|existing| existing.name.clone())
+            .unwrap_or_else(|| name.to_string());
+        self.run(
+            "file.properties",
+            serde_json::json!({ "custom": { key.as_str(): value } }),
+        )?;
+        self.custom_matches(&key)
+            .into_iter()
+            .next()
+            .filter(|prop| prop.value == value && prop.is_text())
+            .ok_or_else(|| {
+                "the custom property applied but cannot be read back — recheck the panel"
+                    .to_string()
+            })
+    }
+
+    /// Delete the custom property the panel showed
+    /// (batch 34), by its exact name — typed and
+    /// linked properties included, because the
+    /// delete is the explicit act. A name that no
+    /// longer stands refuses instead of claiming a
+    /// deletion, and duplicate names (case aside)
+    /// refuse rather than deleting every match
+    /// behind one row. One undo step; a protected
+    /// document refuses through the engine guard.
+    pub fn remove_custom_document_property(&mut self, name: &str) -> Result<(), String> {
+        let matches = self.custom_matches(name);
+        if matches.is_empty() {
+            return Err(format!(
+                "no custom property named {name} stands — recheck the panel"
+            ));
+        }
+        if matches.len() > 1 {
+            return Err(format!(
+                "more than one custom property is named {name} (names match \
+                 ignoring case) — this panel will not delete them all behind \
+                 one row"
+            ));
+        }
+        self.run(
+            "file.properties",
+            serde_json::json!({ "custom": { name: null } }),
+        )?;
+        if !self.custom_matches(name).is_empty() {
+            return Err(
+                "the custom property was deleted but still reads back — recheck the panel".into(),
+            );
+        }
+        Ok(())
+    }
+
     /// Jump to the heading the outline showed
     /// (batch 33): that exact heading — block, level,
     /// and text — must still stand in the engine's
@@ -14525,6 +14870,14 @@ mod forms_tests;
 /// fixes, stale-row and protected refusals.
 #[cfg(test)]
 mod navigation_tests;
+
+/// Batch 34 document properties tests: core +
+/// custom read, apply (no-op, undo, protected,
+/// validation), custom add/update/delete with
+/// typed, linked, duplicate, and case honesty,
+/// `.docx` round-trip.
+#[cfg(test)]
+mod properties_tests;
 
 #[cfg(test)]
 mod tests {
