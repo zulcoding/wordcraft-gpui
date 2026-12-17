@@ -31,10 +31,10 @@ use wc_bridge::doc_view::{
     IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
     LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
     MailMergeState, MarginPreset, NoteKind, OrganizerFile, OrganizerStyle, PRINT_PAPERS,
-    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PreferencesLoad,
-    PrintParity, PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind,
-    ProofingState, SavedSelection, SourceKind, SourceOptions, StyleCopyReport, TableState,
-    TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve,
+    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, Preferences,
+    PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState, ProofingIssue,
+    ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions, StyleCopyReport,
+    TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve,
     UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
 };
 
@@ -1116,15 +1116,18 @@ fn block_row_label(row: &BuildingBlockRow) -> String {
 /// replacement entries stand and how many are
 /// the user's own, and both exception counts
 /// — with persistence stated in the heading
-/// itself (batch 42): saved to preferences
-/// when saving stands active, session-only
-/// when there is no preferences file to save
-/// to or the last save failed. A failed read
+/// itself (batch 42): saved only when the
+/// session record equals the last verified
+/// saved snapshot, will-save before the
+/// first save, unsaved changes when the
+/// session has moved past the snapshot, and
+/// session-only when there is nowhere to
+/// save or saving stands blocked. A failed read
 /// stands as its reason, never as "none".
 fn autocorrect_heading(
     panel: &LinksPanel,
     stale_note: &str,
-    preferences: &PreferencesPersistence,
+    preferences: &PreferencesStanding,
 ) -> String {
     match &panel.autocorrect_state {
         Some(Ok(state)) => format!(
@@ -1259,7 +1262,7 @@ fn compare_not_honoured_label(items: &[String]) -> String {
 /// headings it would collect. A stale panel says so
 /// instead of describing state its buttons would
 /// refuse.
-fn links_heading(panel: &LinksPanel, stale: bool, preferences: &PreferencesPersistence) -> String {
+fn links_heading(panel: &LinksPanel, stale: bool, preferences: &PreferencesStanding) -> String {
     let stale_note = if stale {
         " — changed since the panel opened; close and reopen"
     } else {
@@ -1853,74 +1856,263 @@ fn preferences_path_from(
 
 /// Whether AutoCorrect changes persist
 /// (batch 42), as the panel, heading, and
-/// status must state it. Saving stands
-/// active only with a preferences file that
-/// loaded or stood missing; a damaged file
-/// is never overwritten, no config folder
-/// means nowhere to save, and a failed save
-/// stands named until a later change saves —
-/// in each of those the options live in this
-/// session only, and the wording says so
-/// instead of claiming they are saved.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// status must state it — and, since Dot
+/// PR #59 P2, whether what stands in the
+/// session is actually what last reached
+/// the disk. Saving stands active only
+/// with a preferences file that loaded or
+/// stood missing; the last record verified
+/// in that file (loaded at startup, or
+/// read back after a save) is kept as the
+/// saved snapshot, `None` while nothing
+/// has been saved yet. A damaged or
+/// non-regular file is never overwritten
+/// and no config folder means nowhere to
+/// save; a blocked save — the file
+/// unusable at load, or the last save
+/// failed — stands named with its reason
+/// and the next panel change tries again,
+/// the commit-time check in
+/// `save_preferences` protecting whatever
+/// then stands in the file. In each
+/// blocked or session-only state the
+/// options live in this session only, and
+/// the wording says so instead of claiming
+/// they are saved.
+#[derive(Clone, Debug, PartialEq)]
 enum PreferencesPersistence {
-    /// Changes save to this file.
-    Active { path: PathBuf },
+    /// Changes save to this file; `saved`
+    /// is the last record verified standing
+    /// in it, `None` before the first save.
+    Active {
+        path: PathBuf,
+        saved: Option<Box<Preferences>>,
+    },
     /// Changes stand in this session only:
-    /// no file, a damaged file left standing
-    /// for repair, or the screenshot fixture.
+    /// no file to save to, or the screenshot
+    /// fixture.
     SessionOnly { reason: String },
-    /// The last save to this file failed with
-    /// this reason; the next change tries
-    /// again.
-    SaveFailed { path: PathBuf, reason: String },
+    /// Saving to this file stands blocked:
+    /// it was unusable at load or the last
+    /// save failed, for this reason. The
+    /// next panel change tries again; a
+    /// damaged or non-regular file is never
+    /// overwritten. `saved` keeps the last
+    /// verified record, if one ever stood.
+    Blocked {
+        path: PathBuf,
+        reason: String,
+        saved: Option<Box<Preferences>>,
+    },
 }
 
 impl PreferencesPersistence {
+    /// What the panel may claim about the
+    /// session's current preferences
+    /// (batch 42, Dot PR #59 P2): held
+    /// against the last verified saved
+    /// snapshot, never against the mere
+    /// availability of saving. A change
+    /// that no panel act saved — an
+    /// exception the engine auto-added
+    /// while typing, another preference
+    /// changed outside the panel — stands
+    /// unsaved until the next panel change
+    /// saves the whole record, and before
+    /// the first save nothing is claimed
+    /// saved at all. External changes to
+    /// the file after verification are
+    /// caught at the next save attempt's
+    /// commit check, not by re-reading the
+    /// file for every heading.
+    fn standing(&self, current: &Preferences) -> PreferencesStanding {
+        match self {
+            PreferencesPersistence::Active { path, saved } => match saved {
+                Some(saved) if **saved == *current => {
+                    PreferencesStanding::Saved { path: path.clone() }
+                }
+                Some(_) => PreferencesStanding::Unsaved {
+                    path: path.clone(),
+                    nothing_saved_yet: false,
+                },
+                None if *current == Preferences::default() => {
+                    PreferencesStanding::AwaitingFirstSave { path: path.clone() }
+                }
+                None => PreferencesStanding::Unsaved {
+                    path: path.clone(),
+                    nothing_saved_yet: true,
+                },
+            },
+            PreferencesPersistence::SessionOnly { reason } => PreferencesStanding::SessionOnly {
+                reason: reason.clone(),
+            },
+            PreferencesPersistence::Blocked { reason, saved, .. } => PreferencesStanding::Blocked {
+                reason: reason.clone(),
+                verified_before: saved.is_some(),
+            },
+        }
+    }
+}
+
+/// The persistence claim the panel,
+/// heading, note, and statuses state for
+/// the preferences as they stand now
+/// (batch 42): saved only when the session
+/// record equals the last verified saved
+/// snapshot, will-save wording before the
+/// first save, unsaved-changes wording
+/// when the session has moved past the
+/// snapshot, and session-only with the
+/// reason when saving stands blocked or
+/// nowhere to save.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PreferencesStanding {
+    /// The session record is the last
+    /// verified saved record.
+    Saved { path: PathBuf },
+    /// Nothing has been saved yet and
+    /// nothing stands changed: options
+    /// will save when changed in the panel.
+    AwaitingFirstSave { path: PathBuf },
+    /// The session record differs from the
+    /// last verified saved snapshot (or
+    /// from the defaults, before any save):
+    /// the next panel change saves it.
+    Unsaved {
+        path: PathBuf,
+        nothing_saved_yet: bool,
+    },
+    /// Nowhere to save: this session only.
+    SessionOnly { reason: String },
+    /// The file was unusable or the last
+    /// save failed: this session only until
+    /// a later panel change saves.
+    Blocked {
+        reason: String,
+        verified_before: bool,
+    },
+}
+
+impl PreferencesStanding {
     /// The heading's persistence phrase.
+    /// Only `Saved` claims anything is
+    /// saved; the will-save and unsaved
+    /// phrases state what a panel change
+    /// will do, not what the disk holds.
     fn heading_phrase(&self) -> &'static str {
         match self {
-            PreferencesPersistence::Active { .. } => "options saved to preferences",
-            _ => "options live in this session only, not saved",
+            PreferencesStanding::Saved { .. } => "options saved to preferences",
+            PreferencesStanding::AwaitingFirstSave { .. } => {
+                "nothing saved yet — options will save to preferences \
+                 when changed in this panel"
+            }
+            PreferencesStanding::Unsaved {
+                nothing_saved_yet: true,
+                ..
+            } => {
+                "unsaved changes, nothing saved yet — will save on \
+                 the next AutoCorrect panel change"
+            }
+            PreferencesStanding::Unsaved { .. } => {
+                "unsaved preference changes — will save on the next \
+                 AutoCorrect panel change"
+            }
+            PreferencesStanding::SessionOnly { .. } | PreferencesStanding::Blocked { .. } => {
+                "options live in this session only, not saved"
+            }
         }
     }
 
-    /// The status suffix for a standing state
-    /// (Reload, which saves nothing itself):
+    /// The status suffix for a standing
+    /// state (Reload, which saves nothing
+    /// itself, and an already-standing
+    /// exception, which changes nothing):
     /// `subject` is the plural noun the
-    /// sentence names — "options", "entries",
-    /// or "exceptions".
+    /// sentence names — "options",
+    /// "entries", or "exceptions".
     fn standing_suffix(&self, subject: &str) -> String {
         match self {
-            PreferencesPersistence::Active { .. } => " — saved to preferences".into(),
-            PreferencesPersistence::SessionOnly { reason }
-            | PreferencesPersistence::SaveFailed { reason, .. } => {
+            PreferencesStanding::Saved { .. } => " — saved to preferences".into(),
+            PreferencesStanding::AwaitingFirstSave { .. } => format!(
+                " — nothing saved yet; {subject} will save to \
+                 preferences when changed in this panel"
+            ),
+            PreferencesStanding::Unsaved {
+                nothing_saved_yet: true,
+                ..
+            } => format!(
+                " — unsaved changes, nothing saved yet; {subject} \
+                 will save on the next AutoCorrect panel change"
+            ),
+            PreferencesStanding::Unsaved { .. } => format!(
+                " — unsaved changes; {subject} will save on the \
+                 next AutoCorrect panel change"
+            ),
+            PreferencesStanding::SessionOnly { reason }
+            | PreferencesStanding::Blocked { reason, .. } => {
                 format!(" — {subject} live in this session only, not saved ({reason})")
             }
         }
     }
 
-    /// The panel note's first sentence: where
-    /// the options stand, with the file or the
-    /// reason named.
+    /// The panel note's first sentence:
+    /// where the options stand, with the
+    /// file or the reason named, and
+    /// unsaved changes stated as standing
+    /// in this session only until a panel
+    /// change saves them.
     fn panel_note(&self) -> String {
         match self {
-            PreferencesPersistence::Active { path } => format!(
-                "AutoCorrect options are saved to your preferences \
-                 file ({}) when they change, and stand in no \
-                 document",
+            PreferencesStanding::Saved { path } => format!(
+                "AutoCorrect options stand saved in your preferences \
+                 file ({}) and in no document; changing them in \
+                 this panel saves the whole record again",
                 path.display()
             ),
-            PreferencesPersistence::SessionOnly { reason } => format!(
+            PreferencesStanding::AwaitingFirstSave { path } => format!(
+                "Nothing has been saved yet: AutoCorrect options \
+                 will save to your preferences file ({}) when they \
+                 change in this panel, and stand in no document",
+                path.display()
+            ),
+            PreferencesStanding::Unsaved {
+                path,
+                nothing_saved_yet,
+            } => format!(
+                "AutoCorrect options have unsaved changes{}: they \
+                 stand in this session only until the next \
+                 AutoCorrect panel change saves the whole record \
+                 to your preferences file ({}), and closing now \
+                 loses them; they stand in no document",
+                if *nothing_saved_yet {
+                    " and nothing has been saved yet"
+                } else {
+                    ""
+                },
+                path.display()
+            ),
+            PreferencesStanding::SessionOnly { reason } => format!(
                 "AutoCorrect options are this session's preferences \
                  only ({reason}): they are gone when the session \
                  ends and stand in no file and not in the document"
             ),
-            PreferencesPersistence::SaveFailed { reason, .. } => format!(
+            PreferencesStanding::Blocked {
+                reason,
+                verified_before,
+            } => format!(
                 "AutoCorrect options could not be saved ({reason}): \
                  the changes stand in this session only and are \
                  gone when it ends, in no file and not in the \
-                 document; the next change tries to save again"
+                 document{}; fix or remove a damaged file if that \
+                 is the reason, then change an option in this \
+                 panel to save again — a damaged or non-regular \
+                 file is never overwritten",
+                if *verified_before {
+                    "; an earlier verified record is the last known \
+                     to have reached the file"
+                } else {
+                    "; nothing has been verified in the file yet"
+                }
             ),
         }
     }
@@ -1929,10 +2121,27 @@ impl PreferencesPersistence {
     /// sections.
     fn panel_line(&self) -> &'static str {
         match self {
-            PreferencesPersistence::Active { .. } => {
+            PreferencesStanding::Saved { .. } => {
                 "Options saved to preferences — not in the document:"
             }
-            _ => "Options for this session only — not saved, not in the document:",
+            PreferencesStanding::AwaitingFirstSave { .. } => {
+                "Options will save to preferences when changed — \
+                 nothing saved yet, not in the document:"
+            }
+            PreferencesStanding::Unsaved {
+                nothing_saved_yet: true,
+                ..
+            } => {
+                "Unsaved changes, nothing saved yet — the next panel \
+                 change saves, not in the document:"
+            }
+            PreferencesStanding::Unsaved { .. } => {
+                "Unsaved preference changes — the next panel change \
+                 saves, not in the document:"
+            }
+            PreferencesStanding::SessionOnly { .. } | PreferencesStanding::Blocked { .. } => {
+                "Options for this session only — not saved, not in the document:"
+            }
         }
     }
 }
@@ -5435,15 +5644,19 @@ impl Shell {
         // opened after (see replace_doc). A
         // missing file is the ordinary first
         // run — the first AutoCorrect change
-        // creates it. A damaged, oversized, or
-        // unreadable file leaves defaults
+        // creates it, and until then nothing
+        // is claimed saved. A damaged,
+        // oversized, unreadable, or
+        // non-regular file leaves defaults
         // standing for this session and is
         // never overwritten: it may still hold
         // the user's preferences in a form a
         // person can repair, so the status
-        // names it and the panel states
-        // session-only until it is fixed or
-        // removed and the app restarted. The
+        // names it, the panel states
+        // session-only, and saving stands
+        // blocked until the file is fixed or
+        // removed and a panel change saves
+        // again. The
         // screenshot fixture reads and writes
         // no real preferences at all.
         let (preferences, preferences_error) = if fixture.is_some() {
@@ -5462,17 +5675,47 @@ impl Shell {
                     None,
                 ),
                 Some(path) => match load_preferences(&path) {
-                    PreferencesLoad::Loaded(prefs) | PreferencesLoad::Missing(prefs) => {
-                        doc.restore_preferences(prefs);
-                        (PreferencesPersistence::Active { path }, None)
+                    // A loaded record is the last
+                    // verified saved snapshot; a
+                    // missing file has verified
+                    // nothing yet, and the wording
+                    // says will-save, not saved,
+                    // until the first panel change
+                    // actually saves (Dot PR #59 P2).
+                    PreferencesLoad::Loaded(prefs) => {
+                        doc.restore_preferences(prefs.clone());
+                        (
+                            PreferencesPersistence::Active {
+                                path,
+                                saved: Some(Box::new(prefs)),
+                            },
+                            None,
+                        )
                     }
+                    PreferencesLoad::Missing(prefs) => {
+                        doc.restore_preferences(prefs);
+                        (PreferencesPersistence::Active { path, saved: None }, None)
+                    }
+                    // Blocked, not session-only for
+                    // good: the file stands
+                    // untouched, and once it is
+                    // fixed or removed the next
+                    // panel change saves again —
+                    // the commit-time check in
+                    // save_preferences protects
+                    // whatever stands then, so no
+                    // restart is owed.
                     PreferencesLoad::Unusable(reason) => (
-                        PreferencesPersistence::SessionOnly {
+                        PreferencesPersistence::Blocked {
+                            path,
                             reason: reason.clone(),
+                            saved: None,
                         },
                         Some(format!(
                             "Preferences not loaded: {reason} — AutoCorrect \
-                             options live in this session only, not saved"
+                             options live in this session only, not saved; \
+                             fix or remove it, then change an option in \
+                             the AutoCorrect panel to save again"
                         )),
                     ),
                 },
@@ -10305,36 +10548,63 @@ impl Shell {
         self.caret_on.set(true);
     }
 
+    /// The persistence claim for the
+    /// preferences as they stand now
+    /// (batch 42): the session snapshot
+    /// held against the last verified saved
+    /// snapshot, computed wherever the
+    /// heading, note, or a status states it
+    /// — panel paint, Reload, and acts that
+    /// change nothing — so a change no
+    /// panel act saved (an auto-added
+    /// exception while typing) is caught
+    /// there and stated unsaved.
+    fn preferences_standing(&self) -> PreferencesStanding {
+        self.preferences
+            .standing(&self.doc.borrow().preferences_snapshot())
+    }
+
     /// Save the standing preferences after an
     /// AutoCorrect act that changed them
     /// (batch 42) and return the status suffix
-    /// stating what actually happened: saved,
-    /// session-only with the reason, or not
-    /// saved with the failure named — the act
-    /// itself stands in the session either
-    /// way, and persistence is never claimed
-    /// for a save that failed. A failed save
-    /// stands in the heading and panel note
-    /// until a later change saves. `subject`
-    /// is the plural noun the status names.
+    /// stating what actually happened: saved
+    /// (and the snapshot becomes the last
+    /// verified saved record), session-only
+    /// with the reason, or not saved with the
+    /// failure named and saving blocked until
+    /// a later change saves — the act itself
+    /// stands in the session either way, and
+    /// persistence is never claimed for a
+    /// save that failed. A target that turned
+    /// unusable after launch refuses at
+    /// commit time inside `save_preferences`
+    /// and stands preserved; fixing or
+    /// removing it and changing an option
+    /// again is the explicit recovery.
+    /// `subject` is the plural noun the
+    /// status names.
     fn persist_autocorrect(&mut self, subject: &str) -> String {
-        let path = match &self.preferences {
-            PreferencesPersistence::Active { path }
-            | PreferencesPersistence::SaveFailed { path, .. } => path.clone(),
+        let (path, saved_before) = match &self.preferences {
+            PreferencesPersistence::Active { path, saved }
+            | PreferencesPersistence::Blocked { path, saved, .. } => (path.clone(), saved.clone()),
             PreferencesPersistence::SessionOnly { .. } => {
-                return self.preferences.standing_suffix(subject);
+                return self.preferences_standing().standing_suffix(subject);
             }
         };
         let snapshot = self.doc.borrow().preferences_snapshot();
         match save_preferences(&path, &snapshot) {
             Ok(()) => {
-                self.preferences = PreferencesPersistence::Active { path };
+                self.preferences = PreferencesPersistence::Active {
+                    path,
+                    saved: Some(Box::new(snapshot)),
+                };
                 " — saved to preferences".into()
             }
             Err(reason) => {
-                self.preferences = PreferencesPersistence::SaveFailed {
+                self.preferences = PreferencesPersistence::Blocked {
                     path,
                     reason: reason.clone(),
+                    saved: saved_before,
                 };
                 format!(
                     " — not saved: {reason}; the change stands in \
@@ -10352,27 +10622,42 @@ impl Shell {
     /// like Reload in the blocks panel — and
     /// it edits nothing.
     fn autocorrect_reload_click(&mut self) {
-        if let Some(panel) = &mut self.links_panel {
+        // Re-snapshot first, then state the
+        // standing of the record as it now
+        // is against the last verified saved
+        // snapshot: Reload saves nothing, so
+        // it must not claim saved for a
+        // record that only will save, or for
+        // unsaved changes standing in the
+        // session (Dot PR #59 P2).
+        let standing = {
+            let Some(panel) = &mut self.links_panel else {
+                self.caret_on.set(true);
+                return;
+            };
             panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
-            self.status = match panel
+            panel
                 .autocorrect_state
                 .as_ref()
                 .and_then(|state| state.as_ref().ok())
-            {
-                Some(state) => format!(
-                    "AutoCorrect {}: {} entries ({} yours){}",
-                    if state.is_on(AutoCorrectOption::Enabled) {
-                        "on"
-                    } else {
-                        "off"
-                    },
-                    state.entries.len(),
-                    state.user_entries(),
-                    self.preferences.standing_suffix("options")
-                ),
-                None => "AutoCorrect options unavailable — see the panel heading".into(),
-            };
-        }
+                .map(|state| {
+                    (
+                        state.is_on(AutoCorrectOption::Enabled),
+                        state.entries.len(),
+                        state.user_entries(),
+                    )
+                })
+        };
+        self.status = match standing {
+            Some((on, entries, yours)) => format!(
+                "AutoCorrect {}: {} entries ({} yours){}",
+                if on { "on" } else { "off" },
+                entries,
+                yours,
+                self.preferences_standing().standing_suffix("options")
+            ),
+            None => "AutoCorrect options unavailable — see the panel heading".into(),
+        };
         self.caret_on.set(true);
     }
 
@@ -10529,11 +10814,17 @@ impl Shell {
         let outcome = self.doc.borrow_mut().add_autocorrect_exception(kind, &word);
         let result = outcome.map(|report| {
             if report.already_standing {
+                // Nothing changed and nothing
+                // saves: state the standing as
+                // it is — unsaved changes
+                // elsewhere in the record must
+                // not pass as saved here.
                 format!(
-                    "“{}” already stands in the {}{} — nothing changed",
+                    "“{}” already stands in the {}{} — nothing changed{}",
                     report.word,
                     kind.label(),
-                    if report.built_in { " (built-in)" } else { "" }
+                    if report.built_in { " (built-in)" } else { "" },
+                    self.preferences_standing().standing_suffix("exceptions")
                 )
             } else if report.restored_built_in {
                 format!(
@@ -15526,7 +15817,7 @@ impl Render for Shell {
         // the same shape. A stale pin
         // disables every control — the heading says why,
         // clicks change nothing.
-        let preferences = self.preferences.clone();
+        let preferences = self.preferences_standing();
         let links_panel_row = self.links_panel.as_ref().map(|panel| {
             let stale = !panel.is_current(&self.doc.borrow());
             let entry = |selector: String,
@@ -20710,13 +21001,15 @@ LinksMode::AutoCorrect => {
                     // it shows, never an index into
                     // a refreshed list. Persistence
                     // stands as it is (batch 42):
-                    // saved to the preferences file
-                    // when saving is active,
-                    // session-only with the reason
-                    // named when it is not — the
-                    // heading, the line above the
-                    // sections, and the note all
-                    // state the same standing.
+                    // the standing is computed at
+                    // paint from the session record
+                    // against the last verified
+                    // saved snapshot — saved,
+                    // will-save, unsaved changes, or
+                    // session-only with the reason —
+                    // and the heading, the line
+                    // above the sections, and the
+                    // note all state it.
                     let mut body = div().flex().flex_col().gap_2();
                     let state = panel
                         .autocorrect_state
@@ -28741,7 +29034,8 @@ mod tests {
             false,
             &PreferencesPersistence::SessionOnly {
                 reason: "test".into(),
-            },
+            }
+            .standing(&Preferences::default()),
         );
         assert!(
             heading.contains("selection links to https://example.com"),
@@ -32097,7 +32391,8 @@ mod tests {
             false,
             &PreferencesPersistence::SessionOnly {
                 reason: "test".into(),
-            },
+            }
+            .standing(&Preferences::default()),
         );
         assert!(
             heading.starts_with(
@@ -32131,6 +32426,7 @@ mod tests {
                 &PreferencesPersistence::SessionOnly {
                     reason: "test".into(),
                 }
+                .standing(&Preferences::default())
             ),
             "Building blocks — AutoText: 1 in this session, 1 in this \
              document; selection ready to save"
@@ -32155,6 +32451,7 @@ mod tests {
                 &PreferencesPersistence::SessionOnly {
                     reason: "test".into(),
                 }
+                .standing(&Preferences::default())
             ),
             "Building blocks — block lists unavailable: lists refused"
         );
@@ -32323,7 +32620,8 @@ mod tests {
             false,
             &PreferencesPersistence::SessionOnly {
                 reason: "test".into(),
-            },
+            }
+            .standing(&Preferences::default()),
         );
         assert!(
             heading.starts_with("AutoCorrect — on; 42 entries (0 yours), "),
@@ -32333,52 +32631,136 @@ mod tests {
             heading.contains("options live in this session only, not saved"),
             "{heading}"
         );
-        // With saving active the heading claims
-        // persistence and drops the session-only
-        // limit; after a failed save the limit
-        // stands again (batch 42).
-        let active = PreferencesPersistence::Active {
-            path: PathBuf::from("/tmp/preferences.json"),
+        // Saved is claimed only when the
+        // session record equals the last
+        // verified saved snapshot (batch 42,
+        // Dot PR #59 P2) — never for the mere
+        // availability of saving.
+        let path = PathBuf::from("/tmp/preferences.json");
+        let verified = PreferencesPersistence::Active {
+            path: path.clone(),
+            saved: Some(Box::new(Preferences::default())),
         };
-        let heading = links_heading(&panel, false, &active);
+        let saved = verified.standing(&Preferences::default());
+        let heading = links_heading(&panel, false, &saved);
         assert!(
             heading.contains("options saved to preferences"),
             "{heading}"
         );
         assert!(!heading.contains("session only"), "{heading}");
         assert_eq!(
-            active.panel_line(),
+            saved.panel_line(),
             "Options saved to preferences — not in the document:"
         );
         assert!(
-            active
+            saved
                 .panel_note()
-                .contains("saved to your preferences file (/tmp/preferences.json)"),
+                .contains("stand saved in your preferences file (/tmp/preferences.json)"),
             "{}",
-            active.panel_note()
+            saved.panel_note()
         );
-        let failed = PreferencesPersistence::SaveFailed {
-            path: PathBuf::from("/tmp/preferences.json"),
-            reason: "disk full".into(),
+        assert_eq!(saved.standing_suffix("options"), " — saved to preferences");
+
+        // First launch, nothing saved yet:
+        // will-save wording everywhere, and no
+        // surface claims anything is saved.
+        let fresh = PreferencesPersistence::Active {
+            path: path.clone(),
+            saved: None,
         };
-        let heading = links_heading(&panel, false, &failed);
+        let awaiting = fresh.standing(&Preferences::default());
+        let heading = links_heading(&panel, false, &awaiting);
+        assert!(heading.contains("nothing saved yet"), "{heading}");
+        assert!(
+            heading.contains("will save to preferences when changed"),
+            "{heading}"
+        );
+        assert!(!heading.contains("options saved"), "{heading}");
+        assert!(awaiting.panel_line().contains("nothing saved yet"));
+        assert!(
+            awaiting.panel_note().contains("Nothing has been saved yet"),
+            "{}",
+            awaiting.panel_note()
+        );
+        let suffix = awaiting.standing_suffix("options");
+        assert!(suffix.contains("nothing saved yet"), "{suffix}");
+        assert!(!suffix.contains("— saved"), "{suffix}");
+
+        // An exception auto-added while typing
+        // moves the session past the verified
+        // snapshot: unsaved changes, stated in
+        // heading, line, note, and suffix —
+        // and the same before any save, with
+        // nothing-saved-yet beside it.
+        let mut auto_added = Preferences::default();
+        auto_added
+            .autocorrect
+            .exceptions
+            .push("approx.".to_string());
+        let unsaved = verified.standing(&auto_added);
+        let heading = links_heading(&panel, false, &unsaved);
+        assert!(heading.contains("unsaved preference changes"), "{heading}");
+        assert!(!heading.contains("options saved"), "{heading}");
+        assert!(unsaved.panel_line().contains("Unsaved preference changes"));
+        assert!(
+            unsaved.panel_note().contains("unsaved changes")
+                && unsaved.panel_note().contains("closing now loses them"),
+            "{}",
+            unsaved.panel_note()
+        );
+        assert!(
+            unsaved
+                .standing_suffix("options")
+                .contains("unsaved changes; options will save on the next"),
+            "{}",
+            unsaved.standing_suffix("options")
+        );
+        let unsaved_first = fresh.standing(&auto_added);
+        let heading = links_heading(&panel, false, &unsaved_first);
+        assert!(
+            heading.contains("unsaved changes, nothing saved yet"),
+            "{heading}"
+        );
+        assert!(
+            unsaved_first
+                .panel_note()
+                .contains("nothing has been saved yet"),
+            "{}",
+            unsaved_first.panel_note()
+        );
+
+        // Blocked (unusable file or failed
+        // save): session-only stands again,
+        // with the recovery stated.
+        let blocked = PreferencesPersistence::Blocked {
+            path,
+            reason: "disk full".into(),
+            saved: Some(Box::new(Preferences::default())),
+        }
+        .standing(&auto_added);
+        let heading = links_heading(&panel, false, &blocked);
         assert!(
             heading.contains("options live in this session only, not saved"),
             "{heading}"
         );
         assert!(
-            failed
+            blocked
                 .panel_note()
                 .contains("could not be saved (disk full)"),
             "{}",
-            failed.panel_note()
+            blocked.panel_note()
         );
         assert!(
-            failed
+            blocked.panel_note().contains("never overwritten"),
+            "{}",
+            blocked.panel_note()
+        );
+        assert!(
+            blocked
                 .standing_suffix("options")
                 .contains("not saved (disk full)"),
             "{}",
-            failed.standing_suffix("options")
+            blocked.standing_suffix("options")
         );
         // A custom entry and the master switch
         // off stand in the heading as they are.
@@ -32391,7 +32773,8 @@ mod tests {
             false,
             &PreferencesPersistence::SessionOnly {
                 reason: "test".into(),
-            },
+            }
+            .standing(&Preferences::default()),
         );
         assert!(
             heading.starts_with("AutoCorrect — off (master switch); 43 entries (1 yours), "),
@@ -32429,6 +32812,7 @@ mod tests {
                 &PreferencesPersistence::SessionOnly {
                     reason: "test".into(),
                 }
+                .standing(&Preferences::default())
             ),
             "AutoCorrect — options unavailable: options refused"
         );
@@ -32646,16 +33030,22 @@ mod tests {
     }
 
     /// Batch 42 preferences persistence through
-    /// real GPUI dispatch: an entry add and an
-    /// option toggle save to a temporary
-    /// preferences file (never real config),
-    /// the standing record carries into a
-    /// replaced document, a simulated restart
-    /// restores entry and option, a save
+    /// real GPUI dispatch: first-launch Reload
+    /// claims nothing saved yet, an entry add
+    /// and an option toggle save to a
+    /// temporary preferences file (never real
+    /// config), the standing record carries
+    /// into a replaced document, a simulated
+    /// restart restores entry and option, an
+    /// auto-added exception stands unsaved,
+    /// does not survive a restart, and saves
+    /// exact at the next panel change, a save
     /// failure stands named with the change
-    /// kept in session only, and a damaged
-    /// file is named at startup and never
-    /// overwritten.
+    /// kept in session only, a damaged file
+    /// at startup and one appearing after
+    /// launch are never overwritten, and
+    /// removing either lets the next panel
+    /// change save again.
     #[gpui::test]
     fn gpui_dispatch_autocorrect_preferences_persist(cx: &mut gpui::TestAppContext) {
         let dir = std::env::temp_dir().join(format!("wc-prefs-gpui-{}", std::process::id()));
@@ -32684,6 +33074,25 @@ mod tests {
         });
         cx.run_until_parked();
         click(cx, "toolbar-AutoCorrect");
+        // First launch: nothing stands in the
+        // file, so heading and Reload state
+        // will-save, never saved (Dot PR #59
+        // P2).
+        let heading = view.read_with(cx, |shell, _| {
+            links_heading(
+                shell.links_panel.as_ref().unwrap(),
+                false,
+                &shell.preferences_standing(),
+            )
+        });
+        assert!(heading.contains("nothing saved yet"), "{heading}");
+        assert!(!heading.contains("options saved"), "{heading}");
+        click(cx, "autocorrect-reload");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("nothing saved yet"), "{status}");
+        assert!(status.contains("will save to preferences"), "{status}");
+        assert!(!status.contains("— saved"), "{status}");
+        assert!(!path.exists(), "Reload creates no file");
         click(cx, "autocorrect-section-entries");
         view.update(cx, |shell, cx| {
             let panel = shell.links_panel.as_mut().unwrap();
@@ -32744,9 +33153,12 @@ mod tests {
             )
         });
         cx.run_until_parked();
-        assert_eq!(
-            view.read_with(cx, |shell, _| shell.preferences.clone()),
-            PreferencesPersistence::Active { path: path.clone() }
+        assert!(
+            view.read_with(cx, |shell, _| matches!(
+                &shell.preferences,
+                PreferencesPersistence::Active { path: p, saved: Some(_) } if *p == path
+            )),
+            "loaded record stands as the verified saved snapshot"
         );
         click(cx, "toolbar-AutoCorrect");
         let state = view.read_with(cx, |shell, _| {
@@ -32769,7 +33181,7 @@ mod tests {
             links_heading(
                 shell.links_panel.as_ref().unwrap(),
                 false,
-                &shell.preferences,
+                &shell.preferences_standing(),
             )
         });
         assert!(
@@ -32777,6 +33189,89 @@ mod tests {
             "{heading}"
         );
         assert!(!heading.contains("session only"), "{heading}");
+
+        // An exception auto-added while typing
+        // (left in the session record exactly
+        // as the engine's auto-add leaves it):
+        // heading and Reload state unsaved
+        // changes against the verified
+        // snapshot, the file does not hold it,
+        // and a restart does not bring it back.
+        view.update(cx, |shell, cx| {
+            let mut prefs = shell.doc.borrow().preferences_snapshot();
+            prefs.autocorrect.exceptions.push("approx.".to_string());
+            shell.doc.borrow_mut().restore_preferences(prefs);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let heading = view.read_with(cx, |shell, _| {
+            links_heading(
+                shell.links_panel.as_ref().unwrap(),
+                false,
+                &shell.preferences_standing(),
+            )
+        });
+        assert!(heading.contains("unsaved preference changes"), "{heading}");
+        assert!(!heading.contains("options saved"), "{heading}");
+        click(cx, "autocorrect-reload");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("unsaved changes"), "{status}");
+        assert!(!status.contains("— saved"), "{status}");
+        let PreferencesLoad::Loaded(on_disk) = load_preferences(&path) else {
+            panic!("verified record still stands in the file");
+        };
+        assert!(
+            !on_disk
+                .autocorrect
+                .exceptions
+                .iter()
+                .any(|w| w == "approx."),
+            "auto-added exception is not in the file yet"
+        );
+        // A restart loads what the file holds:
+        // the unsaved exception is not in it.
+        let mut restarted = DocumentView::sample();
+        restarted.restore_preferences(on_disk);
+        assert!(
+            !restarted
+                .autocorrect_state()
+                .unwrap()
+                .exceptions
+                .iter()
+                .any(|row| row.word == "approx."),
+            "unsaved auto-added exception does not survive restart"
+        );
+        // The next panel change saves the whole
+        // record exact, auto-added exception
+        // included, and only then is saved
+        // claimed again.
+        click(cx, "autocorrect-section-options");
+        click(cx, "autocorrect-opt-smartQuotes");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("saved to preferences"), "{status}");
+        let PreferencesLoad::Loaded(on_disk) = load_preferences(&path) else {
+            panic!("record stands after the panel save");
+        };
+        assert!(
+            on_disk
+                .autocorrect
+                .exceptions
+                .iter()
+                .any(|w| w == "approx."),
+            "panel save carries the auto-added exception exact"
+        );
+        assert!(on_disk.autocorrect.smart_quotes);
+        let heading = view.read_with(cx, |shell, _| {
+            links_heading(
+                shell.links_panel.as_ref().unwrap(),
+                false,
+                &shell.preferences_standing(),
+            )
+        });
+        assert!(
+            heading.contains("options saved to preferences"),
+            "{heading}"
+        );
 
         // Save failure: the file stands missing
         // at startup (saving active), then its
@@ -32819,7 +33314,7 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| matches!(
                 shell.preferences,
-                PreferencesPersistence::SaveFailed { .. }
+                PreferencesPersistence::Blocked { .. }
             )),
             "failed save stands named"
         );
@@ -32827,7 +33322,7 @@ mod tests {
             links_heading(
                 shell.links_panel.as_ref().unwrap(),
                 false,
-                &shell.preferences,
+                &shell.preferences_standing(),
             )
         });
         assert!(
@@ -32847,9 +33342,11 @@ mod tests {
         );
 
         // Damaged file: named at startup,
-        // defaults stand, acts state
-        // session-only, and the file is never
-        // overwritten.
+        // defaults stand, an act refuses at
+        // commit time with the file preserved
+        // byte for byte, and removing it lets
+        // the next panel change save — no
+        // restart owed.
         let corrupt_path = dir.join("corrupt-preferences.json");
         std::fs::write(&corrupt_path, "{damaged").unwrap();
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -32876,15 +33373,155 @@ mod tests {
         cx.run_until_parked();
         click(cx, "autocorrect-entry-add");
         let status = view.read_with(cx, |shell, _| shell.status.clone());
-        assert!(
-            status.contains("entries live in this session only, not saved"),
-            "{status}"
-        );
+        assert!(status.contains("not saved:"), "{status}");
+        assert!(status.contains("damaged"), "{status}");
+        assert!(status.contains("was not overwritten"), "{status}");
+        assert!(status.contains("stands in this session only"), "{status}");
         assert_eq!(
             std::fs::read_to_string(&corrupt_path).unwrap(),
             "{damaged",
             "damaged preferences stand untouched for repair"
         );
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .autocorrect_state()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|row| row.from == "btw" && !row.built_in)),
+            "the act itself stands in the session"
+        );
+        // Explicit recovery: remove the damaged
+        // file, change an option, and the
+        // whole record — entry included —
+        // saves exact.
+        std::fs::remove_file(&corrupt_path).unwrap();
+        click(cx, "autocorrect-section-options");
+        click(cx, "autocorrect-opt-smartQuotes");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("saved to preferences"), "{status}");
+        let PreferencesLoad::Loaded(recovered) = load_preferences(&corrupt_path) else {
+            panic!("record stands after recovery");
+        };
+        assert_eq!(
+            recovered.autocorrect.entries,
+            [("btw".to_string(), "by the way".to_string())]
+        );
+        assert!(!recovered.autocorrect.smart_quotes);
+
+        // Unusable file appearing after launch:
+        // startup stood missing and saving
+        // active, then a damaged file appears
+        // before the act. The act stands in
+        // the session, the status states
+        // session-only with the reason, and
+        // the standing bytes are preserved.
+        let appears_path = dir.join("appears-preferences.json");
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                None,
+                Some(appears_path.clone()),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        std::fs::write(&appears_path, "{appeared after launch").unwrap();
+        click(cx, "toolbar-AutoCorrect");
+        click(cx, "autocorrect-section-entries");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.ac_from = TextField::new("wc".into());
+            panel.ac_to = TextField::new("WordCraft".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-entry-add");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("not saved:"), "{status}");
+        assert!(status.contains("was not overwritten"), "{status}");
+        assert!(status.contains("stands in this session only"), "{status}");
+        assert_eq!(
+            std::fs::read_to_string(&appears_path).unwrap(),
+            "{appeared after launch",
+            "file appearing after launch stands preserved"
+        );
+        let heading = view.read_with(cx, |shell, _| {
+            links_heading(
+                shell.links_panel.as_ref().unwrap(),
+                false,
+                &shell.preferences_standing(),
+            )
+        });
+        assert!(
+            heading.contains("options live in this session only, not saved"),
+            "{heading}"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .autocorrect_state()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|row| row.from == "wc" && !row.built_in)),
+            "the act itself stands in the session"
+        );
+
+        // A FIFO standing where the file should
+        // be: startup refuses it at once —
+        // defaults, status naming it, app
+        // started — an act preserves it, and
+        // removing it lets the next change
+        // save (Dot PR #59 P2).
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileTypeExt;
+            let fifo_path = dir.join("fifo-preferences.json");
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&fifo_path)
+                    .status()
+                    .unwrap()
+                    .success(),
+                "mkfifo stands"
+            );
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                Shell::new_with_dictionary_and_preferences(
+                    DocumentView::sample(),
+                    None,
+                    None,
+                    Some(fifo_path.clone()),
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            let status = view.read_with(cx, |shell, _| shell.status.clone());
+            assert!(status.contains("Preferences not loaded:"), "{status}");
+            assert!(status.contains("is a FIFO"), "{status}");
+            click(cx, "toolbar-AutoCorrect");
+            click(cx, "autocorrect-section-options");
+            click(cx, "autocorrect-opt-smartQuotes");
+            let status = view.read_with(cx, |shell, _| shell.status.clone());
+            assert!(status.contains("not saved:"), "{status}");
+            assert!(status.contains("is a FIFO"), "{status}");
+            assert!(
+                std::fs::symlink_metadata(&fifo_path)
+                    .unwrap()
+                    .file_type()
+                    .is_fifo(),
+                "the FIFO stands untouched"
+            );
+            std::fs::remove_file(&fifo_path).unwrap();
+            click(cx, "autocorrect-opt-smartQuotes");
+            let status = view.read_with(cx, |shell, _| shell.status.clone());
+            assert!(status.contains("saved to preferences"), "{status}");
+            assert!(fifo_path.is_file(), "recovery save stands as a file");
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }
