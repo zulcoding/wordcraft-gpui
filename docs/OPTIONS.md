@@ -1,20 +1,23 @@
-# Options (batch 44)
+# Options (batches 44–45)
 
 An Options panel in the GPUI frontend: the
-proofing and editing preferences of Word's
-File › Options over the engine's own
-`file.options`. No preference logic is
-reimplemented in the bridge or shell — the
-toggles are the engine's session
+proofing, editing, view, and regional
+preferences of Word's File › Options over
+the engine's own `file.options`,
+`view.paperColor`, and
+`view.textSmoothing`. No preference logic
+is reimplemented in the bridge or shell —
+the settings are the engine's session
 preferences, the bridge reads them directly
 (reading mutates nothing and a protected
 document still lists), runs exactly one
 intent per command, parses the answer
-strictly, and holds each act to the options
-and the whole preferences record as they
-then stand. The host persists the record
-between runs (batch 42,
-`docs/PREFERENCES.md`).
+strictly (every toggle, mark, the units
+and region in effect), and holds each act
+to the options and the whole preferences
+record as they then stand. The host
+persists the record between runs (batch
+42, `docs/PREFERENCES.md`).
 
 ## What shipped
 
@@ -24,14 +27,19 @@ between runs (batch 42,
   + content revision + selection at open,
   re-pinned after each act; a stale click
   refuses with the reason and changes
-  nothing; Esc closes; Reload re-snapshots
-  without the pin, keeping the section, and
-  stays available on a stale panel like the
-  other Reloads).
-  Two sections, one at a time like
-  AutoCorrect: **Proofing** and **Editing**.
-  Neither paints a text field, so typing,
-  Tab, and Backspace submit nothing; Enter
+  nothing — no preference state and no file
+  bytes move — even after the toolbar
+  Spellcheck toggle refreshes the open
+  panel's snapshot without re-pinning it;
+  Esc closes; Reload re-snapshots without
+  the pin, keeping the section, and stays
+  available on a stale panel like the other
+  Reloads).
+  Four sections, one at a time like
+  AutoCorrect: **Proofing**, **Editing**,
+  **View**, and **Regional** (batch 45).
+  None paints a text field, so typing, Tab,
+  and Backspace submit nothing; Enter
   reloads, like Themes.
 - **Proofing toggles**, each with a live
   consumer verified in the engine/layout:
@@ -68,10 +76,68 @@ between runs (batch 42,
   overtype and the status states the mode;
   with it off, or behind a panel or toolbar
   control, the key does nothing, as in Word.
+- **View choices** (batch 45), each with a
+  live consumer in the painter/shell:
+  *Paper colour* — Document background,
+  Soft green, Warm cream, Soft gray — tints
+  the page quad and the raster slots under
+  pages without a document background of
+  their own; a document background still
+  paints over it, and prints/exports never
+  see it. *Text smoothing* — Use system
+  setting, Grayscale, Subpixel (LCD) — maps
+  one-to-one onto GPUI's text rendering
+  mode, applied every paint so a restored
+  record and a panel act stand as chosen;
+  GPUI applies that mode application-wide,
+  so toolbar text follows the page text
+  (stated in the panel, not dressed as
+  page-only), and a platform that cannot do
+  subpixel rendering still decides that for
+  itself. *Always show these formatting
+  marks* — Tab characters, Spaces,
+  Paragraph marks, Hidden text — paints the
+  chosen marks on the page through the
+  engine's display options, hidden text
+  joining the layout while it stands on;
+  there is no Show/Hide ¶ toolbar control
+  here yet, so these are the marks that
+  show.
+- **Regional choices** (batch 45):
+  *Measurement units* — Follow region,
+  Inches, Centimeters, Millimeters, Points,
+  Picas — and *Region* — Follow system, a
+  curated list (United States, United
+  Kingdom, Indonesia, Germany, France,
+  Spain, Brazil, Japan) paged six at a
+  time, plus the standing tag as its own
+  row when a saved record carries a region
+  the list does not name, never silently
+  replaced. The unit in effect (the choice,
+  else the region's) and the region's
+  decimal separator decide how the Page
+  Setup and Picture panels show and read
+  lengths — headings, field prefills and
+  suffixes, preset labels, and statuses
+  included — through the engine's own
+  length formatting and parsing, so a typed
+  `2,5 cm`, `72pt`, or `1"` means the same
+  here as in the engine's dialogs, and a
+  bare number means the unit in effect.
+  Applying a field unedited keeps the exact
+  length the document holds, never the
+  two-decimal number the field shows. Font
+  sizes stay in points, as in Word. There
+  is no ruler here, and no new-blank-document
+  flow for the region's paper or language to
+  decide yet — documents already open keep
+  their own page setup; the region decides
+  how lengths are written, not what a
+  document holds.
 - **Persistence, stated where it stands.**
   The heading, the line above the sections,
   the panel note (which names the file when
-  saving stands active), the toggle labels,
+  saving stands active), the choice labels,
   and every status state the same standing
   as the AutoCorrect panel, held against the
   last verified saved snapshot: saved to
@@ -80,35 +146,37 @@ between runs (batch 42,
   the reason. A change saves the whole
   record after the act; a failed save is
   named and never dressed as saved.
-- **The save trigger now covers every
+- **The save trigger covers every
   preference act this frontend offers**
-  (batch 44): Options toggles, the Insert
-  key switch, the toolbar Spellcheck toggle,
-  Print Markup in the Print panel, and the
-  word-count scope (Include text boxes,
-  footnotes and endnotes) in Statistics each
-  save the record after their act and state
-  whether it persisted, beside the
-  AutoCorrect acts that already did. A
-  change no act saved — an exception the
-  engine auto-adds while typing — still
-  stands as unsaved changes until the next
-  preference or panel change saves the
-  whole record.
+  (batches 44–45): Options toggles and
+  choices, the Insert key switch, the
+  toolbar Spellcheck toggle, Print Markup
+  in the Print panel, and the word-count
+  scope (Include text boxes, footnotes and
+  endnotes) in Statistics each save the
+  record after their act and state whether
+  it persisted, beside the AutoCorrect acts
+  that already did. A change no act saved —
+  an exception the engine auto-adds while
+  typing — still stands as unsaved changes
+  until the next preference or panel change
+  saves the whole record.
 
 ## Honest limits
 
-- **Only toggles with a live consumer
+- **Only settings with a live consumer
   stand here.** The engine record carries
   more preferences this frontend does not
   honour yet, and none stands as a dead
   toggle: detect language automatically
-  (nothing here consumes it), measurement
-  units and region (no ruler or dialog here
-  reads them; a saved choice still rides
-  the record whole and restores), paper
-  colour, text smoothing, Read Mode page
-  colour, formatting marks, and the
+  (nothing here or in the engine consumes
+  it beyond storing it), Read Mode page
+  colour (no Read Mode paints here; the
+  saved value still rides the record whole,
+  restores, and syncs the session's live
+  value), the Track Changes markup options
+  (the painter still uses the display
+  defaults for revisions), and the
   dictionaries / custom-dictionary /
   user-templates / default-file-location
   folders. There are no language or
@@ -118,6 +186,11 @@ between runs (batch 42,
   its own panel, Print Markup stands in the
   Print panel, and the word-count scope in
   Statistics.
+- Text smoothing is application-wide in
+  this frontend (GPUI's mode), not page-only
+  as in the engine's own frontend; subpixel
+  rendering also stays subject to the
+  platform and display GPUI reports.
 - There is no user name / initials editing
   here (the engine command takes them; no
   panel field paints them yet), no
@@ -126,8 +199,11 @@ between runs (batch 42,
   see `docs/PREFERENCES.md` for the file,
   its preservation rules, and its limits.
 - Alpha HOLD #6 (real display/GPU) and #11
-  (IME) unchanged. The screenshot fixture
-  (`WC_DEMO_BATCH44`) opens the panel on
-  Proofing over a scripted misspelling with
-  the Internet-address skip off, session-only:
-  it reads and writes no real preferences.
+  (IME) unchanged. The screenshot fixtures
+  (`WC_DEMO_BATCH44`, `WC_DEMO_BATCH45`)
+  open the panel on Proofing over a scripted
+  misspelling, and on View over warm-cream
+  paper with spaces and paragraph marks
+  shown and lengths in centimetres for the
+  Indonesian region, session-only: they read
+  and write no real preferences.
