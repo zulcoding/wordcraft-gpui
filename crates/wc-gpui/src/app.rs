@@ -3674,17 +3674,13 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
     }
     if fixture.batch59 {
         // Scripted evidence (screenshot):
-        // a section break after the first
-        // paragraph and the standard page
-        // border box on the first section
-        // alone — the themes panel opens
-        // over it in `Shell::new` with the
-        // whole document mixed and this
-        // section (1 of 2) Box checked
-        // (batch 59).
-        let _ = doc.nav("caret.docStart", false);
-        let _ = doc.nav("caret.paraDown", false);
-        let _ = doc.run("layout.break", serde_json::json!({ "kind": "nextPage" }));
+        // the standard page border box on
+        // the caret's section alone — the
+        // sample carries one section, so
+        // the themes panel opens over it
+        // in `Shell::new` with this section
+        // (1 of 1) Box checked beside the
+        // whole-document row (batch 59).
         let _ = doc.nav("caret.docStart", false);
         let _ = doc.apply_page_borders_section(true);
         let _ = doc.nav("caret.docStart", false);
@@ -30643,8 +30639,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
-             false,),
+                false, false, false,
+            ),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
@@ -30654,8 +30650,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
-             false,),
+                false, false, false,
+            ),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
@@ -30665,8 +30661,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
-             false,),
+                false, false, false, false,
+            ),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
@@ -30676,8 +30672,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
-             false,),
+                false, false, false, false,
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
@@ -30737,8 +30733,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
-             false,),
+                false, false, false, false,
+            ),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
@@ -30798,8 +30794,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
-             false,),
+                false, false, false, false,
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -30859,8 +30855,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
-             false,),
+                false, false, false, false,
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -30920,8 +30916,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
-             false,),
+                false, false, false, false,
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -32638,8 +32634,8 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
-             false,),
+                false, false, false, false,
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -39565,24 +39561,26 @@ mod tests {
         let mut doc = DocumentView::sample();
         apply_demo_fixture(&mut doc, fixture);
         let state = doc.themes().unwrap();
-        assert_eq!(state.page_borders, PageBordersStanding::Mixed);
+        assert_eq!(state.page_borders, PageBordersStanding::Box);
         assert_eq!(state.section_borders, PageBordersStanding::Box);
         assert_eq!(
             (state.caret_section_index, state.caret_section_count),
-            (0, 2),
-            "the box stands on the first of two sections alone"
+            (0, 1),
+            "the sample's one section stands stated as such"
         );
     }
 
     /// Batch 59 page border section row
     /// through real GPUI dispatch: the
     /// fixture panel stands over the box
-    /// on the first section alone;
+    /// on the sample's one section;
     /// clicking None takes that section's
-    /// borders off (the document whole
-    /// stands none), clicking Box lays it
+    /// borders off, clicking Box lays it
     /// back on that section alone, and a
-    /// stale click refuses.
+    /// stale click refuses. (The
+    /// multi-section consumer — lines on
+    /// one section's pages alone — is
+    /// pinned in the bridge test.)
     #[gpui::test]
     fn gpui_dispatch_page_border_section_row(cx: &mut gpui::TestAppContext) {
         let fixture = DemoFixture {
@@ -39634,8 +39632,7 @@ mod tests {
         assert_eq!(state(cx).page_borders, PageBordersStanding::None);
 
         // Box lays it back on this section
-        // alone; the document stands mixed
-        // again, never the whole box.
+        // alone.
         click(cx, "themes-sectionborders-0");
         assert!(
             status(cx).contains("Applied page borders Box to this section alone"),
@@ -39643,7 +39640,7 @@ mod tests {
             status(cx)
         );
         assert_eq!(state(cx).section_borders, PageBordersStanding::Box);
-        assert_eq!(state(cx).page_borders, PageBordersStanding::Mixed);
+        assert_eq!(state(cx).page_borders, PageBordersStanding::Box);
 
         // Stale panel: a section click
         // refuses.

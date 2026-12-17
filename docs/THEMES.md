@@ -495,14 +495,13 @@ stands at the click.
   themes panel open with Top, Left,
   and Right checked and Bottom
   unchecked; `WC_DEMO_BATCH59=1`
-  scripts a section break after the
-  first paragraph and the standard
-  box on the first section alone,
-  themes panel open with the whole
-  document mixed and this section
-  (1 of 2) Box checked (fixture-only
-  harness, same guards as every
-  demo flag).
+  scripts the standard box on the
+  caret's section alone (the sample
+  carries one section), themes panel
+  open with this section (1 of 1) Box
+  checked beside the whole-document
+  row (fixture-only harness, same
+  guards as every demo flag).
 
 ## Honest limits
 
