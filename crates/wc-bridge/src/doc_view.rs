@@ -1687,8 +1687,10 @@ enum DictionaryLock {
     /// No dictionary file wired:
     /// session-only by design.
     Unwired,
-    /// The advisory lock is held.
-    Held(std::fs::File),
+    /// The advisory lock is held; the
+    /// file is the guard, released on
+    /// drop at the act's end.
+    Held(#[allow(dead_code)] std::fs::File),
     /// A dictionary is wired but its
     /// lock cannot be taken: the act is
     /// strictly memory-only and invokes
