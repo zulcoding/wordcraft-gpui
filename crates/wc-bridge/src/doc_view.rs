@@ -14000,7 +14000,25 @@ impl DocumentView {
             .iter()
             .position(|standing| standing.name == row.name)
             .expect("an exact row stands, so its name stands");
-        if exact.len() > 1 || exact[0] != first_of_name {
+        if exact.len() > 1 {
+            // Identical rows: even the first
+            // entry's own row cannot say which
+            // entry was meant, so "delete the
+            // first entry first" would name an
+            // act this same gate refuses. Say
+            // the ambiguity as it stands.
+            return Err(format!(
+                "building block {:?} stands {} times in {} with \
+                 identical rows — the rows cannot be told apart, \
+                 so this click cannot say which entry was meant, \
+                 and inserting or deleting by name would take the \
+                 first entry instead; nothing {act}",
+                row.name,
+                exact.len(),
+                row.where_.label()
+            ));
+        }
+        if exact[0] != first_of_name {
             return Err(format!(
                 "building block {:?} stands more than once in {} and \
                  this row is not its first entry — inserting or \
