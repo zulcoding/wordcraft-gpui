@@ -235,10 +235,13 @@ pub struct ThemeState {
     /// no button.
     pub border_styles: Vec<StyleSetChoice>,
     /// The page border widths the panel offers
-    /// (batch 55): eighths of a point and the
-    /// label the panel shows. A standing width
-    /// outside this list stands as stored and
-    /// matches no button.
+    /// (batch 55): eighths of a point, the
+    /// label the panel shows, and whether the
+    /// width can stand beside the border as
+    /// it now stands (batch 56, Dot PR #72
+    /// P3). A standing width outside this
+    /// list stands as stored and matches no
+    /// button.
     pub border_widths: Vec<BorderWidthChoice>,
     /// The uniform page border box as it stands
     /// on every section (batch 55), or `None`
@@ -332,11 +335,29 @@ pub struct WatermarkStanding {
 /// One page border width the panel offers
 /// (batch 55): eighths of a point (Word's own
 /// width unit, exact in binary) and the label
-/// the panel shows.
+/// the panel shows. `enabled` is whether
+/// picking it can take effect beside the
+/// border as it now stands (batch 56, Dot
+/// PR #72 P3): where a uniform Thick box
+/// stands, a width under its 1.5 pt painted
+/// floor is disabled in the row — with the
+/// floor stated beside it — instead of
+/// offered and then refused, because the
+/// page would still paint 1.5 pt. Every
+/// other standing (no border, a mixed or
+/// per-side one, any other uniform style)
+/// leaves every width enabled: the act
+/// applies the box whole in Single or
+/// keeps the standing style, so a thinner
+/// width there is a width the page paints.
+/// The bridge act refuses a sub-floor width
+/// under Thick all the same, so a click
+/// that somehow lands changes nothing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BorderWidthChoice {
     pub eighths: u32,
     pub label: String,
+    pub enabled: bool,
 }
 
 /// The uniform page border box as it stands
@@ -15806,6 +15827,21 @@ impl DocumentView {
             })
             .collect();
         let settings = &self.session.doc.settings;
+        // The uniform box as it stands, read
+        // once: it states the row, and it
+        // decides which widths can stand
+        // beside it (batch 56) — a sub-floor
+        // width under a uniform Thick box is
+        // disabled, exactly where the width
+        // act would refuse it. Visible or
+        // recorded-invisible alike: the act
+        // keeps the Thick style either way,
+        // so a thinner width could only
+        // record a width no page paints.
+        let border_standing = self.border_standing();
+        let thick_standing = border_standing
+            .as_ref()
+            .is_some_and(|border| border.style == "thick");
         Ok(ThemeState {
             current: settings.theme_name.clone(),
             themes,
@@ -15855,9 +15891,10 @@ impl DocumentView {
                 .map(|(eighths, label)| BorderWidthChoice {
                     eighths: *eighths,
                     label: label.to_string(),
+                    enabled: !(thick_standing && *eighths < 12),
                 })
                 .collect(),
-            border_standing: self.border_standing(),
+            border_standing,
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
                 text: wm.text.clone(),
                 diagonal: wm.diagonal,
@@ -16580,8 +16617,13 @@ impl DocumentView {
     /// 1.5 pt where Thick stands: the page
     /// would still paint 1.5 pt, so the
     /// act could only record a width no
-    /// page shows. The standing whole is an
-    /// honest no-op keeping redo; one undo
+    /// page shows. The row disables those
+    /// widths while Thick stands (batch 56),
+    /// so this refusal is the guard behind
+    /// a disabled button, not the answer a
+    /// click normally gets. The standing
+    /// whole is an honest no-op keeping
+    /// redo; one undo
     /// step, held after the act as the
     /// style act is.
     pub fn apply_page_border_width(&mut self, eighths: u32) -> Result<bool, String> {

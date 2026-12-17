@@ -2095,6 +2095,177 @@ fn page_border_style_and_width_paint_on_every_section() {
 }
 
 #[test]
+fn thick_sub_floor_widths_stand_disabled_until_the_style_moves() {
+    // Batch 56 (Dot PR #72 P3): where a
+    // uniform Thick box stands, the widths
+    // under its 1.5 pt painted floor stand
+    // disabled in the row instead of
+    // offered and then refused — the page
+    // would still paint 1.5 pt, so picking
+    // one could only record a width no
+    // page shows. Every other standing
+    // leaves them enabled, because there
+    // the act paints the thinner width it
+    // records: no border or a mixed one
+    // takes the box whole in Single, any
+    // other uniform style keeps its style.
+    // The bridge act still refuses a
+    // sub-floor width under Thick, so the
+    // disabled button is never the only
+    // guard.
+    let enabled = |v: &mut DocumentView| {
+        v.themes()
+            .unwrap()
+            .border_widths
+            .iter()
+            .map(|c| (c.eighths, c.enabled))
+            .collect::<Vec<_>>()
+    };
+    let all = [
+        (2, true),
+        (4, true),
+        (6, true),
+        (8, true),
+        (12, true),
+        (18, true),
+        (24, true),
+        (36, true),
+        (48, true),
+    ];
+    let floored = [
+        (2, false),
+        (4, false),
+        (6, false),
+        (8, false),
+        (12, true),
+        (18, true),
+        (24, true),
+        (36, true),
+        (48, true),
+    ];
+    let standing = |v: &mut DocumentView| {
+        v.themes()
+            .unwrap()
+            .border_standing
+            .expect("uniform box stands")
+    };
+
+    // No border, then another style at a
+    // thinner width: every width enabled,
+    // and the thinner width paints as
+    // recorded beside the style.
+    let mut v = view("Body text");
+    assert_eq!(enabled(&mut v), all, "no border disables nothing");
+    assert!(v.apply_page_border_style("dashed").unwrap());
+    assert!(v.apply_page_border_width(4).unwrap());
+    assert_eq!(enabled(&mut v), all, "dashed at 0.5 pt disables nothing");
+
+    // Laying Thick over it floors at
+    // 1.5 pt and disables the four widths
+    // under the floor — exactly the ones
+    // the act refuses, with nothing
+    // changed and redo kept.
+    assert!(v.apply_page_border_style("thick").unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!((box_.style.as_str(), box_.width), ("thick", 1.5));
+    assert_eq!(enabled(&mut v), floored, "Thick disables sub-floor widths");
+    let revision = v.content_revision();
+    for eighths in [2, 4, 6, 8] {
+        let err = v.apply_page_border_width(eighths).unwrap_err();
+        assert!(err.contains("at least 1.5 pt"), "{eighths}: {err}");
+    }
+    assert_eq!(v.content_revision(), revision, "refusals change nothing");
+    // At and above the floor the widths
+    // stand enabled and take effect.
+    assert!(v.apply_page_border_width(24).unwrap());
+    assert_eq!(standing(&mut v).width, 3.0);
+    assert_eq!(enabled(&mut v), floored, "Thick at 3 pt still floors");
+
+    // Moving the style off Thick
+    // re-enables the thinner widths, and
+    // one then paints as recorded.
+    assert!(v.apply_page_border_style("dashed").unwrap());
+    assert_eq!(enabled(&mut v), all, "leaving Thick re-enables");
+    assert!(v.apply_page_border_width(4).unwrap());
+    let box_ = standing(&mut v);
+    assert_eq!((box_.style.as_str(), box_.width), ("dashed", 0.5));
+    // Undo walks the enablement with the
+    // standing: back over the width act
+    // dashed stands at 3 pt enabled, back
+    // over the style act Thick stands
+    // floored, redo returns.
+    v.undo().unwrap();
+    assert_eq!(enabled(&mut v), all);
+    v.undo().unwrap();
+    assert_eq!(standing(&mut v).style, "thick");
+    assert_eq!(enabled(&mut v), floored, "undo to Thick re-disables");
+    v.redo().unwrap();
+    assert_eq!(enabled(&mut v), all, "redo off Thick re-enables");
+
+    // An imported Thick recorded under
+    // the floor stands disabled the same
+    // way, though it paints 1.5 pt.
+    use wordcraft_engine::doc::props::{Border, BorderStyle, Borders};
+    let mut thin = view("Body text");
+    let end = thin.session.doc.sections()[0].0;
+    thin.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::Thick,
+        width: 0.5,
+        color: None,
+        space: 24.0,
+    }));
+    assert_eq!(standing(&mut thin).effective_width, 1.5);
+    assert_eq!(enabled(&mut thin), floored, "imported thin Thick floors");
+
+    // A recorded Thick that paints
+    // nothing (zero width) disables them
+    // too — the width act keeps the Thick
+    // style, so a sub-floor pick still
+    // could not paint as recorded — while
+    // a width at the floor revives it.
+    let mut invisible = view("Body text");
+    let end = invisible.session.doc.sections()[0].0;
+    invisible.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::Thick,
+        width: 0.0,
+        color: None,
+        space: 24.0,
+    }));
+    assert!(!standing(&mut invisible).visible);
+    assert_eq!(enabled(&mut invisible), floored, "invisible Thick floors");
+    assert!(invisible.apply_page_border_width(4).is_err());
+    assert!(invisible.apply_page_border_width(12).unwrap());
+    let box_ = standing(&mut invisible);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.visible),
+        ("thick", 1.5, true)
+    );
+
+    // A mixed record carrying Thick —
+    // inner borders beside the box —
+    // disables nothing: a width act
+    // replaces it whole in Single, so the
+    // thinner width paints as recorded.
+    let mut mixed = view("Body text");
+    let end = mixed.session.doc.sections()[0].0;
+    let line = Border {
+        style: BorderStyle::Thick,
+        width: 3.0,
+        color: None,
+        space: 24.0,
+    };
+    mixed.session.doc.section_mut(end).page_borders = Some(Borders {
+        between: Some(line),
+        ..Borders::box_(line)
+    });
+    assert_eq!(mixed.themes().unwrap().border_standing, None);
+    assert_eq!(enabled(&mut mixed), all, "mixed Thick disables nothing");
+    assert!(mixed.apply_page_border_width(4).unwrap());
+    let box_ = standing(&mut mixed);
+    assert_eq!((box_.style.as_str(), box_.width), ("single", 0.5));
+}
+
+#[test]
 fn watermark_authored_size_stands_beside_every_act() {
     // Batch 55 (Dot PR #71 P3): an authored
     // watermark size — the box the text is
