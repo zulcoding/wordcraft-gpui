@@ -27561,7 +27561,7 @@ mod tests {
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             None
         );
@@ -27571,7 +27571,7 @@ mod tests {
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             None
         );
@@ -27581,7 +27581,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             None
         );
@@ -27591,7 +27591,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27631,6 +27631,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27638,7 +27639,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -27678,6 +27679,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27685,7 +27687,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27725,6 +27727,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27732,7 +27735,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27772,6 +27775,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27779,7 +27783,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27819,6 +27823,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
     }
@@ -27927,6 +27932,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -27982,6 +27988,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -28075,6 +28082,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -28492,6 +28500,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         assert_eq!(
@@ -29427,7 +29436,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -29467,6 +29476,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
     }
@@ -29919,7 +29929,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -29956,7 +29966,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -30335,7 +30345,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -30775,7 +30785,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -31106,7 +31116,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -31268,7 +31278,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -31487,7 +31497,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -31991,7 +32001,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -32235,7 +32245,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -32466,7 +32476,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -32632,7 +32642,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -32810,7 +32820,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -32989,7 +32999,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -33155,7 +33165,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -33383,7 +33393,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -33519,7 +33529,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -33660,7 +33670,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -33807,7 +33817,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -34158,7 +34168,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -34510,7 +34520,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -34686,7 +34696,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -34935,7 +34945,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -35091,7 +35101,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -35267,7 +35277,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -35468,7 +35478,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -35849,7 +35859,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -36784,7 +36794,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -37100,7 +37110,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false,
+            true, false, false, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);
