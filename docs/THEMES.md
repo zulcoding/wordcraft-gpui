@@ -105,9 +105,16 @@ stands at the click.
   re-apply after, so name, fonts, and accent
   stand as they were (the accent's re-apply is
   why Basic/Minimalist heading colour is the
-  accent's, and Shaded's Heading 1 shading and
-  text both take the accent in the engine as it
-  stands). The set already carried whole is a
+  accent's). Shaded's Heading 1 stands white
+  text on the accent shading — the bridge holds
+  that foreground inside the same act, across
+  colours and theme re-applies, where the
+  engine's accent re-apply alone would colour
+  the text to its own fill (Dot PR #67 P2); a
+  set that clears the shading clears that with
+  it, and a user's own shading at another
+  colour is never moved. The set already
+  carried whole is a
   no-op; each real apply is one undo step, held
   to the set's defining mark on the styles.
 - **Reload** (Enter) re-reads the theme state as

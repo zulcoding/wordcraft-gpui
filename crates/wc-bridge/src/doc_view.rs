@@ -15493,7 +15493,7 @@ impl DocumentView {
         if state.current == name {
             return Ok(false);
         }
-        self.run("design.theme", serde_json::json!({ "name": name }))?;
+        self.design_act("design.theme", serde_json::json!({ "name": name }))?;
         // The engine sets the name it applied; if it
         // reports another, say so plainly — the
         // document did change, so this must never
@@ -15525,16 +15525,72 @@ impl DocumentView {
     /// tracked change, as `run` does for a
     /// mutating non-navigation command; a no-op
     /// keeps it.
+    ///
+    /// Shaded legibility (Dot PR #67 P2): the
+    /// engine's style-set overlay shades
+    /// Heading 1 in the accent with white text,
+    /// then its accent re-apply recolours the
+    /// heading text to that same accent —
+    /// glyph on identical fill, unreadable.
+    /// The correction stands inside the same
+    /// act, before the no-op judgement, so one
+    /// undo step restores the previous
+    /// appearance whole: a shaded Heading 1
+    /// (shading standing at the accent with
+    /// white text, or the Shaded set just
+    /// applied) keeps its shading at the accent
+    /// as it now stands and its text white,
+    /// across colours, fonts, theme, and set
+    /// re-applies alike. A set that clears the
+    /// shading clears the correction with it,
+    /// and a user's own shading at another
+    /// colour is never moved.
     fn design_act(&mut self, id: &str, params: serde_json::Value) -> Result<bool, String> {
         self.note_merge_preview_history();
         let before_doc = self.session.doc.clone();
         let before_sel = self.session.sel.clone();
         let before_target = self.change_target.clone();
+        let shaded_standing = {
+            let settings = &self.session.doc.settings;
+            let accent = settings.theme_colors.get(4).copied();
+            self.session.doc.styles.get("Heading1").is_some_and(|st| {
+                st.para.shading.is_some()
+                    && st.para.shading == accent
+                    && st.chr.color
+                        == Some(wordcraft_engine::doc::props::TextColor::Rgb(
+                            wordcraft_engine::doc::props::Rgb::WHITE,
+                        ))
+            })
+        };
         if let Err(e) = self.session.run(id, &params) {
             if self.session.sel != before_sel {
                 self.change_target = None;
             }
             return Err(e.to_string());
+        }
+        if shaded_standing
+            || (id == "design.styleSet"
+                && params.get("name").and_then(serde_json::Value::as_str) == Some("shaded"))
+        {
+            let accent = self.session.doc.settings.theme_colors.get(4).copied();
+            let styles = std::sync::Arc::make_mut(&mut self.session.doc.styles);
+            if let Some(heading) = styles.get_mut("Heading1")
+                && heading.para.shading.is_some()
+            {
+                if shaded_standing && let Some(accent) = accent {
+                    heading.para.shading = Some(accent);
+                }
+                if heading.chr.color
+                    == heading
+                        .para
+                        .shading
+                        .map(wordcraft_engine::doc::props::TextColor::Rgb)
+                {
+                    heading.chr.color = Some(wordcraft_engine::doc::props::TextColor::Rgb(
+                        wordcraft_engine::doc::props::Rgb::WHITE,
+                    ));
+                }
+            }
         }
         if before_doc.same_content(&self.session.doc) && self.session.sel == before_sel {
             // Nothing stood differently: the
@@ -15680,11 +15736,16 @@ impl DocumentView {
             "minimalist" => heading.is_some_and(|st| st.chr.caps == Some(true)),
             "title" => title.is_some_and(|st| st.chr.size == Some(36.0)),
             // Default is the plain built-in sheet:
-            // no set mark stands on Heading 1.
+            // no set mark stands on Heading 1 —
+            // not Casual's italic, Shaded's
+            // shading, Lines' bottom border, or
+            // Centered's alignment (Dot PR #67 P3).
             _ => heading.is_some_and(|st| {
                 st.chr.caps != Some(true)
                     && st.chr.italic != Some(true)
                     && st.para.shading.is_none()
+                    && st.para.align != Some(wordcraft_engine::doc::Align::Center)
+                    && !st.para.borders.as_ref().is_some_and(|b| b.bottom.is_some())
             }),
         };
         if !marked {

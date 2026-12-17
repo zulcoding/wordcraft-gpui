@@ -455,3 +455,116 @@ fn protected_document_refuses_design_acts() {
     v.session.doc.settings.protection = None;
     assert!(v.apply_theme_colors("Studio").unwrap());
 }
+
+#[test]
+fn shaded_heading_stays_readable_across_design_acts() {
+    // Batch 50 (Dot PR #67 P2): Shaded shades
+    // Heading 1 in the accent; the text stands
+    // white on that fill in the rendered scene,
+    // across colours and theme re-applies, and
+    // Undo restores the previous appearance.
+    use crate::page_scene::OpKind;
+    let mut v = view("A heading\n\nBody text");
+    v.set_paragraph_selection_bytes(0, 0);
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    let heading = |v: &DocumentView| {
+        let st = v.session.doc.styles.get("Heading1").unwrap();
+        (st.para.shading, st.chr.color)
+    };
+    let white = Some(wordcraft_engine::doc::props::TextColor::Rgb(
+        wordcraft_engine::doc::props::Rgb::WHITE,
+    ));
+    let craft = wordcraft_engine::doc::props::Rgb(0x15, 0x60, 0x82);
+    let studio = wordcraft_engine::doc::props::Rgb(0x8C, 0x2F, 0x39);
+
+    assert!(v.apply_style_set("shaded").unwrap());
+    assert_eq!(heading(&v), (Some(craft), white));
+    // The rendered scene: an accent fill and
+    // white glyphs stand on the page.
+    let scene = v.scene(0).expect("first page scene");
+    assert!(
+        scene.ops.iter().any(|op| matches!(
+            &op.kind,
+            OpKind::Fill(fill)
+                if (fill.color.r, fill.color.g, fill.color.b)
+                    == (craft.0, craft.1, craft.2)
+        )),
+        "accent shading fill paints"
+    );
+    assert!(
+        scene
+            .glyph_runs()
+            .any(|run| { (run.color.r, run.color.g, run.color.b) == (0xFF, 0xFF, 0xFF) }),
+        "white heading glyphs paint"
+    );
+
+    // Re-applying Shaded whole is a no-op.
+    let revision = v.content_revision();
+    assert!(!v.apply_style_set("shaded").unwrap());
+    assert_eq!(v.content_revision(), revision);
+    assert_eq!(heading(&v), (Some(craft), white));
+
+    // Colours while shaded: shading follows the
+    // new accent, text stays white; Undo
+    // restores the Craft shading whole.
+    assert!(v.apply_theme_colors("Studio").unwrap());
+    assert_eq!(heading(&v), (Some(studio), white));
+    v.undo().unwrap();
+    assert_eq!(heading(&v), (Some(craft), white));
+    v.redo().unwrap();
+    assert_eq!(heading(&v), (Some(studio), white));
+
+    // A whole theme while shaded likewise.
+    assert!(v.apply_theme("Gallery").unwrap());
+    let gallery = wordcraft_engine::doc::props::Rgb(0x22, 0x22, 0x22);
+    assert_eq!(heading(&v), (Some(gallery), white));
+
+    // A set that clears the shading clears the
+    // correction: text takes the accent on no
+    // fill, readable as an ordinary heading.
+    assert!(v.apply_style_set("default").unwrap());
+    assert_eq!(
+        heading(&v),
+        (
+            None,
+            Some(wordcraft_engine::doc::props::TextColor::Rgb(gallery))
+        )
+    );
+}
+
+#[test]
+fn default_set_clears_lines_and_centered_marks() {
+    // Batch 50 (Dot PR #67 P3): Default after
+    // Lines/Centered leaves neither the bottom
+    // border nor the alignment standing.
+    let mut v = view("A heading\n\nBody text");
+    assert!(v.apply_style_set("lines").unwrap());
+    assert!(
+        v.session
+            .doc
+            .styles
+            .get("Heading1")
+            .unwrap()
+            .para
+            .borders
+            .as_ref()
+            .is_some_and(|b| b.bottom.is_some())
+    );
+    assert!(v.apply_style_set("default").unwrap());
+    let heading = v.session.doc.styles.get("Heading1").unwrap();
+    assert!(
+        !heading
+            .para
+            .borders
+            .as_ref()
+            .is_some_and(|b| b.bottom.is_some()),
+        "Lines border cleared"
+    );
+    assert!(v.apply_style_set("centered").unwrap());
+    assert!(v.apply_style_set("default").unwrap());
+    assert_ne!(
+        v.session.doc.styles.get("Heading1").unwrap().para.align,
+        Some(wordcraft_engine::doc::Align::Center),
+        "Centered alignment cleared"
+    );
+}
