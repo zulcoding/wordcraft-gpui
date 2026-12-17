@@ -493,6 +493,24 @@ fn design_choices_the_panel_does_not_offer_are_refused() {
         let err = v.apply_watermark(Some(text)).unwrap_err();
         assert!(err.contains("nothing changed"), "{text:?}: {err}");
     }
+    // A watermark colour outside the
+    // offered palette refuses (batch 54),
+    // and layout or colour with no
+    // watermark standing refuses rather
+    // than recording a blank one.
+    for rgb in [0x12_3ABC, 0xFF_0000, 0x00_0000] {
+        let err = v.apply_watermark_color(rgb).unwrap_err();
+        assert!(err.contains("nothing changed"), "{rgb:06X}: {err}");
+    }
+    for err in [
+        v.apply_watermark_layout(true).unwrap_err(),
+        v.apply_watermark_layout(false).unwrap_err(),
+        v.apply_watermark_color(0xC0_0000).unwrap_err(),
+    ] {
+        assert!(err.contains("nothing changed"), "{err}");
+        assert!(err.contains("no watermark stands"), "{err}");
+    }
+    assert_eq!(v.themes().unwrap().watermark, None);
     // A font-size step outside the offered
     // steps refuses (batch 53), zero and
     // larger steps alike — the engine would
@@ -1441,6 +1459,227 @@ fn watermark_paints_under_the_body_and_stands_honest() {
 }
 
 #[test]
+fn watermark_layout_and_colour_paint_under_the_body() {
+    // Batch 54 (engine `design.watermark`
+    // diagonal/colour forms): the standing
+    // watermark lays out diagonal or
+    // horizontal and takes an offered
+    // colour, each act moving that field
+    // alone — text, font, and transparency
+    // stand — and the consumer is the
+    // page: the slot ink's own bounding
+    // box turns with the layout and its
+    // channels stand in the colour's
+    // order, never a row claiming a paint
+    // the page does not show.
+    use crate::page_scene::{OpKind, SlotKind};
+    let mut v = view("Body text\nMore body");
+    v.set_paragraph_selection_bytes(2, 2);
+    let selection = v.paragraph_selection_bytes();
+    let state = v.themes().unwrap();
+    assert_eq!(
+        state
+            .watermark_colors
+            .iter()
+            .map(|c| (c.name.as_str(), c.rgb))
+            .collect::<Vec<_>>(),
+        [
+            ("Silver", 0xC0_C0C0),
+            ("Gray", 0x80_8080),
+            ("Blue", 0x2E_75B6),
+            ("Red", 0xC0_0000)
+        ]
+    );
+    // The ink as it paints: bounding box
+    // of the slot raster's inked pixels
+    // and its strongest pixel (premultiplied
+    // BGRA), bound to this watermark's own
+    // slot under the body.
+    let ink = |v: &mut DocumentView| {
+        let scene = v.scene(0).expect("page scene");
+        let slot = match scene.ops.first().map(|op| &op.kind) {
+            Some(OpKind::RasterSlot(slot)) if slot.kind == SlotKind::Watermark => slot.clone(),
+            _ => panic!("watermark slot at z-index 0"),
+        };
+        let (w, h, px) = v.slot_raster(0, &slot, 1.0).expect("watermark raster");
+        let pixels: Vec<&[u8; 4]> = px.as_chunks::<4>().0.iter().collect();
+        let inked: Vec<(usize, usize, &[u8; 4])> = pixels
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[3] > 0)
+            .map(|(index, p)| (index % w as usize, index / w as usize, *p))
+            .collect();
+        assert!(!inked.is_empty(), "watermark ink paints");
+        let box_w = inked.iter().map(|(x, ..)| x).max().unwrap()
+            - inked.iter().map(|(x, ..)| x).min().unwrap()
+            + 1;
+        let box_h = inked.iter().map(|(_, y, _)| y).max().unwrap()
+            - inked.iter().map(|(_, y, _)| y).min().unwrap()
+            + 1;
+        let strongest = **inked
+            .iter()
+            .map(|(_, _, p)| p)
+            .max_by_key(|p| p[3])
+            .unwrap();
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        (box_w, box_h, strongest)
+    };
+
+    assert!(v.apply_watermark(Some("DRAFT")).unwrap());
+    let (diag_w, diag_h, silver) = ink(&mut v);
+    assert!(
+        silver[0] == silver[1] && silver[1] == silver[2],
+        "default silver ink channels stand equal: {silver:?}"
+    );
+
+    // Horizontal: the same text's ink lies
+    // wide and level; the record beside
+    // the layout stands whole.
+    assert!(v.apply_watermark_layout(false).unwrap());
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.text, "DRAFT");
+    assert!(!standing.diagonal);
+    assert_eq!(standing.color, 0xC0_C0C0);
+    assert!(standing.semitransparent);
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "layout does not move the selection"
+    );
+    let (level_w, level_h, _) = ink(&mut v);
+    assert!(
+        level_w > level_h * 2,
+        "horizontal ink stands wide: {level_w}x{level_h}"
+    );
+    assert!(
+        diag_h > level_h * 2,
+        "diagonal ink stood tall beside it: {diag_w}x{diag_h} vs {level_w}x{level_h}"
+    );
+
+    // Standing layout whole: a no-op
+    // keeping redo, over the redo the
+    // layout undo left standing.
+    v.undo().unwrap();
+    assert!(
+        v.themes().unwrap().watermark.expect("stands").diagonal,
+        "undo restores the diagonal layout"
+    );
+    let revision = v.content_revision();
+    assert!(!v.apply_watermark_layout(true).unwrap());
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "no-op layout keeps redo");
+    v.redo().unwrap();
+    assert!(!v.themes().unwrap().watermark.expect("stands").diagonal);
+
+    // Blue: the ink channels stand in
+    // blue's own order (BGRA blue over
+    // green over red), semitransparent
+    // strength standing.
+    assert!(v.apply_watermark_color(0x2E_75B6).unwrap());
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.color, 0x2E_75B6);
+    assert!(!standing.diagonal, "colour act leaves the layout");
+    assert_eq!(standing.text, "DRAFT");
+    let (_, _, blue) = ink(&mut v);
+    assert!(
+        blue[0] > blue[1] && blue[1] > blue[2] && blue[3] <= 90,
+        "semitransparent blue ink in channel order: {blue:?}"
+    );
+    // Standing colour whole: no-op.
+    let revision = v.content_revision();
+    assert!(!v.apply_watermark_color(0x2E_75B6).unwrap());
+    assert_eq!(v.content_revision(), revision);
+
+    // A protected document refuses both
+    // acts through the engine guard, the
+    // standing record unmoved.
+    v.session.doc.settings.protection = Some("readOnly".into());
+    for err in [
+        v.apply_watermark_layout(true).unwrap_err(),
+        v.apply_watermark_color(0xC0_0000).unwrap_err(),
+    ] {
+        assert!(err.contains("protected"), "{err}");
+    }
+    v.session.doc.settings.protection = None;
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert!(!standing.diagonal && standing.color == 0x2E_75B6);
+
+    // The layout and colour are document
+    // state, not panel state: they save
+    // to .docx and stand on reopen,
+    // painting as they stood.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch54-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("watermark-layout.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    let standing = reopened.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.text, "DRAFT");
+    assert!(!standing.diagonal, "horizontal stands on reopen");
+    assert_eq!(standing.color, 0x2E_75B6, "blue stands on reopen");
+    let (box_w, box_h, blue) = ink(&mut reopened);
+    assert!(
+        box_w > box_h * 2 && blue[0] > blue[1] && blue[1] > blue[2],
+        "reopened ink paints level and blue: {box_w}x{box_h} {blue:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // An imported custom watermark keeps
+    // its text, font, and opacity beside
+    // either act; a colour outside the
+    // palette standing on it matches no
+    // offered colour until one is picked.
+    let mut custom = view("Body text");
+    custom.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "Custom".into(),
+        font: "Georgia".into(),
+        color: wordcraft_engine::doc::props::Rgb(0x12, 0x3A, 0xBC),
+        diagonal: false,
+        semitransparent: false,
+        size: None,
+    });
+    let state = custom.themes().unwrap();
+    assert!(
+        !state.watermark_colors.iter().any(|c| c.rgb == 0x12_3ABC),
+        "imported colour matches no button"
+    );
+    assert!(custom.apply_watermark_layout(true).unwrap());
+    assert!(custom.apply_watermark_color(0xC0_0000).unwrap());
+    let standing = custom.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.text, "Custom");
+    assert_eq!(standing.font, "Georgia");
+    assert!(!standing.semitransparent);
+    assert!(standing.diagonal && standing.color == 0xC0_0000);
+    let (_, _, red) = ink(&mut custom);
+    assert!(
+        red[2] > red[1] + 50 && red[3] > 150,
+        "opaque red ink paints (BGRA red channel): {red:?}"
+    );
+
+    // A blank watermark paints nothing,
+    // so neither act runs on it — and
+    // neither records anything beside it.
+    let mut blank = view("Body text");
+    blank.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "  ".into(),
+        ..Default::default()
+    });
+    for err in [
+        blank.apply_watermark_layout(false).unwrap_err(),
+        blank.apply_watermark_color(0xC0_0000).unwrap_err(),
+    ] {
+        assert!(err.contains("blank"), "{err}");
+        assert!(err.contains("nothing changed"), "{err}");
+    }
+    assert_eq!(
+        blank.themes().unwrap().watermark.map(|wm| wm.text),
+        Some("  ".into()),
+        "blank record stands as stored"
+    );
+    assert!(!blank.can_undo(), "blank refusals add no undo step");
+}
+
+#[test]
 fn font_scale_steps_every_style_and_moves_the_layout() {
     // Batch 53 (engine
     // `design.scaleFontSizes`): the offered
@@ -1499,17 +1738,54 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
     );
     assert_eq!(state.font_size_standing, "Normal 12 pt · Heading 1 20 pt");
 
-    // Scene glyph sizes as they paint: the
-    // heading, the body, and the direct
-    // words each at their own size.
+    // Scene glyph sizes as they paint, bound
+    // to the line and run that carry them
+    // (Dot PR #70 P3): runs grouped by their
+    // baseline, lines top to bottom, runs
+    // left to right within a line — the
+    // heading line, the body line, then the
+    // direct words beside the words that
+    // follow them at the body size. A bare
+    // sorted set of sizes would pass with
+    // the heading and body sizes swapped,
+    // or the direct size on the wrong run;
+    // this pairing cannot.
     let glyph_sizes = |v: &mut DocumentView| {
         let scene = v.scene(0).expect("first page scene");
-        let mut sizes: Vec<f32> = scene.glyph_runs().map(|run| run.size).collect();
-        sizes.sort_by(f32::total_cmp);
-        sizes.dedup();
-        sizes
+        let mut runs: Vec<(f32, f32, f32)> = scene
+            .glyph_runs()
+            .filter_map(|run| {
+                run.glyphs
+                    .first()
+                    .map(|(_, x, baseline)| (*baseline, *x, run.size))
+            })
+            .collect();
+        runs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        let mut lines: Vec<Vec<f32>> = Vec::new();
+        let mut line_baseline: Option<f32> = None;
+        for (baseline, _, size) in runs {
+            if line_baseline.is_none_or(|standing| (baseline - standing).abs() > 0.5) {
+                lines.push(Vec::new());
+                line_baseline = Some(baseline);
+            }
+            // Consecutive runs at one size on
+            // a line stand as that size once:
+            // a font-fallback split inside the
+            // heading is not a second size,
+            // and the direct run beside the
+            // body run still stands apart.
+            let line = lines.last_mut().expect("line stands");
+            if line.last() != Some(&size) {
+                line.push(size);
+            }
+        }
+        lines
     };
-    assert_eq!(glyph_sizes(&mut v), [12.0, 20.0, 24.0]);
+    assert_eq!(
+        glyph_sizes(&mut v),
+        [vec![20.0], vec![12.0], vec![24.0, 12.0]],
+        "heading, body, and direct runs at their own sizes"
+    );
 
     assert!(v.apply_font_scale(2).unwrap());
     let state = v.themes().unwrap();
@@ -1524,7 +1800,11 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
     // The consumer: body and heading glyphs
     // paint 2 pt larger; the direct 24 pt
     // words stand where the hand put them.
-    assert_eq!(glyph_sizes(&mut v), [14.0, 22.0, 24.0]);
+    assert_eq!(
+        glyph_sizes(&mut v),
+        [vec![22.0], vec![14.0], vec![24.0, 14.0]],
+        "heading and body lines stepped, direct run standing"
+    );
     let custom = v.session.doc.styles.get("Big").unwrap();
     assert_eq!(custom.chr.size, Some(22.0), "custom style size moves");
     assert_eq!(custom.chr.size_cs, Some(24.0), "complex-script size moves");
@@ -1542,7 +1822,11 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
         v.themes().unwrap().font_size_standing,
         "Normal 12 pt · Heading 1 20 pt"
     );
-    assert_eq!(glyph_sizes(&mut v), [12.0, 20.0, 24.0]);
+    assert_eq!(
+        glyph_sizes(&mut v),
+        [vec![20.0], vec![12.0], vec![24.0, 12.0]],
+        "undo restores each line's own size"
+    );
     v.redo().unwrap();
     assert_eq!(
         v.themes().unwrap().font_size_standing,
@@ -1571,7 +1855,11 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
         "Normal 13 pt · Heading 1 21 pt",
         "the stepped sizes stand whole on reopen"
     );
-    assert_eq!(glyph_sizes(&mut reopened), [13.0, 21.0, 24.0]);
+    assert_eq!(
+        glyph_sizes(&mut reopened),
+        [vec![21.0], vec![13.0], vec![24.0, 13.0]],
+        "reopened lines paint at the stepped sizes, direct standing"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 
     // At the 1 pt floor a step down can

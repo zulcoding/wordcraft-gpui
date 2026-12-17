@@ -240,6 +240,13 @@ pub struct ThemeState {
     /// colour, font, and transparency stand,
     /// as the engine command leaves them.
     pub watermarks: Vec<String>,
+    /// The watermark colours the panel offers
+    /// (batch 54): name and `0xRRGGBB`. A
+    /// standing colour outside this palette
+    /// (imported, or set elsewhere) stands
+    /// exactly as stored and matches no
+    /// button, though it still paints.
+    pub watermark_colors: Vec<PageColorChoice>,
     /// The font-size steps the panel offers
     /// (batch 53, engine
     /// `design.scaleFontSizes`): points added
@@ -367,6 +374,15 @@ const SPACING: &[(&str, &str, f32, f32, f32)] = &[
 /// colour outside this palette (imported, or
 /// set elsewhere) stands as stored and
 /// matches no button. No Color is separate.
+const PAGE_COLORS: &[(&str, u32)] = &[
+    ("White", 0xFF_FFFF),
+    ("Pale yellow", 0xFF_F2CC),
+    ("Pale green", 0xE2_EFDA),
+    ("Pale blue", 0xDE_EAF6),
+    ("Pale pink", 0xFC_E4EC),
+    ("Light gray", 0xF2_F2F2),
+];
+
 /// The watermark texts the panel offers
 /// (batch 52): the six the engine's own
 /// Design gallery carries. Free text is not
@@ -400,13 +416,21 @@ const WATERMARKS: &[&str] = &[
 /// run formatting stands.
 const FONT_SCALES: &[(i32, &str)] = &[(-2, "-2 pt"), (-1, "-1 pt"), (1, "+1 pt"), (2, "+2 pt")];
 
-const PAGE_COLORS: &[(&str, u32)] = &[
-    ("White", 0xFF_FFFF),
-    ("Pale yellow", 0xFF_F2CC),
-    ("Pale green", 0xE2_EFDA),
-    ("Pale blue", 0xDE_EAF6),
-    ("Pale pink", 0xFC_E4EC),
-    ("Light gray", 0xF2_F2F2),
+/// The watermark colours the panel offers
+/// (batch 54, the engine `design.watermark`
+/// colour form): the engine's own default
+/// silver first, then a darker grey and two
+/// colours that stay legible as ink under
+/// the body. The engine command takes any
+/// `RRGGBB`; a colour the panel does not
+/// offer refuses with nothing changed, and
+/// a standing colour outside this palette
+/// stands as stored and matches no button.
+const WATERMARK_COLORS: &[(&str, u32)] = &[
+    ("Silver", 0xC0_C0C0),
+    ("Gray", 0x80_8080),
+    ("Blue", 0x2E_75B6),
+    ("Red", 0xC0_0000),
 ];
 
 /// One style as the Organizer lists it (batch 39,
@@ -15705,6 +15729,13 @@ impl DocumentView {
                 semitransparent: wm.semitransparent,
             }),
             watermarks: WATERMARKS.iter().map(|text| text.to_string()).collect(),
+            watermark_colors: WATERMARK_COLORS
+                .iter()
+                .map(|(name, rgb)| PageColorChoice {
+                    name: name.to_string(),
+                    rgb: *rgb,
+                })
+                .collect(),
             font_scales: FONT_SCALES
                 .iter()
                 .map(|(delta, label)| FontScaleChoice {
@@ -16354,6 +16385,119 @@ impl DocumentView {
             return Err("the engine applied the watermark but it does not stand as \
                  the act left it, or the theme moved beside it — reload the \
                  panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
+    /// Lay the standing watermark out
+    /// diagonal or horizontal (batch 54,
+    /// engine `design.watermark` diagonal
+    /// form): the layout alone moves — the
+    /// text, colour, font, and transparency
+    /// stand as they were, as the engine
+    /// command leaves them — and the page
+    /// paints the turned or level frame
+    /// under the body. The layout already
+    /// standing is an honest no-op keeping
+    /// redo. With no watermark standing, or
+    /// a blank one that paints nothing, the
+    /// act refuses with nothing changed:
+    /// the engine command alone would
+    /// record a blank watermark nobody
+    /// asked for, and a layout nobody can
+    /// see is not an act this panel sells.
+    /// One undo step, held after the act to
+    /// the layout standing and everything
+    /// beside it unmoved; a protected
+    /// document refuses through the engine
+    /// guard.
+    pub fn apply_watermark_layout(&mut self, diagonal: bool) -> Result<bool, String> {
+        self.apply_watermark_format(
+            serde_json::json!({ "diagonal": diagonal }),
+            Some(diagonal),
+            None,
+        )
+    }
+
+    /// Colour the standing watermark one
+    /// offered colour (batch 54, engine
+    /// `design.watermark` colour form): the
+    /// colour alone moves — text, layout,
+    /// font, and transparency stand — and
+    /// the ink under the body paints in it.
+    /// A colour the panel does not offer
+    /// refuses with nothing changed,
+    /// however plausible; the colour
+    /// already standing is an honest no-op
+    /// keeping redo. No watermark, or a
+    /// blank one, refuses as the layout
+    /// act does. One undo step, held after
+    /// the act to the colour standing and
+    /// everything beside it unmoved; a
+    /// protected document refuses through
+    /// the engine guard.
+    pub fn apply_watermark_color(&mut self, rgb: u32) -> Result<bool, String> {
+        if !WATERMARK_COLORS.iter().any(|(_, offered)| *offered == rgb) {
+            return Err(format!(
+                "#{rgb:06X} is not a watermark colour the panel offers — \
+                 nothing changed"
+            ));
+        }
+        self.apply_watermark_format(
+            serde_json::json!({ "color": format!("{rgb:06X}") }),
+            None,
+            Some(rgb),
+        )
+    }
+
+    /// One watermark layout/colour act
+    /// (batch 54) under the standing
+    /// record's guard: a watermark with
+    /// text must stand before either act
+    /// runs, and after it the whole record
+    /// stands as the act left it — the
+    /// moved field at its new value, every
+    /// other field and the theme unmoved —
+    /// or the act reports instead of
+    /// claiming a success the page does
+    /// not paint.
+    fn apply_watermark_format(
+        &mut self,
+        params: serde_json::Value,
+        diagonal: Option<bool>,
+        color: Option<u32>,
+    ) -> Result<bool, String> {
+        let state = self.themes()?;
+        let Some(before) = &state.watermark else {
+            return Err("no watermark stands to lay out or colour — apply a \
+                 watermark text first; nothing changed"
+                .into());
+        };
+        if before.text.trim().is_empty() {
+            return Err("the standing watermark is blank and paints nothing — \
+                 apply a watermark text first; nothing changed"
+                .into());
+        }
+        let before = before.clone();
+        let changed = self.design_act("design.watermark", params)?;
+        let now = self.themes()?;
+        let stands = now.watermark.as_ref().is_some_and(|after| {
+            after.text == before.text
+                && after.diagonal == diagonal.unwrap_or(before.diagonal)
+                && after.color == color.unwrap_or(before.color)
+                && after.font == before.font
+                && after.semitransparent == before.semitransparent
+        });
+        if !stands
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine laid out or coloured the watermark but it does \
+                 not stand as the act left it, or the theme moved beside \
+                 it — reload the panel"
                 .into());
         }
         Ok(changed)
