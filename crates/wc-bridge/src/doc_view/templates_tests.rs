@@ -45,9 +45,11 @@ fn add_style(
 
 /// A real template file on disk: a changed
 /// Heading 1, a custom "Callout" based on a
-/// custom "Box", and a paragraph "Quote" — the
-/// kind-mismatch case against a character
-/// "Quote" in the document. Saved as .docx
+/// custom "Box", and a paragraph "Sidebar" —
+/// the kind-mismatch case against a character
+/// "Sidebar" in the document (no built-in style
+/// carries that name, so the mismatch is the
+/// one the copy meets). Saved as .docx
 /// bytes under a .dotx name, as a template file
 /// stands.
 fn template_file(tag: &str) -> PathBuf {
@@ -77,8 +79,8 @@ fn template_file(tag: &str) -> PathBuf {
     );
     add_style(
         &mut t,
-        "QuotePara",
-        "Quote",
+        "SidebarPara",
+        "Sidebar",
         wordcraft_engine::doc::StyleKind::Paragraph,
         Some("Normal"),
     );
@@ -183,8 +185,8 @@ fn organizer_lists_and_copies_from_a_template_file() {
     let mut v = view("Body text");
     add_style(
         &mut v,
-        "QuoteChar",
-        "Quote",
+        "SidebarChar",
+        "Sidebar",
         wordcraft_engine::doc::StyleKind::Character,
         None,
     );
@@ -231,11 +233,11 @@ fn organizer_lists_and_copies_from_a_template_file() {
     );
     // A same-name style of another kind is
     // skipped, and this document's stands.
-    let quote = row(&file.styles, "Quote").clone();
+    let quote = row(&file.styles, "Sidebar").clone();
     let report = v.copy_style_from(&path, &quote).unwrap();
-    assert_eq!(report.skipped, ["Quote"]);
+    assert_eq!(report.skipped, ["Sidebar"]);
     assert_eq!(
-        v.session.doc.styles.get("QuoteChar").unwrap().kind,
+        v.session.doc.styles.get("SidebarChar").unwrap().kind,
         wordcraft_engine::doc::StyleKind::Character
     );
     // A row that no longer stands as shown
