@@ -21,6 +21,47 @@ fn view(text: &str) -> DocumentView {
     v
 }
 
+/// Scene oracle, localized (batch 51, Dot
+/// PR #67 P3): glyphs of `glyph_rgb` standing
+/// *inside* a fill of `fill_rgb` on page 0 —
+/// baseline within the fill's rect, glyph x
+/// within its span, at heading size. A bare
+/// "some black glyph / some white fill paints"
+/// would pass on body text and page paper
+/// alone; this pairing cannot.
+fn glyphs_on_fill(v: &mut DocumentView, fill_rgb: u32, glyph_rgb: u32) -> bool {
+    use crate::page_scene::OpKind;
+    let scene = v.scene(0).expect("first page scene");
+    let fills: Vec<_> = scene
+        .ops
+        .iter()
+        .filter_map(|op| match &op.kind {
+            OpKind::Fill(fill)
+                if ((u32::from(fill.color.r) << 16)
+                    | (u32::from(fill.color.g) << 8)
+                    | u32::from(fill.color.b))
+                    == fill_rgb =>
+            {
+                Some(fill.rect)
+            }
+            _ => None,
+        })
+        .collect();
+    scene.glyph_runs().any(|run| {
+        ((u32::from(run.color.r) << 16) | (u32::from(run.color.g) << 8) | u32::from(run.color.b))
+            == glyph_rgb
+            && run.size > 14.0
+            && run.glyphs.iter().any(|(_, x, baseline)| {
+                fills.iter().any(|rect| {
+                    *x >= rect.x
+                        && *x <= rect.x + rect.w
+                        && *baseline >= rect.y
+                        && *baseline <= rect.y + rect.h
+                })
+            })
+    })
+}
+
 #[test]
 fn read_offers_the_engines_themes_without_mutating() {
     let mut v = view("A heading\n\nBody text");
@@ -431,6 +472,20 @@ fn design_choices_the_panel_does_not_offer_are_refused() {
         let err = v.apply_style_set(id).unwrap_err();
         assert!(err.contains("nothing changed"), "{id:?}: {err}");
     }
+    // Spacing likewise (batch 51): the engine
+    // reads an unknown value as Default, so a
+    // case variant must refuse here, never
+    // land as another preset.
+    for id in ["Double", "roomy", "", " double"] {
+        let err = v.apply_paragraph_spacing(id).unwrap_err();
+        assert!(err.contains("nothing changed"), "{id:?}: {err}");
+    }
+    // A page colour outside the offered
+    // palette refuses, however plausible.
+    for rgb in [0x12_3ABC, 0x00_0000, 0xFF_0000] {
+        let err = v.apply_page_color(Some(rgb)).unwrap_err();
+        assert!(err.contains("nothing changed"), "{rgb:06X}: {err}");
+    }
     assert_eq!(v.content_revision(), revision);
     assert!(!v.dirty());
     assert!(!v.can_undo());
@@ -446,6 +501,11 @@ fn protected_document_refuses_design_acts() {
         v.apply_theme_colors("Studio").unwrap_err(),
         v.apply_theme_fonts("Georgia", "Georgia").unwrap_err(),
         v.apply_style_set("centered").unwrap_err(),
+        v.apply_paragraph_spacing("double").unwrap_err(),
+        v.apply_page_color(Some(0xFF_F2CC)).unwrap_err(),
+        v.apply_page_color(None).unwrap_err(),
+        v.apply_page_borders(true).unwrap_err(),
+        v.apply_page_borders(false).unwrap_err(),
     ] {
         assert!(err.contains("protected"), "{err}");
     }
@@ -463,7 +523,6 @@ fn shaded_heading_stays_readable_across_design_acts() {
     // white on that fill in the rendered scene,
     // across colours and theme re-applies, and
     // Undo restores the previous appearance.
-    use crate::page_scene::OpKind;
     let mut v = view("A heading\n\nBody text");
     v.set_paragraph_selection_bytes(0, 0);
     v.set_para_style(ParaStyle::Heading1).unwrap();
@@ -479,23 +538,18 @@ fn shaded_heading_stays_readable_across_design_acts() {
 
     assert!(v.apply_style_set("shaded").unwrap());
     assert_eq!(heading(&v), (Some(craft), white));
-    // The rendered scene: an accent fill and
-    // white glyphs stand on the page.
-    let scene = v.scene(0).expect("first page scene");
+    // The rendered scene, localized (batch 51,
+    // Dot PR #67 P3): white heading glyphs
+    // stand inside the accent fill — and no
+    // black heading glyphs stand on it, though
+    // black body glyphs paint elsewhere.
     assert!(
-        scene.ops.iter().any(|op| matches!(
-            &op.kind,
-            OpKind::Fill(fill)
-                if (fill.color.r, fill.color.g, fill.color.b)
-                    == (craft.0, craft.1, craft.2)
-        )),
-        "accent shading fill paints"
+        glyphs_on_fill(&mut v, 0x156082, 0xFF_FFFF),
+        "white heading glyphs on the accent fill"
     );
     assert!(
-        scene
-            .glyph_runs()
-            .any(|run| { (run.color.r, run.color.g, run.color.b) == (0xFF, 0xFF, 0xFF) }),
-        "white heading glyphs paint"
+        !glyphs_on_fill(&mut v, 0x156082, 0x00_0000),
+        "no black heading glyphs on the accent fill"
     );
 
     // Re-applying Shaded whole is a no-op.
@@ -576,7 +630,6 @@ fn shaded_no_op_preserves_history_and_white_accent_reads() {
     // visually empty undo step, redo survives —
     // and a white imported accent takes black
     // shaded text, never white on white.
-    use crate::page_scene::OpKind;
     let mut v = view("A heading\n\nBody text");
     v.set_paragraph_selection_bytes(0, 0);
     v.set_para_style(ParaStyle::Heading1).unwrap();
@@ -631,21 +684,18 @@ fn shaded_no_op_preserves_history_and_white_accent_reads() {
         )),
         "black text on white shading"
     );
-    let scene = v.scene(0).expect("first page scene");
+    // Localized (batch 51, Dot PR #67 P3):
+    // black heading glyphs inside the white
+    // shading fill — body glyphs are black too
+    // but stand outside it, and no white
+    // heading glyph stands on the white fill.
     assert!(
-        scene
-            .glyph_runs()
-            .any(|run| (run.color.r, run.color.g, run.color.b) == (0, 0, 0)),
-        "black heading glyphs paint"
+        glyphs_on_fill(&mut v, 0xFF_FFFF, 0x00_0000),
+        "black heading glyphs on the white shading"
     );
     assert!(
-        scene.ops.iter().any(|op| matches!(
-            &op.kind,
-            OpKind::Fill(fill)
-                if (fill.color.r, fill.color.g, fill.color.b)
-                    == (0xFF, 0xFF, 0xFF)
-        )),
-        "white shading fill paints"
+        !glyphs_on_fill(&mut v, 0xFF_FFFF, 0xFF_FFFF),
+        "no white-on-white heading glyphs"
     );
     // Colours to a dark accent while shaded:
     // shading follows, foreground flips white;
@@ -671,4 +721,334 @@ fn shaded_no_op_preserves_history_and_white_accent_reads() {
             wordcraft_engine::doc::props::Rgb(0, 0, 0)
         ))
     );
+}
+
+#[test]
+fn paragraph_spacing_presets_stand_whole_and_move_layout() {
+    // Batch 51 (engine `design.paragraphSpacing`):
+    // the preset stands whole on the defaults and
+    // every built-in paragraph style, a custom
+    // style stands unmoved, the laid-out glyphs
+    // actually spread, and the standing preset is
+    // an honest no-op that keeps redo.
+    let mut v = view("Alpha\nBeta");
+    let state = v.themes().unwrap();
+    assert_eq!(
+        state
+            .spacing
+            .iter()
+            .map(|s| (s.id.as_str(), s.label.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("default", "Default"),
+            ("none", "No Paragraph Space"),
+            ("compact", "Compact"),
+            ("tight", "Tight"),
+            ("open", "Open"),
+            ("relaxed", "Relaxed"),
+            ("double", "Double"),
+        ]
+    );
+    // A custom paragraph style with its own
+    // spacing: the command never moves it.
+    let custom = wordcraft_engine::doc::Style {
+        id: "MyStyle".into(),
+        name: "My Style".into(),
+        kind: wordcraft_engine::doc::StyleKind::Paragraph,
+        para: wordcraft_engine::doc::props::ParaProps {
+            space_after: Some(24.0),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    std::sync::Arc::make_mut(&mut v.session.doc.styles)
+        .styles
+        .push(custom);
+
+    // Baseline gap between the two paragraphs'
+    // first lines, from the scene glyphs.
+    let gap = |v: &mut DocumentView| {
+        let scene = v.scene(0).expect("first page scene");
+        let mut baselines: Vec<f32> = scene
+            .glyph_runs()
+            .flat_map(|run| run.glyphs.iter().map(|(_, _, y)| *y))
+            .collect();
+        baselines.sort_by(f32::total_cmp);
+        baselines.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert!(baselines.len() >= 2, "two lines laid out: {baselines:?}");
+        baselines[1] - baselines[0]
+    };
+
+    assert!(v.apply_paragraph_spacing("none").unwrap());
+    assert_eq!(
+        v.themes().unwrap().spacing_standing.as_deref(),
+        Some("none")
+    );
+    let tight_gap = gap(&mut v);
+    assert!(v.apply_paragraph_spacing("double").unwrap());
+    assert_eq!(
+        v.themes().unwrap().spacing_standing.as_deref(),
+        Some("double")
+    );
+    let double_gap = gap(&mut v);
+    assert!(
+        double_gap > tight_gap + 8.0,
+        "double spacing spreads the layout: {tight_gap} -> {double_gap}"
+    );
+    // The styles carry the preset; the custom
+    // style and the theme stand.
+    let normal = v.session.doc.styles.get("Normal").unwrap();
+    assert_eq!(
+        normal.para.line_spacing,
+        Some(wordcraft_engine::doc::props::LineSpacing::Multiple(2.0))
+    );
+    assert_eq!(
+        v.session
+            .doc
+            .styles
+            .get("MyStyle")
+            .unwrap()
+            .para
+            .space_after,
+        Some(24.0),
+        "custom style spacing unmoved"
+    );
+    let state = v.themes().unwrap();
+    assert_eq!(state.current, "Craft");
+    assert_eq!(state.accent, Some(0x156082));
+
+    // Standing whole is a no-op keeping redo:
+    // undo to No Paragraph Space, re-apply it,
+    // redo still reapplies Double.
+    v.undo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().spacing_standing.as_deref(),
+        Some("none")
+    );
+    let revision = v.content_revision();
+    assert!(!v.apply_paragraph_spacing("none").unwrap());
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "no-op spacing keeps redo");
+    v.redo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().spacing_standing.as_deref(),
+        Some("double")
+    );
+
+    // One built-in style tweaked away: no
+    // preset stands whole, none is claimed.
+    std::sync::Arc::make_mut(&mut v.session.doc.styles)
+        .get_mut("Normal")
+        .unwrap()
+        .para
+        .space_after = Some(3.0);
+    assert_eq!(v.themes().unwrap().spacing_standing, None);
+}
+
+#[test]
+fn page_color_paints_over_the_screen_tint_and_clears_a_picture() {
+    // Batch 51 (engine `design.pageColor`): the
+    // document colour is the paper the shell
+    // paints, over the screen tint; No Color
+    // hands the paper back to the tint; an
+    // imported colour outside the palette
+    // stands unmatched; a page picture is
+    // stated and cleared by the act, never
+    // silently.
+    let mut v = view("Body text");
+    let state = v.themes().unwrap();
+    assert_eq!(state.page_color, None);
+    assert!(!state.page_picture);
+    assert_eq!(
+        state
+            .page_colors
+            .iter()
+            .map(|c| (c.name.as_str(), c.rgb))
+            .collect::<Vec<_>>(),
+        [
+            ("White", 0xFF_FFFF),
+            ("Pale yellow", 0xFF_F2CC),
+            ("Pale green", 0xE2_EFDA),
+            ("Pale blue", 0xDE_EAF6),
+            ("Pale pink", 0xFC_E4EC),
+            ("Light gray", 0xF2_F2F2),
+        ]
+    );
+    assert_eq!(v.paper_rgb(), 0xFF_FFFF);
+    v.set_paper_choice(PaperChoice::Cream).unwrap();
+    assert_eq!(v.paper_rgb(), 0xFA_F0DC, "screen tint with no page colour");
+
+    assert!(v.apply_page_color(Some(0xFF_F2CC)).unwrap());
+    assert_eq!(v.themes().unwrap().page_color, Some(0xFF_F2CC));
+    assert_eq!(
+        v.paper_rgb(),
+        0xFF_F2CC,
+        "document page colour paints over the tint"
+    );
+    // Standing colour whole: no-op.
+    let revision = v.content_revision();
+    assert!(!v.apply_page_color(Some(0xFF_F2CC)).unwrap());
+    assert_eq!(v.content_revision(), revision);
+
+    assert!(v.apply_page_color(None).unwrap());
+    assert_eq!(v.themes().unwrap().page_color, None);
+    assert_eq!(v.paper_rgb(), 0xFA_F0DC, "No Color returns the tint");
+    v.undo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, Some(0xFF_F2CC));
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, None);
+    // No Color standing whole (no picture
+    // beside it) is a no-op too.
+    assert!(!v.apply_page_color(None).unwrap());
+
+    // An imported colour outside the palette
+    // stands exactly, matches no button, and
+    // still paints.
+    v.session.doc.settings.page_color = Some(wordcraft_engine::doc::props::Rgb(0x12, 0x3A, 0xBC));
+    let state = v.themes().unwrap();
+    assert_eq!(state.page_color, Some(0x12_3ABC));
+    assert!(
+        !state
+            .page_colors
+            .iter()
+            .any(|c| Some(c.rgb) == state.page_color),
+        "imported colour matches no button"
+    );
+    assert_eq!(v.paper_rgb(), 0x12_3ABC);
+
+    // A standing page picture is stated, and
+    // applying a colour clears it in the same
+    // undo step.
+    v.session.doc.settings.page_picture = Some(wordcraft_engine::doc::PagePicture {
+        media: "bg.png".into(),
+        fill_type: "frame".into(),
+        title: String::new(),
+    });
+    assert!(v.themes().unwrap().page_picture);
+    assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    let state = v.themes().unwrap();
+    assert_eq!(state.page_color, Some(0xDE_EAF6));
+    assert!(!state.page_picture, "picture cleared by the act");
+    v.undo().unwrap();
+    let state = v.themes().unwrap();
+    assert_eq!(state.page_color, Some(0x12_3ABC));
+    assert!(state.page_picture, "undo restores colour and picture whole");
+}
+
+#[test]
+fn page_borders_box_draws_on_every_section_and_mixed_stands_honest() {
+    // Batch 51 (engine `design.pageBorders`,
+    // whole document): the standard box draws
+    // as scene lines at 24 pt from the page
+    // edge on every section, a partial or
+    // imported border stands mixed (never
+    // dressed as the box), and either act
+    // replaces it whole in one undo step.
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.session.doc.sections().len(), 2);
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
+    // No borders standing whole: no-op.
+    let revision = v.content_revision();
+    assert!(!v.apply_page_borders(false).unwrap());
+    assert_eq!(v.content_revision(), revision);
+
+    assert!(v.apply_page_borders(true).unwrap());
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::Box);
+    assert!(
+        v.session
+            .doc
+            .sections()
+            .iter()
+            .all(|(_, s)| s.page_borders.is_some()),
+        "box on every section, not the caret's alone"
+    );
+    // The scene draws the box: a vertical line
+    // at x=24 spanning the page height less
+    // the 24 pt inset, and its top edge.
+    let (page_w, page_h) = v.page_size(0);
+    let scene = v.scene(0).expect("first page scene");
+    assert!(
+        scene.lines().any(|line| {
+            (line.x0 - 24.0).abs() < 1.0
+                && (line.x1 - 24.0).abs() < 1.0
+                && (line.y0.min(line.y1) - 24.0).abs() < 1.0
+                && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 1.0
+        }),
+        "left page border line draws"
+    );
+    assert!(
+        scene.lines().any(|line| {
+            (line.y0 - 24.0).abs() < 1.0
+                && (line.y1 - 24.0).abs() < 1.0
+                && (line.x0.min(line.x1) - 24.0).abs() < 1.0
+                && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 1.0
+        }),
+        "top page border line draws"
+    );
+    // Standing box whole: no-op keeping redo.
+    v.undo().unwrap();
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
+    assert!(!v.apply_page_borders(false).unwrap());
+    assert!(v.can_redo(), "no-op borders keep redo");
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::Box);
+
+    // One section's border widened by hand:
+    // mixed, not the standard box.
+    let end = v.session.doc.sections()[0].0;
+    if let Some(borders) = &mut v.session.doc.section_mut(end).page_borders {
+        for side in [
+            &mut borders.top,
+            &mut borders.left,
+            &mut borders.bottom,
+            &mut borders.right,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            side.width = 3.0;
+        }
+    }
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::Mixed);
+    // None replaces the mixed border whole;
+    // undo restores it as it stood.
+    assert!(v.apply_page_borders(false).unwrap());
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
+    let scene = v.scene(0).expect("first page scene");
+    assert!(
+        !scene
+            .lines()
+            .any(|line| (line.x0 - 24.0).abs() < 1.0 && (line.x1 - 24.0).abs() < 1.0),
+        "no page border line after None"
+    );
+    v.undo().unwrap();
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::Mixed);
+}
+
+#[test]
+fn design_page_choices_survive_save_and_reopen() {
+    // Batch 51 consumer check: spacing, page
+    // colour, and page borders are document
+    // state, not panel state — they save to
+    // .docx and stand whole on reopen.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch51-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("design-page.docx");
+    let mut v = view("Alpha\nBeta");
+    assert!(v.apply_paragraph_spacing("relaxed").unwrap());
+    assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    assert!(v.apply_page_borders(true).unwrap());
+    v.save_to(&path).unwrap();
+
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    let state = reopened.themes().unwrap();
+    assert_eq!(state.spacing_standing.as_deref(), Some("relaxed"));
+    assert_eq!(state.page_color, Some(0xDE_EAF6));
+    assert_eq!(state.page_borders, PageBordersStanding::Box);
+    assert_eq!(reopened.paper_rgb(), 0xDE_EAF6);
+    let _ = std::fs::remove_dir_all(&dir);
 }

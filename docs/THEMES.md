@@ -1,10 +1,13 @@
-# Themes (batches 38 and 50)
+# Themes (batches 38, 50, and 51)
 
 A themes panel in the GPUI frontend: Word's
-Design › Themes, Colors, Fonts, and Style Set
+Design › Themes, Colors, Fonts, Style Set,
+Paragraph Spacing, Page Color, and Page Borders
 over the engine's own `design.themes` /
 `design.theme` / `design.themeColors` /
-`design.themeFonts` / `design.styleSet`. No
+`design.themeFonts` / `design.styleSet` /
+`design.paragraphSpacing` / `design.pageColor` /
+`design.pageBorders`. No
 theme table is reimplemented in the bridge or
 shell — the bridge runs the pure list command,
 parses its answer strictly (a list that is not a
@@ -120,6 +123,54 @@ stands at the click.
   carried whole is a
   no-op; each real apply is one undo step, held
   to the set's defining mark on the styles.
+- **Paragraph spacing** (batch 51): Default, No
+  Paragraph Space, Compact, Tight, Open, Relaxed,
+  Double. Applying rewrites the document defaults
+  and every built-in paragraph style to the
+  preset's space before/after and line spacing —
+  custom styles and direct paragraph formatting
+  stand, so the layout moves exactly where those
+  styles govern (pinned by a scene baseline-gap
+  test). A preset is checked only where it stands
+  whole on the defaults and every built-in style;
+  a custom or imported spacing checks nothing,
+  never dressed up as the nearest preset. The
+  engine reads an unknown value as Default, so the
+  bridge runs only an exact offered id — a case
+  variant refuses with nothing changed. Standing
+  whole is a no-op keeping redo; each real apply
+  is one undo step, held after the act to the
+  preset standing whole and the theme unmoved.
+- **Page colour** (batch 51): No Color plus six
+  offered tints (White, Pale yellow, Pale green,
+  Pale blue, Pale pink, Light gray, each shown
+  with its `#RRGGBB`). The document colour is the
+  paper the shell paints, over the Options screen
+  paper tint — the same precedence the engine
+  raster gives the slot background — and No Color
+  hands the paper back to the tint. An imported
+  colour outside the palette stands in the row's
+  own words (`#123ABC`) and matches no button,
+  though it still paints. Applying any colour (or
+  No Color) clears a standing page picture, as
+  the engine command does; the row states a
+  picture where one stands, and one undo restores
+  colour and picture whole. Standing whole is a
+  no-op. Spacing, page colour, and page borders
+  all survive save to `.docx` and reopen, pinned
+  by test.
+- **Page borders** (batch 51): Box or None,
+  whole document, stated on the row — never the
+  caret's section dressed as the document's. Box
+  is the engine command's standard box (single,
+  1 pt, automatic colour, 24 pt from the page
+  edge) on every section, drawn by the layout as
+  scene lines on every page (pinned localized at
+  the 24 pt inset). Checked only where that box
+  (or no borders) stands on every section; mixed
+  or imported borders check neither and say so,
+  and either act replaces them whole in one undo
+  step. Standing whole is a no-op keeping redo.
 - **Reload** (Enter) re-reads the theme state as
   it now stands. Like Recount / Look again it is
   deliberately not pin-gated — it is how a stale
@@ -133,17 +184,25 @@ stands at the click.
   scripts Studio colours and the Georgia pair
   over the Craft name with headings centered by
   the style set, themes panel open with those
-  rows checked (fixture-only harness, same
-  guards as every demo flag).
+  rows checked; `WC_DEMO_BATCH51=1` scripts
+  Relaxed paragraph spacing, a pale yellow page
+  colour painting the page, and the standard page
+  border box, themes panel open with those rows
+  checked (fixture-only harness, same guards as
+  every demo flag).
 
 ## Honest limits
 
 - Built-in themes only: there is no custom-theme
-  creation or import, and no paragraph-spacing,
-  watermark, page-colour, or page-border controls
-  in this panel yet, even though the engine
-  carries them — those are later batches, not
-  buttons that pretend. Templates and the
+  creation or import, and no watermark, effects,
+  scale-font-sizes, or set-as-default controls in
+  this panel yet, even though the engine carries
+  them — those are later batches, not buttons
+  that pretend. Page colour offers the six tints
+  above, not a custom colour picker, and page
+  borders the standard box or none for the whole
+  document, not per-side styles or a single
+  section. Templates and the
   styles Organizer (`tools.templates`,
   `styles.organizer`) are likewise not in this
   batch: they need a file picker and read another
