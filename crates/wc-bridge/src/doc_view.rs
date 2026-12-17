@@ -5575,22 +5575,34 @@ impl DocumentView {
         // An endpoint inside a generated list's entries
         // has no paragraph to survive in: the rebuild
         // deletes the old entries. It moves to the
-        // paragraph after the list, so typing after an
-        // update lands in the text following the table,
-        // never in a stale entry the next update
-        // deletes. With no paragraph after the list
-        // (it ends the document, or a table follows)
-        // the endpoint keeps its probe and falls back
-        // to the clamped engine selection if the probe
-        // goes with the entries.
+        // first paragraph after the list that is not
+        // itself inside a list's entries — the text
+        // following the table, or the first cell when
+        // a table follows — so typing after an update
+        // lands there, never in a stale entry the next
+        // update deletes. When no such paragraph
+        // stands after the list (the entries end the
+        // document) there is no surviving position to
+        // move to, and the update refuses before any
+        // probe is placed rather than falling back to
+        // the engine's pre-rebuild selection path,
+        // which the rebuilt entries have shifted under
+        // it (Dot PR #44, second P2 round).
         let regions = if map_inside_entries {
             self.generated_regions()
         } else {
             Vec::new()
         };
-        let mapped = |pos: &Pos| -> Pos {
+        let inside_entries = |path: &wordcraft_engine::doc::Path, off: usize| {
+            regions.iter().any(|(start_path, start_off, end_path, end_off)| {
+                (path.0.as_slice(), off) > (start_path.0.as_slice(), *start_off)
+                    && (path.0.as_slice(), off) <= (end_path.0.as_slice(), *end_off)
+                    && path != start_path
+            })
+        };
+        let mapped = |pos: &Pos| -> Result<Pos, String> {
             if pos.story != StoryRef::Body || pos.path.depth() != 0 {
-                return pos.clone();
+                return Ok(pos.clone());
             }
             for (start_path, start_off, end_path, end_off) in &regions {
                 let inside = (pos.path.0.as_slice(), pos.off)
@@ -5598,24 +5610,32 @@ impl DocumentView {
                     && (pos.path.0.as_slice(), pos.off) <= (end_path.0.as_slice(), *end_off)
                     && pos.path != *start_path;
                 if inside {
-                    let after = end_path.last() + 1;
-                    if self
-                        .session
-                        .doc
-                        .body
-                        .get(after)
-                        .is_some_and(|block| block.as_para().is_some())
-                    {
-                        return Pos {
+                    let paths = self.session.doc.para_paths(StoryRef::Body);
+                    let after = paths
+                        .iter()
+                        .position(|path| *path == end_path)
+                        .and_then(|end| {
+                            paths[end + 1..]
+                                .iter()
+                                .find(|path| !inside_entries(*path, 0))
+                        });
+                    return match after {
+                        Some(path) => Ok(Pos {
                             story: StoryRef::Body,
-                            path: wordcraft_engine::doc::Path::top(after),
+                            path: path.clone(),
                             off: 0,
-                        };
-                    }
-                    return pos.clone();
+                        }),
+                        None => Err(
+                            "update the table with the caret outside its entries — \
+                             the entries end the document, so there is no text \
+                             after them for the caret to move to; move the caret \
+                             into the main text first"
+                                .into(),
+                        ),
+                    };
                 }
             }
-            pos.clone()
+            Ok(pos.clone())
         };
         let taken: HashSet<String> = self
             .session
@@ -5627,7 +5647,7 @@ impl DocumentView {
         let mut probes: Vec<SelProbe> = Vec::new();
         let mut to_insert: Vec<(usize, Pos, String)> = Vec::new();
         for (index, (is_anchor, pos)) in endpoints.iter().enumerate() {
-            let pos = mapped(pos);
+            let pos = mapped(pos)?;
             if pos.story != StoryRef::Body {
                 probes.push((*is_anchor, None, Some(pos)));
                 continue;
@@ -5671,14 +5691,20 @@ impl DocumentView {
     }
 
     /// Put the selection back where the probes stand
-    /// after a rebuild and take the probes out. An
-    /// endpoint whose probe went with deleted entries
-    /// keeps the engine's selection there, clamped to
-    /// the rebuilt document. Anchor and focus are
-    /// restored independently, so a backward selection
-    /// stays backward however the entries above it
-    /// grew or shrank.
-    fn restore_probed_selection(&mut self, probes: &[SelProbe]) {
+    /// after a rebuild and take the probes out. A
+    /// probe that did not survive the rebuild is an
+    /// error, never a fallback to the engine's
+    /// selection: that path still names the document
+    /// as it stood before the rebuild, and clamping
+    /// it into the rebuilt one lands the caret on
+    /// whatever paragraph the shifted entries left
+    /// there (Dot PR #44, second P2 round). The
+    /// caller restores its snapshot, so the refusal
+    /// changes nothing. Anchor and focus are restored
+    /// independently, so a backward selection stays
+    /// backward however the entries above it grew or
+    /// shrank.
+    fn restore_probed_selection(&mut self, probes: &[SelProbe]) -> Result<(), String> {
         let obj = wordcraft_engine::doc::para::OBJ.len_utf8();
         let bookmarks = self.session.doc.bookmarks();
         let mut found: Vec<(bool, Pos)> = Vec::new();
@@ -5692,12 +5718,11 @@ impl DocumentView {
                         pos.clone()
                     }
                     None => {
-                        let stale = if *is_anchor {
-                            self.session.sel.anchor.clone()
-                        } else {
-                            self.session.sel.focus.clone()
-                        };
-                        self.session.doc.clamp(&stale)
+                        return Err(
+                            "the table of authorities rebuild lost the selection — \
+                             nothing was changed"
+                                .into(),
+                        );
                     }
                 },
                 (None, None) => self.session.doc.clamp(&self.session.sel.focus),
@@ -5744,6 +5769,7 @@ impl DocumentView {
             self.session.sel.focus = self.session.doc.clamp(&focus);
         }
         self.session.touch();
+        Ok(())
     }
 
     /// Body blocks carrying a table-of-authorities
@@ -6101,7 +6127,8 @@ impl DocumentView {
         // leaves the empty head above the heading
         // where an unprobed insert puts the heading
         // in the empty paragraph's place; that head
-        // is taken back out below.
+        // is taken back out below, before any page
+        // numbers are settled on the final structure.
         let empty_para = self
             .session
             .doc
@@ -6118,11 +6145,31 @@ impl DocumentView {
             self.session
                 .run("references.tableOfAuthorities", &serde_json::json!({}))
                 .map_err(|e| e.to_string())?;
-            self.rebuild_authorities_fixpoint()?;
             if empty_para {
+                // Structural cleanup before labels:
+                // the empty head comes out first, then
+                // every generated list rebuilds on the
+                // structure that will stand, and only
+                // then does the fixpoint settle this
+                // table's page numbers. Removing the
+                // head after the fixpoint left the
+                // listed page counting a paragraph the
+                // document no longer had — a mark the
+                // head had pushed across a page
+                // boundary listed the page after the
+                // one it stood on (Dot PR #44, second
+                // P2 round). The extra rebuild is also
+                // what re-settles the other lists,
+                // whose labels the insert computed with
+                // the head still standing.
                 self.remove_authorities_empty_head(&probes);
+                self.session.join_next_undo();
+                self.session
+                    .run("references.updateAuthorities", &serde_json::json!({}))
+                    .map_err(|e| e.to_string())?;
             }
-            self.restore_probed_selection(&probes);
+            self.rebuild_authorities_fixpoint()?;
+            self.restore_probed_selection(&probes)?;
             Ok(())
         })();
         if let Err(e) = attempt {
@@ -6202,13 +6249,19 @@ impl DocumentView {
     /// Rebuild the table of authorities' entries and
     /// page numbers (engine
     /// `references.updateAuthorities`, batch 27),
-    /// wherever the caret is. With no table this is
-    /// `Ok(false)` and changes nothing. The rebuild
-    /// covers every generated list, so a locked or
-    /// unreachable one refuses and mutates nothing.
-    /// The selection stands on the same text after
-    /// the rebuild however the entries above it grew
-    /// or shrank, backward selections included, and
+    /// wherever the caret is — except inside entries
+    /// that end the document, where no text after
+    /// them stands for the caret to move to and the
+    /// update refuses, mutating nothing. With no
+    /// table this is `Ok(false)` and changes nothing.
+    /// The rebuild covers every generated list, so a
+    /// locked or unreachable one refuses and mutates
+    /// nothing. The selection stands on the same text
+    /// after the rebuild however the entries above it
+    /// grew or shrank, backward selections included;
+    /// an endpoint inside the entries moves to the
+    /// first paragraph after them (the following
+    /// table's first cell when a table follows); and
     /// page numbers are rebuilt to the fixpoint the
     /// new entries repaginate to (Dot PR #44 P2; see
     /// [`DocumentView::probe_selection`] and
@@ -6239,7 +6292,7 @@ impl DocumentView {
                 .run("references.updateAuthorities", &serde_json::json!({}))
                 .map_err(|e| e.to_string())?;
             self.rebuild_authorities_fixpoint()?;
-            self.restore_probed_selection(&probes);
+            self.restore_probed_selection(&probes)?;
             Ok(())
         })();
         if let Err(e) = attempt {

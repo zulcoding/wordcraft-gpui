@@ -819,3 +819,264 @@ fn selection_survives_grow_shrink_and_insert_rebuilds() {
     );
     assert_no_probes(&v);
 }
+
+#[test]
+fn empty_paragraph_insert_lists_page_without_the_probe_head() {
+    // The probe split off an empty head above the
+    // heading; removing it after the page numbers
+    // settled listed the page the mark stood on with
+    // the head still standing (Dot PR #44, second P2
+    // round). Calibrate filler so the mark stands on
+    // the last line of page 1 in the finished
+    // document, where one extra empty paragraph above
+    // the heading would push it to page 2: the entry
+    // must list page 1, the page the mark is on.
+    use wordcraft_engine::doc::{Block, Paragraph};
+    let build = |filler: usize| -> (DocumentView, Pos) {
+        let text = (0..filler)
+            .map(|i| format!("Filler {i:02}"))
+            .chain([
+                String::new(),
+                "Smith v. Jones held it.".to_string(),
+                "Tail".to_string(),
+            ])
+            .collect::<Vec<_>>()
+            .join("\n");
+        let mut v = view(&text);
+        let smith = block_of(&v, "Smith v. Jones held");
+        append_object(&mut v, smith, field("TA \\l \"Smith v. Jones\""));
+        v.session.sel = Selection::caret(Pos {
+            story: StoryRef::Body,
+            path: Path::top(smith - 1),
+            off: 0,
+        });
+        assert_eq!(v.insert_authorities().unwrap(), 0);
+        let caret = v.session.sel.focus.clone();
+        (v, caret)
+    };
+    let mut chosen = None;
+    for filler in 0..80 {
+        let (mut v, caret) = build(filler);
+        if actual_page(&mut v, "Smith v. Jones held") != 1 {
+            continue;
+        }
+        // Sensitivity: the same document with the
+        // empty head put back above the heading
+        // repaginates the mark to page 2, so a label
+        // settled before the head came out would say 2.
+        let (mut probe, _) = build(filler);
+        let heading = block_of(&probe, "Table of Authorities");
+        probe
+            .session
+            .doc
+            .insert_block(
+                StoryRef::Body,
+                &Path::top(heading),
+                Block::Para(Paragraph::new()),
+            )
+            .unwrap();
+        probe.session.touch();
+        if actual_page(&mut probe, "Smith v. Jones held") == 2 {
+            chosen = Some((v, caret));
+            break;
+        }
+    }
+    let (mut v, caret) =
+        chosen.expect("fixture never puts the mark on page 1's last line");
+    assert_eq!(actual_page(&mut v, "Smith v. Jones held"), 1);
+    assert!(
+        body_text(&v).contains("Smith v. Jones\t1")
+            && !body_text(&v).contains("Smith v. Jones\t2"),
+        "entry lists the page without the probe head: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+
+    // One undo takes the whole insert back, the extra
+    // rebuild after the head removal included; redo
+    // restores the corrected label.
+    v.undo().unwrap();
+    assert_eq!(v.authorities_state().present, 0);
+    assert_no_probes(&v);
+    v.redo().unwrap();
+    assert_eq!(v.authorities_state().present, 1);
+    assert!(
+        body_text(&v).contains("Smith v. Jones\t1"),
+        "redo restores corrected entry: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+
+    // Typing at the caret the insert left lands after
+    // the table, not in the heading or an entry.
+    v.session.sel = Selection::caret(caret);
+    v.insert_text("MARKER").unwrap();
+    assert!(
+        body_text(&v).contains("MARKER"),
+        "typing lands after the table: {:?}",
+        body_text(&v)
+    );
+    assert!(
+        !body_text(&v).contains("MARKER\t")
+            && !para_text(&v, block_of(&v, "Table of Authorities")).contains("MARKER"),
+        "typing did not land in the heading or an entry: {:?}",
+        body_text(&v)
+    );
+}
+
+#[test]
+fn entry_caret_before_a_table_lands_in_its_first_cell_and_at_doc_end_refuses() {
+    // A table follows the entries: there is no
+    // paragraph after the list at the top level, and
+    // the old fallback kept the engine's pre-rebuild
+    // selection path, which the grown entries had
+    // shifted (Dot PR #44, second P2 round). The
+    // caret moves to the following table's first
+    // cell, and typing lands there.
+    let mut v = view("Smith v. Jones held it.\nDoe v. Roe agreed.\n\nCellHost");
+    v.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+    v.mark_authority_citation("Smith v. Jones").unwrap();
+    let empty = block_of(&v, "CellHost") - 1;
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(empty),
+        off: 0,
+    });
+    v.insert_authorities().unwrap();
+    // A second mark, so the update grows the entries
+    // and shifts every path below them.
+    let doe = block_of(&v, "Doe v. Roe agreed");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(doe),
+        off: 0,
+    });
+    v.set_paragraph_selection_bytes(0, "Doe v. Roe".len());
+    v.mark_authority_citation("Doe v. Roe").unwrap();
+    let host = block_of(&v, "CellHost");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(host),
+        off: 0,
+    });
+    v.insert_table(1, 1).unwrap();
+    v.insert_text("Cell").unwrap();
+    // Take out the empty paragraph between the
+    // entries and the table, so the table follows
+    // the entries directly.
+    let entry = block_of(&v, "Smith v. Jones\t");
+    assert!(
+        v.session.doc.body[entry + 1]
+            .as_para()
+            .is_some_and(|para| para.is_empty()),
+        "empty paragraph stands between entries and table: {:?}",
+        body_text(&v)
+    );
+    v.session
+        .doc
+        .remove_block(StoryRef::Body, &Path::top(entry + 1))
+        .unwrap();
+    v.session.touch();
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(entry),
+        off: 3,
+    });
+    assert!(v.update_authorities().unwrap(), "entries grow to two");
+    assert!(
+        body_text(&v).contains("Doe v. Roe\t1"),
+        "grown entry listed: {:?}",
+        body_text(&v)
+    );
+    assert_eq!(
+        v.session.sel.focus.path.depth(),
+        1,
+        "caret moved into the following table: {:?}",
+        v.session.sel
+    );
+    assert_no_probes(&v);
+    v.insert_text("MARKER ").unwrap();
+    assert!(
+        body_text(&v).contains("MARKER Cell"),
+        "typing lands in the first cell after the entries: {:?}",
+        body_text(&v)
+    );
+    assert!(
+        !body_text(&v).contains("MARKER\t"),
+        "typed text did not land in an entry: {:?}",
+        body_text(&v)
+    );
+
+    // The entries end the document: no paragraph
+    // after them stands for the caret to move to, so
+    // the update refuses and changes nothing instead
+    // of restoring a stale path into the grown
+    // entries. Moving the caret into the main text
+    // makes the same update work.
+    let mut v = view("Smith v. Jones held it.\nDoe v. Roe agreed.\n");
+    v.set_paragraph_selection_bytes(0, "Smith v. Jones".len());
+    v.mark_authority_citation("Smith v. Jones").unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_authorities().unwrap();
+    let doe = block_of(&v, "Doe v. Roe agreed");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(doe),
+        off: 0,
+    });
+    v.set_paragraph_selection_bytes(0, "Doe v. Roe".len());
+    v.mark_authority_citation("Doe v. Roe").unwrap();
+    // Take out the paragraph after the entries, so
+    // the entries end the document.
+    let last = v.session.doc.body.len() - 1;
+    assert!(
+        v.session.doc.body[last]
+            .as_para()
+            .is_some_and(|para| para.is_empty()),
+        "empty paragraph after the entries: {:?}",
+        body_text(&v)
+    );
+    v.session
+        .doc
+        .remove_block(StoryRef::Body, &Path::top(last))
+        .unwrap();
+    v.session.touch();
+    let entry = block_of(&v, "Smith v. Jones\t");
+    assert_eq!(entry, v.session.doc.body.len() - 1, "entries end the document");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(entry),
+        off: 3,
+    });
+    let before = body_text(&v);
+    let content = v.content_revision();
+    let selection = v.session.sel.clone();
+    let err = v.update_authorities().unwrap_err();
+    assert!(
+        err.contains("end the document"),
+        "refusal says why: {err}"
+    );
+    assert_eq!(body_text(&v), before, "doc-end refusal mutates nothing");
+    assert_eq!(v.content_revision(), content);
+    assert_eq!(v.session.sel, selection, "selection stands exactly");
+    assert_no_probes(&v);
+    let smith = block_of(&v, "Smith v. Jones held");
+    v.session.sel = Selection::caret(Pos {
+        story: StoryRef::Body,
+        path: Path::top(smith),
+        off: 0,
+    });
+    assert!(v.update_authorities().unwrap(), "update works from main text");
+    assert!(
+        body_text(&v).contains("Doe v. Roe\t1"),
+        "grown entry listed: {:?}",
+        body_text(&v)
+    );
+    v.insert_text("MARKER ").unwrap();
+    assert!(
+        para_text(&v, block_of(&v, "MARKER Smith")).starts_with("MARKER Smith"),
+        "typing lands in the main text: {:?}",
+        body_text(&v)
+    );
+    assert_no_probes(&v);
+}

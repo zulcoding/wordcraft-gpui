@@ -81,8 +81,14 @@ for it.
   stands on the same text after the rebuild however
   the entries above it grew or shrank, backward
   selections included; a caret inside the entries
-  moves to the text after the table, so typing
-  cannot land in an entry the next update deletes.
+  moves to the first paragraph after them — the text
+  following the table, or the following table's first
+  cell when a table follows — so typing cannot land
+  in an entry the next update deletes. When the
+  entries end the document there is no text after
+  them for the caret to move to, and the update
+  refuses, changing nothing, until the caret stands
+  in the main text.
 - **Page numbers after repagination**: the engine
   reads a list's page numbers from a layout without
   that list's entries, so a table inserted or grown
@@ -93,9 +99,14 @@ for it.
   height, one table at a time with corrected tables
   held still, until the entry texts stop changing —
   the listed pages are the pages the marks stand on
-  in the rebuilt document. Placeholders and probes
-  are gone before the action returns, and the whole
-  insert or update is one undo step.
+  in the rebuilt document. An insert into an empty
+  paragraph first takes out the empty head the
+  selection probe split off above the heading and
+  rebuilds every list on that final structure, so
+  no label counts a paragraph the document no
+  longer has. Placeholders and probes are gone
+  before the action returns, and the whole insert
+  or update is one undo step.
 - **Generated-list honesty**: insert and update
   rebuild *every* generated list in the main text —
   table of figures, index, bibliography, table of
