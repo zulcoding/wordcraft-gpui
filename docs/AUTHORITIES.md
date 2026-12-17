@@ -106,6 +106,21 @@ for it.
   as placeholders of the same height and the other
   lists held at their current height, repeating the
   whole sequence until no list's entry texts change.
+  The placeholders wear a temporary clone of the
+  entry style — and so does every other main-text
+  paragraph in that style while the sequences run,
+  carriers and bounding paragraphs included, under
+  the one clone identity: layout drops a
+  contextual-spacing gap only between paragraphs of
+  the same style, so placeholders or held-still
+  carriers wearing clone ids of their own would
+  invent the entry style's gap at same-style bounds,
+  lay the marks out below height the restored
+  document does not have, and list a later page
+  than the one they stand on, stably. Renaming the
+  whole style at once keeps each pass layout's
+  bounds exactly the restored document's; everything
+  is renamed back before the action returns.
   That final unchanged sequence is the verification:
   every label in it was computed on the layout the
   document finally stands at, so the listed pages
@@ -126,7 +141,10 @@ for it.
   entries is a boundary, not another entry: while
   it stands held still during this table's pass it
   is neither taken for an entry here nor deleted
-  as one by the engine rebuild, and it survives
+  as one by the engine rebuild — even where the
+  entry style carries a contextual-spacing gap, so
+  the bounds either side of it keep the height the
+  restored document gives them — and it survives
   with its style, field, and recomputed labels.
   Placeholders, probes, and held-still markers are
   gone before the action returns, and the whole

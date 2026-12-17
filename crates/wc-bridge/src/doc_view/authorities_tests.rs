@@ -1592,3 +1592,209 @@ fn adjacent_listentry_carrier_survives_the_fixpoint() {
         assert_no_probes(&v);
     }
 }
+
+#[test]
+fn adjacent_carrier_contextual_spacing_keeps_the_final_page_label() {
+    // Dot PR #44, 89/100 round: `ListEntry` carries a
+    // 12 pt gap with contextual spacing, so the gap
+    // stands only where a paragraph of another style
+    // bounds the entries. The placeholders and the
+    // frozen adjacent carrier wore clone styles with
+    // different ids, and layout suppresses the gap
+    // only between paragraphs of the *same* style:
+    // the authorities pass therefore laid the mark
+    // out below two gaps the restored document does
+    // not have (placeholder to frozen carrier, frozen
+    // carrier to its entry), listed the page after
+    // the one the mark stands on, and the wrong label
+    // was stable — every sequence recomputed it from
+    // the same over-tall placeholder layout. The
+    // fixture is calibrated so the mark stands on
+    // page 1 with less than one gap of headroom: one
+    // invented gap pushes it to page 2, so a label of
+    // page 1 can only come from a pass layout whose
+    // style identity matches the restored document.
+    use wordcraft_engine::doc::props::ParaProps;
+    use wordcraft_engine::doc::{Style, StyleKind};
+
+    let build = |filler: usize, spacer: f32| {
+        let mut lines = vec![
+            "Table of Authorities".to_string(),
+            "Smith v. Jones\t9".to_string(),
+            "List of Figures".to_string(),
+            "Figure 1: The bridge\t9".to_string(),
+        ];
+        lines.extend((0..filler).map(|i| format!("Filler {i:02}")));
+        lines.extend([
+            "Figure 1: The bridge".to_string(),
+            "Smith v. Jones held it.".to_string(),
+            "Tail".to_string(),
+        ]);
+        let mut v = view(&lines.join("\n"));
+        std::sync::Arc::make_mut(&mut v.session.doc.styles).upsert(Style {
+            id: "ListEntry".into(),
+            name: "List Entry".into(),
+            kind: StyleKind::Paragraph,
+            based_on: Some("Normal".into()),
+            para: ParaProps {
+                space_before: Some(12.0),
+                space_after: Some(12.0),
+                contextual_spacing: Some(true),
+                ..Default::default()
+            },
+            hidden: true,
+            ..Default::default()
+        });
+        for index in 0..v.session.doc.body.len() {
+            let Some(text) = v
+                .session
+                .doc
+                .para(StoryRef::Body, &Path::top(index))
+                .map(|para| para.plain_text())
+            else {
+                continue;
+            };
+            let Ok(para) = v.session.doc.para_mut(StoryRef::Body, &Path::top(index)) else {
+                continue;
+            };
+            if text == "Table of Authorities" {
+                para.props.style = Some("Heading1".into());
+            } else if text.starts_with("Smith v. Jones\t")
+                || text == "List of Figures"
+                || text.starts_with("Figure 1: The bridge\t")
+            {
+                // The figures carrier takes the entry
+                // style and stands immediately after
+                // the authorities entry: both bounds
+                // of the carrier are same-style bounds
+                // whose gaps contextual spacing drops.
+                para.props.style = Some("ListEntry".into());
+            } else if text == "Figure 1: The bridge" {
+                para.props.style = Some("Caption".into());
+            } else if text == format!("Filler {:02}", filler - 1) {
+                para.props.space_after = Some(spacer);
+            }
+            para.touch();
+        }
+        append_object(&mut v, 0, field("TOA"));
+        let carrier = block_of(&v, "List of Figures");
+        assert_eq!(
+            carrier,
+            block_of(&v, "Smith v. Jones\t9") + 1,
+            "figures carrier stands immediately after the authorities entry"
+        );
+        append_object(&mut v, carrier, field("TOC \\c \"Figure\""));
+        let held = block_of(&v, "Smith v. Jones held");
+        append_object(&mut v, held, field("TA \\l \"Smith v. Jones\""));
+        v.session.touch();
+        // Rebuild the view so its layout is the mutated
+        // document's, not the plain text's: calibration
+        // below reads pages from that layout, and the
+        // entry gap is the whole point of the fixture.
+        let mut v = DocumentView::from_session(v.session, "b27".into());
+        v.nav("caret.docStart", false).unwrap();
+        v
+    };
+    let caption_page = |v: &mut DocumentView| {
+        let block = v
+            .session
+            .doc
+            .body
+            .iter()
+            .rposition(|block| {
+                block
+                    .as_para()
+                    .is_some_and(|para| para.plain_text() == "Figure 1: The bridge")
+            })
+            .unwrap();
+        v.session.sel = Selection::caret(Pos {
+            story: StoryRef::Body,
+            path: Path::top(block),
+            off: 0,
+        });
+        v.caret_rect().expect("caret rect").0 + 1
+    };
+
+    // Calibrate: standing, caption and mark are on
+    // page 1; one more 12 pt gap above them — the
+    // gap a placeholder or frozen-carrier clone
+    // invents at a same-style bound — puts the mark
+    // on page 2.
+    let mut fixture = None;
+    'search: for count in 1..80 {
+        for spacer in [8.0, 11.0, 14.0, 17.0, 20.0] {
+            let mut standing = build(count, spacer);
+            if caption_page(&mut standing) != 1
+                || actual_page(&mut standing, "Smith v. Jones held") != 1
+            {
+                continue;
+            }
+            let mut pushed = build(count, spacer + 12.0);
+            if actual_page(&mut pushed, "Smith v. Jones held") == 2 {
+                fixture = Some((count, spacer));
+                break 'search;
+            }
+        }
+    }
+    let (filler, spacer) = fixture.expect("fixture never straddles the page boundary");
+
+    let mut v = build(filler, spacer);
+    let standing = body_text(&v);
+    assert!(
+        standing.contains("Smith v. Jones\t9") && standing.contains("Figure 1: The bridge\t9"),
+        "standing labels are the stale page 9: {standing:?}"
+    );
+    assert!(v.update_authorities().unwrap(), "table updated");
+    let text = body_text(&v);
+    assert!(
+        text.contains("Smith v. Jones\t1\n") && text.contains("Figure 1: The bridge\t1\n"),
+        "both lists list the literal final page 1, not the placeholder layout's page 2: {text:?}"
+    );
+    assert!(
+        !text.contains("\t9") && !text.contains("\t2"),
+        "no stale or invented-gap label stands: {text:?}"
+    );
+    assert_eq!(caption_page(&mut v), 1, "caption stands on literal page 1");
+    assert_eq!(actual_page(&mut v, "Smith v. Jones held"), 1);
+    let carrier = block_of(&v, "List of Figures");
+    assert_eq!(
+        carrier,
+        block_of(&v, "Smith v. Jones\t1") + 1,
+        "figures carrier still stands immediately after the authorities entry"
+    );
+    let para = v.session.doc.body[carrier].as_para().unwrap();
+    assert_eq!(
+        para.props.style.as_deref(),
+        Some("ListEntry"),
+        "carrier style restored exactly"
+    );
+    assert!(
+        para.objects.iter().any(|object| {
+            matches!(object, InlineObject::Field { instr, .. } if instr == "TOC \\c \"Figure\"")
+        }),
+        "carrier field restored exactly"
+    );
+    assert_eq!(para_text(&v, carrier + 1), "Figure 1: The bridge\t1");
+    let entry_style = v.session.doc.styles.get("ListEntry").expect("entry style");
+    assert_eq!(entry_style.para.space_before, Some(12.0));
+    assert_eq!(entry_style.para.space_after, Some(12.0));
+    assert_eq!(entry_style.para.contextual_spacing, Some(true));
+    assert_no_probes(&v);
+
+    // One undo restores the standing stale labels;
+    // redo restores the final page-1 labels.
+    v.undo().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.contains("Smith v. Jones\t9") && text.contains("Figure 1: The bridge\t9"),
+        "one undo restores the standing labels: {text:?}"
+    );
+    assert_no_probes(&v);
+    v.redo().unwrap();
+    let text = body_text(&v);
+    assert!(
+        text.contains("Smith v. Jones\t1\n") && text.contains("Figure 1: The bridge\t1\n"),
+        "redo restores the final labels: {text:?}"
+    );
+    assert_no_probes(&v);
+}
