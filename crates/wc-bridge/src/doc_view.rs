@@ -240,6 +240,33 @@ pub struct ThemeState {
     /// colour, font, and transparency stand,
     /// as the engine command leaves them.
     pub watermarks: Vec<String>,
+    /// The font-size steps the panel offers
+    /// (batch 53, engine
+    /// `design.scaleFontSizes`): points added
+    /// to every style's size at once. An act,
+    /// never a checked state — the document
+    /// records no standing scale, so no
+    /// button claims one.
+    pub font_scales: Vec<FontScaleChoice>,
+    /// The font sizes as they now stand
+    /// (batch 53), in the row's own words:
+    /// the document default and Heading 1,
+    /// resolved through the style chain —
+    /// what a step would move, stated before
+    /// it moves. A document whose sheet
+    /// carries no Heading 1 states the
+    /// default alone, never a heading size
+    /// invented for the row.
+    pub font_size_standing: String,
+}
+
+/// One font-size step the panel offers
+/// (batch 53): the points and the label
+/// the panel shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontScaleChoice {
+    pub delta: i32,
+    pub label: String,
 }
 
 /// The document watermark as it stands
@@ -354,6 +381,24 @@ const WATERMARKS: &[&str] = &[
     "ASAP",
     "URGENT",
 ];
+
+/// The font-size steps the panel offers
+/// (batch 53, the engine
+/// `design.scaleFontSizes` delta form):
+/// two points and one point each way. The
+/// engine also takes a percent and far
+/// larger deltas; the panel offers these
+/// steps alone, and a step it does not
+/// offer refuses with nothing changed.
+/// Every explicit style size moves by the
+/// step — custom, character, and table
+/// styles and complex-script sizes
+/// included — clamped to 1..1638 pt and
+/// rounded to the half point, as the
+/// engine command does; a style that
+/// inherits its size follows, and direct
+/// run formatting stands.
+const FONT_SCALES: &[(i32, &str)] = &[(-2, "-2 pt"), (-1, "-1 pt"), (1, "+1 pt"), (2, "+2 pt")];
 
 const PAGE_COLORS: &[(&str, u32)] = &[
     ("White", 0xFF_FFFF),
@@ -15660,6 +15705,14 @@ impl DocumentView {
                 semitransparent: wm.semitransparent,
             }),
             watermarks: WATERMARKS.iter().map(|text| text.to_string()).collect(),
+            font_scales: FONT_SCALES
+                .iter()
+                .map(|(delta, label)| FontScaleChoice {
+                    delta: *delta,
+                    label: label.to_string(),
+                })
+                .collect(),
+            font_size_standing: self.font_size_standing(),
         })
     }
 
@@ -15716,6 +15769,42 @@ impl DocumentView {
             PageBordersStanding::Box
         } else {
             PageBordersStanding::Mixed
+        }
+    }
+
+    /// The resolved font sizes a scale step
+    /// would move (batch 53): the document
+    /// default, and Heading 1 where the
+    /// sheet carries it — each resolved
+    /// through the style chain, so an
+    /// inheriting style states the size it
+    /// actually paints at, and an unset
+    /// default states the engine's fallback
+    /// size it resolves to.
+    fn resolved_font_sizes(&self) -> (f32, Option<f32>) {
+        use wordcraft_engine::doc::props::CharProps;
+        let styles = &self.session.doc.styles;
+        let default = styles.resolve_char(None, &CharProps::default()).size;
+        let heading = styles.get("Heading1").map(|_| {
+            styles
+                .resolve_char(Some("Heading1"), &CharProps::default())
+                .size
+        });
+        (default, heading)
+    }
+
+    /// The standing font sizes in the row's
+    /// own words (batch 53).
+    fn font_size_standing(&self) -> String {
+        fn pt(size: f32) -> String {
+            let text = format!("{size:.2}");
+            let text = text.trim_end_matches('0').trim_end_matches('.');
+            format!("{text} pt")
+        }
+        let (default, heading) = self.resolved_font_sizes();
+        match heading {
+            Some(heading) => format!("Normal {} · Heading 1 {}", pt(default), pt(heading)),
+            None => format!("Normal {}", pt(default)),
         }
     }
 
@@ -16265,6 +16354,65 @@ impl DocumentView {
             return Err("the engine applied the watermark but it does not stand as \
                  the act left it, or the theme moved beside it — reload the \
                  panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
+    /// Scale every style's font size by one
+    /// offered step (batch 53, engine
+    /// `design.scaleFontSizes`): the document
+    /// default and every explicit style size
+    /// — custom, character, and table styles
+    /// and complex-script sizes included —
+    /// move by exactly the step, clamped to
+    /// 1..1638 pt and rounded to the half
+    /// point as the engine command does; a
+    /// style that inherits its size follows,
+    /// and direct run formatting stands, so
+    /// the layout moves exactly where styles
+    /// govern. `delta` must stand exactly in
+    /// the offered steps: any other step
+    /// refuses with nothing changed. A step
+    /// that can move nothing — every size
+    /// already at the clamp it pushes
+    /// against — is an honest no-op keeping
+    /// redo. One undo step, held after the
+    /// act to the default and Heading 1
+    /// standing at the stepped sizes and the
+    /// theme unmoved. A protected document
+    /// refuses through the engine guard.
+    pub fn apply_font_scale(&mut self, delta: i32) -> Result<bool, String> {
+        if !FONT_SCALES.iter().any(|(offered, _)| *offered == delta) {
+            return Err(format!(
+                "{delta:+} pt is not a font-size step the panel offers — \
+                 nothing changed"
+            ));
+        }
+        let state = self.themes()?;
+        let (default_before, heading_before) = self.resolved_font_sizes();
+        let changed = self.design_act(
+            "design.scaleFontSizes",
+            serde_json::json!({ "delta": delta }),
+        )?;
+        // The engine's own arithmetic, held to
+        // the sizes as they now stand: a step
+        // that reports applied but leaves the
+        // default or Heading 1 elsewhere is a
+        // report, never a silent success.
+        let stepped = |size: f32| ((size + delta as f32).clamp(1.0, 1638.0) * 2.0).round() / 2.0;
+        let (default_after, heading_after) = self.resolved_font_sizes();
+        let now = self.themes()?;
+        if default_after != stepped(default_before)
+            || heading_after != heading_before.map(stepped)
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine scaled the font sizes but they do not stand \
+                 as the act left them, or the theme moved beside them — \
+                 reload the panel"
                 .into());
         }
         Ok(changed)

@@ -493,6 +493,15 @@ fn design_choices_the_panel_does_not_offer_are_refused() {
         let err = v.apply_watermark(Some(text)).unwrap_err();
         assert!(err.contains("nothing changed"), "{text:?}: {err}");
     }
+    // A font-size step outside the offered
+    // steps refuses (batch 53), zero and
+    // larger steps alike — the engine would
+    // take them, the panel never showed
+    // them.
+    for delta in [0, 3, -3, 100] {
+        let err = v.apply_font_scale(delta).unwrap_err();
+        assert!(err.contains("nothing changed"), "{delta}: {err}");
+    }
     assert_eq!(v.content_revision(), revision);
     assert!(!v.dirty());
     assert!(!v.can_undo());
@@ -515,6 +524,8 @@ fn protected_document_refuses_design_acts() {
         v.apply_page_borders(false).unwrap_err(),
         v.apply_watermark(Some("DRAFT")).unwrap_err(),
         v.apply_watermark(None).unwrap_err(),
+        v.apply_font_scale(2).unwrap_err(),
+        v.apply_font_scale(-1).unwrap_err(),
     ] {
         assert!(err.contains("protected"), "{err}");
     }
@@ -1349,7 +1360,8 @@ fn watermark_paints_under_the_body_and_stands_honest() {
     });
     let slot = watermark_slot(&mut near, 0).expect("near-tone slot");
     let (_, _, px) = near.slot_raster(0, &slot, 1.0).expect("near-tone raster");
-    let ink: Vec<&[u8; 4]> = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).collect();
+    let pixels: Vec<&[u8; 4]> = px.as_chunks::<4>().0.iter().collect();
+    let ink: Vec<&&[u8; 4]> = pixels.iter().filter(|p| p[3] > 0).collect();
     assert!(
         ink.len() > 100,
         "near-tone ink recovered, not erased: {} pixels",
@@ -1359,11 +1371,256 @@ fn watermark_paints_under_the_body_and_stands_honest() {
         ink.iter().any(|p| p[3] > 100),
         "opaque near-tone ink at strength"
     );
-    // Composited over white paper the ink
-    // stands off-white, as the engine
-    // raster's 0.8 of #FBFBFB over white
-    // does — never back at paper white.
-    let strongest = ink.iter().max_by_key(|p| p[3]).unwrap();
-    let over_white = f32::from(strongest[0]) + (255.0 - f32::from(strongest[3]));
-    assert!(over_white < 254.0, "near-tone ink over paper: {over_white}");
+    // The strongest ink composited over
+    // white paper stands where the engine
+    // raster itself paints that pixel, in
+    // all three channels (Dot PR #69 P3):
+    // a one-channel, off-white-only check
+    // would pass ink recovered at the wrong
+    // strength or in the wrong colour. The
+    // engine pixel is the same slot area
+    // rendered whole — body, paper, and
+    // watermark — at the strongest ink's
+    // own position, where no body glyph
+    // stands over it (the alpha recovered
+    // at strength). Tolerance 2 per
+    // channel: the recovered alpha is
+    // solved from a 4-per-channel
+    // difference stored in whole bytes, so
+    // its rounding, and the premultiplied
+    // rounding beside it, composite back
+    // within a shade of the engine's own
+    // 0.8 of #FBFBFB over white — never
+    // back at paper white in any channel.
+    let (index, strongest) = pixels
+        .iter()
+        .enumerate()
+        .max_by_key(|(_, p)| p[3])
+        .expect("strongest near-tone ink");
+    let rect = slot.rect.expect("near-tone rect");
+    let options = RenderOptions {
+        display: near.display_options(),
+        paper: near.session.prefs.paper_color.color(),
+        ..RenderOptions::default()
+    };
+    let engine = render_area(
+        &near.session.doc,
+        &near.layout.pages[0],
+        wordcraft_geom::Rect {
+            x: rect.x,
+            y: rect.y,
+            w: rect.w,
+            h: rect.h,
+        },
+        1.0,
+        &options,
+    );
+    assert_eq!(
+        engine.pixels.len(),
+        px.len(),
+        "engine render and slot raster cover the same area"
+    );
+    let engine_px = &engine.pixels.as_chunks::<4>().0[index];
+    for channel in 0..3 {
+        // Slot ink is premultiplied BGRA;
+        // the engine render is premultiplied
+        // RGBA over opaque paper, so its
+        // channels are the composite itself.
+        let composite = f32::from(strongest[2 - channel]) + (255.0 - f32::from(strongest[3]));
+        let painted = f32::from(engine_px[channel]);
+        assert!(
+            painted < 254.0,
+            "engine paints near-tone ink off paper white, channel {channel}: {painted}"
+        );
+        assert!(
+            (composite - painted).abs() <= 2.0,
+            "near-tone composite matches the engine render, channel \
+             {channel}: {composite} vs {painted}"
+        );
+    }
+}
+
+#[test]
+fn font_scale_steps_every_style_and_moves_the_layout() {
+    // Batch 53 (engine
+    // `design.scaleFontSizes`): the offered
+    // steps move every style's size at
+    // once — the scene glyphs paint at the
+    // stepped sizes, direct run formatting
+    // stands, and the row states the sizes
+    // as they stand before and after.
+    let mut v = view("A heading\nBody text\nDirect words");
+    v.set_paragraph_selection_bytes(0, 0);
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    // Direct formatting on the third
+    // paragraph's first word: 20 pt by hand.
+    v.nav("caret.paraDown", false).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(0, 6);
+    v.set_font_size(20.0).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(0, 0);
+    let selection = v.paragraph_selection_bytes();
+
+    // A custom character style and a table
+    // style part carry explicit sizes too:
+    // the command moves those, unlike
+    // paragraph spacing, which leaves
+    // custom styles standing.
+    let mut custom = wordcraft_engine::doc::Style {
+        id: "Big".into(),
+        name: "Big".into(),
+        kind: wordcraft_engine::doc::StyleKind::Character,
+        ..Default::default()
+    };
+    custom.chr.size = Some(20.0);
+    custom.chr.size_cs = Some(22.0);
+    let mut grid = wordcraft_engine::doc::Style {
+        id: "Grid".into(),
+        name: "Grid".into(),
+        kind: wordcraft_engine::doc::StyleKind::Table,
+        ..Default::default()
+    };
+    let mut parts = wordcraft_engine::doc::styles::TableStyleParts::default();
+    parts.header_chr.size = Some(14.0);
+    grid.table = Some(parts);
+    std::sync::Arc::make_mut(&mut v.session.doc.styles)
+        .styles
+        .extend([custom, grid]);
+
+    let state = v.themes().unwrap();
+    assert_eq!(
+        state
+            .font_scales
+            .iter()
+            .map(|s| (s.delta, s.label.as_str()))
+            .collect::<Vec<_>>(),
+        [(-2, "-2 pt"), (-1, "-1 pt"), (1, "+1 pt"), (2, "+2 pt")]
+    );
+    assert_eq!(state.font_size_standing, "Normal 11 pt · Heading 1 16 pt");
+
+    // Scene glyph sizes as they paint: the
+    // heading, the body, and the direct
+    // words each at their own size.
+    let glyph_sizes = |v: &mut DocumentView| {
+        let scene = v.scene(0).expect("first page scene");
+        let mut sizes: Vec<f32> = scene.glyph_runs().map(|run| run.size).collect();
+        sizes.sort_by(f32::total_cmp);
+        sizes.dedup();
+        sizes
+    };
+    assert_eq!(glyph_sizes(&mut v), [11.0, 16.0, 20.0]);
+
+    assert!(v.apply_font_scale(2).unwrap());
+    let state = v.themes().unwrap();
+    assert_eq!(state.font_size_standing, "Normal 13 pt · Heading 1 18 pt");
+    assert_eq!(state.current, "Craft", "the theme name stands");
+    assert_eq!(state.accent, Some(0x156082), "the accent stands");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "scaling does not move the selection"
+    );
+    // The consumer: body and heading glyphs
+    // paint 2 pt larger; the direct 20 pt
+    // words stand where the hand put them.
+    assert_eq!(glyph_sizes(&mut v), [13.0, 18.0, 20.0]);
+    let custom = v.session.doc.styles.get("Big").unwrap();
+    assert_eq!(custom.chr.size, Some(22.0), "custom style size moves");
+    assert_eq!(custom.chr.size_cs, Some(24.0), "complex-script size moves");
+    let grid = v.session.doc.styles.get("Grid").unwrap();
+    assert_eq!(
+        grid.table.as_ref().unwrap().header_chr.size,
+        Some(16.0),
+        "table style part size moves"
+    );
+
+    // One undo step restores every size;
+    // redo steps them again.
+    v.undo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().font_size_standing,
+        "Normal 11 pt · Heading 1 16 pt"
+    );
+    assert_eq!(glyph_sizes(&mut v), [11.0, 16.0, 20.0]);
+    v.redo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().font_size_standing,
+        "Normal 13 pt · Heading 1 18 pt"
+    );
+
+    // A step back down lands between: the
+    // sizes stand at 12 and 17, stated as
+    // they are, never rounded to a preset.
+    assert!(v.apply_font_scale(-1).unwrap());
+    assert_eq!(
+        v.themes().unwrap().font_size_standing,
+        "Normal 12 pt · Heading 1 17 pt"
+    );
+
+    // The stepped sizes are document state,
+    // not panel state: they save to .docx
+    // and stand on reopen, glyphs included.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch53-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("font-scale.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    assert_eq!(
+        reopened.themes().unwrap().font_size_standing,
+        "Normal 12 pt · Heading 1 17 pt",
+        "the stepped sizes stand whole on reopen"
+    );
+    assert_eq!(glyph_sizes(&mut reopened), [12.0, 17.0, 20.0]);
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // At the 1 pt floor a step down can
+    // move nothing: an honest no-op keeping
+    // redo, never an empty undo step. The
+    // floor is set by hand over a redo the
+    // watermark undo left standing.
+    let mut floored = view("Body text");
+    assert!(floored.apply_watermark(Some("DRAFT")).unwrap());
+    floored.undo().unwrap();
+    assert!(floored.can_redo());
+    {
+        let styles = std::sync::Arc::make_mut(&mut floored.session.doc.styles);
+        styles.default_chr.size = Some(1.0);
+        styles.default_chr.size_cs = None;
+        for style in &mut styles.styles {
+            style.chr.size = Some(1.0);
+            style.chr.size_cs = None;
+            if let Some(table) = style.table.as_mut() {
+                for part in [
+                    &mut table.header_chr,
+                    &mut table.band_chr,
+                    &mut table.first_col_chr,
+                    &mut table.last_col_chr,
+                    &mut table.total_chr,
+                    &mut table.col_band_chr,
+                ] {
+                    part.size = None;
+                    part.size_cs = None;
+                }
+                for part in table.regions.values_mut() {
+                    part.chr.size = None;
+                    part.chr.size_cs = None;
+                }
+            }
+        }
+    }
+    assert_eq!(
+        floored.themes().unwrap().font_size_standing,
+        "Normal 1 pt · Heading 1 1 pt"
+    );
+    let revision = floored.content_revision();
+    assert!(!floored.apply_font_scale(-1).unwrap());
+    assert_eq!(floored.content_revision(), revision);
+    assert!(floored.can_redo(), "no-op scale keeps redo");
+    floored.redo().unwrap();
+    assert_eq!(
+        floored.themes().unwrap().watermark.map(|wm| wm.text),
+        Some("DRAFT".into()),
+        "redo still reapplies after the no-op"
+    );
 }
