@@ -1482,6 +1482,191 @@ pub struct FieldsState {
     pub field_codes: bool,
 }
 
+/// A form content control the forms panel inserts
+/// with one click (batch 32): exactly the engine's
+/// `developer.*` insert commands, never a string the
+/// panel could mistype. `RepeatingSectionItem` is
+/// never inserted on its own — the engine makes one
+/// inside a repeating section — but the caret can
+/// stand in one, and the panel must name it honestly
+/// instead of calling it the section around it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FormControlKind {
+    RichText,
+    PlainText,
+    Picture,
+    BuildingBlock,
+    CheckBox,
+    ComboBox,
+    DropDown,
+    DatePicker,
+    RepeatingSection,
+    RepeatingSectionItem,
+}
+
+impl FormControlKind {
+    pub const ALL: [FormControlKind; 9] = [
+        FormControlKind::RichText,
+        FormControlKind::PlainText,
+        FormControlKind::Picture,
+        FormControlKind::BuildingBlock,
+        FormControlKind::CheckBox,
+        FormControlKind::ComboBox,
+        FormControlKind::DropDown,
+        FormControlKind::DatePicker,
+        FormControlKind::RepeatingSection,
+    ];
+
+    /// The engine insert command, or `None` for the
+    /// repeating-section item the engine creates.
+    pub fn command(self) -> Option<&'static str> {
+        Some(match self {
+            FormControlKind::RichText => "developer.richText",
+            FormControlKind::PlainText => "developer.plainText",
+            FormControlKind::Picture => "developer.picture",
+            FormControlKind::BuildingBlock => "developer.buildingBlock",
+            FormControlKind::CheckBox => "developer.checkBox",
+            FormControlKind::ComboBox => "developer.comboBox",
+            FormControlKind::DropDown => "developer.dropDown",
+            FormControlKind::DatePicker => "developer.datePicker",
+            FormControlKind::RepeatingSection => "developer.repeatingSection",
+            FormControlKind::RepeatingSectionItem => return None,
+        })
+    }
+
+    /// The engine's type name (`developer.control`'s
+    /// `type`), which is not always the command name:
+    /// a date picker reports `date`.
+    pub fn name(self) -> &'static str {
+        match self {
+            FormControlKind::RichText => "richText",
+            FormControlKind::PlainText => "plainText",
+            FormControlKind::Picture => "picture",
+            FormControlKind::BuildingBlock => "buildingBlock",
+            FormControlKind::CheckBox => "checkBox",
+            FormControlKind::ComboBox => "comboBox",
+            FormControlKind::DropDown => "dropDown",
+            FormControlKind::DatePicker => "date",
+            FormControlKind::RepeatingSection => "repeatingSection",
+            FormControlKind::RepeatingSectionItem => "repeatingSectionItem",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .chain([FormControlKind::RepeatingSectionItem])
+            .find(|kind| kind.name() == name)
+    }
+
+    /// The panel button's label.
+    pub fn label(self) -> &'static str {
+        match self {
+            FormControlKind::RichText => "Rich text",
+            FormControlKind::PlainText => "Plain text",
+            FormControlKind::Picture => "Picture",
+            FormControlKind::BuildingBlock => "Building block",
+            FormControlKind::CheckBox => "Check box",
+            FormControlKind::ComboBox => "Combo box",
+            FormControlKind::DropDown => "Drop-down",
+            FormControlKind::DatePicker => "Date picker",
+            FormControlKind::RepeatingSection => "Repeating section",
+            FormControlKind::RepeatingSectionItem => "Repeating section item",
+        }
+    }
+
+    /// Whether this kind holds a list to choose from.
+    pub fn is_list(self) -> bool {
+        matches!(self, FormControlKind::ComboBox | FormControlKind::DropDown)
+    }
+}
+
+/// One entry of a combo box / drop-down list (batch
+/// 32): what the reader sees and the value a program
+/// reads, which an imported control may keep apart —
+/// the panel chooses by position, so two entries with
+/// one display still choose the one clicked.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormItem {
+    pub display: String,
+    pub value: String,
+}
+
+/// The content control at the caret (batch 32), from
+/// the engine's pure `developer.control`: its kind,
+/// title and tag, the two locks (contents cannot be
+/// edited / the control cannot be deleted), whether
+/// it is temporary (Word removes it when its content
+/// is edited) or block-level, whether it still shows
+/// its placeholder, and the kind's own state — plain
+/// text's multi-line flag, a check box's tick, a
+/// list's entries and last chosen value, a date
+/// picker's stored date and display format. Fields
+/// the kind does not have stand at their defaults;
+/// the panel reads only the ones the kind names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FormControl {
+    pub kind: FormControlKind,
+    pub title: String,
+    pub tag: String,
+    pub lock_delete: bool,
+    pub lock_edit: bool,
+    pub temporary: bool,
+    pub block: bool,
+    pub showing_placeholder: bool,
+    pub placeholder: String,
+    pub text: String,
+    pub multi_line: Option<bool>,
+    pub checked: Option<bool>,
+    pub items: Vec<FormItem>,
+    pub value: String,
+    pub date: String,
+    pub format: String,
+}
+
+/// What the forms panel shows (batch 32): how many
+/// content controls stand in the body — nested ones
+/// and repeating-section items included, because
+/// they are controls too and the heading must not
+/// claim a smaller document — the control at the
+/// caret by the engine's own rule (the innermost
+/// around it, or the one whose marker it stands
+/// beside), and whether Design Mode frames the
+/// body's controls. Controls in headers, footers,
+/// notes, and text boxes are not in the body count;
+/// the at-caret control still names one the caret
+/// stands in there.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormsState {
+    pub body_controls: usize,
+    pub at_caret: Option<FormControl>,
+    pub design_mode: bool,
+}
+
+/// The properties the forms panel applies to the
+/// control at the caret (batch 32, engine
+/// `developer.properties`): title, tag, the two
+/// locks, and temporary always; the placeholder,
+/// plain text's multi-line flag, and a date picker's
+/// display format only when given — `None` leaves
+/// what stands, and the bridge refuses a flag the
+/// kind does not have instead of letting the engine
+/// ignore it behind a success claim. List entries
+/// are their own apply (see
+/// [`DocumentView::set_form_items`]), so retitling a
+/// list can never rewrite its entries' values.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FormProperties {
+    pub title: String,
+    pub tag: String,
+    pub lock_delete: bool,
+    pub lock_edit: bool,
+    pub temporary: bool,
+    pub placeholder: Option<String>,
+    pub multi_line: Option<bool>,
+    pub format: Option<String>,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -5548,17 +5733,44 @@ impl DocumentView {
     /// stands inside a generated list's own span (see
     /// [`DocumentView::generated_regions`]), if any.
     fn generated_span_blocker(&self, what: &str) -> Option<String> {
+        self.span_blocker(what, &self.generated_regions())
+    }
+
+    /// [`DocumentView::generated_span_blocker`] over
+    /// given regions: the forms insert passes
+    /// [`DocumentView::list_entry_regions`], whose
+    /// spans also hold a table of contents' entries —
+    /// a plain `TOC` is no batch-25/26/27 generated
+    /// list, so the generated regions alone let a
+    /// control into its entries, where the next TOC
+    /// update deletes it with the old entries (Dot
+    /// PR #49 P2).
+    fn span_blocker(
+        &self,
+        what: &str,
+        regions: &[(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )],
+    ) -> Option<String> {
         let (_, end) = self.session.sel.ordered();
         if end.story != StoryRef::Body {
             return None;
         }
-        self.generated_regions()
+        regions
             .iter()
             .any(|(start_path, start_off, end_path, end_off)| {
                 (end.path.0.as_slice(), end.off) > (start_path.0.as_slice(), *start_off)
                     && (end.path.0.as_slice(), end.off) < (end_path.0.as_slice(), *end_off)
                     || end.path == *start_path && *start_off == 0
                     || end.path == *end_path && end.off <= *end_off && start_path != end_path
+                    // At a single-paragraph range's end
+                    // marker the insert still lands
+                    // inside its result, before the
+                    // marker.
+                    || end.path == *end_path && end.off == *end_off && start_path == end_path
             })
             .then(|| {
                 format!(
@@ -5590,13 +5802,31 @@ impl DocumentView {
     /// or mark at its end do not replace it and keep the
     /// point check only.
     fn generated_replace_blocker(&self, what: &str) -> Option<String> {
+        self.replace_blocker(what, &self.generated_regions())
+    }
+
+    /// [`DocumentView::generated_replace_blocker`]
+    /// over given regions (see
+    /// [`DocumentView::span_blocker`] for why the
+    /// forms insert passes the wider list-entry
+    /// regions, table of contents included).
+    fn replace_blocker(
+        &self,
+        what: &str,
+        regions: &[(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )],
+    ) -> Option<String> {
         let (start, end) = self.session.sel.ordered();
         if start == end || start.story != StoryRef::Body || end.story != StoryRef::Body {
             return None;
         }
         let sel_start = (start.path.0.as_slice(), start.off);
         let sel_end = (end.path.0.as_slice(), end.off);
-        self.generated_regions()
+        regions
             .iter()
             .any(|(start_path, start_off, end_path, end_off)| {
                 let region_start = (start_path.0.as_slice(), *start_off);
@@ -12927,6 +13157,561 @@ impl DocumentView {
         Ok(value)
     }
 
+    // --- Forms (batch 32): the engine's `developer.*`
+    // content controls — insert each kind, properties,
+    // the control at the caret, tick a check box,
+    // choose a list entry, set a date, remove, Design
+    // Mode. Placeholder, lock, typing, and protected
+    // rules are the engine's; this bridge validates
+    // what the engine would silently trim, strip, or
+    // drop, and acts only on the control at the caret
+    // (a tag can name several controls, and the
+    // engine's by-tag rule picks the first — the panel
+    // must never edit a control it is not showing).
+
+    /// Forms panel state (batch 32, see
+    /// [`FormsState`]). Read-only: the body count is
+    /// read from the document and the at-caret control
+    /// from the engine's pure `developer.control`, so
+    /// the session, selection, dirty flag, and
+    /// revisions stand exactly as they were. A control
+    /// kind this bridge does not know reports as none
+    /// at the caret rather than under a wrong name;
+    /// its body count still stands.
+    pub fn forms_state(&mut self) -> FormsState {
+        let body_controls = self.session.doc.control_ranges(StoryRef::Body).len();
+        let at_caret = self
+            .run("developer.control", serde_json::json!({}))
+            .ok()
+            .and_then(|out| Self::form_control(&out));
+        FormsState {
+            body_controls,
+            at_caret,
+            design_mode: self.session.view.design_mode,
+        }
+    }
+
+    /// One `developer.control` / `developer.properties`
+    /// answer as a [`FormControl`]; `None` when the
+    /// kind is not one this bridge names.
+    fn form_control(out: &serde_json::Value) -> Option<FormControl> {
+        let kind = FormControlKind::from_name(out.get("type")?.as_str()?)?;
+        let text = |key: &str| {
+            out.get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string()
+        };
+        let flag = |key: &str| {
+            out.get(key)
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+        };
+        Some(FormControl {
+            kind,
+            title: text("title"),
+            tag: text("tag"),
+            lock_delete: flag("lockDelete"),
+            lock_edit: flag("lockEdit"),
+            temporary: flag("temporary"),
+            block: flag("block"),
+            showing_placeholder: flag("showingPlaceholder"),
+            placeholder: text("placeholder"),
+            text: text("text"),
+            multi_line: out.get("multiLine").and_then(serde_json::Value::as_bool),
+            checked: out.get("checked").and_then(serde_json::Value::as_bool),
+            items: out
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| FormItem {
+                            display: item
+                                .get("display")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                            value: item
+                                .get("value")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default()
+                                .to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+            value: text("value"),
+            date: text("date"),
+            format: text("format"),
+        })
+    }
+
+    /// A title / tag / placeholder / format / list
+    /// entry, validated before any command runs: at
+    /// most 1024 characters (the engine's own cap),
+    /// no control characters and no object markers —
+    /// the engine would silently truncate and strip
+    /// them, and the panel must not claim it stored
+    /// what was typed when it stored less. A refusal
+    /// changes nothing.
+    fn form_text(what: &str, text: &str) -> Result<(), String> {
+        if text.chars().count() > 1024 {
+            return Err(format!("a {what} here is at most 1024 characters"));
+        }
+        if text.chars().any(|c| c.is_control() || c == '\u{fffc}') {
+            return Err(format!("the {what} holds control characters"));
+        }
+        Ok(())
+    }
+
+    /// List entries, validated whole before anything
+    /// runs: at most 1000 (the engine's cap), each
+    /// non-empty and a valid [`Self::form_text`] — the
+    /// engine would silently drop the empty ones and
+    /// everything past the cap.
+    fn form_items(items: &[String]) -> Result<(), String> {
+        if items.len() > 1000 {
+            return Err("a list here holds at most 1000 entries".into());
+        }
+        for item in items {
+            if item.trim().is_empty() {
+                return Err("a list entry cannot be empty".into());
+            }
+            Self::form_text("list entry", item)?;
+        }
+        Ok(())
+    }
+
+    /// A `YYYY-MM-DD` date that stands on the
+    /// calendar, validated before any command runs:
+    /// the engine's insert deletes the selection
+    /// before it parses the date, so an impossible
+    /// date refused there would already have cost the
+    /// selected text. Years 0001–9999, as the engine.
+    fn form_date(date: &str) -> Result<(), String> {
+        let bad = || format!("{date:?} is not a date — use YYYY-MM-DD, a real calendar day");
+        let bytes = date.as_bytes();
+        if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+            return Err(bad());
+        }
+        let field = |range: std::ops::Range<usize>| -> Result<u32, String> {
+            let part = &date[range];
+            if !part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(bad());
+            }
+            part.parse().map_err(|_| bad())
+        };
+        let (year, month, day) = (field(0..4)?, field(5..7)?, field(8..10)?);
+        let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+        let days = match month {
+            1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+            4 | 6 | 9 | 11 => 30,
+            2 if leap => 29,
+            2 => 28,
+            _ => return Err(bad()),
+        };
+        if year == 0 || day == 0 || day > days {
+            return Err(bad());
+        }
+        Ok(())
+    }
+
+    /// The reason inserting a content control must
+    /// refuse because the selection partially
+    /// overlaps an existing control — it holds part
+    /// of that control but not all of it, crossing
+    /// one of its boundaries (Dot PR #49 P2).
+    /// Wrapping such a selection nests the new
+    /// markers across the old control's boundary, and
+    /// replacing it deletes one of its markers and
+    /// orphans the other; either way the existing
+    /// control is split behind a success claim. A
+    /// selection wholly inside a control's content
+    /// (nesting), wholly around it including both
+    /// markers, wholly outside it — hard against a
+    /// marker included — and a caret anywhere pass.
+    /// Read-only.
+    fn form_control_boundary_blocker(&self) -> Option<String> {
+        let (start, end) = self.session.sel.ordered();
+        if start == end || start.story != end.story {
+            return None;
+        }
+        let marker = wordcraft_engine::doc::para::OBJ.len_utf8();
+        let sel_start = (start.path.0.as_slice(), start.off);
+        let sel_end = (end.path.0.as_slice(), end.off);
+        self.session
+            .doc
+            .control_ranges(start.story)
+            .iter()
+            .any(|range| {
+                // The control whole, markers included,
+                // and its content between them.
+                let whole_start = (range.start.path.0.as_slice(), range.start.off);
+                let whole_end = (range.end.path.0.as_slice(), range.end.off + marker);
+                let content_start = (range.start.path.0.as_slice(), range.start.off + marker);
+                let content_end = (range.end.path.0.as_slice(), range.end.off);
+                let intersects = sel_start < whole_end && sel_end > whole_start;
+                let inside_content = sel_start >= content_start && sel_end <= content_end;
+                let around_whole = sel_start <= whole_start && sel_end >= whole_end;
+                intersects && !inside_content && !around_whole
+            })
+            .then(|| {
+                "insert a content control with a selection that does not cross \
+                 an existing control's boundary — this selection holds part of \
+                 a control but not all of it, and inserting here would split \
+                 that control; select text wholly inside or wholly outside it, \
+                 or the whole control, first"
+                    .to_string()
+            })
+    }
+
+    /// Insert a content control at the caret (batch
+    /// 32, the engine's `developer.*` inserts), with
+    /// the title and tag given (empty leaves them
+    /// unset), list entries for a combo box /
+    /// drop-down, and a starting date for a date
+    /// picker. Rich text, plain text, and picture wrap
+    /// a one-paragraph selection, as in Word; the
+    /// other kinds replace it, and a whole-paragraph
+    /// or multi-paragraph selection becomes a block
+    /// control where the engine has it so. Entries or
+    /// a date for a kind that holds neither refuse
+    /// instead of being silently dropped. Inside a
+    /// generated list's entries — a table of
+    /// contents' entries included — or a selection
+    /// crossing one, refuses: the next rebuild would
+    /// delete the control with the old entries. A
+    /// selection partially overlapping an existing
+    /// control refuses too (see
+    /// [`DocumentView::form_control_boundary_blocker`]).
+    /// Returns the control now at the caret.
+    /// Undoable; a protected document, and a control
+    /// locked against editing around the caret, refuse
+    /// through the engine guard.
+    pub fn insert_form_control(
+        &mut self,
+        kind: FormControlKind,
+        title: &str,
+        tag: &str,
+        items: &[String],
+        date: Option<&str>,
+    ) -> Result<FormControl, String> {
+        let Some(command) = kind.command() else {
+            return Err(
+                "a repeating section item is made by its section — insert a \
+                 repeating section instead"
+                    .into(),
+            );
+        };
+        Self::form_text("title", title)?;
+        Self::form_text("tag", tag)?;
+        if kind.is_list() {
+            Self::form_items(items)?;
+        } else if !items.is_empty() {
+            return Err(format!(
+                "a {} holds no list entries — clear the entries field first",
+                kind.label().to_lowercase()
+            ));
+        }
+        match (kind, date) {
+            (FormControlKind::DatePicker, Some(date)) => Self::form_date(date)?,
+            (FormControlKind::DatePicker, None) => {}
+            (_, Some(_)) => {
+                return Err(format!(
+                    "a {} holds no date — clear the date field first",
+                    kind.label().to_lowercase()
+                ));
+            }
+            (_, None) => {}
+        }
+        // The list-entry regions, not only the
+        // generated ones: a table of contents' entries
+        // refuse too (Dot PR #49 P2).
+        let regions = self.list_entry_regions();
+        if let Some(blocker) = self.span_blocker("insert a content control", &regions) {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.replace_blocker("insert a content control", &regions) {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.form_control_boundary_blocker() {
+            return Err(blocker);
+        }
+        let mut params = serde_json::json!({});
+        if !title.is_empty() {
+            params["title"] = serde_json::json!(title);
+        }
+        if !tag.is_empty() {
+            params["tag"] = serde_json::json!(tag);
+        }
+        if kind.is_list() && !items.is_empty() {
+            params["items"] = serde_json::json!(items);
+        }
+        if let Some(date) = date {
+            params["date"] = serde_json::json!(date);
+        }
+        self.run(command, params)?;
+        self.forms_state()
+            .at_caret
+            .ok_or_else(|| "the control was inserted but does not stand at the caret".to_string())
+    }
+
+    /// Apply properties to the control at the caret
+    /// (batch 32, engine `developer.properties`; see
+    /// [`FormProperties`]). No control at the caret
+    /// refuses with the engine's reason. A placeholder
+    /// given empty or all-whitespace refuses — the
+    /// engine would silently keep the old one — as
+    /// does a multi-line flag on a kind that is not
+    /// plain text, or a display format on a kind that
+    /// is not a date picker. Returns the control as
+    /// it now stands. Undoable; a protected document
+    /// refuses through the engine guard.
+    pub fn apply_form_properties(
+        &mut self,
+        properties: &FormProperties,
+    ) -> Result<FormControl, String> {
+        Self::form_text("title", &properties.title)?;
+        Self::form_text("tag", &properties.tag)?;
+        if let Some(placeholder) = &properties.placeholder {
+            if placeholder.trim().is_empty() {
+                return Err("the placeholder cannot be emptied here — type the text it \
+                     should show, or leave the field as it stands"
+                    .into());
+            }
+            Self::form_text("placeholder", placeholder)?;
+        }
+        if let Some(format) = &properties.format {
+            if format.trim().is_empty() {
+                return Err("the date format cannot be empty — for example M/d/yyyy".into());
+            }
+            Self::form_text("date format", format)?;
+        }
+        if let Some(at) = self.forms_state().at_caret {
+            if properties.multi_line.is_some() && at.kind != FormControlKind::PlainText {
+                return Err(format!(
+                    "only a plain text control has a multi-line setting — the \
+                     control at the caret is a {}",
+                    at.kind.label().to_lowercase()
+                ));
+            }
+            if properties.format.is_some() && at.kind != FormControlKind::DatePicker {
+                return Err(format!(
+                    "only a date picker has a display format — the control at \
+                     the caret is a {}",
+                    at.kind.label().to_lowercase()
+                ));
+            }
+        }
+        let mut params = serde_json::json!({
+            "title": properties.title,
+            "tag": properties.tag,
+            "lockDelete": properties.lock_delete,
+            "lockEdit": properties.lock_edit,
+            "temporary": properties.temporary,
+        });
+        if let Some(placeholder) = &properties.placeholder {
+            params["placeholder"] = serde_json::json!(placeholder);
+        }
+        if let Some(multi_line) = properties.multi_line {
+            params["multiLine"] = serde_json::json!(multi_line);
+        }
+        if let Some(format) = &properties.format {
+            params["format"] = serde_json::json!(format);
+        }
+        let out = self.run("developer.properties", params)?;
+        Self::form_control(&out)
+            .ok_or_else(|| "the properties applied but the control cannot be read back".to_string())
+    }
+
+    /// Replace the list entries of the combo box /
+    /// drop-down at the caret (batch 32, engine
+    /// `developer.properties` with `items`): each
+    /// entry's value becomes its display text, as the
+    /// panel's one field can only say — an imported
+    /// control that kept display and value apart
+    /// loses that split here, and the panel says so
+    /// before this runs. Any other kind at the caret
+    /// refuses. Returns the control as it now stands.
+    /// Undoable; protected guard applies.
+    pub fn set_form_items(&mut self, items: &[String]) -> Result<FormControl, String> {
+        Self::form_items(items)?;
+        match self.forms_state().at_caret {
+            Some(at) if at.kind.is_list() => {}
+            Some(at) => {
+                return Err(format!(
+                    "only a combo box or drop-down holds list entries — the \
+                     control at the caret is a {}",
+                    at.kind.label().to_lowercase()
+                ));
+            }
+            None => return Err("the caret is not in a content control".into()),
+        }
+        let out = self.run(
+            "developer.properties",
+            serde_json::json!({ "items": items }),
+        )?;
+        Self::form_control(&out)
+            .ok_or_else(|| "the entries applied but the control cannot be read back".to_string())
+    }
+
+    /// Tick or untick the check box at the caret
+    /// (batch 32, engine `developer.toggleCheckBox`)
+    /// and return its new state. Any other kind at
+    /// the caret, and a check box locked against
+    /// editing, refuse with the engine's reason.
+    /// Undoable; filling a form in a protected
+    /// document still ticks, as in Word.
+    pub fn toggle_form_check_box(&mut self) -> Result<bool, String> {
+        let out = self.run("developer.toggleCheckBox", serde_json::json!({}))?;
+        Ok(out
+            .get("checked")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(false))
+    }
+
+    /// Choose the entry at `index` in the combo box /
+    /// drop-down at the caret (batch 32, engine
+    /// `developer.chooseItem` by position, so entries
+    /// sharing a display choose the one clicked) and
+    /// return it. An index past the list, any other
+    /// kind at the caret, and a list locked against
+    /// editing refuse with the engine's reason.
+    /// Undoable; form filling under protection works.
+    pub fn choose_form_item(&mut self, index: usize) -> Result<FormItem, String> {
+        let out = self.run(
+            "developer.chooseItem",
+            serde_json::json!({ "index": index }),
+        )?;
+        Ok(FormItem {
+            display: out
+                .get("display")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            value: out
+                .get("value")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        })
+    }
+
+    /// Set the date picker's date at the caret (batch
+    /// 32, engine `developer.setDate`), shown in the
+    /// control's own display format, and return that
+    /// shown text. The date is validated here first
+    /// (see [`Self::form_date`]); any other kind at
+    /// the caret, and a picker locked against editing,
+    /// refuse with the engine's reason. Undoable;
+    /// form filling under protection works.
+    pub fn set_form_date(&mut self, date: &str) -> Result<String, String> {
+        Self::form_date(date)?;
+        let out = self.run("developer.setDate", serde_json::json!({ "date": date }))?;
+        Ok(out
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            .to_string())
+    }
+
+    /// Remove the content control at the caret (batch
+    /// 32, engine `developer.removeControl`): its
+    /// real content stays as ordinary text, its
+    /// placeholder goes with it, and the returned
+    /// control is the one that stood there. A control
+    /// locked against deletion refuses with the
+    /// engine's reason. Undoable; a protected document
+    /// refuses through the engine guard.
+    pub fn remove_form_control(&mut self) -> Result<FormControl, String> {
+        let at = self
+            .forms_state()
+            .at_caret
+            .ok_or_else(|| "the caret is not in a content control".to_string())?;
+        self.run("developer.removeControl", serde_json::json!({}))?;
+        Ok(at)
+    }
+
+    /// Show Design Mode frames around the body's
+    /// content controls, or hide them (batch 32,
+    /// engine `developer.designMode`). A view
+    /// preference, not a document edit — no undo step,
+    /// no dirty flag, no content revision; the shell
+    /// paints the frames from
+    /// [`Self::control_frame_rects`]. Returns the
+    /// state as it now stands.
+    pub fn set_design_mode(&mut self, value: bool) -> Result<bool, String> {
+        let out = self.run(
+            "developer.designMode",
+            serde_json::json!({ "value": value }),
+        )?;
+        Ok(out
+            .get("designMode")
+            .and_then(serde_json::Value::as_bool)
+            .unwrap_or(self.session.view.design_mode))
+    }
+
+    /// Design Mode frame rects (batch 32): page and
+    /// rect in page points for the content of each
+    /// body control, from the engine's own selection
+    /// geometry — the same rects a selection over the
+    /// content would shade, so a control wrapping
+    /// lines frames per line. Empty when Design Mode
+    /// is off. At most 400 controls frame (the
+    /// upstream frontend's cap); a control whose
+    /// content has no geometry (an empty picture
+    /// control) frames its caret instead of vanishing.
+    /// Controls outside the body do not frame.
+    pub fn control_frame_rects(&self) -> Vec<(usize, Rect)> {
+        if !self.session.view.design_mode {
+            return Vec::new();
+        }
+        let mut rects = Vec::new();
+        for range in self
+            .session
+            .doc
+            .control_ranges(StoryRef::Body)
+            .into_iter()
+            .take(400)
+        {
+            let start = range.content_start();
+            let framed = wordcraft_engine::cmd::table_mouse::selection_rects(
+                &self.layout,
+                &self.session.doc,
+                &start,
+                &range.end,
+                self.session.page_hint,
+            );
+            if framed.is_empty() {
+                if let Some(caret) = self.layout.caret_on(&start, self.session.page_hint) {
+                    rects.push((
+                        caret.page,
+                        Rect {
+                            x: caret.x,
+                            y: caret.top,
+                            w: caret.width.max(8.0),
+                            h: caret.height,
+                        },
+                    ));
+                }
+            } else {
+                rects.extend(framed.into_iter().map(|(page, r)| {
+                    (
+                        page,
+                        Rect {
+                            x: r.x,
+                            y: r.y,
+                            w: r.w,
+                            h: r.h,
+                        },
+                    )
+                }));
+            }
+        }
+        rects
+    }
+
     /// Recovery file beside the document (never the document
     /// itself): autosave must never silently overwrite the
     /// user's file. Untitled/sample docs recover from temp dir.
@@ -13365,6 +14150,13 @@ mod print_tests;
 /// and protected refusals, `.docx` round-trip.
 #[cfg(test)]
 mod fields_tests;
+
+/// Batch 32 forms tests: insert each kind, properties,
+/// tick / choose / set date, remove, Design Mode
+/// frames, lock and protected refusals, `.docx`
+/// round-trip.
+#[cfg(test)]
+mod forms_tests;
 
 #[cfg(test)]
 mod tests {

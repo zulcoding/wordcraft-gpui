@@ -10,9 +10,10 @@ engine's. The bridge validates the typed code and
 refuses the generated lists their own panels own.
 
 Form content controls — check boxes, drop-downs,
-date pickers (the engine's `developer.*`) — are not
-wired yet, and the panel says so instead of dressing
-a field up as a form.
+date pickers (the engine's `developer.*`) — have
+their own panel since batch 32 (see
+[FORMS.md](FORMS.md)); this panel does not dress a
+field up as a form.
 
 ## What shipped
 
@@ -113,10 +114,9 @@ a field up as a form.
 
 ## Known gaps
 
-- No form content controls (check box, drop-down,
-  combo box, date picker, plain/rich text) and no
-  legacy form fields; the engine's `developer.*`
-  commands are a later batch.
+- No legacy form fields; form content controls
+  are the batch-32 forms panel (see
+  [FORMS.md](FORMS.md)).
 - No field picker dialog with categories, formats,
   or switches beyond the typed code; no
   Ctrl+Shift+F9 unlink shortcut (the button is the
