@@ -176,7 +176,51 @@ pub struct ThemeState {
     pub heading_font: String,
     pub body_font: String,
     pub accent: Option<u32>,
+    /// One choice per built-in theme (batch 50):
+    /// the heading/body font pair and first accent
+    /// colour the engine's own theme table carries
+    /// for that name, cross-checked against the
+    /// `design.themes` list as it stands — the
+    /// Colours and Fonts rows offer exactly these,
+    /// never a pair or colour invented here.
+    pub choices: Vec<ThemeChoice>,
+    /// The style sets the panel offers (batch 50,
+    /// engine `design.styleSet`): id and label.
+    /// The document records no standing style-set
+    /// name, so no row is ever checked.
+    pub style_sets: Vec<StyleSetChoice>,
 }
+
+/// One built-in theme's font pair and accent
+/// (batch 50), as the engine's table states it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ThemeChoice {
+    pub name: String,
+    pub heading_font: String,
+    pub body_font: String,
+    pub accent: u32,
+}
+
+/// One style set the panel offers (batch 50).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StyleSetChoice {
+    pub id: String,
+    pub label: String,
+}
+
+/// The engine's style sets (batch 50, the
+/// `design.styleSet` parameter enum), id and
+/// the label the panel shows.
+const STYLE_SETS: &[(&str, &str)] = &[
+    ("default", "Default"),
+    ("basic", "Basic"),
+    ("lines", "Lines"),
+    ("shaded", "Shaded"),
+    ("casual", "Casual"),
+    ("centered", "Centered"),
+    ("minimalist", "Minimalist"),
+    ("title", "Title"),
+];
 
 /// One style as the Organizer lists it (batch 39,
 /// engine `styles.organizer`): the engine's own id,
@@ -5763,6 +5807,20 @@ pub struct DocumentView {
     /// the other. `None` unwired or the
     /// file last read undecodable.
     dictionary_disk_words: Option<HashSet<String>>,
+    /// Test-only fault injection (batch 50, Dot
+    /// PR #66 P3): while above zero, each
+    /// dictionary reconciliation read fails
+    /// transiently — the file and its writer stay
+    /// usable, so a save attempted anyway would
+    /// land and be seen. Never compiled into the
+    /// shipped bridge.
+    #[cfg(test)]
+    dictionary_read_faults: usize,
+    /// Test-only count of dictionary persistence
+    /// commands run (batch 50, Dot PR #66 P3):
+    /// the unknown-state acts must run zero.
+    #[cfg(test)]
+    dictionary_save_calls: usize,
     /// Navigated tracked-change identity (batch 22, Dot
     /// PR #39 P2): see [`ChangeTarget`].
     change_target: Option<ChangeTarget>,
@@ -5885,6 +5943,10 @@ impl DocumentView {
             find_content_revision: 0,
             custom_dictionary: None,
             dictionary_disk_words: None,
+            #[cfg(test)]
+            dictionary_read_faults: 0,
+            #[cfg(test)]
+            dictionary_save_calls: 0,
             change_target: None,
             merge_preview_history: HashMap::new(),
             merge_recipients_generation: 0,
@@ -6811,6 +6873,18 @@ impl DocumentView {
         id: &str,
         params: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
+        // Test-only oracle (batch 50, Dot PR #66
+        // P3): count the commands that persist the
+        // custom dictionary, so an unknown-state
+        // act can assert it ran zero of them while
+        // the writer stood usable.
+        #[cfg(test)]
+        if id == "review.addToDictionary"
+            || (id == "file.options"
+                && (params.get("addWords").is_some() || params.get("removeWords").is_some()))
+        {
+            self.dictionary_save_calls += 1;
+        }
         let mutates = self
             .session
             .registry
@@ -15336,6 +15410,34 @@ impl DocumentView {
         if themes.iter().any(|name| !seen.insert(name)) {
             return Err("engine theme list named a theme twice".into());
         }
+        // The Colours/Fonts choices come from the
+        // engine's own theme table (batch 50),
+        // cross-checked name for name, in order,
+        // against the list command's answer: a
+        // table that disagreed with the list the
+        // panel shows is an error, never a row
+        // offering a pair or colour under a name
+        // the engine does not carry it for.
+        let table = wordcraft_engine::cmd::design::THEMES;
+        if table.len() != themes.len()
+            || table
+                .iter()
+                .zip(&themes)
+                .any(|(entry, name)| entry.0 != name)
+        {
+            return Err("engine theme table disagrees with its theme list".into());
+        }
+        let choices = table
+            .iter()
+            .map(|entry| ThemeChoice {
+                name: entry.0.to_string(),
+                heading_font: entry.1.to_string(),
+                body_font: entry.2.to_string(),
+                accent: (u32::from(entry.3[0].0) << 16)
+                    | (u32::from(entry.3[0].1) << 8)
+                    | u32::from(entry.3[0].2),
+            })
+            .collect();
         let settings = &self.session.doc.settings;
         Ok(ThemeState {
             current: settings.theme_name.clone(),
@@ -15346,6 +15448,14 @@ impl DocumentView {
                 .theme_colors
                 .get(4)
                 .map(|c| (u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)),
+            choices,
+            style_sets: STYLE_SETS
+                .iter()
+                .map(|(id, label)| StyleSetChoice {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                })
+                .collect(),
         })
     }
 
@@ -15383,7 +15493,7 @@ impl DocumentView {
         if state.current == name {
             return Ok(false);
         }
-        self.run("design.theme", serde_json::json!({ "name": name }))?;
+        self.design_act("design.theme", serde_json::json!({ "name": name }))?;
         // The engine sets the name it applied; if it
         // reports another, say so plainly — the
         // document did change, so this must never
@@ -15396,6 +15506,290 @@ impl DocumentView {
             ));
         }
         Ok(true)
+    }
+
+    /// Run one design-formatting command
+    /// (batch 50) and judge whether it changed
+    /// the document: direct session run, not
+    /// `run`, because whether this is a mutation
+    /// at all is exactly what is being judged —
+    /// a choice that already stands whole (the
+    /// accent and every heading colour it would
+    /// set, the font pair and every style font,
+    /// the style set as the document already
+    /// carries it) is an honest no-op with no
+    /// revision bump, no dirty flag, and no undo
+    /// step, while a real change gets the normal
+    /// mutation bookkeeping as one undo step.
+    /// A real change forgets the navigated
+    /// tracked change, as `run` does for a
+    /// mutating non-navigation command; a no-op
+    /// keeps it.
+    ///
+    /// Shaded legibility (Dot PR #67 P2): the
+    /// engine's style-set overlay shades
+    /// Heading 1 in the accent with readable text,
+    /// then its accent re-apply recolours the
+    /// heading text to that same accent —
+    /// glyph on identical fill, unreadable.
+    /// The correction stands inside the same
+    /// act, before the no-op judgement, so one
+    /// undo step restores the previous
+    /// appearance whole: a shaded Heading 1
+    /// (shading standing at the accent with
+    /// white text, or the Shaded set just
+    /// applied) keeps its shading at the accent
+    /// as it now stands and its text white,
+    /// across colours, fonts, theme, and set
+    /// re-applies alike. A set that clears the
+    /// shading clears the correction with it,
+    /// and a user's own shading at another
+    /// colour is never moved.
+    /// The readable foreground on a shading
+    /// colour (Dot PR #67 P2): black or white,
+    /// whichever contrasts more against the
+    /// shading by WCAG relative luminance — a
+    /// white or pale imported accent takes black
+    /// text, never white on white.
+    fn readable_on(
+        shading: wordcraft_engine::doc::props::Rgb,
+    ) -> wordcraft_engine::doc::props::Rgb {
+        let luminance = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let l = 0.2126 * luminance(shading.0)
+            + 0.7152 * luminance(shading.1)
+            + 0.0722 * luminance(shading.2);
+        if (1.05 / (l + 0.05)) >= ((l + 0.05) / 0.05) {
+            wordcraft_engine::doc::props::Rgb::WHITE
+        } else {
+            wordcraft_engine::doc::props::Rgb(0, 0, 0)
+        }
+    }
+
+    fn design_act(&mut self, id: &str, params: serde_json::Value) -> Result<bool, String> {
+        self.note_merge_preview_history();
+        let before_doc = self.session.doc.clone();
+        let before_sel = self.session.sel.clone();
+        let before_target = self.change_target.clone();
+        let shaded_standing = {
+            let settings = &self.session.doc.settings;
+            let accent = settings.theme_colors.get(4).copied();
+            self.session.doc.styles.get("Heading1").is_some_and(|st| {
+                st.para.shading.is_some()
+                    && st.para.shading == accent
+                    && st.para.shading.is_some_and(|shading| {
+                        st.chr.color
+                            == Some(wordcraft_engine::doc::props::TextColor::Rgb(
+                                Self::readable_on(shading),
+                            ))
+                    })
+            })
+        };
+        // The whole edit state as it stands
+        // (Dot PR #67 P2): the engine judges
+        // history/dirty from its intermediate
+        // state, before the shaded correction
+        // below, so a final no-op must restore
+        // undo/redo/dirty exactly — never leave
+        // a visually empty undo step or eat redo.
+        let snapshot = self.session.edit_snapshot();
+        if let Err(e) = self.session.run(id, &params) {
+            if self.session.sel != before_sel {
+                self.change_target = None;
+            }
+            return Err(e.to_string());
+        }
+        if shaded_standing
+            || (id == "design.styleSet"
+                && params.get("name").and_then(serde_json::Value::as_str) == Some("shaded"))
+        {
+            let accent = self.session.doc.settings.theme_colors.get(4).copied();
+            let styles = std::sync::Arc::make_mut(&mut self.session.doc.styles);
+            if let Some(heading) = styles.get_mut("Heading1")
+                && heading.para.shading.is_some()
+            {
+                if shaded_standing && let Some(accent) = accent {
+                    heading.para.shading = Some(accent);
+                }
+                if let Some(shading) = heading.para.shading {
+                    heading.chr.color = Some(wordcraft_engine::doc::props::TextColor::Rgb(
+                        Self::readable_on(shading),
+                    ));
+                }
+            }
+        }
+        if before_doc.same_content(&self.session.doc) && self.session.sel == before_sel {
+            // Nothing stood differently: restore
+            // the whole edit state (undo, redo,
+            // dirty) the engine may have moved
+            // judging its intermediate state, and
+            // the navigated change target stands
+            // too, as on the current-theme no-op.
+            self.session.restore(snapshot);
+            self.change_target = before_target;
+            return Ok(false);
+        }
+        self.change_target = None;
+        self.finish_mutation();
+        if self.session.sel != before_sel {
+            return Err("the engine applied the design choice but moved the \
+                 selection — reload the panel"
+                .into());
+        }
+        Ok(true)
+    }
+
+    /// Apply one built-in theme's colours alone
+    /// (batch 50, engine `design.themeColors`):
+    /// the heading and intense styles' accent
+    /// colour and the document's first accent
+    /// slot move to that theme's accent; the
+    /// theme name and fonts stand as they were,
+    /// so a document can carry Studio colours
+    /// under the Craft name and the heading says
+    /// both. `name` must stand exactly in the
+    /// engine's list as read now. Returns whether
+    /// anything changed; a protected document
+    /// refuses through the engine guard.
+    pub fn apply_theme_colors(&mut self, name: &str) -> Result<bool, String> {
+        let state = self.themes()?;
+        let Some(choice) = state.choices.iter().find(|c| c.name == name) else {
+            return Err(format!(
+                "{name:?} is not a built-in theme the panel offers — nothing changed"
+            ));
+        };
+        let accent = choice.accent;
+        let changed = self.design_act("design.themeColors", serde_json::json!({ "name": name }))?;
+        let now = self.themes()?;
+        if now.accent != Some(accent)
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+        {
+            return Err(format!(
+                "the engine applied the {name:?} colours but the accent,                  theme, or fonts do not stand as the act left them —                  reload the panel"
+            ));
+        }
+        Ok(changed)
+    }
+
+    /// Apply one built-in theme's font pair alone
+    /// (batch 50, engine `design.themeFonts`):
+    /// the heading/body theme fonts, the document
+    /// default, and the styles' fonts move to
+    /// that pair; the theme name and accent stand
+    /// as they were. The pair must stand exactly
+    /// as one the panel offers, heading and body
+    /// together — a pair the panel never showed
+    /// is refused with nothing changed, so a
+    /// stale row cannot set fonts it did not
+    /// name. Returns whether anything changed.
+    pub fn apply_theme_fonts(&mut self, heading: &str, body: &str) -> Result<bool, String> {
+        let state = self.themes()?;
+        if !state
+            .choices
+            .iter()
+            .any(|c| c.heading_font == heading && c.body_font == body)
+        {
+            return Err(format!(
+                "heading {heading:?} with body {body:?} is not a font pair                  the panel offers — nothing changed"
+            ));
+        }
+        let changed = self.design_act(
+            "design.themeFonts",
+            serde_json::json!({ "heading": heading, "body": body }),
+        )?;
+        let now = self.themes()?;
+        if now.heading_font != heading
+            || now.body_font != body
+            || now.current != state.current
+            || now.accent != state.accent
+        {
+            return Err(
+                "the engine applied the font pair but the fonts, theme,                  or accent do not stand as the act left them — reload                  the panel"
+                    .into(),
+            );
+        }
+        Ok(changed)
+    }
+
+    /// Apply one style set (batch 50, engine
+    /// `design.styleSet`): the engine overlays
+    /// the set's built-in style definitions onto
+    /// the document — custom styles stand, a
+    /// built-in style's own tweaks are replaced
+    /// by the set's definition — then re-applies
+    /// the standing theme fonts and accent, so
+    /// the theme name, fonts, and accent stand
+    /// as they were. The document records no
+    /// standing style-set name, so this is an
+    /// act, never a checked state; applying the
+    /// set the document already carries whole is
+    /// still an honest no-op. `id` must stand
+    /// exactly in the offered list.
+    pub fn apply_style_set(&mut self, id: &str) -> Result<bool, String> {
+        if !STYLE_SETS.iter().any(|(offered, _)| *offered == id) {
+            return Err(format!(
+                "{id:?} is not a style set the panel offers — nothing changed"
+            ));
+        }
+        let state = self.themes()?;
+        let changed = self.design_act("design.styleSet", serde_json::json!({ "name": id }))?;
+        let now = self.themes()?;
+        if now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err(format!(
+                "the engine applied the {id:?} style set but the theme,                  fonts, or accent do not stand as they stood — reload                  the panel"
+            ));
+        }
+        // The set's defining mark, held to the
+        // styles as they now stand: a set that
+        // reports applied but leaves no mark is a
+        // report, never a silent success. The
+        // accent re-apply runs after the overlay,
+        // so heading colour is the accent's, not
+        // the set's, wherever both would set it.
+        let styles = &self.session.doc.styles;
+        let heading = styles.get("Heading1");
+        let title = styles.get("Title");
+        let marked = match id {
+            "basic" => heading.is_some_and(|st| st.chr.bold == Some(true)),
+            "lines" => heading
+                .is_some_and(|st| st.para.borders.as_ref().is_some_and(|b| b.bottom.is_some())),
+            "shaded" => heading.is_some_and(|st| st.para.shading.is_some()),
+            "casual" => heading.is_some_and(|st| st.chr.italic == Some(true)),
+            "centered" => heading
+                .is_some_and(|st| st.para.align == Some(wordcraft_engine::doc::Align::Center)),
+            "minimalist" => heading.is_some_and(|st| st.chr.caps == Some(true)),
+            "title" => title.is_some_and(|st| st.chr.size == Some(36.0)),
+            // Default is the plain built-in sheet:
+            // no set mark stands on Heading 1 —
+            // not Casual's italic, Shaded's
+            // shading, Lines' bottom border, or
+            // Centered's alignment (Dot PR #67 P3).
+            _ => heading.is_some_and(|st| {
+                st.chr.caps != Some(true)
+                    && st.chr.italic != Some(true)
+                    && st.para.shading.is_none()
+                    && st.para.align != Some(wordcraft_engine::doc::Align::Center)
+                    && !st.para.borders.as_ref().is_some_and(|b| b.bottom.is_some())
+            }),
+        };
+        if !marked {
+            return Err(format!(
+                "the engine applied the {id:?} style set but its mark                  does not stand on the styles — reload the panel"
+            ));
+        }
+        Ok(changed)
     }
 
     /// Parse one Organizer style list strictly
@@ -17875,6 +18269,16 @@ impl DocumentView {
         let Some(path) = self.custom_dictionary.clone() else {
             return Ok(true);
         };
+        // Test-only transient fault (batch 50, Dot
+        // PR #66 P3): this one reconciliation read
+        // fails while the file stays writable, so
+        // the unknown-state path is proven against
+        // a writer that would have landed a save.
+        #[cfg(test)]
+        if self.dictionary_read_faults > 0 {
+            self.dictionary_read_faults -= 1;
+            return Ok(false);
+        }
         let Some(disk) = Self::dictionary_disk_state(&path) else {
             return Ok(false);
         };

@@ -2461,3 +2461,92 @@ fn dictionary_unknown_disk_state_act_writes_nothing() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dictionary_transient_read_fault_runs_zero_saves() {
+    // Batch 50 (Dot PR #66 P3): one transient
+    // reconciliation-read error while the writer
+    // stays usable — the file is writable the
+    // whole act, so a persistence command
+    // attempted anyway would land and be seen.
+    // Both entry points (Options act and the
+    // suggestions Add) must run zero save
+    // commands, stand memory-only with NotSaved,
+    // and leave the file byte-identical; the
+    // next act reconciles and saves the session
+    // words without resurrecting a removed one.
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqtransientalphazz";
+    let beta = "zxqtransientbetazz";
+    let gamma = "zxqtransientgammazz";
+    let delta = "zxqtransientdeltazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch50-transient-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    let mut v = view(&format!("A {delta} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    // Another editor removed alpha and saved;
+    // this view still holds it. The file stands
+    // writable — only the read faults.
+    std::fs::write(&dict, format!("{beta}\n")).unwrap();
+    v.dictionary_read_faults = 1;
+    let saves = v.dictionary_save_calls;
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert_eq!(
+        v.dictionary_save_calls, saves,
+        "the Options act ran a save over an unknown disk state"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{beta}\n"),
+        "the writable file stands byte-identical"
+    );
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == gamma),
+        "gamma stands for this session"
+    );
+
+    // The suggestions entry point, same fault.
+    v.set_paragraph_selection_bytes(3, 3);
+    v.dictionary_read_faults = 1;
+    let (added, persistence) = v.add_to_dictionary(delta).unwrap();
+    assert_eq!(added, delta);
+    assert_eq!(persistence, DictionaryPersistence::NotSaved);
+    assert_eq!(
+        v.dictionary_save_calls, saves,
+        "the suggestions Add ran a save over an unknown disk state"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{beta}\n"),
+        "the writable file still stands byte-identical"
+    );
+
+    // Fault spent: the next act reconciles and
+    // saves beta + gamma + delta; alpha, removed
+    // on disk, is not resurrected from memory.
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    assert!(v.dictionary_save_calls > saves);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha stays removed: {saved:?}"
+    );
+    for word in [beta, gamma, delta] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
