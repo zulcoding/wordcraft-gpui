@@ -34,7 +34,16 @@ as they stand when it lands.
   Exceptions paint one at a time (Show
   switch), so every control stays inside
   the window instead of below its bottom
-  edge.
+  edge. Keyboard input follows the section
+  shown: switching parks the active field
+  on the new section (Options paints no
+  field), Tab cycles only that section's
+  fields, typing edits only a painted
+  field, and Enter submits only in Entries
+  or Exceptions — a draft typed in one
+  section never submits from another, and
+  stands untouched until its section
+  returns.
 - **Every option the engine takes** stands
   as a toggle, grouped as Word groups them:
   correcting (master switch, replace text,
@@ -58,11 +67,16 @@ as they stand when it lands.
   Delete beside each row. Replace / With
   fields and Add entry (Enter in either
   field) add or replace: the fields trim,
-  `from` is 1–255 characters with no
-  control characters, `to` at most 2,000 —
-  the engine's bounds, checked before any
-  command runs; an empty `to` stands
-  allowed and deletes the word as typed.
+  `from` is one word of 1–255 characters
+  with no whitespace or control
+  characters, `to` at most 2,000 — checked
+  before any command runs. A phrase
+  `from` refuses: typing looks up only the
+  token after the last whitespace, so it
+  could never match as typed. Spaces in
+  `to` stand allowed and fire whole; an
+  empty `to` stands allowed and deletes
+  the word as typed.
   Adding over a built-in shadows it with
   the user's entry and the status says so;
   adding over the user's own replaces it.
@@ -156,9 +170,11 @@ as they stand when it lands.
   silently.
 - Entry text trims and refuses control
   characters (the engine would keep a
-  tab); a `from` with stray spaces would
-  never match a typed word, so it is not
-  kept as a silent dead entry. There is no
+  tab); a `from` holding whitespace —
+  stray edge spaces trim away, internal
+  spaces refuse — would never match a
+  typed word, so it is not kept as a
+  silent dead entry. There is no
   formatted-text replacement — entries are
   plain text, as the engine stores them.
 - Screenshot is Xvfb/lavapipe, not

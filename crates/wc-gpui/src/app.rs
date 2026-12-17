@@ -5096,6 +5096,26 @@ impl LinksPanel {
         }
     }
 
+    /// Whether the active field paints in the
+    /// section now shown (batch 41, Dot PR #58
+    /// P2). AutoCorrect is the one mode with
+    /// sections — Options paints no field,
+    /// Entries paints Replace/With, Exceptions
+    /// paints the exception word — so a field
+    /// from a hidden section must never take
+    /// typing, Tab, or Enter. Every other mode
+    /// paints its fields whole.
+    fn active_field_visible(&self) -> bool {
+        if self.mode != LinksMode::AutoCorrect {
+            return true;
+        }
+        match self.autocorrect_section {
+            1 => matches!(self.field, LinksField::AcFrom | LinksField::AcTo),
+            2 => self.field == LinksField::AcException,
+            _ => false,
+        }
+    }
+
     /// Clear the source form back to a new source
     /// (batch 26), after a save or a removal of the
     /// source it was editing.
@@ -10174,7 +10194,7 @@ impl Shell {
         let from = panel.ac_from.text.clone();
         let to = panel.ac_to.text.clone();
         if from.trim().is_empty() {
-            self.status = "Type the text to replace first — for example wc".into();
+            self.status = "Type the one word to replace first — for example wc".into();
             return;
         }
         let result = self
@@ -10347,13 +10367,34 @@ impl Shell {
     /// entries, or exceptions, one at a time
     /// so every control stays reachable inside
     /// the window. Pin-gated like the gallery
-    /// switch.
+    /// switch. The active field moves to the
+    /// section now shown — Replace in Entries,
+    /// the exception word in Exceptions, and
+    /// parked (with every selection cleared)
+    /// in Options, which paints no field — so
+    /// a draft typed in one section can never
+    /// submit from another (Dot PR #58 P2).
+    /// The drafts themselves stand untouched;
+    /// keyboard dispatch gates on the visible
+    /// section besides, in case the field and
+    /// section ever disagree.
     fn autocorrect_section_click(&mut self, section: u8) {
         if !self.links_pin_current() {
             return;
         }
         if let Some(panel) = &mut self.links_panel {
             panel.autocorrect_section = section;
+            panel.field = match section {
+                2 => LinksField::AcException,
+                _ => LinksField::AcFrom,
+            };
+            for draft in [
+                &mut panel.ac_from,
+                &mut panel.ac_to,
+                &mut panel.ac_exception,
+            ] {
+                draft.anchor = None;
+            }
             self.status = match section {
                 1 => "AutoCorrect replacement entries".into(),
                 2 => "AutoCorrect exceptions".into(),
@@ -11054,7 +11095,9 @@ impl Shell {
                     self.scroll_to_caret();
                 }
                 "a" => {
-                    if let Some(panel) = &mut self.links_panel {
+                    if let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
+                    {
                         panel.active_field().select_all();
                     }
                 }
@@ -11062,6 +11105,7 @@ impl Shell {
                     let text = self
                         .links_panel
                         .as_mut()
+                        .filter(|panel| panel.active_field_visible())
                         .map(|panel| panel.active_field().selected_text())
                         .unwrap_or_default();
                     if !text.is_empty() {
@@ -11069,6 +11113,7 @@ impl Shell {
                     }
                     if ks.key == "x"
                         && let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
                     {
                         panel.active_field().backspace();
                     }
@@ -11078,6 +11123,7 @@ impl Shell {
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
                         && let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
                     {
                         // Fields are one line: a pasted
                         // address/name keeps its first line
@@ -11170,21 +11216,34 @@ impl Shell {
                         self.block_save_click(true);
                     }
                     Some(LinksMode::AutoCorrect) => {
-                        // Enter in an entry field adds
-                        // the entry; in the exception
-                        // field it adds a first-letter
+                        // Enter adds only from a field
+                        // the section shown paints
+                        // (Dot PR #58 P2): in Entries
+                        // it adds the entry, in
+                        // Exceptions a first-letter
                         // exception — the INitial CAps
-                        // add is its button.
-                        if self
-                            .links_panel
-                            .as_ref()
-                            .is_some_and(|panel| panel.field == LinksField::AcException)
-                        {
-                            self.autocorrect_exception_add_click(
-                                AutoCorrectExceptionKind::FirstLetter,
-                            );
-                        } else {
-                            self.autocorrect_entry_add_click();
+                        // add is its button. In
+                        // Options, or with a hidden
+                        // section's field somehow
+                        // active, Enter submits
+                        // nothing; the draft stands.
+                        let shown = self.links_panel.as_ref().map(|panel| {
+                            (
+                                panel.autocorrect_section,
+                                panel.field,
+                                panel.active_field_visible(),
+                            )
+                        });
+                        match shown {
+                            Some((1, LinksField::AcFrom | LinksField::AcTo, true)) => {
+                                self.autocorrect_entry_add_click();
+                            }
+                            Some((2, LinksField::AcException, true)) => {
+                                self.autocorrect_exception_add_click(
+                                    AutoCorrectExceptionKind::FirstLetter,
+                                );
+                            }
+                            _ => {}
                         }
                     }
                     Some(LinksMode::Templates) => {
@@ -11237,6 +11296,31 @@ impl Shell {
                 return;
             }
             "tab" => {
+                // AutoCorrect Tab cycles only the
+                // fields the section shown paints
+                // (Dot PR #58 P2): Replace/With in
+                // Entries, the exception word
+                // alone in Exceptions, and nothing
+                // in Options — never into a hidden
+                // section's field.
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::AutoCorrect)
+                {
+                    if let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
+                    {
+                        panel.field = match (panel.autocorrect_section, panel.field) {
+                            (1, LinksField::AcFrom) => LinksField::AcTo,
+                            (1, _) => LinksField::AcFrom,
+                            _ => LinksField::AcException,
+                        };
+                        panel.active_field().select_all();
+                    }
+                    cx.notify();
+                    return;
+                }
                 if let Some(panel) = &mut self.links_panel {
                     panel.field = match (panel.mode, panel.field) {
                         (LinksMode::Link, LinksField::Text) => LinksField::Address,
@@ -11282,8 +11366,8 @@ impl Shell {
                         (LinksMode::Templates, LinksField::TemplatePath) => LinksField::StyleName,
                         (LinksMode::Templates, _) => LinksField::TemplatePath,
                         (LinksMode::Blocks, _) => LinksField::BlockName,
-                        (LinksMode::AutoCorrect, LinksField::AcFrom) => LinksField::AcTo,
-                        (LinksMode::AutoCorrect, LinksField::AcTo) => LinksField::AcException,
+                        // AutoCorrect Tab is handled
+                        // above, by visible section.
                         (LinksMode::AutoCorrect, _) => LinksField::AcFrom,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
@@ -11354,12 +11438,13 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self
-                    .links_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.mode == LinksMode::AutoCorrect) =>
+                if self.links_panel.as_ref().is_some_and(|panel| {
+                    panel.mode == LinksMode::AutoCorrect && panel.autocorrect_section == 1
+                }) =>
             {
-                // Page the entry list (batch 41):
+                // Page the entry list (batch 41),
+                // in the Entries section that
+                // paints it:
                 // PageDown reaches entry 7 and past
                 // without leaving the keyboard; the
                 // exception lists page by their
@@ -11397,7 +11482,9 @@ impl Shell {
                 return;
             }
             "backspace" | "delete" | "left" | "right" | "home" | "end" => {
-                if let Some(panel) = &mut self.links_panel {
+                if let Some(panel) = &mut self.links_panel
+                    && panel.active_field_visible()
+                {
                     let field = panel.active_field();
                     match ks.key.as_str() {
                         "backspace" => field.backspace(),
@@ -11425,6 +11512,7 @@ impl Shell {
             ks.modifiers.alt,
             ev.prefer_character_input,
         ) && let Some(panel) = &mut self.links_panel
+            && panel.active_field_visible()
             && !matches!(
                 panel.mode,
                 LinksMode::Toc | LinksMode::Xref | LinksMode::Navigate
@@ -20549,7 +20637,7 @@ LinksMode::AutoCorrect => {
                             .child(
                                 field_el(
                                     &panel.ac_from,
-                                    "Text to replace (e.g. wc)",
+                                    "One word to replace (e.g. wc)",
                                     panel.field == LinksField::AcFrom,
                                     "autocorrect-from-field",
                                     180.0,
@@ -20583,7 +20671,7 @@ LinksMode::AutoCorrect => {
                                 entry(
                                     "autocorrect-entry-add".to_string(),
                                     "Add entry".to_string(),
-                                    "Add or replace the entry — replacing a built-in shadows it (Enter in either field)"
+                                    "Add or replace the entry — Replace is one word, With may be a phrase; replacing a built-in shadows it (Enter in either field)"
                                         .to_string(),
                                     true,
                                 )
@@ -20946,10 +21034,14 @@ LinksMode::AutoCorrect => {
                          exception restores by re-adding it; built-in \
                          INitial CAps exceptions cannot be deleted. \
                          There are no per-language entry lists here. \
-                         Tab cycles Replace, With, and Exception; \
-                         Enter adds the entry, or a first-letter \
-                         exception in the Exception field; PageUp / \
-                         PageDown page the entries.",
+                         Replace is one word — a phrase would never \
+                         match as you type — while With may hold \
+                         spaces. Tab cycles the fields the section \
+                         shown paints; Enter adds the entry in \
+                         Entries, or a first-letter exception in \
+                         Exceptions, and submits nothing from \
+                         Options; PageUp / PageDown page the \
+                         entries in Entries.",
                     ))
                 }
                 LinksMode::Compare => {
@@ -32162,6 +32254,179 @@ mod tests {
         assert!(
             cx.debug_bounds("autocorrect-reload").is_some(),
             "toolbar toggle reopens the AutoCorrect panel"
+        );
+    }
+
+    /// Dot PR #58 P2: a draft typed in one
+    /// AutoCorrect section must not submit,
+    /// take typing, or Tab-cycle while another
+    /// section paints. Enter, Tab, and typing
+    /// in Options leave the preferences and
+    /// both drafts exactly as they stood —
+    /// even with a hidden field forced active
+    /// — and returning to the section submits
+    /// deliberately.
+    #[gpui::test]
+    fn gpui_dispatch_autocorrect_hidden_section_fields_stay_inert(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch41: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.autocorrect_state.clone())
+                    .expect("autocorrect captured")
+                    .expect("options stand")
+            })
+        };
+        // (section, field, Replace, With, Exception)
+        let drafts = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().unwrap();
+                (
+                    panel.autocorrect_section,
+                    panel.field,
+                    panel.ac_from.text.clone(),
+                    panel.ac_to.text.clone(),
+                    panel.ac_exception.text.clone(),
+                )
+            })
+        };
+        let before = state(cx);
+
+        // A nonempty entry draft in Entries,
+        // then switch to Options: the active
+        // field parks on Replace and Enter,
+        // Tab, typing, and Backspace change
+        // neither the preferences nor the draft.
+        click(cx, "autocorrect-section-entries");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.ac_from = TextField::new("btw".into());
+            panel.ac_to = TextField::new("by the way".into());
+            panel.field = LinksField::AcTo;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-section-options");
+        assert_eq!(
+            drafts(cx),
+            (
+                0,
+                LinksField::AcFrom,
+                "btw".into(),
+                "by the way".into(),
+                String::new()
+            ),
+            "switching to Options parks the field, draft standing"
+        );
+        for keys in ["enter", "tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(state(cx), before, "hidden entry draft submitted nothing");
+        assert_eq!(
+            drafts(cx),
+            (
+                0,
+                LinksField::AcFrom,
+                "btw".into(),
+                "by the way".into(),
+                String::new()
+            ),
+            "Enter/Tab/typing in Options left the entry draft alone"
+        );
+
+        // The exception draft the same way, with
+        // the hidden field forced active after
+        // the switch: dispatch gates on the
+        // visible section besides the parking.
+        click(cx, "autocorrect-section-exceptions");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.ac_exception = TextField::new("xyz.".into());
+            panel.field = LinksField::AcException;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-section-options");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().field = LinksField::AcException;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for keys in ["enter", "tab", "q", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            state(cx),
+            before,
+            "hidden exception draft submitted nothing"
+        );
+        assert_eq!(
+            drafts(cx),
+            (
+                0,
+                LinksField::AcException,
+                "btw".into(),
+                "by the way".into(),
+                "xyz.".into()
+            ),
+            "Enter/Tab/typing in Options left both drafts alone"
+        );
+
+        // Back in Entries, Tab cycles Replace
+        // and With only, and Enter submits the
+        // standing draft deliberately.
+        click(cx, "autocorrect-section-entries");
+        assert_eq!(drafts(cx).1, LinksField::AcFrom);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(drafts(cx).1, LinksField::AcTo, "Tab stays in Entries");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(
+            drafts(cx).1,
+            LinksField::AcFrom,
+            "Tab never reaches the hidden Exception field"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            state(cx)
+                .entries
+                .iter()
+                .any(|row| row.from == "btw" && row.to == "by the way" && !row.built_in),
+            "deliberate Enter in Entries adds the entry"
+        );
+
+        // Back in Exceptions, Enter submits the
+        // standing exception draft.
+        click(cx, "autocorrect-section-exceptions");
+        assert_eq!(drafts(cx).1, LinksField::AcException);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            state(cx)
+                .exceptions
+                .iter()
+                .any(|row| row.word == "xyz." && !row.built_in),
+            "deliberate Enter in Exceptions adds the exception"
         );
     }
 }

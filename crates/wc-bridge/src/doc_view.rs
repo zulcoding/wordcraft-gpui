@@ -13988,16 +13988,27 @@ impl DocumentView {
     }
 
     /// An entry's `from` as the panel may add
-    /// it (batch 41): trimmed, 1–255
-    /// characters, no control characters —
-    /// the engine's own bounds, checked here
-    /// before any command runs. The trimmed
-    /// text is the text stored and reported:
-    /// a `from` with stray spaces would never
-    /// match a typed word, so it is not kept
-    /// as a silent dead entry.
+    /// it (batch 41): trimmed, one word of
+    /// 1–255 characters, no whitespace or
+    /// control characters, checked here before
+    /// any command runs. The trimmed text is
+    /// the text stored and reported. Internal
+    /// whitespace refuses outright (Dot PR #58
+    /// P2): typing looks up only the token
+    /// after the last whitespace, so a phrase
+    /// `from` like "foo bar" could never match
+    /// as typed — keeping it would be a silent
+    /// dead entry. `char::is_whitespace`
+    /// covers the space, tab, and the Unicode
+    /// space separators alike.
     fn checked_autocorrect_from(from: &str) -> Result<&str, String> {
         let from = from.trim();
+        if from.chars().any(char::is_whitespace) {
+            return Err("an AutoCorrect entry replaces one word with no \
+                 spaces — a phrase would never match as you type; \
+                 nothing changed"
+                .into());
+        }
         if from.is_empty() || from.chars().count() > 255 || from.chars().any(char::is_control) {
             return Err("an AutoCorrect entry replaces 1 to 255 characters \
                  with no control characters — nothing changed"
@@ -14009,9 +14020,12 @@ impl DocumentView {
     /// An entry's `to` as the panel may add it
     /// (batch 41): trimmed, at most 2,000
     /// characters, no control characters.
-    /// Empty stands allowed, as the engine
-    /// allows it: the entry deletes the word
-    /// as it is typed.
+    /// Spaces inside stand allowed — the
+    /// replacement text fires whole, phrase
+    /// and all, when its one-word `from`
+    /// finishes typing. Empty stands allowed,
+    /// as the engine allows it: the entry
+    /// deletes the word as it is typed.
     fn checked_autocorrect_to(to: &str) -> Result<&str, String> {
         let to = to.trim();
         if to.chars().count() > 2000 || to.chars().any(char::is_control) {

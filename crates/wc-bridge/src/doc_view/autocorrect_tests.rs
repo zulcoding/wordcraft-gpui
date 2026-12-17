@@ -528,3 +528,55 @@ fn typing_corrects_with_custom_entry_and_stops_when_off() {
     type_chars(&mut v, "teh adn code ");
     assert_eq!(body_text(&v), "Teh and code ");
 }
+
+#[test]
+fn phrase_from_refuses_and_one_word_entry_fires() {
+    // Dot PR #58 P2: typing looks up only the
+    // token after the last whitespace, so a
+    // phrase `from` could never fire. It
+    // refuses before any command runs, in
+    // every whitespace class, and nothing
+    // mutates — not the entries, not the
+    // document.
+    let mut v = view("Body text");
+    let before = v.autocorrect_state().unwrap();
+    let revision = v.content_revision();
+    for from in [
+        "foo bar",
+        "foo  bar",
+        " foo bar ",
+        "foo\tbar",
+        "foo\u{a0}bar",
+        "foo\u{2003}bar",
+    ] {
+        let err = v.add_autocorrect_entry(from, "baz").unwrap_err();
+        assert!(err.contains("one word"), "{from:?}: {err}");
+        assert!(err.contains("nothing changed"), "{from:?}: {err}");
+    }
+    assert_eq!(v.autocorrect_state().unwrap(), before);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), "Body text");
+
+    // The supported shape fires through the
+    // bridge typing path: a one-word `from`,
+    // and spaces in the `to` stand allowed —
+    // the replacement lands whole.
+    let mut v = view("");
+    v.add_autocorrect_entry("wc", "Word Craft").unwrap();
+    type_chars(&mut v, "wc ships ");
+    assert_eq!(body_text(&v), "Word Craft ships ");
+
+    // Disabled control: the same supported
+    // entry does not fire with replace-text
+    // off, so the replacement above is the
+    // entry firing, not the typing path
+    // rewriting on its own.
+    let mut v = view("");
+    v.add_autocorrect_entry("wc", "Word Craft").unwrap();
+    v.set_autocorrect_option(AutoCorrectOption::ReplaceText, false)
+        .unwrap();
+    type_chars(&mut v, "wc ships ");
+    assert_eq!(body_text(&v), "Wc ships ");
+}
