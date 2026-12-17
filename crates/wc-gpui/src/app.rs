@@ -22,15 +22,16 @@ use gpui_platform::application;
 use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, BibliographyState, CaptionFormat,
     CaptionOptions, CitationStyle, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
-    DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind,
-    FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState,
-    FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
-    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
-    LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
-    MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
-    PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
-    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
-    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    DocumentProperties, DocumentPropertyEdit, DocumentView, EQUATION_BUILTINS, EquationFormat,
+    EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus,
+    FontColor, FontFamilies, FontState, FormControlKind, FormProperties, FormsState,
+    HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState, IndexType,
+    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
+    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS,
+    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
+    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
+    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -337,6 +338,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Navigate" => (
             "Navigation and accessibility panel",
             "Jump by heading or bookmark; check accessibility and fix findings",
+            None,
+        ),
+        "Properties" => (
+            "Document properties panel",
+            "Inspect and edit document properties and custom properties",
             None,
         ),
         "Print" => (
@@ -777,7 +783,8 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// table of authorities batch 27, equations batch
 /// 28, mail merge batch 29, print batch 30, fields
 /// batch 31, forms batch 32, navigation and
-/// accessibility batch 33): the hyperlink dialog,
+/// accessibility batch 33, document properties
+/// batch 34): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
@@ -785,7 +792,8 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// dialog, the equations dialog, the mail merge
 /// dialog, the print dialog, the fields dialog,
 /// the forms dialog, or the navigation and
-/// accessibility dialog — one panel, fifteen
+/// accessibility dialog, or the document
+/// properties dialog — one panel, sixteen
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -807,6 +815,7 @@ enum LinksMode {
     Fields,
     Forms,
     Navigate,
+    Properties,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -1240,6 +1249,25 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             };
             format!("Navigate — {outline}{bookmarks}; {findings}{capped}{stale_note}")
         }
+        LinksMode::Properties => {
+            let state = &panel.props_state;
+            let title = if state.title.trim().is_empty() {
+                "no title recorded".to_string()
+            } else {
+                format!("“{}”", state.title.chars().take(60).collect::<String>())
+            };
+            let author = if state.author.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" by {}", state.author.chars().take(40).collect::<String>())
+            };
+            let custom = match state.custom.len() {
+                0 => "no custom properties".to_string(),
+                1 => "1 custom property".to_string(),
+                n => format!("{n} custom properties"),
+            };
+            format!("Properties — {title}{author}; {custom}{stale_note}")
+        }
     }
 }
 
@@ -1260,6 +1288,9 @@ fn heading_target_label(level: u8, text: &str) -> String {
 /// stale-row verification sees the row shown.
 const NAV_PAGE_ROWS: usize = 20;
 const A11Y_PAGE_ROWS: usize = 30;
+/// Custom properties a page in the properties
+/// panel (batch 34), paged like the navigate lists.
+const PROPS_CUSTOM_PAGE_ROWS: usize = 10;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -1541,6 +1572,7 @@ struct DemoFixture {
     batch31: bool,
     batch32: bool,
     batch33: bool,
+    batch34: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1578,6 +1610,7 @@ fn demo_fixture(
     demo_batch31: bool,
     demo_batch32: bool,
     demo_batch33: bool,
+    demo_batch34: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1605,7 +1638,8 @@ fn demo_fixture(
             || demo_batch30
             || demo_batch31
             || demo_batch32
-            || demo_batch33)
+            || demo_batch33
+            || demo_batch34)
     {
         return None;
     }
@@ -1635,6 +1669,7 @@ fn demo_fixture(
         batch31: demo_batch31,
         batch32: demo_batch32,
         batch33: demo_batch33,
+        batch34: demo_batch34,
     })
 }
 
@@ -2115,6 +2150,25 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
             }
             let _ = doc.insert_text(text);
         }
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch34 {
+        // Scripted evidence (screenshot): a titled,
+        // authored document with custom properties —
+        // one text, one linked text — the properties
+        // panel opens over it in `Shell::new` with
+        // the editable six prefilled and the
+        // inspector's read-only record below.
+        let _ = doc.apply_document_properties(&DocumentPropertyEdit {
+            title: "Properties panel fixture".into(),
+            subject: "Document inspector".into(),
+            author: "Ada".into(),
+            keywords: "properties, inspector".into(),
+            comments: "Scripted fixture".into(),
+            category: "Report".into(),
+        });
+        let _ = doc.set_custom_document_property("Project", "Atlas");
+        let _ = doc.set_custom_document_property("Reviewer", "Grace");
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -3426,6 +3480,16 @@ enum LinksField {
     FormDate,
     FormPlaceholder,
     FormFormat,
+    // Properties mode (batch 34): the editable six
+    // and the custom name / value.
+    PropTitle,
+    PropSubject,
+    PropAuthor,
+    PropKeywords,
+    PropComments,
+    PropCategory,
+    PropCustomName,
+    PropCustomValue,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -3606,6 +3670,29 @@ struct LinksPanel {
     nav_heading_page: usize,
     nav_bookmark_page: usize,
     a11y_page: usize,
+    /// Properties mode (batch 34): the properties
+    /// that stand and the fields — the editable six
+    /// prefilled from them, the custom name / value
+    /// starting empty (a selection is not a property
+    /// name, and prefill would claim it is). Read
+    /// only in this mode, like the checker: opening
+    /// another panel does not clone every custom
+    /// value. Typed fields survive a refresh (a
+    /// custom set must not erase an unapplied title
+    /// edit); Reload is what discards them.
+    props_state: DocumentProperties,
+    prop_title: TextField,
+    prop_subject: TextField,
+    prop_author: TextField,
+    prop_keywords: TextField,
+    prop_comments: TextField,
+    prop_category: TextField,
+    prop_custom_name: TextField,
+    prop_custom_value: TextField,
+    /// Which page of custom properties paints
+    /// (batch 34): rows past the first page stay
+    /// reachable, absolute indices kept.
+    props_custom_page: usize,
 }
 
 impl LinksPanel {
@@ -3646,6 +3733,7 @@ impl LinksPanel {
             LinksMode::Fields => LinksField::Text,
             LinksMode::Forms => LinksField::FormTitle,
             LinksMode::Navigate => LinksField::Text,
+            LinksMode::Properties => LinksField::PropTitle,
         };
         let text = if matches!(
             mode,
@@ -3657,6 +3745,7 @@ impl LinksPanel {
                 | LinksMode::Fields
                 | LinksMode::Forms
                 | LinksMode::Navigate
+                | LinksMode::Properties
         ) {
             String::new()
         } else {
@@ -3716,6 +3805,11 @@ impl LinksPanel {
             (doc.accessibility_state(), doc.current_heading_block())
         } else {
             (AccessibilityState::default(), None)
+        };
+        let props_state = if mode == LinksMode::Properties {
+            doc.document_properties()
+        } else {
+            DocumentProperties::default()
         };
         let print_state = doc.print_state();
         let caption_labels = doc.caption_labels();
@@ -3790,6 +3884,16 @@ impl LinksPanel {
             nav_heading_page: 0,
             nav_bookmark_page: 0,
             a11y_page: 0,
+            prop_title: TextField::new(props_state.title.clone()),
+            prop_subject: TextField::new(props_state.subject.clone()),
+            prop_author: TextField::new(props_state.author.clone()),
+            prop_keywords: TextField::new(props_state.keywords.clone()),
+            prop_comments: TextField::new(props_state.comments.clone()),
+            prop_category: TextField::new(props_state.category.clone()),
+            prop_custom_name: TextField::new(String::new()),
+            prop_custom_value: TextField::new(String::new()),
+            props_custom_page: 0,
+            props_state,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3888,6 +3992,20 @@ impl LinksPanel {
         let nav_heading_page = self.nav_heading_page;
         let nav_bookmark_page = self.nav_bookmark_page;
         let a11y_page = self.a11y_page;
+        // Property fields survive a refresh like the
+        // form fields: a custom set / delete must not
+        // erase an unapplied core edit, and an Apply
+        // leaves the fields showing what was applied.
+        // Reload discards them explicitly.
+        let prop_title = self.prop_title.clone();
+        let prop_subject = self.prop_subject.clone();
+        let prop_author = self.prop_author.clone();
+        let prop_keywords = self.prop_keywords.clone();
+        let prop_comments = self.prop_comments.clone();
+        let prop_category = self.prop_category.clone();
+        let prop_custom_name = self.prop_custom_name.clone();
+        let prop_custom_value = self.prop_custom_value.clone();
+        let props_custom_page = self.props_custom_page;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -3897,6 +4015,19 @@ impl LinksPanel {
             NAV_PAGE_ROWS,
         );
         self.a11y_page = nav_clamped_page(a11y_page, self.a11y_state.total(), A11Y_PAGE_ROWS);
+        self.props_custom_page = nav_clamped_page(
+            props_custom_page,
+            self.props_state.custom.len(),
+            PROPS_CUSTOM_PAGE_ROWS,
+        );
+        self.prop_title = prop_title;
+        self.prop_subject = prop_subject;
+        self.prop_author = prop_author;
+        self.prop_keywords = prop_keywords;
+        self.prop_comments = prop_comments;
+        self.prop_category = prop_category;
+        self.prop_custom_name = prop_custom_name;
+        self.prop_custom_value = prop_custom_value;
         self.levels = levels;
         self.field = field;
         self.caption_label = caption_label;
@@ -3991,6 +4122,14 @@ impl LinksPanel {
             LinksField::FormDate => &mut self.form_date,
             LinksField::FormPlaceholder => &mut self.form_placeholder,
             LinksField::FormFormat => &mut self.form_format,
+            LinksField::PropTitle => &mut self.prop_title,
+            LinksField::PropSubject => &mut self.prop_subject,
+            LinksField::PropAuthor => &mut self.prop_author,
+            LinksField::PropKeywords => &mut self.prop_keywords,
+            LinksField::PropComments => &mut self.prop_comments,
+            LinksField::PropCategory => &mut self.prop_category,
+            LinksField::PropCustomName => &mut self.prop_custom_name,
+            LinksField::PropCustomValue => &mut self.prop_custom_value,
         }
     }
 
@@ -4297,6 +4436,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Forms))
         } else if fixture.is_some_and(|f| f.batch33) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Navigate))
+        } else if fixture.is_some_and(|f| f.batch34) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Properties))
         } else {
             None
         };
@@ -7997,6 +8138,165 @@ impl Shell {
         self.caret_on.set(true);
     }
 
+    /// Apply the editable six (batch 34; Enter in
+    /// the properties panel outside the custom
+    /// fields). The status says whether anything
+    /// actually changed — an unchanged Apply is a
+    /// no-op, never dressed as a save.
+    fn props_apply_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let edit = DocumentPropertyEdit {
+            title: panel.prop_title.text.clone(),
+            subject: panel.prop_subject.text.clone(),
+            author: panel.prop_author.text.clone(),
+            keywords: panel.prop_keywords.text.clone(),
+            comments: panel.prop_comments.text.clone(),
+            category: panel.prop_category.text.clone(),
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .apply_document_properties(&edit)
+            .map(|changed| {
+                if changed {
+                    "Document properties applied (Undo restores)".to_string()
+                } else {
+                    "Document properties already stand as typed — nothing changed".to_string()
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Add or update the custom text property in
+    /// the name / value fields (batch 34; Enter in
+    /// either custom field). The status names the
+    /// property as the file spells it — an update
+    /// in another case keeps the file spelling.
+    /// The fields clear on success, ready for the
+    /// next property; a refusal keeps them.
+    fn props_custom_set_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let (name, value) = (
+            panel.prop_custom_name.text.clone(),
+            panel.prop_custom_value.text.clone(),
+        );
+        if name.trim().is_empty() {
+            self.status = "Type a custom property name first".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_custom_document_property(&name, &value)
+            .map(|prop| format!("Custom property {} set", prop.name));
+        let saved = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if saved && let Some(panel) = &mut self.links_panel {
+            panel.prop_custom_name = TextField::new(String::new());
+            panel.prop_custom_value = TextField::new(String::new());
+            panel.field = LinksField::PropCustomName;
+        }
+    }
+
+    /// Load a custom row into the name / value
+    /// fields for editing (batch 34). No document
+    /// change: the pin stands, and Set is what
+    /// applies. A typed row never reaches here —
+    /// its Edit stands disabled, because setting it
+    /// would convert it to text.
+    fn props_custom_edit_click(&mut self, index: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel
+            && let Some(prop) = panel.props_state.custom.get(index).cloned()
+        {
+            if !prop.is_text() {
+                self.status = format!(
+                    "Custom property {} holds {} data, not text — it stands read-only here",
+                    prop.name, prop.kind
+                );
+                return;
+            }
+            panel.prop_custom_name = TextField::new(prop.name.clone());
+            panel.prop_custom_value = TextField::new(prop.value.clone());
+            panel.field = LinksField::PropCustomValue;
+            self.status = format!("Editing custom property {}", prop.name);
+        }
+    }
+
+    /// Delete the custom row shown (batch 34), by
+    /// its exact name; the bridge refuses a name
+    /// that no longer stands or stands twice.
+    fn props_custom_delete_click(&mut self, index: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(name) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.props_state.custom.get(index))
+            .map(|prop| prop.name.clone())
+        else {
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .remove_custom_document_property(&name)
+            .map(|()| format!("Custom property {name} deleted (Undo restores)"));
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Page the custom list (batch 34), pin-gated
+    /// like the navigate pager: a stale panel
+    /// refuses and the page does not move — Reload
+    /// first, then page the fresh list.
+    fn props_custom_page_click(&mut self, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let total = panel.props_state.custom.len();
+        let wanted = (panel.props_custom_page as isize + delta).max(0) as usize;
+        panel.props_custom_page = nav_clamped_page(wanted, total, PROPS_CUSTOM_PAGE_ROWS);
+        let (first, last) = nav_page_range(panel.props_custom_page, total, PROPS_CUSTOM_PAGE_ROWS);
+        self.status = format!(
+            "Custom properties {first}–{last} of {total} (page {} of {})",
+            panel.props_custom_page + 1,
+            nav_page_count(total, PROPS_CUSTOM_PAGE_ROWS)
+        );
+        self.caret_on.set(true);
+    }
+
+    /// Reload (batch 34): re-snapshot the properties
+    /// as they now stand, discarding typed field
+    /// edits. Deliberately not pin-gated — it is
+    /// how a stale panel recovers without closing,
+    /// like Recheck — and it edits nothing.
+    fn props_reload_click(&mut self) {
+        if self.links_panel.is_some() {
+            self.links_panel = Some(LinksPanel::capture(
+                &mut self.doc.borrow_mut(),
+                LinksMode::Properties,
+            ));
+            self.status = "Properties reloaded — typed edits discarded".into();
+        }
+        self.caret_on.set(true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -8412,6 +8712,21 @@ impl Shell {
                         }
                     }
                     Some(LinksMode::Navigate) => self.a11y_recheck_click(),
+                    Some(LinksMode::Properties) => {
+                        // Enter in a custom field sets
+                        // that property; anywhere else
+                        // it applies the editable six.
+                        if self.links_panel.as_ref().is_some_and(|panel| {
+                            matches!(
+                                panel.field,
+                                LinksField::PropCustomName | LinksField::PropCustomValue
+                            )
+                        }) {
+                            self.props_custom_set_click();
+                        } else {
+                            self.props_apply_click();
+                        }
+                    }
                     None => {}
                 }
                 cx.notify();
@@ -8457,9 +8772,38 @@ impl Shell {
                         (LinksMode::Forms, LinksField::FormPlaceholder) => LinksField::FormFormat,
                         (LinksMode::Forms, _) => LinksField::FormTitle,
                         (LinksMode::Navigate, _) => LinksField::Text,
+                        (LinksMode::Properties, LinksField::PropTitle) => LinksField::PropSubject,
+                        (LinksMode::Properties, LinksField::PropSubject) => LinksField::PropAuthor,
+                        (LinksMode::Properties, LinksField::PropAuthor) => LinksField::PropKeywords,
+                        (LinksMode::Properties, LinksField::PropKeywords) => {
+                            LinksField::PropComments
+                        }
+                        (LinksMode::Properties, LinksField::PropComments) => {
+                            LinksField::PropCategory
+                        }
+                        (LinksMode::Properties, LinksField::PropCategory) => {
+                            LinksField::PropCustomName
+                        }
+                        (LinksMode::Properties, LinksField::PropCustomName) => {
+                            LinksField::PropCustomValue
+                        }
+                        (LinksMode::Properties, _) => LinksField::PropTitle,
                     };
                     panel.active_field().select_all();
                 }
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Properties) =>
+            {
+                // Page the custom list (batch 34):
+                // PageDown reaches property 11 and
+                // past without leaving the keyboard.
+                self.props_custom_page_click(if ks.key == "pagedown" { 1 } else { -1 });
                 cx.notify();
                 return;
             }
@@ -12259,7 +12603,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, fifteen modes. Link: display
+        // open: one panel, sixteen modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -12279,11 +12623,12 @@ impl Render for Shell {
                          aria: String,
                          enabled: bool|
              -> gpui::Stateful<gpui::Div> {
-                // Recheck is the stale panel's recovery
-                // (batch 33): it stays enabled and is
+                // Recheck / Reload is the stale panel's
+                // recovery (batch 33 / 34): it stays enabled and is
                 // never announced unavailable while it
                 // is the one control that still works.
-                let enabled = enabled && (!stale || selector == "a11y-recheck");
+                let enabled = enabled
+                        && (!stale || selector == "a11y-recheck" || selector == "props-reload");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -15854,6 +16199,418 @@ impl Render for Shell {
                             "Headings inside tables are not in the outline. The                              checker is the engine's: alt text, heading order,                              contrast, table headers, link text, document title                              and language. A finding without a fix button is                              fixed where it stands — click it to jump there.                              Long lists page with Previous / Next (findings                              also PageUp / PageDown). Recheck (Enter) re-reads                              the document as it now is.",
                         ))
                 }
+
+                LinksMode::Properties => {
+                    // Document properties / inspector
+                    // (batch 34): the editable six
+                    // prefilled, Apply / Reload, the
+                    // file's own record read-only, and
+                    // the custom properties — text ones
+                    // editable, typed ones listed under
+                    // their kind and never converted.
+                    // The custom list pages 10 at a
+                    // time with absolute row indices.
+                    let state = &panel.props_state;
+                    let recorded = |value: &str| {
+                        if value.trim().is_empty() {
+                            "not recorded".to_string()
+                        } else {
+                            value.chars().take(40).collect::<String>()
+                        }
+                    };
+                    let inspector = format!(
+                        "Last modified by: {} · Created: {} · Modified: {} · Revision: {}",
+                        recorded(&state.last_modified_by),
+                        recorded(&state.created),
+                        recorded(&state.modified),
+                        state.revision
+                    );
+                    let core_row1 = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().child("Title:"))
+                        .child(
+                            field_el(
+                                &panel.prop_title,
+                                "Document title",
+                                panel.field == LinksField::PropTitle,
+                                "props-title-field",
+                                260.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropTitle;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            }))
+                        )
+                        .child(
+                            div().child("Subject:"))
+                        .child(
+                            field_el(
+                                &panel.prop_subject,
+                                "Subject",
+                                panel.field == LinksField::PropSubject,
+                                "props-subject-field",
+                                220.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropSubject;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })));
+                    let core_row2 = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().child("Author:"))
+                        .child(
+                            field_el(
+                                &panel.prop_author,
+                                "Author",
+                                panel.field == LinksField::PropAuthor,
+                                "props-author-field",
+                                220.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropAuthor;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            }))
+                        )
+                        .child(
+                            div().child("Keywords:"))
+                        .child(
+                            field_el(
+                                &panel.prop_keywords,
+                                "Keywords",
+                                panel.field == LinksField::PropKeywords,
+                                "props-keywords-field",
+                                260.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropKeywords;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })));
+                    let core_row3 = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().child("Comments:"))
+                        .child(
+                            field_el(
+                                &panel.prop_comments,
+                                "Comments",
+                                panel.field == LinksField::PropComments,
+                                "props-comments-field",
+                                320.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropComments;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            }))
+                        )
+                        .child(
+                            div().child("Category:"))
+                        .child(
+                            field_el(
+                                &panel.prop_category,
+                                "Category",
+                                panel.field == LinksField::PropCategory,
+                                "props-category-field",
+                                180.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropCategory;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })));
+                    let custom_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div().child("Custom:"))
+                        .child(
+                            field_el(
+                                &panel.prop_custom_name,
+                                "Custom property name",
+                                panel.field == LinksField::PropCustomName,
+                                "props-custom-name-field",
+                                200.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropCustomName;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            }))
+                        )
+                        .child(
+                            field_el(
+                                &panel.prop_custom_value,
+                                "Custom property value",
+                                panel.field == LinksField::PropCustomValue,
+                                "props-custom-value-field",
+                                260.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::PropCustomValue;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            }))
+                        )
+                        .child(
+                            entry(
+                                "props-custom-set".to_string(),
+                                "Set custom".to_string(),
+                                "Add or update the custom text property in the fields (Enter there)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.props_custom_set_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })));
+                    let apply_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "props-apply".to_string(),
+                                "Apply properties".to_string(),
+                                "Apply title, subject, author, keywords, comments, and category (Enter)"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.props_apply_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "props-reload".to_string(),
+                                "Reload".to_string(),
+                                "Re-read the properties as they now stand, discarding typed edits"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.props_reload_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(inspector));
+                    let mut custom_list = div().flex().flex_col().gap_1().child(
+                        div()
+                            .text_color(rgb(palette::TEXT_HEADING))
+                            .child("Custom properties:"),
+                    );
+                    if state.custom.is_empty() {
+                        custom_list = custom_list.child(
+                            div()
+                                .text_color(rgb(palette::TEXT_DIM))
+                                .child("none yet — name one below and Set custom"),
+                        );
+                    }
+                    let custom_page = nav_clamped_page(
+                        panel.props_custom_page,
+                        state.custom.len(),
+                        PROPS_CUSTOM_PAGE_ROWS,
+                    );
+                    for (index, prop) in state
+                        .custom
+                        .iter()
+                        .enumerate()
+                        .skip(custom_page * PROPS_CUSTOM_PAGE_ROWS)
+                        .take(PROPS_CUSTOM_PAGE_ROWS)
+                    {
+                        let value = if prop.value.is_empty() {
+                            "(empty)".to_string()
+                        } else {
+                            let shown: String = prop.value.chars().take(60).collect();
+                            if prop.value.chars().count() > 60 {
+                                format!("{shown}…")
+                            } else {
+                                shown
+                            }
+                        };
+                        let mut label = format!("{} = {value}", prop.name);
+                        if !prop.is_text() {
+                            label.push_str(&format!(" ({})", prop.kind));
+                        }
+                        if let Some(target) = &prop.link_target {
+                            label.push_str(&format!(" (linked to bookmark {target})"));
+                        }
+                        if prop.odf_user_field {
+                            label.push_str(" (ODF user field)");
+                        }
+                        custom_list = custom_list.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child(label))
+                                .child(
+                                    entry(
+                                        format!("props-custom-edit-{index}"),
+                                        "Edit".to_string(),
+                                        if prop.is_text() {
+                                            format!(
+                                                "Edit custom property {} in the fields below",
+                                                prop.name
+                                            )
+                                        } else {
+                                            format!(
+                                                "Custom property {} holds {} data, not text — read-only here",
+                                                prop.name, prop.kind
+                                            )
+                                        },
+                                        prop.is_text(),
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.props_custom_edit_click(index);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    entry(
+                                        format!("props-custom-delete-{index}"),
+                                        "Delete".to_string(),
+                                        format!("Delete custom property {}", prop.name),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.props_custom_delete_click(index);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+                    if state.custom.len() > PROPS_CUSTOM_PAGE_ROWS {
+                        let page = nav_clamped_page(
+                            panel.props_custom_page,
+                            state.custom.len(),
+                            PROPS_CUSTOM_PAGE_ROWS,
+                        );
+                        let (first, last) =
+                            nav_page_range(page, state.custom.len(), PROPS_CUSTOM_PAGE_ROWS);
+                        custom_list = custom_list.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    entry(
+                                        "props-custom-prev".to_string(),
+                                        "Previous".to_string(),
+                                        "Previous page of custom properties (PageUp / PageDown)"
+                                            .to_string(),
+                                        page > 0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.props_custom_page_click(-1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                    format!(
+                                        "{first}–{last} of {} (page {} of {})",
+                                        state.custom.len(),
+                                        page + 1,
+                                        nav_page_count(state.custom.len(), PROPS_CUSTOM_PAGE_ROWS)
+                                    ),
+                                ))
+                                .child(
+                                    entry(
+                                        "props-custom-next".to_string(),
+                                        "Next".to_string(),
+                                        "Next page of custom properties (PageUp / PageDown)"
+                                            .to_string(),
+                                        page + 1
+                                            < nav_page_count(
+                                                state.custom.len(),
+                                                PROPS_CUSTOM_PAGE_ROWS,
+                                            ),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.props_custom_page_click(1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(core_row1)
+                        .child(core_row2)
+                        .child(core_row3)
+                        .child(apply_row)
+                        .child(custom_list)
+                        .child(custom_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Apply (Enter) sets the six fields above; Tab cycles \
+                             them. Last modified by, created, modified, and \
+                             revision are the file's own record and stand \
+                             read-only. Custom text properties can be added, \
+                             edited, and deleted; a typed custom property \
+                             (number, date, …) stands read-only under its kind \
+                             rather than being converted to text, and a linked \
+                             one keeps its bookmark link when its value is set. \
+                             Renaming a custom property is not wired — Set with \
+                             a new name adds it beside the old one. A protected \
+                             document refuses changes; Reload re-reads and \
+                             discards typed edits.",
+                        ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -16669,6 +17426,9 @@ impl Render for Shell {
                     .child(toggle("Navigate", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Navigate), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Navigate, window, cx);
                     })))
+                    .child(toggle("Properties", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Properties), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Properties, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -17248,6 +18008,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH31"),
         env_flag_named("WC_DEMO_BATCH32"),
         env_flag_named("WC_DEMO_BATCH33"),
+        env_flag_named("WC_DEMO_BATCH34"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -17274,7 +18035,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH30")
             || env_flag_named("WC_DEMO_BATCH31")
             || env_flag_named("WC_DEMO_BATCH32")
-            || env_flag_named("WC_DEMO_BATCH33"))
+            || env_flag_named("WC_DEMO_BATCH33")
+            || env_flag_named("WC_DEMO_BATCH34"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -18517,7 +19279,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             None
         );
@@ -18526,7 +19288,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             None
         );
@@ -18535,7 +19297,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             None
         );
@@ -18544,7 +19306,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18572,13 +19334,14 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -18606,13 +19369,14 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18640,13 +19404,14 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18674,13 +19439,14 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -18708,6 +19474,7 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             })
         );
     }
@@ -18804,7 +19571,9 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             },
+            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -18847,7 +19616,9 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             },
+            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -18928,7 +19699,9 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             },
+            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -19333,7 +20106,9 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             },
+            false,
         );
         assert_eq!(
             doc.table_state(),
@@ -20267,7 +21042,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -20295,6 +21070,7 @@ mod tests {
                 batch31: false,
                 batch32: false,
                 batch33: false,
+                batch34: false,
             })
         );
     }
@@ -20746,7 +21522,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -20782,7 +21558,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -21160,7 +21936,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -21593,7 +22369,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -21893,7 +22669,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -22047,7 +22823,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -22265,7 +23041,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -22747,7 +23523,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -22983,7 +23759,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -23213,7 +23989,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -23378,7 +24154,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -23555,7 +24331,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -23733,7 +24509,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -23898,7 +24674,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -24125,7 +24901,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -24260,7 +25036,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false,
+            true, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -24400,7 +25176,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false,
+            false, true, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -24546,7 +25322,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true,
+            false, false, true, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -24888,6 +25664,271 @@ mod tests {
             }),
             0,
             "recheck clamps the page to the refreshed list"
+        );
+    }
+
+    #[test]
+    fn batch34_fixture_arms_properties_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, true,
+        )
+        .expect("batch34 fixture");
+        assert!(fixture.batch34);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let props = doc.document_properties();
+        assert_eq!(props.title, "Properties panel fixture");
+        assert_eq!(props.author, "Ada");
+        assert_eq!(props.custom.len(), 2);
+        assert_eq!(props.custom[0].name, "Project");
+        assert_eq!(control_spec("Properties").0, "Document properties panel");
+        assert_eq!(control_spec("Properties").2, None);
+    }
+
+    /// Batch 34 document properties through real
+    /// GPUI dispatch: the fixture panel opens
+    /// prefilled, typing edits the field (never the
+    /// document), Apply sets the title, a custom row
+    /// edits and sets, another deletes, a stale
+    /// Apply refuses, and Reload recovers discarding
+    /// the typed edit.
+    #[gpui::test]
+    fn gpui_dispatch_properties_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch34: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("props-apply").is_some(),
+            "fixture opens the properties panel"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.as_ref().is_some_and(
+                |panel| panel.mode == LinksMode::Properties
+                    && panel.prop_title.text == "Properties panel fixture"
+                    && panel.props_state.custom.len() == 2
+            )),
+            "panel stands prefilled from the document"
+        );
+
+        // Typing edits the title field, never the
+        // document, until Apply.
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        click(cx, "props-title-field");
+        cx.simulate_keystrokes(" X");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .document_properties()
+                .title),
+            "Properties panel fixture",
+            "unapplied typing is not yet the document's title"
+        );
+        click(cx, "props-apply");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("properties applied"),
+            "apply status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .document_properties()
+                .title),
+            "Properties panel fixture X"
+        );
+
+        // Edit the first custom row and set it.
+        click(cx, "props-custom-edit-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .is_some_and(|panel| panel.prop_custom_name.text == "Project"
+                    && panel.prop_custom_value.text == "Atlas")),
+            "edit loads the row into the fields"
+        );
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        click(cx, "props-custom-set");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Custom property Project set"),
+            "set status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .document_properties()
+                .custom[0]
+                .value),
+            "Atlas2"
+        );
+
+        // Delete the second custom row.
+        click(cx, "props-custom-delete-1");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .document_properties()
+                .custom
+                .len()),
+            1,
+            "delete removes exactly that row"
+        );
+
+        // Stale pin: a typed edit plus a caret move,
+        // Apply refuses and changes nothing; Reload
+        // recovers and discards the typed edit.
+        click(cx, "props-title-field");
+        cx.simulate_keystrokes(" Y");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "props-apply");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .document_properties()
+                .title),
+            "Properties panel fixture X",
+            "stale apply changes nothing"
+        );
+        click(cx, "props-reload");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("reloaded"),
+            "reload status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.as_ref().is_some_and(
+                |panel| panel.prop_title.text == "Properties panel fixture X"
+            )),
+            "reload discards the typed edit"
+        );
+
+        click(cx, "toolbar-Properties");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the properties panel closed"
+        );
+        click(cx, "toolbar-Properties");
+        assert!(
+            cx.debug_bounds("props-apply").is_some(),
+            "toolbar reopens the properties panel"
+        );
+    }
+
+    /// Batch 34 custom paging through GPUI dispatch:
+    /// properties past the first 10 paint on page 2
+    /// with absolute row indices, and paging a stale
+    /// panel refuses without moving the page. The
+    /// list is inflated with renamed clones of the
+    /// fixture's own row; what is pinned here is the
+    /// shell's paging and refusal.
+    #[gpui::test]
+    fn gpui_dispatch_properties_custom_paging(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch34: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("properties panel");
+            let prop = panel.props_state.custom[0].clone();
+            panel.props_state.custom = (0..12)
+                .map(|i| {
+                    let mut prop = prop.clone();
+                    prop.name = format!("Prop{}", i + 1);
+                    prop
+                })
+                .collect();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("props-custom-next").is_some(),
+            "custom pager paints past 10 properties"
+        );
+        assert!(
+            cx.debug_bounds("props-custom-edit-9").is_some(),
+            "first page ends at property 10"
+        );
+        assert!(
+            cx.debug_bounds("props-custom-edit-10").is_none(),
+            "property 11 is not on the first page"
+        );
+        view.update(cx, |shell, cx| {
+            shell.props_custom_page_click(1);
+            assert_eq!(
+                shell.status, "Custom properties 11–12 of 12 (page 2 of 2)",
+                "pager status states the range reached"
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("props-custom-edit-10").is_some(),
+            "property 11 paints on page 2 with its absolute index"
+        );
+
+        // Stale panel: paging refuses, page stands.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.props_custom_page_click(-1));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale paging refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().expect("panel").props_custom_page
+            }),
+            1,
+            "stale paging does not move the page"
         );
     }
 }
