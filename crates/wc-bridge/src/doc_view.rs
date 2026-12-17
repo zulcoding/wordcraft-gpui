@@ -14832,10 +14832,7 @@ impl DocumentView {
             serde_json::json!({ "customDictionary": path_str }),
         )?;
         self.custom_dictionary = Some(path.to_path_buf());
-        self.dictionary_disk_words =
-            wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
-                .ok()
-                .map(|words| words.into_iter().collect());
+        self.dictionary_disk_words = Self::dictionary_disk_state(path);
         self.refresh_proofing_paint();
         Ok(())
     }
@@ -17799,10 +17796,32 @@ impl DocumentView {
     /// baseline that stood.
     fn note_dictionary_disk_words(&mut self) {
         if let Some(path) = &self.custom_dictionary
-            && let Ok(words) =
-                wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+            && let Some(words) = Self::dictionary_disk_state(path)
         {
-            self.dictionary_disk_words = Some(words.into_iter().collect());
+            self.dictionary_disk_words = Some(words);
+        }
+    }
+
+    /// The authoritative disk state
+    /// (batch 49, Dot PR #66 P2): the
+    /// file's words, an empty set for a
+    /// confirmed absent file — an
+    /// external reset the next act must
+    /// preserve, retaining only unsaved
+    /// local deltas — or `None` for a
+    /// file that stands but cannot be
+    /// decoded, which syncs nothing and
+    /// reports not saved. Absent and
+    /// unreadable never share a path:
+    /// the engine saver recreates a
+    /// missing file from live memory, so
+    /// treating deletion as corruption
+    /// would resurrect every old word.
+    fn dictionary_disk_state(path: &Path) -> Option<HashSet<String>> {
+        match wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path) {
+            Ok(words) => Some(words.into_iter().collect()),
+            Err(_) if !path.exists() => Some(HashSet::new()),
+            Err(_) => None,
         }
     }
 
@@ -17831,12 +17850,9 @@ impl DocumentView {
         let Some(path) = self.custom_dictionary.clone() else {
             return Ok(());
         };
-        let Ok(on_disk) =
-            wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(&path)
-        else {
+        let Some(disk) = Self::dictionary_disk_state(&path) else {
             return Ok(());
         };
-        let disk: HashSet<String> = on_disk.into_iter().collect();
         let Some(last) = self.dictionary_disk_words.clone() else {
             self.dictionary_disk_words = Some(disk);
             return Ok(());

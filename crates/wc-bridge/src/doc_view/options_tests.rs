@@ -2278,3 +2278,49 @@ fn dictionary_pending_remove_survives_external_add_while_write_fails() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn dictionary_deleted_file_is_external_reset_not_stale_resurrection() {
+    // Batch 49 (Dot PR #66 P2): the
+    // user resets the dictionary by
+    // moving the wired file aside while
+    // the editor stays open. The next
+    // unrelated add must preserve the
+    // reset — latest file (absent) plus
+    // the explicit delta — not recreate
+    // every old word from stale memory.
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqresetalphazz";
+    let beta = "zxqresetbetazz";
+    let gamma = "zxqresetgammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-reset-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    let mut v = view(&format!("A {alpha} and {gamma} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert!(v.custom_dictionary_words().iter().any(|w| w == alpha));
+
+    std::fs::rename(&dict, dir.join("custom-dictionary.txt.bak")).unwrap();
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{gamma}\n"),
+        "only the explicit delta stands"
+    );
+    assert_eq!(v.custom_dictionary_words(), vec![gamma.to_string()]);
+    assert!(squiggles(&mut v) >= 1, "alpha flagged again after reset");
+
+    // A fresh reload sees the same.
+    let mut fresh = view(&format!("A {alpha} and {gamma} here."));
+    fresh.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(fresh.custom_dictionary_words(), vec![gamma.to_string()]);
+    fresh.remove_custom_dictionary_word(gamma).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -127,7 +127,16 @@ persists the record between runs (batch
   refuses by name for a retry; a lock
   that cannot be taken at all makes
   the act strictly memory-only with no
-  disk change (Dot PR #66 P2). The suggestions panel's *Add to
+  disk change (Dot PR #66 P2). A
+  dictionary file deleted or moved
+  aside while the editor is open is an
+  external reset: the next act keeps
+  only unsaved local deltas plus its
+  own, never recreating the old words
+  from stale memory; a file that
+  stands but cannot be decoded is a
+  different state and reports not
+  saved. The suggestions panel's *Add to
   Dictionary* shares the lock, the
   merge, and the three persistence
   states. An invalid draft refuses
