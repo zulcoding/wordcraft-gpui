@@ -169,7 +169,7 @@ pub struct ThesaurusEntry {
 /// its first theme accent colour (`0xRRGGBB`), or
 /// `None` when the document records no accent
 /// slot — never a colour invented for the panel.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThemeState {
     pub current: String,
     pub themes: Vec<String>,
@@ -221,11 +221,35 @@ pub struct ThemeState {
     /// section (batch 51, engine
     /// `design.pageBorders` applied to the whole
     /// document): the standard box on every
-    /// section, no borders on any, or mixed —
-    /// an imported box of another width or style
-    /// is mixed, never dressed up as the box
-    /// the button applies.
+    /// section, no borders on any, one uniform
+    /// box of another style or width on every
+    /// section (batch 55), or mixed.
     pub page_borders: PageBordersStanding,
+    /// The page border styles the panel offers
+    /// (batch 55, the engine
+    /// `design.pageBorders` style form): id and
+    /// the label the panel shows. A standing
+    /// style outside this list (a compound
+    /// imported line) stands in
+    /// `border_standing` as stored and matches
+    /// no button.
+    pub border_styles: Vec<StyleSetChoice>,
+    /// The page border widths the panel offers
+    /// (batch 55): eighths of a point and the
+    /// label the panel shows. A standing width
+    /// outside this list stands as stored and
+    /// matches no button.
+    pub border_widths: Vec<BorderWidthChoice>,
+    /// The uniform page border box as it stands
+    /// on every section (batch 55), or `None`
+    /// where no such box stands — none, mixed,
+    /// partial, or per-side borders. The row
+    /// states it whole, because a style or
+    /// width act keeps the other field and the
+    /// colour where they are offered or
+    /// recorded, and lays the box 24 pt from
+    /// the page edge.
+    pub border_standing: Option<BorderStanding>,
     /// The document watermark as it stands
     /// (batch 52, engine `design.watermark`),
     /// or `None` for none. An imported or
@@ -237,8 +261,9 @@ pub struct ThemeState {
     /// (batch 52): the engine gallery's six.
     /// Applying one sets the text alone —
     /// a standing watermark's diagonal,
-    /// colour, font, and transparency stand,
-    /// as the engine command leaves them.
+    /// colour, font, transparency, and
+    /// authored size stand, as the engine
+    /// command leaves them.
     pub watermarks: Vec<String>,
     /// The watermark colours the panel offers
     /// (batch 54): name and `0xRRGGBB`. A
@@ -283,13 +308,66 @@ pub struct FontScaleChoice {
 /// text stands as stored; it paints
 /// nothing, as the engine raster paints
 /// nothing for it.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct WatermarkStanding {
     pub text: String,
     pub diagonal: bool,
     pub color: u32,
     pub font: String,
     pub semitransparent: bool,
+    /// The authored box the text is stretched
+    /// to fill, points (batch 55, Dot PR #71
+    /// P3), or `None` for the engine's default
+    /// frame. An imported size stands exactly
+    /// as stored — the panel states it where
+    /// it governs the paint (finite and
+    /// positive, as the engine frame reads
+    /// it) — and every watermark act holds it
+    /// beside the field it moves, so a size
+    /// reset to the default frame cannot pass
+    /// as the act the panel sold.
+    pub size: Option<[f32; 2]>,
+}
+
+/// One page border width the panel offers
+/// (batch 55): eighths of a point (Word's own
+/// width unit, exact in binary) and the label
+/// the panel shows.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BorderWidthChoice {
+    pub eighths: u32,
+    pub label: String,
+}
+
+/// The uniform page border box as it stands
+/// (batch 55): one line on all four sides of
+/// every section, no inner borders. `style`
+/// is the stored line id (`dashed`,
+/// `thinThickSmallGap`, `nil` for a recorded
+/// line that paints nothing), `width` and
+/// `space` points as stored, `color` the
+/// recorded colour or `None` for automatic.
+/// `visible` is whether the line paints at
+/// all — a `nil` or zero-width box stands
+/// recorded and checks no style or width
+/// button, as a blank watermark checks none.
+/// `effective_width` is the width the page
+/// actually paints (batch 55, Dot PR #72
+/// P2): the engine draws a Thick line at
+/// 1.5 pt however thin it stands recorded,
+/// and any line at 0.25 pt however thin —
+/// so a stored width under its floor stands
+/// in the row with the painted width beside
+/// it, and checks no width button the page
+/// does not paint at.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BorderStanding {
+    pub style: String,
+    pub width: f32,
+    pub effective_width: f32,
+    pub color: Option<u32>,
+    pub space: f32,
+    pub visible: bool,
 }
 
 /// One page colour the panel offers (batch 51).
@@ -309,8 +387,14 @@ pub enum PageBordersStanding {
     /// No page borders on any section.
     #[default]
     None,
+    /// One uniform box that is not the
+    /// standard one on every section
+    /// (batch 55): its style and width stand
+    /// in `border_standing`, checked where
+    /// the panel offers them.
+    Uniform,
     /// Anything else: some sections bordered,
-    /// or a box that is not the standard one.
+    /// or sides that differ.
     Mixed,
 }
 
@@ -431,6 +515,46 @@ const WATERMARK_COLORS: &[(&str, u32)] = &[
     ("Gray", 0x80_8080),
     ("Blue", 0x2E_75B6),
     ("Red", 0xC0_0000),
+];
+
+/// The page border styles the panel offers
+/// (batch 55, the engine `design.pageBorders`
+/// style form): the eight lines the engine
+/// command names, id and the label the panel
+/// shows. The engine reads an unknown style
+/// as Single, which is why only an exact id
+/// here runs; a compound imported line
+/// stands as stored and matches no button
+/// until one is picked.
+const BORDER_STYLES: &[(&str, &str)] = &[
+    ("single", "Single"),
+    ("double", "Double"),
+    ("dotted", "Dotted"),
+    ("dashed", "Dashed"),
+    ("thick", "Thick"),
+    ("triple", "Triple"),
+    ("dotDash", "Dot-dash"),
+    ("wave", "Wave"),
+];
+
+/// The page border widths the panel offers
+/// (batch 55): eighths of a point, Word's
+/// width steps from hairline to the engine
+/// command's 6 pt clamp, and the label the
+/// panel shows. A width the panel does not
+/// offer refuses with nothing changed; a
+/// standing width outside the list stands
+/// as stored and matches no button.
+const BORDER_WIDTHS: &[(u32, &str)] = &[
+    (2, "0.25 pt"),
+    (4, "0.5 pt"),
+    (6, "0.75 pt"),
+    (8, "1 pt"),
+    (12, "1.5 pt"),
+    (18, "2.25 pt"),
+    (24, "3 pt"),
+    (36, "4.5 pt"),
+    (48, "6 pt"),
 ];
 
 /// One style as the Organizer lists it (batch 39,
@@ -15719,6 +15843,21 @@ impl DocumentView {
                 })
                 .collect(),
             page_borders: self.page_borders_standing(),
+            border_styles: BORDER_STYLES
+                .iter()
+                .map(|(id, label)| StyleSetChoice {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                })
+                .collect(),
+            border_widths: BORDER_WIDTHS
+                .iter()
+                .map(|(eighths, label)| BorderWidthChoice {
+                    eighths: *eighths,
+                    label: label.to_string(),
+                })
+                .collect(),
+            border_standing: self.border_standing(),
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
                 text: wm.text.clone(),
                 diagonal: wm.diagonal,
@@ -15727,6 +15866,7 @@ impl DocumentView {
                     | u32::from(wm.color.2),
                 font: wm.font.clone(),
                 semitransparent: wm.semitransparent,
+                size: wm.size,
             }),
             watermarks: WATERMARKS.iter().map(|text| text.to_string()).collect(),
             watermark_colors: WATERMARK_COLORS
@@ -15781,7 +15921,9 @@ impl DocumentView {
     /// applies (single, 1 pt, automatic colour,
     /// 24 pt from the page edge — the engine
     /// command's own defaults) on every section,
-    /// no borders on any, or mixed.
+    /// no borders on any, one uniform box of
+    /// another style or width on every section
+    /// (batch 55), or mixed.
     fn page_borders_standing(&self) -> PageBordersStanding {
         use wordcraft_engine::doc::props::{Border, BorderStyle, Borders};
         let standard = Borders::box_(Border {
@@ -15798,9 +15940,68 @@ impl DocumentView {
             .all(|(_, s)| s.page_borders == Some(standard))
         {
             PageBordersStanding::Box
+        } else if self.border_standing().is_some() {
+            PageBordersStanding::Uniform
         } else {
             PageBordersStanding::Mixed
         }
+    }
+
+    /// The uniform page border box as it
+    /// stands (batch 55): the same line on
+    /// all four sides of every section, no
+    /// inner borders recorded beside it — an
+    /// inner border an act would silently
+    /// drop is mixed, never uniform. Compared
+    /// by value on the stored record, NaN
+    /// width or space included: two sections
+    /// carrying the same hostile record stand
+    /// uniform and state it, and the acts
+    /// replace it whole. `None` where no
+    /// such box stands.
+    fn border_standing(&self) -> Option<BorderStanding> {
+        let sections = self.session.doc.sections();
+        let first = sections.first()?.1.page_borders?;
+        let line = first.top?;
+        // The stored record whole, bit for
+        // bit: `Border` equality alone would
+        // call a NaN width on one section
+        // different from the same NaN on the
+        // next, and a -0.0 space the same as
+        // 0.0.
+        let same = |b: &wordcraft_engine::doc::props::Border| {
+            b.style == line.style
+                && b.width.to_bits() == line.width.to_bits()
+                && b.color == line.color
+                && b.space.to_bits() == line.space.to_bits()
+        };
+        let uniform = sections.iter().all(|(_, s)| {
+            s.page_borders.is_some_and(|b| {
+                [b.top, b.left, b.bottom, b.right]
+                    .into_iter()
+                    .all(|side| side.is_some_and(|side| same(&side)))
+                    && b.between.is_none()
+                    && b.inside_v.is_none()
+            })
+        });
+        uniform.then(|| BorderStanding {
+            style: line.style.ooxml().to_string(),
+            width: line.width,
+            // The engine's drawn width
+            // (`rule_width`): Thick floors at
+            // 1.5 pt, every other line at
+            // 0.25 pt.
+            effective_width: if line.style == wordcraft_engine::doc::props::BorderStyle::Thick {
+                line.width.max(1.5)
+            } else {
+                line.width.max(0.25)
+            },
+            color: line
+                .color
+                .map(|c| (u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)),
+            space: line.space,
+            visible: line.is_visible(),
+        })
     }
 
     /// The resolved font sizes a scale step
@@ -16317,6 +16518,180 @@ impl DocumentView {
         Ok(changed)
     }
 
+    /// Lay the page border box out in one
+    /// offered style (batch 55, engine
+    /// `design.pageBorders` style form),
+    /// whole document: the style alone moves
+    /// where a uniform box stands at an
+    /// offered width — that width and the
+    /// recorded colour stand beside it, the
+    /// box laid 24 pt from the page edge as
+    /// the engine command lays it. With no
+    /// border, a mixed one, or a width the
+    /// panel does not offer standing, the
+    /// act applies the box whole at 1 pt,
+    /// as the row states; a compound
+    /// imported style matches no button
+    /// until one is picked. A style the
+    /// panel does not offer — a case
+    /// variant, a compound line the engine
+    /// knows — refuses with nothing
+    /// changed: the engine alone would read
+    /// an unknown style as Single. Thick
+    /// paints at 1.5 pt however thin it
+    /// stands recorded, so laying Thick
+    /// over a thinner standing width lays
+    /// it at 1.5 pt, as the row states —
+    /// never a checked width the page does
+    /// not paint at. The
+    /// standing whole is an honest no-op
+    /// keeping redo; one undo step, held
+    /// after the act to the box standing
+    /// whole and the theme unmoved; a
+    /// protected document refuses through
+    /// the engine guard. The layout draws
+    /// the styled line on every page, so
+    /// the scene lines stand in it.
+    pub fn apply_page_border_style(&mut self, style: &str) -> Result<bool, String> {
+        if !BORDER_STYLES.iter().any(|(id, _)| *id == style) {
+            return Err(format!(
+                "{style:?} is not a page border style the panel offers — \
+                 nothing changed"
+            ));
+        }
+        self.apply_page_border_format(Some(style), None)
+    }
+
+    /// Set the page border box to one
+    /// offered width (batch 55, engine
+    /// `design.pageBorders` width form),
+    /// whole document, in eighths of a
+    /// point: the width alone moves where a
+    /// uniform box stands in an offered
+    /// style — that style and the recorded
+    /// colour stand beside it, the box laid
+    /// 24 pt from the page edge. With no
+    /// border, a mixed one, or a style the
+    /// panel does not offer standing, the
+    /// act applies the box whole in Single,
+    /// as the row states. A width the panel
+    /// panel does not offer refuses with nothing
+    /// changed, and so does a width under
+    /// 1.5 pt where Thick stands: the page
+    /// would still paint 1.5 pt, so the
+    /// act could only record a width no
+    /// page shows. The standing whole is an
+    /// honest no-op keeping redo; one undo
+    /// step, held after the act as the
+    /// style act is.
+    pub fn apply_page_border_width(&mut self, eighths: u32) -> Result<bool, String> {
+        if !BORDER_WIDTHS.iter().any(|(offered, _)| *offered == eighths) {
+            return Err(format!(
+                "{eighths} eighths of a point is not a page border width \
+                 the panel offers — nothing changed"
+            ));
+        }
+        if eighths < 12
+            && self
+                .themes()?
+                .border_standing
+                .is_some_and(|border| border.style == "thick")
+        {
+            return Err("a Thick page border paints at least 1.5 pt — pick \
+                 1.5 pt or wider, or another style first; nothing changed"
+                .into());
+        }
+        self.apply_page_border_format(None, Some(eighths))
+    }
+
+    /// One page border style/width act
+    /// (batch 55): the moved field at its
+    /// offered value, the other field and
+    /// the recorded colour kept where a
+    /// uniform box stands with them offered
+    /// or recorded, the standard field
+    /// where it does not — and after the
+    /// act the whole box stands exactly as
+    /// left on every section, or the act
+    /// reports instead of claiming a line
+    /// the page does not draw.
+    fn apply_page_border_format(
+        &mut self,
+        style: Option<&str>,
+        eighths: Option<u32>,
+    ) -> Result<bool, String> {
+        let state = self.themes()?;
+        let standing = state.border_standing.clone();
+        let style = style
+            .map(str::to_string)
+            .or_else(|| {
+                standing
+                    .as_ref()
+                    .map(|b| b.style.clone())
+                    .filter(|id| BORDER_STYLES.iter().any(|(offered, _)| offered == id))
+            })
+            .unwrap_or_else(|| "single".to_string());
+        let eighths = eighths
+            .or_else(|| {
+                standing.as_ref().and_then(|b| {
+                    BORDER_WIDTHS
+                        .iter()
+                        .find(|(offered, _)| b.width == *offered as f32 / 8.0)
+                        .map(|(offered, _)| *offered)
+                })
+            })
+            .unwrap_or(8);
+        // Thick paints at 1.5 pt however
+        // thin it stands recorded (Dot
+        // PR #72 P2): laying it over a
+        // thinner width lays it at the
+        // floor, so the checked width is
+        // the painted width.
+        let eighths = if style == "thick" && eighths < 12 {
+            12
+        } else {
+            eighths
+        };
+        let color = standing.as_ref().and_then(|b| b.color);
+        let mut params = serde_json::json!({
+            "kind": "box",
+            "style": style,
+            "width": eighths as f32 / 8.0,
+            "applyTo": "document",
+        });
+        if let Some(color) = color {
+            params["color"] = serde_json::json!(format!("{color:06X}"));
+        }
+        let changed = self.design_act("design.pageBorders", params)?;
+        let now = self.themes()?;
+        let stands = now.border_standing.as_ref().is_some_and(|after| {
+            after.style == style
+                && after.width.to_bits() == (eighths as f32 / 8.0).to_bits()
+                && after.effective_width.to_bits() == after.width.to_bits()
+                && after.color == color
+                && after.space.to_bits() == 24.0f32.to_bits()
+                && after.visible
+        });
+        let whole = if style == "single" && eighths == 8 && color.is_none() {
+            PageBordersStanding::Box
+        } else {
+            PageBordersStanding::Uniform
+        };
+        if !stands
+            || now.page_borders != whole
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine applied the page border style or width but \
+                 it does not stand across every section as the act left it, \
+                 or the theme moved beside it — reload the panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
     /// Apply one offered watermark text, or
     /// remove the watermark (batch 52, engine
     /// `design.watermark`): the six gallery
@@ -16325,9 +16700,9 @@ impl DocumentView {
     /// text, a case variant — refuses with
     /// nothing changed. Applying a text sets
     /// the text alone: a standing watermark's
-    /// diagonal, colour, font, and
-    /// transparency stand as they were, as
-    /// the engine command leaves them, and a
+    /// diagonal, colour, font, transparency,
+    /// and authored size stand as they were,
+    /// as the engine command leaves them, and a
     /// first watermark takes the engine's
     /// defaults (diagonal, #C0C0C0). The text
     /// already standing, and Remove with no
@@ -16367,11 +16742,16 @@ impl DocumentView {
                     && after.color == before.color
                     && after.font == before.font
                     && after.semitransparent == before.semitransparent
+                    && same_watermark_size(after.size, before.size)
             }
             // A first watermark: the engine's
-            // defaults stand beside the text.
+            // defaults stand beside the text,
+            // the default frame included.
             (None, Some(after), Some(_)) => {
-                after.diagonal && after.color == 0xC0_C0C0 && after.semitransparent
+                after.diagonal
+                    && after.color == 0xC0_C0C0
+                    && after.semitransparent
+                    && after.size.is_none()
             }
             _ => false,
         };
@@ -16394,8 +16774,9 @@ impl DocumentView {
     /// diagonal or horizontal (batch 54,
     /// engine `design.watermark` diagonal
     /// form): the layout alone moves — the
-    /// text, colour, font, and transparency
-    /// stand as they were, as the engine
+    /// text, colour, font, transparency, and
+    /// authored size stand as they were, as
+    /// the engine
     /// command leaves them — and the page
     /// paints the turned or level frame
     /// under the body. The layout already
@@ -16424,7 +16805,8 @@ impl DocumentView {
     /// offered colour (batch 54, engine
     /// `design.watermark` colour form): the
     /// colour alone moves — text, layout,
-    /// font, and transparency stand — and
+    /// font, transparency, and authored size
+    /// stand — and
     /// the ink under the body paints in it.
     /// A colour the panel does not offer
     /// refuses with nothing changed,
@@ -16488,6 +16870,7 @@ impl DocumentView {
                 && after.color == color.unwrap_or(before.color)
                 && after.font == before.font
                 && after.semitransparent == before.semitransparent
+                && same_watermark_size(after.size, before.size)
         });
         if !stands
             || now.current != state.current
@@ -24686,6 +25069,18 @@ impl DocumentView {
         }
         Some((with.width, with.height, out))
     }
+}
+
+/// Whether two authored watermark sizes
+/// stand the same (batch 55, Dot PR #71
+/// P3), bit for bit: a hostile size the
+/// frame ignores — NaN, infinite, zero,
+/// negative — still stands as stored
+/// beside an act, and `f32` equality alone
+/// would call the same NaN changed and a
+/// -0.0 the same as 0.0.
+fn same_watermark_size(a: Option<[f32; 2]>, b: Option<[f32; 2]>) -> bool {
+    a.map(|size| size.map(f32::to_bits)) == b.map(|size| size.map(f32::to_bits))
 }
 
 /// Where the watermark paints on a page

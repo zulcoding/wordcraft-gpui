@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, and 54)
+# Themes (batches 38, 50, 51, 52, 53, 54, and 55)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -170,9 +170,11 @@ stands at the click.
   scene lines on every page (pinned localized at
   the 24 pt inset). Checked only where that box
   (or no borders) stands on every section; mixed
-  or imported borders check neither and say so,
-  and either act replaces them whole in one undo
-  step. Standing whole is a no-op keeping redo.
+  or imported borders check neither box button
+  and say so (a uniform imported box stands in
+  the style-and-width row below), and either act
+  replaces them whole in one undo step.
+  Standing whole is a no-op keeping redo.
 - **Watermark** (batch 52): the engine
   gallery's six texts (DRAFT, CONFIDENTIAL,
   DO NOT COPY, SAMPLE, ASAP, URGENT) and
@@ -255,6 +257,58 @@ stands at the click.
   and matches no button until one is
   picked. Layout and colour survive save
   to `.docx` and reopen, pinned by test.
+- **Page border style and width** (batch 55):
+  Single, Double, Dotted, Dashed, Thick,
+  Triple, Dot-dash, or Wave, at 0.25, 0.5,
+  0.75, 1, 1.5, 2.25, 3, 4.5, or 6 pt, whole
+  document. A uniform box on every section
+  stands in the row's own words — style,
+  width, recorded colour or automatic, and
+  its distance from the page edge — checked
+  where it stands visible in an offered
+  style or at an offered width; a compound
+  imported line or an unoffered width
+  matches no button, and a recorded line
+  that paints nothing checks neither. Each
+  act moves that field alone where the
+  other stands offered, keeping the
+  recorded colour, and lays the box 24 pt
+  from the page edge. Thick paints at
+  1.5 pt however thin it stands recorded,
+  so laying Thick over a thinner width
+  lays it at 1.5 pt, a width under 1.5 pt
+  under Thick refuses rather than record
+  a width no page shows, and an imported
+  line under its painted floor (Thick
+  1.5 pt, any line 0.25 pt) stands with
+  the painted width beside the stored
+  one, checking no width button it does
+  not paint at. With no border, a
+  mixed or per-side one, or the other field
+  unoffered standing, the act applies the
+  box whole at the standard other field
+  (1 pt, or Single), as the row states. The
+  standing whole is a no-op keeping redo;
+  each real act is one undo step, and the
+  scene lines at the inset stand in the
+  style's stroke at the width on every
+  section's page (pinned localized). Style
+  and width survive save to `.docx` and
+  reopen, pinned by test.
+- **Watermark authored size** (batch 55,
+  Dot PR #71 P3): an imported watermark's
+  authored box — the size the text is
+  stretched to fill, not the default frame
+  — stands in the watermark row where it
+  governs the paint, and a text, layout, or
+  colour act holds it beside the field it
+  moves, through undo and redo and save to
+  `.docx` and reopen, pinned by test at a
+  non-default size with the slot standing
+  at the authored box level and turned. A
+  hostile size the frame ignores stands as
+  stored beside each act while the default
+  frame paints.
 - **Reload** (Enter) re-reads the theme state as
   it now stands. Like Recount / Look again it is
   deliberately not pin-gated — it is how a stale
@@ -281,8 +335,11 @@ stands at the click.
   `WC_DEMO_BATCH54=1` scripts the DRAFT
   watermark horizontal in blue under the
   body, themes panel open with Horizontal
-  and Blue checked (fixture-only harness,
-  same guards as every demo flag).
+  and Blue checked; `WC_DEMO_BATCH55=1`
+  scripts the page border box dashed at
+  3 pt, themes panel open with Dashed and
+  3 pt checked (fixture-only harness, same
+  guards as every demo flag).
 
 ## Honest limits
 
@@ -298,15 +355,19 @@ stands at the click.
   the four steps above, not the engine's
   percent form or a free delta. Page colour offers the six tints
   above, not a custom colour picker, page
-  borders the standard box or none for the whole
-  document, not per-side styles or a single
-  section, and the watermark the gallery texts
+  borders the standard box or none, in the
+  offered styles and widths, for the whole
+  document, not per-side styles, a single
+  section, a colour picker, or a distance
+  from the edge, and the watermark the
+  gallery texts
   or Remove with the layout and four colours
   above, not a custom text, font, size, or
   transparency picker — a custom watermark
   an imported document carries paints as it
-  stands and keeps its record beside a gallery
-  text, layout, or colour act. Where native body glyphs antialias
+  stands and keeps its record, authored
+  size included, beside a gallery text,
+  layout, or colour act. Where native body glyphs antialias
   over the watermark, their fringe blends over
   the paper rather than the ink, a shade
   lighter than the engine raster's. Templates and the
