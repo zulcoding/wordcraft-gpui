@@ -38,7 +38,9 @@ a field up as a form.
   `DOCPROPERTY "ProjectName"`). Insert replaces the
   selection, and the engine updates the caret
   story's fields as it inserts, so the result stands
-  computed, not as a placeholder. A typed code that
+  computed, not as a placeholder (page fields are
+  computed in the layout itself; their cached result
+  may stand empty, as in Word). A typed code that
   is empty, over 4096 bytes, carries control
   characters, or would make a generated list
   refuses before anything runs. Inserting inside a
