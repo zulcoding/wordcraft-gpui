@@ -1,0 +1,900 @@
+//! Batch 42 tests: preferences persistence
+//! through the bridge API the shell uses.
+//! The whole engine record round-trips
+//! exactly through a temporary file (never
+//! the user's real config), a simulated
+//! restart brings a custom AutoCorrect entry
+//! back, corrupt / oversized / unreadable
+//! files fall back to defaults with the
+//! reason named and the file untouched, a
+//! failed save says so and leaves no torn
+//! file, a file that turns unusable after
+//! launch is protected at save-commit time
+//! and preserved byte for byte while a
+//! usable concurrent record resolves
+//! last-writer-wins, non-regular targets
+//! (FIFO, socket, directory, device) refuse
+//! at once instead of hanging, a link to a
+//! regular file saves through with the link
+//! standing while a dangling link stands
+//! untouched, hostile saved lists are
+//! cleaned by the engine's own rule,
+//! unknown or newer content — top-level,
+//! nested in known objects, or a damaged
+//! sub-value the session did not touch —
+//! survives a save while an unrecognized
+//! object and a change that would replace
+//! an unreadable value refuse with the
+//! standing bytes preserved, and loading
+//! or restoring books no dirty flag,
+//! content revision, or undo step.
+
+use super::*;
+
+/// A fresh temporary folder per test, removed
+/// on drop — tests never touch real config.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let dir = std::env::temp_dir().join(format!(
+            "wc-prefs-{name}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    fn preferences(&self) -> PathBuf {
+        self.0.join("wordcraft-gpui").join("preferences.json")
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn view(text: &str) -> DocumentView {
+    let mut v = DocumentView::from_session(
+        Session::new(wordcraft_engine::doc::Document::from_text(text)),
+        "b42".into(),
+    );
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+#[test]
+fn whole_record_round_trips_exactly() {
+    let dir = TempDir::new("round-trip");
+    let path = dir.preferences();
+    let mut v = view("Body text");
+    // AutoCorrect: an option off, a custom
+    // entry, a deleted built-in entry, and
+    // both exception kinds.
+    v.set_autocorrect_option(AutoCorrectOption::SmartQuotes, false)
+        .unwrap();
+    v.add_autocorrect_entry("wc", "WordCraft").unwrap();
+    let teh = v
+        .autocorrect_state()
+        .unwrap()
+        .entries
+        .into_iter()
+        .find(|row| row.from == "teh")
+        .unwrap();
+    v.delete_autocorrect_entry(&teh).unwrap();
+    v.add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "dept.")
+        .unwrap();
+    v.add_autocorrect_exception(AutoCorrectExceptionKind::InitialCaps, "IDsX")
+        .unwrap();
+    // Other preferences standing in the record
+    // ride along whole, even though no panel
+    // claims to save them yet.
+    v.session.prefs.count_notes = false;
+    v.session.prefs.print_markup = true;
+    v.session.prefs.typing_replaces_selection = false;
+    v.session.prefs.region = Some("id-ID".into());
+    let snapshot = v.preferences_snapshot();
+
+    // The parent folder does not stand yet:
+    // saving creates it.
+    save_preferences(&path, &snapshot).unwrap();
+    assert!(path.exists(), "preferences file created");
+    // No temporary file stands beside it.
+    let beside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(beside.len(), 1, "only the preferences file: {beside:?}");
+
+    let PreferencesLoad::Loaded(loaded) = load_preferences(&path) else {
+        panic!("saved preferences load back");
+    };
+    assert_eq!(loaded, snapshot, "whole record round-trips exactly");
+    assert!(!loaded.autocorrect.smart_quotes);
+    assert_eq!(
+        loaded.autocorrect.entries,
+        [("wc".to_string(), "WordCraft".to_string())]
+    );
+    assert_eq!(loaded.autocorrect.removed, ["teh"]);
+    assert_eq!(loaded.autocorrect.exceptions, ["dept."]);
+    assert_eq!(loaded.autocorrect.initial_caps_exceptions, ["IDsX"]);
+    assert!(!loaded.count_notes && loaded.print_markup);
+    assert_eq!(loaded.region.as_deref(), Some("id-ID"));
+}
+
+#[test]
+fn simulated_restart_restores_entry_without_dirtying() {
+    let dir = TempDir::new("restart");
+    let path = dir.preferences();
+    // First run: add an entry and switch an
+    // option off, then save as the shell does
+    // after the act.
+    let mut first = view("Body text");
+    first.add_autocorrect_entry("wc", "WordCraft").unwrap();
+    first
+        .set_autocorrect_option(AutoCorrectOption::BoldItalic, true)
+        .unwrap();
+    save_preferences(&path, &first.preferences_snapshot()).unwrap();
+    drop(first);
+
+    // Restart: a fresh document, preferences
+    // loaded once and restored before it is
+    // shown. The entry and the option stand,
+    // and restoring books nothing.
+    let mut second = view("Body text");
+    let revision = second.content_revision();
+    let PreferencesLoad::Loaded(prefs) = load_preferences(&path) else {
+        panic!("preferences load on restart");
+    };
+    second.restore_preferences(prefs);
+    let state = second.autocorrect_state().unwrap();
+    assert!(state.is_on(AutoCorrectOption::BoldItalic));
+    assert!(
+        state
+            .entries
+            .iter()
+            .any(|row| row.from == "wc" && row.to == "WordCraft" && !row.built_in),
+        "custom entry survives restart: {state:?}"
+    );
+    assert_eq!(
+        second.content_revision(),
+        revision,
+        "load moves no revision"
+    );
+    assert!(!second.dirty(), "load dirties nothing");
+    assert!(!second.can_undo(), "load books no undo step");
+    // And the restored entry actually corrects
+    // as typed in the new session.
+    for c in "wc ".chars() {
+        second.insert_text(&c.to_string()).unwrap();
+    }
+    assert!(
+        second
+            .session
+            .doc
+            .plain_text(StoryRef::Body)
+            .starts_with("WordCraft "),
+        "restored entry fires: {:?}",
+        second.session.doc.plain_text(StoryRef::Body)
+    );
+}
+
+#[test]
+fn missing_and_empty_files_are_defaults_and_create_nothing() {
+    let dir = TempDir::new("missing");
+    let path = dir.preferences();
+    assert_eq!(
+        load_preferences(&path),
+        PreferencesLoad::Missing(Preferences::default())
+    );
+    assert!(!path.exists(), "loading creates no file");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "  \n").unwrap();
+    assert_eq!(
+        load_preferences(&path),
+        PreferencesLoad::Missing(Preferences::default()),
+        "an empty file is a first run, not damage"
+    );
+}
+
+#[test]
+fn corrupt_file_falls_back_named_and_untouched() {
+    let dir = TempDir::new("corrupt");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{not json").unwrap();
+    let PreferencesLoad::Unusable(reason) = load_preferences(&path) else {
+        panic!("corrupt preferences are unusable, not a crash or a guess");
+    };
+    assert!(reason.contains("damaged"), "{reason}");
+    assert!(reason.contains("preferences.json"), "{reason}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{not json",
+        "loading leaves the damaged file standing for repair"
+    );
+    // A JSON value that is not a preferences
+    // record is damage too, never defaults
+    // dressed as a load.
+    std::fs::write(&path, "[1, 2, 3]").unwrap();
+    assert!(matches!(
+        load_preferences(&path),
+        PreferencesLoad::Unusable(_)
+    ));
+}
+
+#[test]
+fn oversized_and_unreadable_files_fall_back_named() {
+    let dir = TempDir::new("oversized");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(MAX_PREFERENCES_BYTES + 1).unwrap();
+    drop(file);
+    let PreferencesLoad::Unusable(reason) = load_preferences(&path) else {
+        panic!("oversized preferences are refused, not parsed");
+    };
+    assert!(reason.contains("larger than"), "{reason}");
+
+    // A directory where the file should stand
+    // is not a regular file and is refused as
+    // such, never read.
+    std::fs::remove_file(&path).unwrap();
+    std::fs::create_dir_all(&path).unwrap();
+    let PreferencesLoad::Unusable(reason) = load_preferences(&path) else {
+        panic!("a directory is unusable as preferences");
+    };
+    assert!(reason.contains("is a directory"), "{reason}");
+    assert!(reason.contains("will not be overwritten"), "{reason}");
+}
+
+#[test]
+fn save_failure_is_honest_and_leaves_no_torn_file() {
+    let dir = TempDir::new("save-failure");
+    // The parent folder's place is taken by a
+    // file: creating it must fail, named.
+    let blocker = dir.0.join("blocker");
+    std::fs::write(&blocker, "not a folder").unwrap();
+    let path = blocker.join("preferences.json");
+    let err = save_preferences(&path, &Preferences::default()).unwrap_err();
+    assert!(err.contains("cannot be created"), "{err}");
+    assert!(!path.exists(), "nothing claimed saved stands");
+
+    // A directory at the target: refused as
+    // non-regular before anything is written,
+    // no temporary file stands beside it, and
+    // the directory stands untouched.
+    let target = dir.0.join("preferences.json");
+    std::fs::create_dir_all(&target).unwrap();
+    let err = save_preferences(&target, &Preferences::default()).unwrap_err();
+    assert!(err.contains("is a directory"), "{err}");
+    assert!(err.contains("nothing was written"), "{err}");
+    assert!(target.is_dir(), "standing target untouched");
+    let beside: Vec<_> = std::fs::read_dir(&dir.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        beside.iter().all(|name| !name.contains(".tmp-")),
+        "no temporary file left: {beside:?}"
+    );
+}
+
+#[test]
+fn hostile_saved_lists_are_cleaned_on_load_and_restore() {
+    let dir = TempDir::new("cleaned");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Duplicates, an empty entry, an overlong
+    // replacement, and a newline in a word:
+    // the engine's cleaned() rule drops them.
+    let overlong = "x".repeat(2001);
+    std::fs::write(
+        &path,
+        format!(
+            r#"{{"autocorrect":{{"entries":[["wc","WordCraft"],["wc","Again"],["","empty"],["big","{overlong}"]],"exceptions":["dept.","dept.","bad\nword"],"initialCapsExceptions":["IDsX","IDsX"]}}}}"#
+        ),
+    )
+    .unwrap();
+    let PreferencesLoad::Loaded(prefs) = load_preferences(&path) else {
+        panic!("a record with damaged lists still loads, cleaned");
+    };
+    assert_eq!(
+        prefs.autocorrect.entries,
+        [("wc".to_string(), "WordCraft".to_string())]
+    );
+    assert_eq!(prefs.autocorrect.exceptions, ["dept."]);
+    assert_eq!(prefs.autocorrect.initial_caps_exceptions, ["IDsX"]);
+
+    // Restoring a record that never came
+    // through the loader cleans it the same
+    // way, and books nothing.
+    let mut v = view("Body text");
+    let revision = v.content_revision();
+    let mut raw = Preferences::default();
+    raw.autocorrect.entries = vec![
+        ("wc".into(), "WordCraft".into()),
+        ("wc".into(), "Again".into()),
+    ];
+    v.restore_preferences(raw);
+    assert_eq!(
+        v.preferences_snapshot().autocorrect.entries,
+        [("wc".to_string(), "WordCraft".to_string())]
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty() && !v.can_undo());
+}
+
+#[test]
+fn save_refuses_a_record_it_could_not_read_back() {
+    let dir = TempDir::new("too-big-to-save");
+    let path = dir.preferences();
+    // Thousands of maximum-size replacements
+    // pass the read cap once written: the
+    // save refuses before touching the file,
+    // so a standing record is never replaced
+    // by one the next run would reject.
+    let mut prefs = Preferences::default();
+    prefs.autocorrect.entries = (0..4500)
+        .map(|i| (format!("w{i}"), "é".repeat(2000)))
+        .collect();
+    let err = save_preferences(&path, &prefs).unwrap_err();
+    assert!(err.contains("larger than"), "{err}");
+    assert!(!path.exists(), "nothing was written");
+}
+
+/// No temporary save file stands beside
+/// `path` after a refused or finished save.
+fn assert_no_tmp_beside(path: &Path) {
+    let beside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(
+        beside.iter().all(|name| !name.contains(".tmp-")),
+        "no temporary file left: {beside:?}"
+    );
+}
+
+#[test]
+fn unusable_file_appearing_after_launch_is_never_overwritten() {
+    let dir = TempDir::new("appears-unusable");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Startup: nothing stands, defaults, and
+    // saving stands active.
+    assert_eq!(
+        load_preferences(&path),
+        PreferencesLoad::Missing(Preferences::default())
+    );
+    let mut prefs = Preferences::default();
+    prefs.autocorrect.entries = vec![("wc".into(), "WordCraft".into())];
+
+    // A damaged file appears after launch (a
+    // sync tool, a restore, an editor): the
+    // save must refuse at commit time and
+    // preserve the standing bytes exactly,
+    // not replace them with the session.
+    std::fs::write(&path, "{damaged after launch").unwrap();
+    let err = save_preferences(&path, &prefs).unwrap_err();
+    assert!(err.contains("damaged"), "{err}");
+    assert!(err.contains("was not overwritten"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{damaged after launch",
+        "standing bytes preserved for repair"
+    );
+    assert_no_tmp_beside(&path);
+
+    // The same protection for a file that
+    // turns oversized after launch.
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(MAX_PREFERENCES_BYTES + 1).unwrap();
+    drop(file);
+    let err = save_preferences(&path, &prefs).unwrap_err();
+    assert!(err.contains("larger than"), "{err}");
+    assert!(err.contains("was not overwritten"), "{err}");
+    assert_eq!(
+        std::fs::metadata(&path).unwrap().len(),
+        MAX_PREFERENCES_BYTES + 1,
+        "oversized file preserved"
+    );
+    assert_no_tmp_beside(&path);
+
+    // Explicit recovery: remove the unusable
+    // file and the next save stands — no
+    // restart is owed.
+    std::fs::remove_file(&path).unwrap();
+    save_preferences(&path, &prefs).unwrap();
+    let PreferencesLoad::Loaded(standing) = load_preferences(&path) else {
+        panic!("save after recovery stands");
+    };
+    assert_eq!(standing.autocorrect.entries, prefs.autocorrect.entries);
+
+    // A valid file at startup that another
+    // writer then replaces with a damaged one
+    // is protected the same way.
+    std::fs::write(&path, "not json either").unwrap();
+    let err = save_preferences(&path, &Preferences::default()).unwrap_err();
+    assert!(err.contains("was not overwritten"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json either");
+}
+
+#[test]
+fn usable_concurrent_record_resolves_last_writer_wins() {
+    let dir = TempDir::new("concurrent-valid");
+    let path = dir.preferences();
+    // One writer's usable record stands…
+    let mut other = Preferences::default();
+    other.autocorrect.entries = vec![("btw".into(), "by the way".into())];
+    save_preferences(&path, &other).unwrap();
+    // …and this session's save replaces it
+    // whole: last writer wins, never torn,
+    // never merged. An empty file standing
+    // there is a first run and saves over
+    // the same way.
+    let mut ours = Preferences::default();
+    ours.autocorrect.entries = vec![("wc".into(), "WordCraft".into())];
+    save_preferences(&path, &ours).unwrap();
+    let PreferencesLoad::Loaded(standing) = load_preferences(&path) else {
+        panic!("last writer's record stands");
+    };
+    assert_eq!(standing.autocorrect.entries, ours.autocorrect.entries);
+    std::fs::write(&path, " \n").unwrap();
+    save_preferences(&path, &other).unwrap();
+    let PreferencesLoad::Loaded(standing) = load_preferences(&path) else {
+        panic!("save over an empty file stands");
+    };
+    assert_eq!(standing.autocorrect.entries, other.autocorrect.entries);
+}
+
+#[cfg(unix)]
+#[test]
+fn non_regular_targets_refuse_at_once_and_stand() {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let dir = TempDir::new("non-regular");
+    std::fs::create_dir_all(&dir.0).unwrap();
+
+    // A FIFO where the file should stand:
+    // loading must refuse at once — a
+    // blocking open would hang startup here
+    // forever — and saving must preserve it.
+    let fifo = dir.0.join("fifo-preferences.json");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let PreferencesLoad::Unusable(reason) = load_preferences(&fifo) else {
+        panic!("a FIFO is unusable as preferences, not a hang");
+    };
+    assert!(reason.contains("is a FIFO"), "{reason}");
+    let err = save_preferences(&fifo, &Preferences::default()).unwrap_err();
+    assert!(err.contains("is a FIFO"), "{err}");
+    assert!(
+        std::fs::symlink_metadata(&fifo)
+            .unwrap()
+            .file_type()
+            .is_fifo(),
+        "the FIFO stands untouched"
+    );
+    assert_no_tmp_beside(&fifo);
+
+    // A socket likewise.
+    let socket = dir.0.join("socket-preferences.json");
+    let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let PreferencesLoad::Unusable(reason) = load_preferences(&socket) else {
+        panic!("a socket is unusable as preferences");
+    };
+    assert!(reason.contains("is a socket"), "{reason}");
+    let err = save_preferences(&socket, &Preferences::default()).unwrap_err();
+    assert!(err.contains("is a socket"), "{err}");
+    assert!(
+        std::fs::symlink_metadata(&socket)
+            .unwrap()
+            .file_type()
+            .is_socket(),
+        "the socket stands untouched"
+    );
+
+    // A device is refused on load without
+    // being read (no save is attempted
+    // against a system device in a test).
+    let PreferencesLoad::Unusable(reason) = load_preferences(Path::new("/dev/null")) else {
+        panic!("a device is unusable as preferences");
+    };
+    assert!(reason.contains("is a device"), "{reason}");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_to_regular_file_saves_through_link_standing() {
+    let dir = TempDir::new("symlink-regular");
+    let target = dir.0.join("linked").join("preferences.json");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut prefs = Preferences::default();
+    prefs.autocorrect.entries = vec![("wc".into(), "WordCraft".into())];
+    save_preferences(&target, &prefs).unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+
+    // The link loads as the record it points
+    // at — a linked config file is allowed.
+    let PreferencesLoad::Loaded(loaded) = load_preferences(&path) else {
+        panic!("a link to a regular file loads");
+    };
+    assert_eq!(loaded.autocorrect.entries, prefs.autocorrect.entries);
+
+    // Saving lands on the target; the link
+    // itself stands, still pointing there,
+    // and no regular file replaces it.
+    prefs.autocorrect.smart_quotes = false;
+    save_preferences(&path, &prefs).unwrap();
+    assert!(
+        std::fs::symlink_metadata(&path)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link stands"
+    );
+    assert_eq!(std::fs::read_link(&path).unwrap(), target);
+    let PreferencesLoad::Loaded(standing) = load_preferences(&target) else {
+        panic!("the target holds the saved record");
+    };
+    assert!(!standing.autocorrect.smart_quotes);
+    assert_no_tmp_beside(&target);
+    assert_no_tmp_beside(&path);
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_and_non_regular_links_stand_untouched() {
+    let dir = TempDir::new("symlink-dangling");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let missing_target = dir.0.join("gone").join("preferences.json");
+    std::os::unix::fs::symlink(&missing_target, &path).unwrap();
+
+    // A dangling link is not a first run:
+    // it is the user's arrangement standing
+    // broken, named, and never replaced.
+    let PreferencesLoad::Unusable(reason) = load_preferences(&path) else {
+        panic!("a dangling link is unusable, not missing");
+    };
+    assert!(reason.contains("symbolic link"), "{reason}");
+    let err = save_preferences(&path, &Preferences::default()).unwrap_err();
+    assert!(err.contains("symbolic link"), "{err}");
+    assert_eq!(
+        std::fs::read_link(&path).unwrap(),
+        missing_target,
+        "the dangling link stands untouched"
+    );
+    assert!(!missing_target.exists(), "nothing created through it");
+    assert_no_tmp_beside(&path);
+
+    // A link to a directory refuses as
+    // non-regular, link standing.
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink(&dir.0, &path).unwrap();
+    let PreferencesLoad::Unusable(reason) = load_preferences(&path) else {
+        panic!("a link to a directory is unusable");
+    };
+    assert!(reason.contains("is a directory"), "{reason}");
+    let err = save_preferences(&path, &Preferences::default()).unwrap_err();
+    assert!(err.contains("is a directory"), "{err}");
+    assert_eq!(std::fs::read_link(&path).unwrap(), dir.0);
+}
+
+/// The raw JSON object standing in the
+/// preferences file, for asserting what a
+/// save preserved beside the known record.
+fn standing_object(path: &Path) -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::from_slice::<serde_json::Value>(&std::fs::read(path).unwrap()) {
+        Ok(serde_json::Value::Object(map)) => map,
+        other => panic!("standing preferences are an object: {other:?}"),
+    }
+}
+
+#[test]
+fn unknown_and_newer_content_survives_a_toggle_save() {
+    let dir = TempDir::new("unknown-preserved");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A record a newer version could have
+    // written, read on rollback: a known
+    // preference off, an unknown top-level
+    // preference, a paper colour this version
+    // does not know, and unknown keys nested
+    // inside the known AutoCorrect, markup,
+    // and marks objects.
+    std::fs::write(
+        &path,
+        r#"{
+          "checkSpelling": false,
+          "futurePreference": {"level": 3, "modes": ["a", "b"]},
+          "paperColor": "futurePaper",
+          "autocorrect": {
+            "smartQuotes": true,
+            "entries": [["wc", "WordCraft"]],
+            "futureAutoCorrect": {"voice": true}
+          },
+          "markup": {"comments": false, "futureMarkup": 7},
+          "marks": {"tabs": true, "futureMark": "x"}
+        }"#,
+    )
+    .unwrap();
+    let PreferencesLoad::Loaded(mut prefs) = load_preferences(&path) else {
+        panic!("a known record with unknown content loads");
+    };
+    assert!(!prefs.check_spelling, "known preference stands");
+    assert!(prefs.autocorrect.smart_quotes);
+    assert_eq!(
+        prefs.autocorrect.entries,
+        [("wc".to_string(), "WordCraft".to_string())]
+    );
+    assert!(!prefs.markup.comments, "known nested field stands");
+    assert!(prefs.marks.tabs, "known nested field stands");
+
+    // The rollback toggle: one known option
+    // changes, and everything this version
+    // cannot represent must survive it.
+    prefs.autocorrect.smart_quotes = false;
+    save_preferences(&path, &prefs).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(
+        standing["futurePreference"],
+        serde_json::json!({"level": 3, "modes": ["a", "b"]}),
+        "unknown top-level preference preserved"
+    );
+    assert_eq!(
+        standing["paperColor"],
+        serde_json::json!("futurePaper"),
+        "a newer value of a known field the session did not touch is preserved"
+    );
+    assert_eq!(standing["checkSpelling"], serde_json::json!(false));
+    assert_eq!(
+        standing["autocorrect"]["smartQuotes"],
+        serde_json::json!(false),
+        "the toggle saved"
+    );
+    assert_eq!(
+        standing["autocorrect"]["futureAutoCorrect"],
+        serde_json::json!({"voice": true}),
+        "unknown nested AutoCorrect key preserved"
+    );
+    assert_eq!(
+        standing["markup"]["futureMarkup"],
+        serde_json::json!(7),
+        "unknown nested markup key preserved"
+    );
+    assert_eq!(standing["markup"]["comments"], serde_json::json!(false));
+    assert_eq!(
+        standing["marks"]["futureMark"],
+        serde_json::json!("x"),
+        "unknown nested marks key preserved"
+    );
+    assert_eq!(standing["marks"]["tabs"], serde_json::json!(true));
+    let PreferencesLoad::Loaded(reloaded) = load_preferences(&path) else {
+        panic!("merged record loads back");
+    };
+    assert_eq!(reloaded, prefs, "projection after merge is the session");
+    assert_no_tmp_beside(&path);
+}
+
+#[test]
+fn unrecognized_object_is_refused_byte_for_byte() {
+    let dir = TempDir::new("unrecognized");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Another program's JSON at a
+    // misconfigured path: no recognized
+    // preference at all. It must not be
+    // accepted as defaults at startup, nor
+    // replaced by the first toggle save.
+    let foreign = "{\n  \"database\": {\"host\": \"example\"},\n  \"version\": 3\n}\n";
+    std::fs::write(&path, foreign).unwrap();
+    let PreferencesLoad::Unusable(reason) = load_preferences(&path) else {
+        panic!("an unrelated object is unusable, not defaults");
+    };
+    assert!(reason.contains("no recognized preferences"), "{reason}");
+    let err = save_preferences(&path, &Preferences::default()).unwrap_err();
+    assert!(err.contains("no recognized preferences"), "{err}");
+    assert!(err.contains("was not overwritten"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        foreign,
+        "standing bytes preserved exactly"
+    );
+    assert_no_tmp_beside(&path);
+
+    // The recognized legacy shapes still
+    // work: an empty object is pure defaults,
+    // and a sparse record with one known
+    // preference loads with defaults for the
+    // rest and saves its change.
+    std::fs::write(&path, "{}").unwrap();
+    assert_eq!(
+        load_preferences(&path),
+        PreferencesLoad::Loaded(Preferences::default()),
+        "an empty object is a legacy defaults record"
+    );
+    std::fs::write(&path, r#"{"checkSpelling": false}"#).unwrap();
+    let PreferencesLoad::Loaded(mut prefs) = load_preferences(&path) else {
+        panic!("a sparse legacy record loads");
+    };
+    assert!(!prefs.check_spelling);
+    assert!(prefs.autocorrect.smart_quotes, "defaults for the rest");
+    prefs.autocorrect.smart_quotes = false;
+    save_preferences(&path, &prefs).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(standing["checkSpelling"], serde_json::json!(false));
+    assert_eq!(
+        standing["autocorrect"]["smartQuotes"],
+        serde_json::json!(false)
+    );
+}
+
+#[test]
+fn damaged_autocorrect_salvages_fields_and_preserves_the_damage() {
+    let dir = TempDir::new("damaged-autocorrect");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // One damaged field inside AutoCorrect
+    // must not default the whole sub-record:
+    // the recoverable options and exceptions
+    // beside it stand in the session.
+    std::fs::write(
+        &path,
+        r#"{
+          "checkSpelling": false,
+          "autocorrect": {
+            "enabled": false,
+            "smartQuotes": false,
+            "entries": "damaged-entries",
+            "exceptions": ["dept."],
+            "futureAutoCorrect": 7
+          }
+        }"#,
+    )
+    .unwrap();
+    let PreferencesLoad::Loaded(mut prefs) = load_preferences(&path) else {
+        panic!("a record with one damaged AutoCorrect field loads");
+    };
+    assert!(!prefs.check_spelling);
+    assert!(!prefs.autocorrect.enabled, "recoverable field salvaged");
+    assert!(
+        !prefs.autocorrect.smart_quotes,
+        "recoverable field salvaged"
+    );
+    assert!(
+        prefs.autocorrect.entries.is_empty(),
+        "the damaged field alone defaults for the session"
+    );
+    assert_eq!(prefs.autocorrect.exceptions, ["dept."]);
+
+    // A toggle elsewhere in AutoCorrect
+    // saves, and the damaged value — which
+    // the session did not touch — stands
+    // preserved for repair or a newer
+    // version, beside the unknown key.
+    prefs.autocorrect.cap_days = false;
+    save_preferences(&path, &prefs).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(
+        standing["autocorrect"]["entries"],
+        serde_json::json!("damaged-entries"),
+        "damaged value preserved, not projected away"
+    );
+    assert_eq!(standing["autocorrect"]["enabled"], serde_json::json!(false));
+    assert_eq!(standing["autocorrect"]["capDays"], serde_json::json!(false));
+    assert_eq!(
+        standing["autocorrect"]["futureAutoCorrect"],
+        serde_json::json!(7)
+    );
+    let PreferencesLoad::Loaded(reloaded) = load_preferences(&path) else {
+        panic!("merged record loads back");
+    };
+    assert_eq!(reloaded, prefs);
+
+    // But a change to the damaged field
+    // itself would replace content this
+    // version cannot read: the save refuses,
+    // names the field, and preserves the
+    // standing bytes exactly.
+    let before = std::fs::read(&path).unwrap();
+    prefs.autocorrect.entries = vec![("wc".into(), "WordCraft".into())];
+    let err = save_preferences(&path, &prefs).unwrap_err();
+    assert!(err.contains("autocorrect.entries"), "{err}");
+    assert!(err.contains("was not overwritten"), "{err}");
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        before,
+        "standing bytes preserved exactly"
+    );
+    assert_no_tmp_beside(&path);
+}
+
+#[test]
+fn unknown_record_appearing_after_launch_is_preserved_at_commit() {
+    let dir = TempDir::new("concurrent-unknown");
+    let path = dir.preferences();
+    // Startup: nothing stands, defaults, and
+    // saving stands active.
+    assert_eq!(
+        load_preferences(&path),
+        PreferencesLoad::Missing(Preferences::default())
+    );
+    // Another (newer) writer saves a record
+    // with unknown content after launch: the
+    // commit-time merge must preserve it the
+    // same way as a record standing since
+    // startup, while this session's known
+    // change saves over the known fields.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        r#"{"checkSpelling": false, "futurePreference": [1, 2]}"#,
+    )
+    .unwrap();
+    let mut prefs = Preferences::default();
+    prefs.autocorrect.smart_quotes = false;
+    save_preferences(&path, &prefs).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(
+        standing["futurePreference"],
+        serde_json::json!([1, 2]),
+        "concurrent unknown content preserved at commit time"
+    );
+    assert_eq!(
+        standing["autocorrect"]["smartQuotes"],
+        serde_json::json!(false),
+        "the session change saved"
+    );
+    assert_no_tmp_beside(&path);
+}
+
+#[test]
+fn unreadable_subrecords_refuse_and_stand() {
+    let dir = TempDir::new("unreadable-subrecord");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    // A markup value from a newer version
+    // this version cannot parse at all: the
+    // record refuses whole at startup and at
+    // commit time, bytes preserved, rather
+    // than projecting defaults over it.
+    let newer_markup = r#"{"checkSpelling": false, "markup": {"balloons": "futureMode"}}"#;
+    std::fs::write(&path, newer_markup).unwrap();
+    assert!(matches!(
+        load_preferences(&path),
+        PreferencesLoad::Unusable(_)
+    ));
+    let err = save_preferences(&path, &Preferences::default()).unwrap_err();
+    assert!(err.contains("was not overwritten"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newer_markup);
+    assert_no_tmp_beside(&path);
+
+    // An AutoCorrect sub-record that is not
+    // an object: the known preferences
+    // beside it load, AutoCorrect defaults
+    // for the session, and a toggle that
+    // would replace the unreadable
+    // sub-record refuses with it preserved.
+    let damaged = r#"{"checkSpelling": false, "autocorrect": "damaged"}"#;
+    std::fs::write(&path, damaged).unwrap();
+    let PreferencesLoad::Loaded(mut prefs) = load_preferences(&path) else {
+        panic!("known preferences beside a damaged sub-record load");
+    };
+    assert!(!prefs.check_spelling);
+    assert!(prefs.autocorrect.smart_quotes, "AutoCorrect defaults");
+    prefs.autocorrect.smart_quotes = false;
+    let err = save_preferences(&path, &prefs).unwrap_err();
+    assert!(err.contains("`autocorrect`"), "{err}");
+    assert!(err.contains("was not overwritten"), "{err}");
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
+    assert_no_tmp_beside(&path);
+}

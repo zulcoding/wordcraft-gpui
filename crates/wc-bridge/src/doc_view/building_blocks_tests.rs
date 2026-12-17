@@ -574,8 +574,21 @@ fn identical_duplicate_rows_refuse() {
     assert_eq!(state.document.len(), 2);
     assert_eq!(state.document[0], state.document[1]);
     for row in &state.document {
-        assert!(v.insert_building_block(row).is_err());
-        assert!(v.delete_building_block(row).is_err());
+        for err in [
+            v.insert_building_block(row).unwrap_err(),
+            v.delete_building_block(row).unwrap_err(),
+        ] {
+            // The refusal names the identical-row
+            // ambiguity itself — not the later-
+            // duplicate wording, whose "delete
+            // the first entry first" advice this
+            // same gate would refuse for the
+            // first row too (Dot PR #57 P3).
+            assert!(err.contains("identical rows"), "{err}");
+            assert!(err.contains("cannot be told apart"), "{err}");
+            assert!(!err.contains("not its first entry"), "{err}");
+            assert!(!err.contains("delete the first entry first"), "{err}");
+        }
     }
     assert_eq!(body_text(&v).trim(), "Body text");
     assert!(!v.dirty());

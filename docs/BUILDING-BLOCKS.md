@@ -82,8 +82,12 @@ the lists as they stand when it lands.
   entry; deleting the first entry (the status
   counts what remains) leaves the next one
   actionable. Rows another entry matches
-  exactly refuse too — the click cannot say
-  which was meant.
+  exactly refuse too, with the identical-row
+  ambiguity named as itself — the click cannot
+  say which entry was meant, and even the
+  first row's own click refuses, so no
+  "delete the first entry first" advice is
+  given for a gate that would refuse it.
 - **Reload** re-reads the lists as they now
   stand, keeping the gallery and typed name.
   Like the other Reloads it is deliberately
@@ -116,7 +120,9 @@ the lists as they stand when it lands.
   first entry of a duplicated name inserts or
   deletes — a later duplicate refuses instead
   of silently taking the first, and identical
-  rows refuse outright. A list past 10,000
+  rows refuse outright, the refusal naming
+  the identical rows that cannot be told
+  apart. A list past 10,000
   rows refuses as a whole, named, rather than
   truncating silently; saving a new name into
   a store already at 10,000 refuses before
