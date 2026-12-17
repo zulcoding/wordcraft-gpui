@@ -19573,7 +19573,6 @@ mod tests {
                 batch33: false,
                 batch34: false,
             },
-            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -19618,7 +19617,6 @@ mod tests {
                 batch33: false,
                 batch34: false,
             },
-            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -19701,7 +19699,6 @@ mod tests {
                 batch33: false,
                 batch34: false,
             },
-            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -20108,7 +20105,6 @@ mod tests {
                 batch33: false,
                 batch34: false,
             },
-            false,
         );
         assert_eq!(
             doc.table_state(),
@@ -25785,7 +25781,8 @@ mod tests {
                 .borrow()
                 .document_properties()
                 .custom[0]
-                .value),
+                .value
+                .clone()),
             "Atlas2"
         );
 
