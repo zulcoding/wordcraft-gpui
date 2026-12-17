@@ -30,6 +30,11 @@ as they stand when it lands.
   own, and both exception counts — with the
   session-only limit stated in the heading
   itself.
+- **Sections**: Options, Entries, or
+  Exceptions paint one at a time (Show
+  switch), so every control stays inside
+  the window instead of below its bottom
+  edge.
 - **Every option the engine takes** stands
   as a toggle, grouped as Word groups them:
   correcting (master switch, replace text,
@@ -101,8 +106,9 @@ as they stand when it lands.
   (`wc` → `WordCraft`) and exception
   (`dept.`) beside the built-ins with
   *Bold* and _italic_ formatting on, the
-  AutoCorrect panel open on the entries'
-  last page where the custom entry stands
+  AutoCorrect panel open in the Entries
+  section on the entries' last page, where
+  the custom entry stands
   (fixture-only harness, same guards as
   every demo flag).
 

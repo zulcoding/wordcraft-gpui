@@ -4382,6 +4382,12 @@ struct LinksPanel {
     autocorrect_entries_page: usize,
     autocorrect_exceptions_page: usize,
     autocorrect_initial_page: usize,
+    /// Which AutoCorrect section paints
+    /// (batch 41): 0 options, 1 entries, 2
+    /// exceptions — one at a time, so every
+    /// control stays inside the window instead
+    /// of below its bottom edge.
+    autocorrect_section: u8,
 }
 
 impl LinksPanel {
@@ -4688,6 +4694,7 @@ impl LinksPanel {
             autocorrect_entries_page: 0,
             autocorrect_exceptions_page: 0,
             autocorrect_initial_page: 0,
+            autocorrect_section: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4844,6 +4851,7 @@ impl LinksPanel {
         let autocorrect_entries_page = self.autocorrect_entries_page;
         let autocorrect_exceptions_page = self.autocorrect_exceptions_page;
         let autocorrect_initial_page = self.autocorrect_initial_page;
+        let autocorrect_section = self.autocorrect_section;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -4943,6 +4951,7 @@ impl LinksPanel {
             autocorrect_counts.1,
             AUTOCORRECT_PAGE_ROWS,
         );
+        self.autocorrect_section = autocorrect_section;
         self.autocorrect_initial_page = nav_clamped_page(
             autocorrect_initial_page,
             autocorrect_counts.2,
@@ -5415,6 +5424,7 @@ impl Shell {
                 .and_then(|state| state.as_ref().ok())
                 .map_or(0, |state| state.entries.len());
             panel.autocorrect_entries_page = nav_page_count(entries, AUTOCORRECT_PAGE_ROWS) - 1;
+            panel.autocorrect_section = 1;
             Some(panel)
         } else {
             None
@@ -10330,6 +10340,27 @@ impl Shell {
                 )
             });
         self.apply_links(result, true, true, true);
+    }
+
+    /// Switch the AutoCorrect section shown
+    /// (batch 41): panel state only — options,
+    /// entries, or exceptions, one at a time
+    /// so every control stays reachable inside
+    /// the window. Pin-gated like the gallery
+    /// switch.
+    fn autocorrect_section_click(&mut self, section: u8) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.autocorrect_section = section;
+            self.status = match section {
+                1 => "AutoCorrect replacement entries".into(),
+                2 => "AutoCorrect exceptions".into(),
+                _ => "AutoCorrect options".into(),
+            };
+        }
+        self.caret_on.set(true);
     }
 
     /// Page one AutoCorrect list (batch 41),
@@ -20392,6 +20423,42 @@ LinksMode::AutoCorrect => {
                     if let Some(Err(e)) = &panel.autocorrect_state {
                         body = body.child(div().child(e.clone()));
                     }
+                    // Section switch: options,
+                    // entries, or exceptions, one
+                    // at a time inside the window.
+                    let section = panel.autocorrect_section;
+                    let mut section_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Show:"));
+                    for (value, name, selector) in [
+                        (0u8, "Options", "autocorrect-section-options"),
+                        (1, "Entries", "autocorrect-section-entries"),
+                        (2, "Exceptions", "autocorrect-section-exceptions"),
+                    ] {
+                        section_row = section_row.child(
+                            entry(
+                                selector.to_string(),
+                                format!(
+                                    "{} {name}",
+                                    if section == value { "✓" } else { "○" }
+                                ),
+                                format!("Show the AutoCorrect {name} section"),
+                                true,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.autocorrect_section_click(value);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    body = body.child(section_row);
+
+                    if section == 0 {
                     // The option toggles, grouped:
                     // correcting, AutoFormat as you
                     // type, and auto-adding
@@ -20466,6 +20533,8 @@ LinksMode::AutoCorrect => {
                         }
                         body = body.child(row);
                     }
+                    }
+                    if section == 1 {
                     // Add an entry: Replace / With
                     // fields and the Add button.
                     // Enter in either field adds.
@@ -20649,6 +20718,8 @@ LinksMode::AutoCorrect => {
                         }
                         body = body.child(list);
                     }
+                    }
+                    if section == 2 {
                     // Add an exception word to
                     // either list. Enter adds a
                     // first-letter exception.
@@ -20859,6 +20930,7 @@ LinksMode::AutoCorrect => {
                             }
                             body = body.child(list);
                         }
+                    }
                     }
                     body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
                         "AutoCorrect options are this session's \
@@ -31952,9 +32024,10 @@ mod tests {
         assert_eq!(state(cx).user_entries(), 1);
         assert!(state(cx).is_on(AutoCorrectOption::SmartQuotes));
 
-        // Toggle smart quotes off and back on;
-        // the status states the session-only
-        // limit.
+        // Toggle smart quotes off and back on
+        // in the options section; the status
+        // states the session-only limit.
+        click(cx, "autocorrect-section-options");
         click(cx, "autocorrect-opt-smartQuotes");
         assert!(!state(cx).is_on(AutoCorrectOption::SmartQuotes));
         assert!(
@@ -31966,7 +32039,10 @@ mod tests {
         click(cx, "autocorrect-opt-smartQuotes");
         assert!(state(cx).is_on(AutoCorrectOption::SmartQuotes));
 
-        // Add an entry through the fields.
+        // Add an entry through the fields, in
+        // the entries section the fixture opens
+        // on.
+        click(cx, "autocorrect-section-entries");
         view.update(cx, |shell, cx| {
             let panel = shell.links_panel.as_mut().unwrap();
             panel.ac_from = TextField::new("btw".into());
@@ -32013,8 +32089,10 @@ mod tests {
             "deleted entry gone"
         );
 
-        // Add a first-letter exception, then
-        // delete it from its row.
+        // Add a first-letter exception in the
+        // exceptions section, then delete it
+        // from its row.
+        click(cx, "autocorrect-section-exceptions");
         view.update(cx, |shell, cx| {
             shell.links_panel.as_mut().unwrap().ac_exception = TextField::new("xyz.".into());
             cx.notify();
