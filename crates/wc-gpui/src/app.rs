@@ -20,13 +20,14 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    Alignment, CaptionFormat, CaptionOptions, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
-    DocumentView, FONT_SIZES, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
-    FontState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState, IndexType,
-    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MarginPreset, NoteKind,
-    PROOFING_LANGUAGES, PageSetupState, ParaStyle, PictureState, ProofingIssue, ProofingIssueKind,
-    ProofingState, SavedSelection, TableState, TrackedChange, TrackedResolve,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    Alignment, BibliographyState, CaptionFormat, CaptionOptions, CitationStyle, CommentEntry,
+    CrossRefKind, CrossRefShow, DocFormat, DocumentView, FONT_SIZES, FiguresOptions, FiguresState,
+    FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind, IndexEntryOptions,
+    IndexOptions, IndexState, IndexType, LinkDestination, LinkState, LinkTargets, ListKind,
+    ListTabLeader, MarginPreset, NoteKind, PROOFING_LANGUAGES, PageSetupState, ParaStyle,
+    PictureState, ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind,
+    SourceOptions, TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -299,6 +300,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Index panel",
             "Mark index entries and insert or update the index",
             Some("Alt+Shift+X"),
+        ),
+        "Sources" => (
+            "Sources panel",
+            "Manage bibliography sources, insert citations, insert or update the bibliography",
+            None,
         ),
         "Close H/F" => (
             "Close header and footer",
@@ -729,13 +735,14 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 
 /// Which links-panel mode is open (batch 23, caption
 /// and cross-reference batch 24, table of figures and
-/// index batch 25): the hyperlink dialog, the bookmark
-/// dialog, the table of contents controls, the caption
-/// dialog, the cross-reference dialog, the table of
-/// figures controls, or the index dialog — one panel,
-/// seven toolbar buttons, like Word's Insert Link /
-/// Bookmark / Caption / Cross-reference dialogs and
-/// References table controls sharing a surface.
+/// index batch 25, sources and bibliography batch 26):
+/// the hyperlink dialog, the bookmark dialog, the
+/// table of contents controls, the caption dialog, the
+/// cross-reference dialog, the table of figures
+/// controls, the index dialog, or the source manager —
+/// one panel, eight toolbar buttons, like Word's
+/// Insert Link / Bookmark / Caption / Cross-reference
+/// dialogs and References controls sharing a surface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LinksMode {
     Link,
@@ -745,6 +752,7 @@ enum LinksMode {
     Xref,
     Figures,
     Index,
+    Sources,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -854,6 +862,37 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             } else {
                 format!(
                     "Index — none yet, {marked} marked entries; mark entries, then insert at the caret{stale_note}"
+                )
+            }
+        }
+        LinksMode::Sources => {
+            let state = &panel.bib_state;
+            let cited = state.sources.iter().filter(|s| s.citations > 0).count();
+            let bibliography = match state.present {
+                0 => "no bibliography yet".to_string(),
+                1 => "bibliography present".to_string(),
+                n => format!("{n} bibliographies present"),
+            };
+            let blocker = if state.locked {
+                "; a generated list is locked, unlock it before updating"
+            } else if state.unreachable {
+                "; a generated list stands where it can't be updated, move it into the main text in its own paragraph first"
+            } else if state.locked_citations > 0 {
+                "; a citation is locked, unlock it before refreshing"
+            } else {
+                ""
+            };
+            if state.sources.is_empty() {
+                format!(
+                    "Sources — none yet, {} style, {bibliography}; type an author and title below to add one{blocker}{stale_note}",
+                    state.style.name()
+                )
+            } else {
+                format!(
+                    "Sources — {} source{}, {cited} cited, {} style, {bibliography}{blocker}{stale_note}",
+                    state.sources.len(),
+                    if state.sources.len() == 1 { "" } else { "s" },
+                    state.style.name()
                 )
             }
         }
@@ -1114,6 +1153,7 @@ struct DemoFixture {
     batch23: bool,
     batch24: bool,
     batch25: bool,
+    batch26: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1143,6 +1183,7 @@ fn demo_fixture(
     demo_batch23: bool,
     demo_batch24: bool,
     demo_batch25: bool,
+    demo_batch26: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1162,7 +1203,8 @@ fn demo_fixture(
             || demo_batch22
             || demo_batch23
             || demo_batch24
-            || demo_batch25)
+            || demo_batch25
+            || demo_batch26)
     {
         return None;
     }
@@ -1184,6 +1226,7 @@ fn demo_fixture(
         batch23: demo_batch23,
         batch24: demo_batch24,
         batch25: demo_batch25,
+        batch26: demo_batch26,
     })
 }
 
@@ -1476,6 +1519,40 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
             subentry: "weekly".to_string(),
             ..IndexEntryOptions::default()
         });
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch26 {
+        // Scripted evidence (screenshot): two sources
+        // added, both cited in the intro, and a
+        // bibliography inserted at the end — the sources
+        // panel opens over it in `Shell::new` listing
+        // both as cited.
+        let _ = doc.save_source(&SourceOptions {
+            kind: "book".to_string(),
+            author: "Rivera, Alex".to_string(),
+            title: "Shared Spaces".to_string(),
+            year: "2021".to_string(),
+            publisher: "Harbor Books".to_string(),
+            ..SourceOptions::default()
+        });
+        let _ = doc.save_source(&SourceOptions {
+            kind: "article".to_string(),
+            author: "Chen, Mei".to_string(),
+            title: "Night Markets".to_string(),
+            year: "2023".to_string(),
+            journal: "Studio Quarterly".to_string(),
+            ..SourceOptions::default()
+        });
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.paraDown", false);
+        let _ = doc.nav("caret.end", false);
+        let _ = doc.insert_text(" ");
+        let _ = doc.insert_citation("Riv21", "23");
+        let _ = doc.insert_text(" ");
+        let _ = doc.insert_citation("Che23", "");
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.insert_bibliography("");
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -2769,6 +2846,16 @@ enum LinksField {
     Text,
     Address,
     Name,
+    // Sources mode (batch 26): the source form, the
+    // citation pages, and the bibliography title.
+    SrcAuthor,
+    SrcTitle,
+    SrcYear,
+    SrcPublisher,
+    SrcJournal,
+    SrcUrl,
+    CitePages,
+    BibTitle,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -2846,6 +2933,24 @@ struct LinksPanel {
     index_bold: bool,
     index_italic: bool,
     index_all: bool,
+    /// Sources mode (batch 26): the bibliography and
+    /// sources that stand, the source being edited
+    /// (`None` for a new one) and its chosen type
+    /// (`None` keeps an imported type the panel does
+    /// not offer), and the form fields. Fields the form
+    /// does not show ride in the snapshot entry and
+    /// survive an edit exactly.
+    bib_state: BibliographyState,
+    src_editing: Option<String>,
+    src_kind: Option<SourceKind>,
+    src_author: TextField,
+    src_title: TextField,
+    src_year: TextField,
+    src_publisher: TextField,
+    src_journal: TextField,
+    src_url: TextField,
+    cite_pages: TextField,
+    bib_title: TextField,
 }
 
 impl LinksPanel {
@@ -2878,8 +2983,12 @@ impl LinksPanel {
             LinksMode::Xref => LinksField::Text,
             LinksMode::Figures => LinksField::Name,
             LinksMode::Index => LinksField::Text,
+            LinksMode::Sources => LinksField::SrcAuthor,
         };
-        let text = if matches!(mode, LinksMode::Caption | LinksMode::Figures) {
+        let text = if matches!(
+            mode,
+            LinksMode::Caption | LinksMode::Figures | LinksMode::Sources
+        ) {
             String::new()
         } else {
             text
@@ -2926,6 +3035,17 @@ impl LinksPanel {
             index_bold: false,
             index_italic: false,
             index_all: false,
+            bib_state: doc.bibliography_state(),
+            src_editing: None,
+            src_kind: Some(SourceKind::Book),
+            src_author: TextField::new(String::new()),
+            src_title: TextField::new(String::new()),
+            src_year: TextField::new(String::new()),
+            src_publisher: TextField::new(String::new()),
+            src_journal: TextField::new(String::new()),
+            src_url: TextField::new(String::new()),
+            cite_pages: TextField::new(String::new()),
+            bib_title: TextField::new(String::new()),
         }
     }
 
@@ -2975,6 +3095,16 @@ impl LinksPanel {
         let index_bold = self.index_bold;
         let index_italic = self.index_italic;
         let index_all = self.index_all;
+        let src_editing = self.src_editing.clone();
+        let src_kind = self.src_kind;
+        let src_author = self.src_author.clone();
+        let src_title = self.src_title.clone();
+        let src_year = self.src_year.clone();
+        let src_publisher = self.src_publisher.clone();
+        let src_journal = self.src_journal.clone();
+        let src_url = self.src_url.clone();
+        let cite_pages = self.cite_pages.clone();
+        let bib_title = self.bib_title.clone();
         *self = Self::capture(doc, mode);
         self.levels = levels;
         self.field = field;
@@ -3005,6 +3135,19 @@ impl LinksPanel {
         self.index_bold = index_bold;
         self.index_italic = index_italic;
         self.index_all = index_all;
+        // The source form survives an apply that did not
+        // consume it; the handlers that consume it clear
+        // it themselves after a success.
+        self.src_editing = src_editing;
+        self.src_kind = src_kind;
+        self.src_author = src_author;
+        self.src_title = src_title;
+        self.src_year = src_year;
+        self.src_publisher = src_publisher;
+        self.src_journal = src_journal;
+        self.src_url = src_url;
+        self.cite_pages = cite_pages;
+        self.bib_title = bib_title;
         if let Some(text) = text {
             self.text = text;
         }
@@ -3025,7 +3168,34 @@ impl LinksPanel {
             LinksField::Text => &mut self.text,
             LinksField::Address => &mut self.address,
             LinksField::Name => &mut self.name,
+            LinksField::SrcAuthor => &mut self.src_author,
+            LinksField::SrcTitle => &mut self.src_title,
+            LinksField::SrcYear => &mut self.src_year,
+            LinksField::SrcPublisher => &mut self.src_publisher,
+            LinksField::SrcJournal => &mut self.src_journal,
+            LinksField::SrcUrl => &mut self.src_url,
+            LinksField::CitePages => &mut self.cite_pages,
+            LinksField::BibTitle => &mut self.bib_title,
         }
+    }
+
+    /// Clear the source form back to a new source
+    /// (batch 26), after a save or a removal of the
+    /// source it was editing.
+    fn clear_source_form(&mut self) {
+        self.src_editing = None;
+        self.src_kind = Some(SourceKind::Book);
+        for field in [
+            &mut self.src_author,
+            &mut self.src_title,
+            &mut self.src_year,
+            &mut self.src_publisher,
+            &mut self.src_journal,
+            &mut self.src_url,
+        ] {
+            *field = TextField::new(String::new());
+        }
+        self.field = LinksField::SrcAuthor;
     }
 }
 
@@ -3292,6 +3462,8 @@ impl Shell {
             Some(panel)
         } else if fixture.is_some_and(|f| f.batch25) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Index))
+        } else if fixture.is_some_and(|f| f.batch26) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Sources))
         } else {
             None
         };
@@ -3350,7 +3522,7 @@ impl Shell {
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
-            } else if fixture.is_some_and(|f| f.batch24 || f.batch25) {
+            } else if fixture.is_some_and(|f| f.batch24 || f.batch25 || f.batch26) {
                 // Batch 24/25 screenshot: 60% so both
                 // scripted captions are in frame under
                 // the panel.
@@ -5581,6 +5753,221 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Save the source form (batch 26): a new source,
+    /// or the source being edited — built on its
+    /// snapshot entry, so fields the form does not show
+    /// survive exactly, and an imported type the panel
+    /// does not offer stands until a type is picked.
+    /// The form clears on success, ready for the next
+    /// source; a refusal keeps it with the reason.
+    fn source_save_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let editing = panel.src_editing.clone();
+        let mut options = match &editing {
+            Some(tag) => panel
+                .bib_state
+                .sources
+                .iter()
+                .find(|entry| &entry.tag == tag)
+                .map(|entry| entry.options())
+                .unwrap_or_default(),
+            None => SourceOptions::default(),
+        };
+        if let Some(kind) = panel.src_kind {
+            options.kind = kind.value().to_string();
+        }
+        options.author = panel.src_author.text.clone();
+        options.title = panel.src_title.text.clone();
+        options.year = panel.src_year.text.clone();
+        options.publisher = panel.src_publisher.text.clone();
+        options.journal = panel.src_journal.text.clone();
+        options.url = panel.src_url.text.clone();
+        if options.author.trim().is_empty()
+            && options.corporate.trim().is_empty()
+            && options.title.trim().is_empty()
+        {
+            self.status = "Type a source author or title first".into();
+            return;
+        }
+        let result = self.doc.borrow_mut().save_source(&options).map(|tag| {
+            if editing.is_some() {
+                format!("Source {tag} saved — citations and bibliography refreshed")
+            } else {
+                format!("Source added ({tag})")
+            }
+        });
+        let saved = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if saved && let Some(panel) = &mut self.links_panel {
+            panel.clear_source_form();
+        }
+    }
+
+    /// Load a source row into the form for editing
+    /// (batch 26). No document change: the pin stands,
+    /// and Save is what applies.
+    fn source_edit_click(&mut self, index: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel
+            && let Some(entry) = panel.bib_state.sources.get(index).cloned()
+        {
+            panel.src_editing = Some(entry.tag.clone());
+            panel.src_kind = SourceKind::from_value(&entry.kind);
+            panel.src_author = TextField::new(entry.author.clone());
+            panel.src_title = TextField::new(entry.title.clone());
+            panel.src_year = TextField::new(entry.year.clone());
+            panel.src_publisher = TextField::new(entry.publisher.clone());
+            panel.src_journal = TextField::new(entry.journal.clone());
+            panel.src_url = TextField::new(entry.url.clone());
+            panel.field = LinksField::SrcAuthor;
+            self.status = format!("Editing source {}", entry.tag);
+        }
+    }
+
+    fn source_new_click(&mut self) {
+        if let Some(panel) = &mut self.links_panel {
+            panel.clear_source_form();
+        }
+        self.status = "New source — type an author and title, then Save source".into();
+    }
+
+    /// Remove a source row (batch 26). A cited source
+    /// is the bridge's refusal, unchanged; removing the
+    /// source the form was editing clears the form.
+    fn source_remove_click(&mut self, tag: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let tag = tag.to_string();
+        let result = self.doc.borrow_mut().remove_source(&tag).map(|removed| {
+            if removed == 0 {
+                format!("No source {tag} to remove")
+            } else if removed == 1 {
+                format!("Source {tag} removed")
+            } else {
+                format!("{removed} sources with tag {tag} removed")
+            }
+        });
+        let removed = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if removed
+            && let Some(panel) = &mut self.links_panel
+            && panel.src_editing.as_deref() == Some(tag.as_str())
+        {
+            panel.clear_source_form();
+        }
+    }
+
+    /// Insert a citation to a source row at the caret
+    /// (batch 26), with the pages field. As in Word it
+    /// replaces the selection; the status is the
+    /// citation text as it stands.
+    fn source_cite_click(&mut self, tag: &str) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let pages = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.cite_pages.text.clone())
+            .unwrap_or_default();
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_citation(tag, &pages)
+            .map(|inserted| format!("Citation inserted: {inserted}"));
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Give the document a citation style (batch 26):
+    /// citations and bibliography entries refresh in
+    /// the new style, or the refusal says why not.
+    fn citation_style_click(&mut self, style: CitationStyle) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_citation_style(style)
+            .map(|changed| {
+                if changed {
+                    format!("Citation style: {}", style.name())
+                } else {
+                    format!("Citation style already {}", style.name())
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Insert a bibliography at the caret (batch 26).
+    /// The status says when it stands empty, lists
+    /// every source because none is cited yet, or adds
+    /// another beside one that stands — never dressing
+    /// any of those as a plain populated list.
+    fn bibliography_insert_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let title = panel.bib_title.text.clone();
+        let sources = panel.bib_state.sources.len();
+        let cited = panel
+            .bib_state
+            .sources
+            .iter()
+            .filter(|s| s.citations > 0)
+            .count();
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_bibliography(&title)
+            .map(|present| {
+                if present > 0 {
+                    format!(
+                        "Bibliography inserted — {present} already stood, now {}",
+                        present + 1
+                    )
+                } else if sources == 0 {
+                    "Bibliography inserted — no sources yet, so it is empty".to_string()
+                } else if cited == 0 {
+                    format!(
+                        "Bibliography inserted — lists all {sources} source{}, none cited yet",
+                        if sources == 1 { "" } else { "s" }
+                    )
+                } else {
+                    format!(
+                        "Bibliography inserted ({cited} cited source{})",
+                        if cited == 1 { "" } else { "s" }
+                    )
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    fn bibliography_update_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().update_bibliography().map(|updated| {
+            if updated {
+                "Bibliography updated — entries and citations refreshed".to_string()
+            } else {
+                "No bibliography to update".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Update the document's fields (batch 24): caption
     /// numbers, cross-reference results, TOC entries —
     /// Word's Ctrl+A, F9, from either mode. Generated
@@ -5698,6 +6085,7 @@ impl Shell {
                     }
                     Some(LinksMode::Figures) => self.figures_insert_click(),
                     Some(LinksMode::Index) => self.index_mark_click(),
+                    Some(LinksMode::Sources) => self.source_save_click(),
                     None => {}
                 }
                 cx.notify();
@@ -5723,6 +6111,14 @@ impl Shell {
                         (LinksMode::Index, LinksField::Text) => LinksField::Address,
                         (LinksMode::Index, LinksField::Address) => LinksField::Name,
                         (LinksMode::Index, _) => LinksField::Text,
+                        (LinksMode::Sources, LinksField::SrcAuthor) => LinksField::SrcTitle,
+                        (LinksMode::Sources, LinksField::SrcTitle) => LinksField::SrcYear,
+                        (LinksMode::Sources, LinksField::SrcYear) => LinksField::SrcPublisher,
+                        (LinksMode::Sources, LinksField::SrcPublisher) => LinksField::SrcJournal,
+                        (LinksMode::Sources, LinksField::SrcJournal) => LinksField::SrcUrl,
+                        (LinksMode::Sources, LinksField::SrcUrl) => LinksField::CitePages,
+                        (LinksMode::Sources, LinksField::CitePages) => LinksField::BibTitle,
+                        (LinksMode::Sources, _) => LinksField::SrcAuthor,
                     };
                     panel.active_field().select_all();
                 }
@@ -9425,7 +9821,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, seven modes. Link: display
+        // open: one panel, eight modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -9433,7 +9829,8 @@ impl Render for Shell {
         // bookmark with Go / Delete. TOC: level choice,
         // Insert-or-Replace / Update / Remove. Caption
         // and Cross-ref (batch 24), Figures and Index
-        // (batch 25) follow the same shape. A stale pin
+        // (batch 25), and Sources (batch 26) follow the
+        // same shape. A stale pin
         // disables every control — the heading says why,
         // clicks change nothing.
         let links_panel_row = self.links_panel.as_ref().map(|panel| {
@@ -11008,6 +11405,447 @@ impl Render for Shell {
                              use Update index.",
                         ))
                 }
+                LinksMode::Sources => {
+                    // Source manager (batch 26): style
+                    // choice, one row per source with Cite
+                    // / Edit / Remove, the add/edit form,
+                    // and the bibliography actions. A
+                    // refresh the standing lists or a
+                    // locked citation would make dishonest
+                    // disables the controls that would run
+                    // it — the heading says why — while
+                    // adding a source and editing the form
+                    // stay available.
+                    let state = &panel.bib_state;
+                    let refresh_blocked =
+                        state.locked || state.unreachable || state.locked_citations > 0;
+                    let total_citations: usize =
+                        state.sources.iter().map(|s| s.citations).sum();
+                    let mut style_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Style:"));
+                    for (index, style) in CitationStyle::ALL.iter().enumerate() {
+                        let style = *style;
+                        let active = state.style == style;
+                        style_row = style_row.child(
+                            entry(
+                                format!("sources-style-{index}"),
+                                if active {
+                                    format!("✓ {}", style.name())
+                                } else {
+                                    style.name().to_string()
+                                },
+                                format!(
+                                    "Citation style {} — refresh citations and bibliography",
+                                    style.name()
+                                ),
+                                !active && !refresh_blocked,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    s.citation_style_click(style);
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    const MAX_SOURCE_ROWS: usize = 10;
+                    let mut list = div().flex().flex_col().gap_1();
+                    if state.sources.is_empty() {
+                        list = list.child(
+                            div()
+                                .text_color(rgb(palette::TEXT_DIM))
+                                .child("No sources yet — add one below."),
+                        );
+                    }
+                    for (index, source) in
+                        state.sources.iter().take(MAX_SOURCE_ROWS).enumerate()
+                    {
+                        let duplicate = state
+                            .sources
+                            .iter()
+                            .filter(|other| other.tag == source.tag)
+                            .count()
+                            > 1;
+                        let who = if !source.corporate.trim().is_empty() {
+                            source.corporate.trim().to_string()
+                        } else if !source.author.trim().is_empty() {
+                            source.author.trim().to_string()
+                        } else {
+                            source.title.trim().to_string()
+                        };
+                        let who: String = who.chars().take(48).collect();
+                        let cited = if source.citations == 0 {
+                            "not cited".to_string()
+                        } else {
+                            format!("cited ×{}", source.citations)
+                        };
+                        let label = format!(
+                            "{} — {who} ({}) · {cited}{}",
+                            source.tag,
+                            if source.year.is_empty() {
+                                "n.d."
+                            } else {
+                                source.year.as_str()
+                            },
+                            if duplicate { " · duplicate tag" } else { "" }
+                        );
+                        let cite_blocked = duplicate
+                            || (state.present > 0 && refresh_blocked)
+                            || (state.present == 0
+                                && state.style.numbered()
+                                && state.locked_citations > 0);
+                        let remove_blocked = source.citations > 0
+                            || (state.present > 0
+                                && total_citations == 0
+                                && refresh_blocked);
+                        let tag = source.tag.clone();
+                        let cite_tag = tag.clone();
+                        let remove_tag = tag.clone();
+                        list = list.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child(label))
+                                .child(
+                                    entry(
+                                        format!("sources-cite-{index}"),
+                                        "Cite".to_string(),
+                                        format!(
+                                            "Insert a citation to {tag} at the caret, replacing the selection"
+                                        ),
+                                        !cite_blocked,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.source_cite_click(&cite_tag);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    entry(
+                                        format!("sources-edit-{index}"),
+                                        "Edit".to_string(),
+                                        format!("Edit source {tag} in the form below"),
+                                        !duplicate,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.source_edit_click(index);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                )
+                                .child(
+                                    entry(
+                                        format!("sources-remove-{index}"),
+                                        "Remove".to_string(),
+                                        if source.citations > 0 {
+                                            format!(
+                                                "Remove source {tag} — delete its citations first"
+                                            )
+                                        } else {
+                                            format!("Remove source {tag}")
+                                        },
+                                        !remove_blocked,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.source_remove_click(&remove_tag);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                        );
+                    }
+                    if state.sources.len() > MAX_SOURCE_ROWS {
+                        list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            format!(
+                                "… and {} more sources (first {MAX_SOURCE_ROWS} shown)",
+                                state.sources.len() - MAX_SOURCE_ROWS
+                            ),
+                        ));
+                    }
+                    let editing_label = match &panel.src_editing {
+                        Some(tag) => format!(
+                            "Editing {tag} — fields not shown are kept as they stand"
+                        ),
+                        None => {
+                            "New source — its tag is made from author and year".to_string()
+                        }
+                    };
+                    let mut kind_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Type:"));
+                    if panel.src_kind.is_none()
+                        && let Some(tag) = &panel.src_editing
+                        && let Some(entry) =
+                            state.sources.iter().find(|entry| &entry.tag == tag)
+                    {
+                        kind_row = kind_row.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            format!("{} (kept unless a type is picked)", entry.kind),
+                        ));
+                    }
+                    for (index, kind) in SourceKind::ALL.iter().enumerate() {
+                        let kind = *kind;
+                        let active = panel.src_kind == Some(kind);
+                        kind_row = kind_row.child(
+                            entry(
+                                format!("sources-kind-{index}"),
+                                if active {
+                                    format!("✓ {}", kind.label())
+                                } else {
+                                    kind.label().to_string()
+                                },
+                                format!("Source type {}", kind.label()),
+                                true,
+                            )
+                            .on_click(cx.listener(
+                                move |s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.src_kind = Some(kind);
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    let fields_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.src_author,
+                                "Author (Last, First; …)",
+                                panel.field == LinksField::SrcAuthor,
+                                "sources-author-field",
+                                240.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::SrcAuthor;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            field_el(
+                                &panel.src_title,
+                                "Title",
+                                panel.field == LinksField::SrcTitle,
+                                "sources-title-field",
+                                240.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::SrcTitle;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            field_el(
+                                &panel.src_year,
+                                "Year",
+                                panel.field == LinksField::SrcYear,
+                                "sources-year-field",
+                                80.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::SrcYear;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            field_el(
+                                &panel.src_publisher,
+                                "Publisher",
+                                panel.field == LinksField::SrcPublisher,
+                                "sources-publisher-field",
+                                160.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::SrcPublisher;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            field_el(
+                                &panel.src_journal,
+                                "Journal",
+                                panel.field == LinksField::SrcJournal,
+                                "sources-journal-field",
+                                160.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::SrcJournal;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            field_el(
+                                &panel.src_url,
+                                "URL",
+                                panel.field == LinksField::SrcUrl,
+                                "sources-url-field",
+                                200.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::SrcUrl;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "sources-save".to_string(),
+                                if panel.src_editing.is_some() {
+                                    "Save source".to_string()
+                                } else {
+                                    "Add source".to_string()
+                                },
+                                "Save this source (Enter)".to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.source_save_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "sources-new".to_string(),
+                                "New source".to_string(),
+                                "Clear the form for a new source".to_string(),
+                                panel.src_editing.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.source_new_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let bib_title_placeholder = match state.style {
+                        CitationStyle::Mla => "Bibliography title (Works Cited)",
+                        CitationStyle::Turabian => "Bibliography title (Bibliography)",
+                        _ => "Bibliography title (References)",
+                    };
+                    let actions_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            field_el(
+                                &panel.cite_pages,
+                                "Citation pages",
+                                panel.field == LinksField::CitePages,
+                                "sources-pages-field",
+                                130.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::CitePages;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            field_el(
+                                &panel.bib_title,
+                                bib_title_placeholder,
+                                panel.field == LinksField::BibTitle,
+                                "sources-bib-title-field",
+                                270.0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.field = LinksField::BibTitle;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "sources-bib-insert".to_string(),
+                                "Insert bibliography".to_string(),
+                                "Insert a bibliography at the caret".to_string(),
+                                !refresh_blocked,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.bibliography_insert_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "sources-bib-update".to_string(),
+                                "Update bibliography".to_string(),
+                                "Rebuild bibliography entries and refresh citations"
+                                    .to_string(),
+                                !refresh_blocked && state.present > 0,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.bibliography_update_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(style_row)
+                        .child(list)
+                        .child(div().text_color(rgb(palette::TEXT_HEADING)).child(editing_label))
+                        .child(kind_row)
+                        .child(fields_row)
+                        .child(actions_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Cite replaces the selection, as in Word. Citing beside a \
+                             bibliography updates it; Update fields does not rebuild \
+                             it — use Update bibliography. A cited source cannot be \
+                             removed until its citations are deleted.",
+                        ))
+                }
             };
             div()
                 .flex()
@@ -11357,6 +12195,9 @@ impl Render for Shell {
                     })))
                     .child(toggle("Index", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Index), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Index, window, cx);
+                    })))
+                    .child(toggle("Sources", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Sources), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Sources, window, cx);
                     })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
@@ -11904,6 +12745,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH23"),
         env_flag_named("WC_DEMO_BATCH24"),
         env_flag_named("WC_DEMO_BATCH25"),
+        env_flag_named("WC_DEMO_BATCH26"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -11922,7 +12764,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH22")
             || env_flag_named("WC_DEMO_BATCH23")
             || env_flag_named("WC_DEMO_BATCH24")
-            || env_flag_named("WC_DEMO_BATCH25"))
+            || env_flag_named("WC_DEMO_BATCH25")
+            || env_flag_named("WC_DEMO_BATCH26"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -13164,7 +14007,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             None
         );
@@ -13172,7 +14015,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false
+                false, false, false, false, false, false, false
             ),
             None
         );
@@ -13180,7 +14023,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             None
         );
@@ -13188,7 +14031,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -13208,12 +14051,13 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: true,
@@ -13233,12 +14077,13 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -13258,12 +14103,13 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -13283,12 +14129,13 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -13308,6 +14155,7 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             })
         );
     }
@@ -13396,6 +14244,7 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -13431,6 +14280,7 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -13504,6 +14354,7 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -13901,6 +14752,7 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             },
         );
         assert_eq!(
@@ -14834,7 +15686,7 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
-                false, false, false, false, false, false, false
+                false, false, false, false, false, false, false, false
             ),
             Some(DemoFixture {
                 edit: false,
@@ -14854,6 +15706,7 @@ mod tests {
                 batch23: false,
                 batch24: false,
                 batch25: false,
+                batch26: false,
             })
         );
     }
@@ -15304,7 +16157,7 @@ mod tests {
     fn batch15_fixture_arms_toolbar_focus() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -15339,7 +16192,7 @@ mod tests {
     fn batch17_fixture_arms_proofing_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -15716,7 +16569,7 @@ mod tests {
     fn batch18_fixture_arms_suggestions_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -16148,7 +17001,7 @@ mod tests {
     fn batch19_fixture_arms_picture_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -16447,7 +17300,7 @@ mod tests {
     fn batch20_fixture_arms_page_setup_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false,
+            false, true, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -16600,7 +17453,7 @@ mod tests {
     fn batch21_fixture_arms_comments_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false,
+            false, false, true, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -16817,7 +17670,7 @@ mod tests {
     fn batch22_fixture_arms_changes_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false,
+            false, false, false, true, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -17298,7 +18151,7 @@ mod tests {
     fn batch23_fixture_arms_links_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false,
+            false, false, false, false, true, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -17533,7 +18386,7 @@ mod tests {
     fn batch24_fixture_arms_xref_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false,
+            false, false, false, false, false, true, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -17762,7 +18615,7 @@ mod tests {
     fn batch25_fixture_arms_index_panel() {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true,
+            false, false, false, false, false, false, true, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -17920,6 +18773,181 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the index panel closed"
+        );
+    }
+    #[test]
+    fn batch26_fixture_arms_sources_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, true,
+        )
+        .expect("batch26 fixture");
+        assert!(fixture.batch26);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.bibliography_state();
+        assert_eq!(state.present, 1, "fixture bibliography stands: {state:?}");
+        assert_eq!(state.sources.len(), 2);
+        assert!(
+            state.sources.iter().all(|s| s.citations == 1),
+            "both fixture sources cited: {state:?}"
+        );
+        assert_eq!(control_spec("Sources").0, "Sources panel");
+    }
+
+    /// Batch 26 sources/bibliography through real GPUI
+    /// dispatch: toolbar Sources (typing stays in the
+    /// author field, Tab to title, Enter adds), Cite
+    /// inserts at the caret, style switch refreshes,
+    /// Insert/Update bibliography, Edit loads the form,
+    /// a cited Remove refuses, and a stale-pin click
+    /// refuses and changes nothing.
+    #[gpui::test]
+    fn gpui_dispatch_sources_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Sources");
+        assert!(
+            cx.debug_bounds("sources-save").is_some(),
+            "sources panel open"
+        );
+        assert!(
+            cx.debug_bounds("sources-style-0").is_some(),
+            "style choices rendered"
+        );
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        cx.simulate_keystrokes("Rivera, Alex");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("Shared Spaces");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("2021");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Source added (riv21)"),
+            "add status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            cx.debug_bounds("sources-cite-0").is_some(),
+            "source row rendered"
+        );
+
+        // Cite at the caret, then insert the bibliography
+        // at the document end and update it.
+        click(cx, "sources-cite-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Citation inserted: (rivera, 2021)"),
+            "cite status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        view.update(cx, |shell, cx| {
+            // Re-pin at the document end through a fresh
+            // panel, as a user clicking the page would.
+            shell.links_panel = None;
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Sources");
+        click(cx, "sources-bib-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Bibliography inserted (1 cited source)"),
+            "insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "sources-bib-update");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Bibliography updated"),
+            "update status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Style switch to MLA (index 9) refreshes the
+        // citation; Edit loads the form; removing the
+        // cited source refuses in the status.
+        click(cx, "sources-style-9");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Citation style: MLA"),
+            "style status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "sources-edit-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Editing source riv21"),
+            "edit status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .map(|panel| panel.src_title.text.clone())
+                    .unwrap_or_default()
+            }),
+            "sharedspaces",
+            "edit loads the title into the form"
+        );
+        click(cx, "sources-remove-0");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("cited"),
+            "cited remove refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Stale pin: caret moves while the panel is
+        // open, an update click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "sources-bib-update");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel update changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Sources");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the sources panel closed"
         );
     }
 }

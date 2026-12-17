@@ -9,11 +9,13 @@ heading, column, undo grouping, protected guard, or
 `.docx` round-trip logic is reimplemented in the bridge
 or shell: those are the engine's.
 
-Bibliography is not offered yet: an honest bibliography
-panel needs the source manager (add/edit sources, insert
-citations, citation styles) behind it, which is its own
-slice. The index is the generated list that stands on
-its own, so it ships with the table of figures here.
+Bibliography was not offered in this batch: an honest
+bibliography panel needs the source manager (add/edit
+sources, insert citations, citation styles) behind it,
+which shipped as its own slice in batch 26
+(`docs/BIBLIOGRAPHY.md`). The index is the generated
+list that stands on its own, so it ships with the table
+of figures here.
 
 ## What shipped
 
@@ -141,8 +143,8 @@ its own, so it ships with the table of figures here.
 
 ## Known gaps
 
-- No bibliography or table of authorities panel yet
-  (see above), no AutoCaption, and no remove for a
+- No table of authorities panel yet, no AutoCaption,
+  and no remove for a
   table of figures or index (the engine has no remove
   command; delete the field paragraph and its entries
   by hand). Concordance-file marking and index

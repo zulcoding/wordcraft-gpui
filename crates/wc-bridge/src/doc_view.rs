@@ -899,6 +899,272 @@ pub struct IndexEntryOptions {
     pub all: bool,
 }
 
+/// A citation and bibliography style (batch 26),
+/// exactly the engine's twelve `references.citationStyle`
+/// styles in picker order — an enum, never a string the
+/// panel could mistype into the engine's refusal (or,
+/// worse, an alias that silently means another style).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CitationStyle {
+    #[default]
+    Apa,
+    Chicago,
+    GbT7714,
+    GostNameSort,
+    GostTitleSort,
+    HarvardAnglia,
+    Ieee,
+    Iso690AuthorDate,
+    Iso690Numerical,
+    Mla,
+    Sist02,
+    Turabian,
+}
+
+impl CitationStyle {
+    pub const ALL: [CitationStyle; 12] = [
+        CitationStyle::Apa,
+        CitationStyle::Chicago,
+        CitationStyle::GbT7714,
+        CitationStyle::GostNameSort,
+        CitationStyle::GostTitleSort,
+        CitationStyle::HarvardAnglia,
+        CitationStyle::Ieee,
+        CitationStyle::Iso690AuthorDate,
+        CitationStyle::Iso690Numerical,
+        CitationStyle::Mla,
+        CitationStyle::Sist02,
+        CitationStyle::Turabian,
+    ];
+
+    /// The engine's style name, as stored in the
+    /// document and shown in the picker.
+    pub fn name(self) -> &'static str {
+        match self {
+            CitationStyle::Apa => "APA",
+            CitationStyle::Chicago => "Chicago",
+            CitationStyle::GbT7714 => "GB/T 7714",
+            CitationStyle::GostNameSort => "GOST (name sort)",
+            CitationStyle::GostTitleSort => "GOST (title sort)",
+            CitationStyle::HarvardAnglia => "Harvard (Anglia)",
+            CitationStyle::Ieee => "IEEE",
+            CitationStyle::Iso690AuthorDate => "ISO 690 (author-date)",
+            CitationStyle::Iso690Numerical => "ISO 690 (numerical)",
+            CitationStyle::Mla => "MLA",
+            CitationStyle::Sist02 => "SIST02",
+            CitationStyle::Turabian => "Turabian",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|style| style.name() == name)
+    }
+
+    /// Whether citations are numbers (`[1]`) in this
+    /// style — inserting one then renumbers the others,
+    /// which is a citation refresh (see
+    /// [`BibliographyState::locked_citations`]).
+    pub fn numbered(self) -> bool {
+        matches!(
+            self,
+            CitationStyle::GbT7714
+                | CitationStyle::GostNameSort
+                | CitationStyle::GostTitleSort
+                | CitationStyle::Ieee
+                | CitationStyle::Iso690Numerical
+                | CitationStyle::Sist02
+        )
+    }
+
+    /// The bibliography heading this style inserts when
+    /// no title is typed, the engine's default.
+    pub fn bibliography_title(self) -> &'static str {
+        match self {
+            CitationStyle::Mla => "Works Cited",
+            CitationStyle::Turabian => "Bibliography",
+            _ => "References",
+        }
+    }
+}
+
+/// A source's type (batch 26), the engine's `Source`
+/// kinds the panel offers. An imported source can carry
+/// a kind outside this list; it stands in
+/// [`SourceEntry::kind`] verbatim and an edit that does
+/// not pick a type keeps it (see
+/// [`DocumentView::save_source`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceKind {
+    #[default]
+    Book,
+    BookSection,
+    Article,
+    Periodical,
+    Conference,
+    Report,
+    Website,
+    Film,
+    Other,
+}
+
+impl SourceKind {
+    pub const ALL: [SourceKind; 9] = [
+        SourceKind::Book,
+        SourceKind::BookSection,
+        SourceKind::Article,
+        SourceKind::Periodical,
+        SourceKind::Conference,
+        SourceKind::Report,
+        SourceKind::Website,
+        SourceKind::Film,
+        SourceKind::Other,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SourceKind::Book => "Book",
+            SourceKind::BookSection => "Book section",
+            SourceKind::Article => "Journal article",
+            SourceKind::Periodical => "Periodical",
+            SourceKind::Conference => "Conference",
+            SourceKind::Report => "Report",
+            SourceKind::Website => "Website",
+            SourceKind::Film => "Film",
+            SourceKind::Other => "Other",
+        }
+    }
+
+    pub fn value(self) -> &'static str {
+        match self {
+            SourceKind::Book => "book",
+            SourceKind::BookSection => "bookSection",
+            SourceKind::Article => "article",
+            SourceKind::Periodical => "periodical",
+            SourceKind::Conference => "conference",
+            SourceKind::Report => "report",
+            SourceKind::Website => "website",
+            SourceKind::Film => "film",
+            SourceKind::Other => "other",
+        }
+    }
+
+    pub fn from_value(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.value() == value)
+    }
+}
+
+/// One bibliography source as the document holds it
+/// (batch 26): every engine `Source` field, plus how
+/// many `CITATION` fields in the body cite its tag —
+/// the count the engine's bibliography order collects,
+/// so a source cited only in a header or note honestly
+/// reads uncited here. Imported duplicates stand as
+/// separate entries with the same tag.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceEntry {
+    pub tag: String,
+    pub kind: String,
+    pub author: String,
+    pub corporate: String,
+    pub title: String,
+    pub year: String,
+    pub publisher: String,
+    pub city: String,
+    pub journal: String,
+    pub volume: String,
+    pub pages: String,
+    pub url: String,
+    pub editor: String,
+    pub edition: String,
+    pub issue: String,
+    pub month: String,
+    pub day: String,
+    pub accessed: String,
+    pub doi: String,
+    pub citations: usize,
+}
+
+impl SourceEntry {
+    /// The options that save this entry back unchanged —
+    /// the panel edits a copy, so fields it does not
+    /// show survive an edit exactly.
+    pub fn options(&self) -> SourceOptions {
+        SourceOptions {
+            tag: self.tag.clone(),
+            kind: self.kind.clone(),
+            author: self.author.clone(),
+            corporate: self.corporate.clone(),
+            title: self.title.clone(),
+            year: self.year.clone(),
+            publisher: self.publisher.clone(),
+            city: self.city.clone(),
+            journal: self.journal.clone(),
+            volume: self.volume.clone(),
+            pages: self.pages.clone(),
+            url: self.url.clone(),
+            editor: self.editor.clone(),
+            edition: self.edition.clone(),
+            issue: self.issue.clone(),
+            month: self.month.clone(),
+            day: self.day.clone(),
+            accessed: self.accessed.clone(),
+            doi: self.doi.clone(),
+        }
+    }
+}
+
+/// One source to add or edit (batch 26), the engine's
+/// `references.sources` `add` source: an empty `tag`
+/// adds a new source and the engine makes its tag from
+/// author and year; a `tag` that stands edits that
+/// source in place and refreshes its citations and
+/// every generated list; a new explicit `tag` adds
+/// under that tag. A new or changed empty `kind` is
+/// saved as `book`, which is how the engine already
+/// renders it; fields an edit leaves exactly as they
+/// stand are saved back verbatim.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SourceOptions {
+    pub tag: String,
+    pub kind: String,
+    pub author: String,
+    pub corporate: String,
+    pub title: String,
+    pub year: String,
+    pub publisher: String,
+    pub city: String,
+    pub journal: String,
+    pub volume: String,
+    pub pages: String,
+    pub url: String,
+    pub editor: String,
+    pub edition: String,
+    pub issue: String,
+    pub month: String,
+    pub day: String,
+    pub accessed: String,
+    pub doi: String,
+}
+
+/// The bibliography the document holds (batch 26):
+/// how many stand in the main text where the rebuild
+/// reaches them, the same locked/unreachable blockers
+/// as the other generated lists (see [`FiguresState`]),
+/// the citation style in effect, every source with its
+/// body-citation count, and how many locked `CITATION`
+/// fields stand in the body — a refresh rewrites a
+/// locked citation's result despite its lock, so the
+/// actions that refresh refuse while one stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BibliographyState {
+    pub present: usize,
+    pub unreachable: bool,
+    pub locked: bool,
+    pub style: CitationStyle,
+    pub sources: Vec<SourceEntry>,
+    pub locked_citations: usize,
+}
+
 /// Word's margin presets (batch 20), exactly the engine's
 /// `layout.margins` presets: id and top / bottom / left /
 /// right in points. `Mirrored` also turns the document's
@@ -1425,6 +1691,16 @@ pub struct DocumentView {
     /// Navigated tracked-change identity (batch 22, Dot
     /// PR #39 P2): see [`ChangeTarget`].
     change_target: Option<ChangeTarget>,
+}
+
+/// What [`DocumentView::generated_scan`] found: the
+/// reachable main-text lists and the two blockers.
+struct GeneratedScan {
+    figures: Vec<String>,
+    index_present: bool,
+    bibliography: usize,
+    unreachable: bool,
+    locked: bool,
 }
 
 impl DocumentView {
@@ -4333,10 +4609,8 @@ impl DocumentView {
     // Caption collection, entry sorting and page
     // numbers, letter headings, columns, undo grouping,
     // the protected guard, and `.docx` round-trip are
-    // the engine's. Bibliography is not offered: it
-    // needs the source manager (add/edit/cite sources,
-    // citation styles) to be more than an empty list,
-    // which is its own slice.
+    // the engine's. The bibliography and its source
+    // manager are batch 26, below the index methods.
     //
     // Every one of these commands except Mark Entry
     // rebuilds *every* generated list in the main text
@@ -4368,15 +4642,16 @@ impl DocumentView {
     }
 
     /// Scan the shown stories for generated lists (see
-    /// [`FiguresState`]): main-text tables of figures
-    /// and whether an index stands there, plus the two
-    /// blockers — a locked main-text list the rebuild
-    /// would rewrite, and an unlocked list it cannot
-    /// reach (outside the main text, nested in another
-    /// generated list, sharing its paragraph with one,
-    /// a range field following text in its paragraph,
-    /// or an unbalanced range start). Read-only.
-    fn generated_scan(&self) -> (Vec<String>, bool, bool, bool) {
+    /// [`FiguresState`]): main-text tables of figures,
+    /// whether an index stands there, and how many
+    /// bibliographies, plus the two blockers — a locked
+    /// main-text list the rebuild would rewrite, and an
+    /// unlocked list it cannot reach (outside the main
+    /// text, nested in another generated list, sharing
+    /// its paragraph with one, a range field following
+    /// text in its paragraph, or an unbalanced range
+    /// start). Read-only.
+    fn generated_scan(&self) -> GeneratedScan {
         use wordcraft_engine::doc::InlineObject;
         let doc = &self.session.doc;
         let obj = wordcraft_engine::doc::para::OBJ;
@@ -4424,6 +4699,7 @@ impl DocumentView {
         };
         let mut figures: Vec<(usize, usize, String)> = Vec::new();
         let mut index_present = false;
+        let mut bibliography = 0usize;
         let mut unreachable = false;
         let mut locked = false;
         for story in doc.shown_stories() {
@@ -4519,6 +4795,13 @@ impl DocumentView {
                         if field.name == "INDEX" {
                             index_present = true;
                         }
+                        // By the engine rebuild's own
+                        // prefix, like `is_generated_instr`:
+                        // a `BIBLIOGRAPHY…` instruction is
+                        // rebuilt as one whatever follows.
+                        if instr.trim_start().starts_with("BIBLIOGRAPHY") {
+                            bibliography += 1;
+                        }
                     } else if !*field_locked {
                         unreachable = true;
                     }
@@ -4526,12 +4809,13 @@ impl DocumentView {
             }
         }
         figures.sort();
-        (
-            figures.into_iter().map(|(_, _, label)| label).collect(),
+        GeneratedScan {
+            figures: figures.into_iter().map(|(_, _, label)| label).collect(),
             index_present,
+            bibliography,
             unreachable,
             locked,
-        )
+        }
     }
 
     /// The body spans a generated list's rebuild owns:
@@ -4634,6 +4918,53 @@ impl DocumentView {
             })
     }
 
+    /// The reason an operation that *replaces* the
+    /// selection (inserting a citation) must refuse
+    /// because the selection intersects a generated
+    /// list's span (see
+    /// [`DocumentView::generated_regions`]), if any.
+    /// The point check above only sees the selection's
+    /// end, so a selection starting inside a wrapped
+    /// range's entries and ending in the text after its
+    /// field end — or spanning the whole range — passed
+    /// it, and replacing that selection deleted the
+    /// field end (or the whole carrier) and corrupted
+    /// the list behind a success claim (Dot PR #43 P2).
+    /// A non-collapsed selection refuses when it crosses
+    /// into, out of, or over a region, starts at the
+    /// region's end marker, or ends at a region's start
+    /// from an earlier paragraph (replacing it would
+    /// merge that paragraph into the carrier). A
+    /// selection wholly before or after a region, and a
+    /// caret (the point check's business), pass.
+    /// Operations that collapse the selection to its end
+    /// or mark at its end do not replace it and keep the
+    /// point check only.
+    fn generated_replace_blocker(&self, what: &str) -> Option<String> {
+        let (start, end) = self.session.sel.ordered();
+        if start == end || start.story != StoryRef::Body || end.story != StoryRef::Body {
+            return None;
+        }
+        let sel_start = (start.path.0.as_slice(), start.off);
+        let sel_end = (end.path.0.as_slice(), end.off);
+        self.generated_regions()
+            .iter()
+            .any(|(start_path, start_off, end_path, end_off)| {
+                let region_start = (start_path.0.as_slice(), *start_off);
+                let region_end = (end_path.0.as_slice(), *end_off);
+                (sel_start <= region_end && sel_end > region_start)
+                    || (sel_end == region_start && start.path != *start_path)
+            })
+            .then(|| {
+                format!(
+                    "{what} with a selection outside a generated list's entries — \
+                     this selection crosses the list, and replacing it would \
+                     delete part of the list with the selected text; select \
+                     text outside the list first"
+                )
+            })
+    }
+
     /// How many `XE` marks stand inside a generated
     /// list's span, where the next rebuild deletes
     /// them with the old entries. Mark All searches
@@ -4686,7 +5017,11 @@ impl DocumentView {
     /// first, then an unreachable one. `None` when every
     /// list stands where the rebuild reaches it.
     fn generated_list_blocker(&self) -> Option<String> {
-        let (_, _, unreachable, locked) = self.generated_scan();
+        let GeneratedScan {
+            unreachable,
+            locked,
+            ..
+        } = self.generated_scan();
         if locked {
             Some(
                 "a generated list (table of figures, index, bibliography, or table \
@@ -4712,11 +5047,11 @@ impl DocumentView {
     /// [`FiguresState`]). Read-only: no dirty flag, no
     /// revision bump.
     pub fn figures_state(&self) -> FiguresState {
-        let (labels, _, unreachable, locked) = self.generated_scan();
+        let scan = self.generated_scan();
         FiguresState {
-            labels,
-            unreachable,
-            locked,
+            labels: scan.figures,
+            unreachable: scan.unreachable,
+            locked: scan.locked,
         }
     }
 
@@ -4724,7 +5059,8 @@ impl DocumentView {
     /// entries (see [`IndexState`]). Read-only.
     pub fn index_state(&self) -> IndexState {
         use wordcraft_engine::doc::InlineObject;
-        let (_, present, unreachable, locked) = self.generated_scan();
+        let scan = self.generated_scan();
+        let (present, unreachable, locked) = (scan.index_present, scan.unreachable, scan.locked);
         let marked = self
             .session
             .doc
@@ -5071,6 +5407,819 @@ impl DocumentView {
             self.change_target = change_target;
             return Err(e);
         }
+        Ok(true)
+    }
+
+    // --- Bibliography and citations (batch 26): the
+    // engine's `references.sources` /
+    // `references.citation` / `references.citationStyle`
+    // / `references.bibliography`. Source storage,
+    // auto-tags, citation and entry rendering in the
+    // twelve styles, bibliography order, undo grouping,
+    // the protected guard, and `.docx` round-trip are
+    // the engine's.
+    //
+    // The engine refreshes unevenly, so the bridge
+    // chains the refresh a success claim needs and
+    // refuses upfront what a refresh would rewrite
+    // dishonestly: editing a source and changing style
+    // refresh every citation and rebuild every
+    // generated list in the engine itself; adding or
+    // removing a source refreshes nothing, yet a
+    // standing bibliography lists every source while
+    // nothing is cited, so those chain a refresh then;
+    // inserting a citation renumbers numbered citations
+    // but does not rebuild a standing bibliography, so
+    // that chains too; inserting a bibliography does
+    // not refresh citation numbers, so it chains as
+    // well. A refresh rewrites a locked `CITATION`
+    // result and a locked generated list despite their
+    // locks, and leaves an unreachable list stale, so
+    // any action that would refresh refuses while one
+    // stands — an action that refreshes nothing (adding
+    // a source beside a cited bibliography, citing in
+    // an author-date style with no bibliography) still
+    // works beside them.
+
+    /// The tag a `CITATION` field instruction cites, by
+    /// the engine refresh's own parse: the first word
+    /// `CITATION`, the second the tag.
+    fn citation_tag(instr: &str) -> Option<&str> {
+        let mut words = instr.split_whitespace();
+        if words.next()? != "CITATION" {
+            return None;
+        }
+        words.next()
+    }
+
+    /// The result text of the `CITATION tag` field
+    /// standing immediately before `caret`, if one
+    /// does — the field a cite just inserted, read
+    /// back at the caret it left. Read-only.
+    fn citation_result_before(&self, caret: &Pos, tag: &str) -> Option<String> {
+        use wordcraft_engine::doc::InlineObject;
+        self.session
+            .doc
+            .para(caret.story, &caret.path)
+            .and_then(|para| {
+                para.objects_with_offsets()
+                    .filter_map(|(off, object)| match object {
+                        InlineObject::Field { instr, result, .. }
+                            if Self::citation_tag(instr) == Some(tag)
+                                && off + wordcraft_engine::doc::para::OBJ.len_utf8()
+                                    == caret.off =>
+                        {
+                            Some(result.clone())
+                        }
+                        _ => None,
+                    })
+                    .next()
+            })
+    }
+
+    /// `CITATION` fields in the body by tag, and how
+    /// many of them are locked — the fields the engine
+    /// refresh collects and rewrites. Citations in
+    /// headers, footers, and notes are neither, so they
+    /// count for neither. Read-only.
+    fn body_citations(&self) -> (std::collections::HashMap<String, usize>, usize) {
+        use wordcraft_engine::doc::InlineObject;
+        let mut by_tag: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        let mut locked = 0usize;
+        for path in self.session.doc.para_paths(StoryRef::Body) {
+            let Some(para) = self.session.doc.para(StoryRef::Body, &path) else {
+                continue;
+            };
+            for object in &para.objects {
+                if let InlineObject::Field {
+                    instr,
+                    locked: field_locked,
+                    ..
+                } = object
+                    && let Some(tag) = Self::citation_tag(instr)
+                {
+                    *by_tag.entry(tag.to_string()).or_insert(0) += 1;
+                    if *field_locked {
+                        locked += 1;
+                    }
+                }
+            }
+        }
+        (by_tag, locked)
+    }
+
+    /// The reason an action that refreshes citations
+    /// and rebuilds every generated list must refuse,
+    /// if any: a locked or unreachable generated list
+    /// (see [`DocumentView::generated_list_blocker`]),
+    /// or a locked citation whose result the refresh
+    /// would rewrite despite its lock.
+    fn citation_refresh_blocker(&self) -> Option<String> {
+        if let Some(blocker) = self.generated_list_blocker() {
+            return Some(blocker);
+        }
+        let (_, locked) = self.body_citations();
+        (locked > 0).then(|| {
+            "a citation in the body is locked — unlock it before this, so its \
+             result is not rewritten"
+                .into()
+        })
+    }
+
+    /// Run engine commands as one undo step with
+    /// bookkeeping once, on the final state. A failure
+    /// leaves the partial commands applied — the caller
+    /// restores its snapshot (see
+    /// [`DocumentView::run_joined`]).
+    fn run_commands(
+        &mut self,
+        commands: &[(&str, serde_json::Value)],
+    ) -> Result<Vec<serde_json::Value>, String> {
+        let mut out = Vec::new();
+        for (index, (id, params)) in commands.iter().enumerate() {
+            if index > 0 {
+                self.session.join_next_undo();
+            }
+            out.push(self.session.run(id, params).map_err(|e| e.to_string())?);
+        }
+        self.change_target = None;
+        self.finish_mutation();
+        Ok(out)
+    }
+
+    /// [`DocumentView::run_commands`] with the exact
+    /// document and selection restored on any refusal.
+    fn run_joined(
+        &mut self,
+        commands: &[(&str, serde_json::Value)],
+    ) -> Result<Vec<serde_json::Value>, String> {
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        match self.run_commands(commands) {
+            Ok(out) => Ok(out),
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                Err(e)
+            }
+        }
+    }
+
+    /// The bibliography, sources, and citation style
+    /// the document holds (see [`BibliographyState`]).
+    /// Read-only: no dirty flag, no revision bump.
+    pub fn bibliography_state(&self) -> BibliographyState {
+        let scan = self.generated_scan();
+        let (citations, locked_citations) = self.body_citations();
+        let sources = self
+            .session
+            .doc
+            .sources
+            .iter()
+            .map(|source| SourceEntry {
+                tag: source.tag.clone(),
+                kind: source.kind.clone(),
+                author: source.author.clone(),
+                corporate: source.corporate.clone(),
+                title: source.title.clone(),
+                year: source.year.clone(),
+                publisher: source.publisher.clone(),
+                city: source.city.clone(),
+                journal: source.journal.clone(),
+                volume: source.volume.clone(),
+                pages: source.pages.clone(),
+                url: source.url.clone(),
+                editor: source.editor.clone(),
+                edition: source.edition.clone(),
+                issue: source.issue.clone(),
+                month: source.month.clone(),
+                day: source.day.clone(),
+                accessed: source.accessed.clone(),
+                doi: source.doi.clone(),
+                citations: citations.get(&source.tag).copied().unwrap_or(0),
+            })
+            .collect();
+        BibliographyState {
+            present: scan.bibliography,
+            unreachable: scan.unreachable,
+            locked: scan.locked,
+            style: CitationStyle::from_name(&self.session.bib_style).unwrap_or_default(),
+            sources,
+            locked_citations,
+        }
+    }
+
+    /// One source field the panel may save: trimmed at
+    /// the ends, at most 2,000 characters, no control
+    /// characters an entry paragraph would carry
+    /// invisibly. Refused here rather than silently
+    /// rewritten, so what the panel showed is what
+    /// lands.
+    fn source_field(value: &str, what: &str) -> Result<String, String> {
+        let text = value.trim();
+        if text.chars().count() > 2_000 || text.chars().any(|c| c.is_control()) {
+            return Err(format!(
+                "source {what} must be at most 2,000 characters without control characters"
+            ));
+        }
+        Ok(text.to_string())
+    }
+
+    /// Add a source, or edit the one its tag names
+    /// (engine `references.sources`, batch 26),
+    /// returning the tag it stands under — the engine's
+    /// auto-tag for a new source with no tag typed.
+    /// Saving a source exactly as it stands is an exact
+    /// no-op. A tag two imported sources share refuses:
+    /// the engine edit would replace only the first,
+    /// behind a claim about the row that was picked. A
+    /// tag with leading or trailing spaces refuses
+    /// before anything mutates: trimming it would change
+    /// its identity, so editing an imported ` Smith `
+    /// would overwrite the different source standing
+    /// under `Smith` (Dot PR #43 P2). Fields an edit
+    /// leaves exactly as they stand — the ones the form
+    /// does not show above all — are saved back
+    /// verbatim, never trimmed or revalidated into a
+    /// silent change or a refusal the panel cannot fix;
+    /// only fields the caller actually changed, and a
+    /// new source's fields, are normalized. An
+    /// edit refreshes citations and every generated
+    /// list in the engine, and an add beside a
+    /// bibliography that lists every source (nothing
+    /// cited yet) chains that refresh, so both refuse
+    /// beside a locked or unreachable list or a locked
+    /// citation; an add that changes no list does not.
+    /// A source with no author, corporate author, or
+    /// title refuses instead of standing as an empty
+    /// entry, as do a tag — or a type the caller picked
+    /// or typed — with whitespace, quotes, or
+    /// backslashes the field instruction could not
+    /// carry back.
+    pub fn save_source(&mut self, options: &SourceOptions) -> Result<String, String> {
+        let standing: Vec<SourceEntry> = self
+            .bibliography_state()
+            .sources
+            .into_iter()
+            .filter(|entry| !options.tag.is_empty() && entry.tag == options.tag)
+            .collect();
+        if standing.len() > 1 {
+            return Err(format!(
+                "two sources share the tag `{}` — remove the duplicate before editing it",
+                options.tag
+            ));
+        }
+        if let Some(entry) = standing.first()
+            && entry.options() == *options
+        {
+            return Ok(entry.tag.clone());
+        }
+        // The tag is the source's identity and the engine
+        // matches it exactly, so a tag normalization would
+        // change — leading or trailing spaces trimmed —
+        // must refuse here, before any command runs:
+        // saving ` Smith ` trimmed would edit (or add
+        // over) the different source `Smith`, and saving
+        // a spaces-only tag trimmed to empty would add a
+        // new auto-tagged source beside the one picked.
+        if options.tag.trim() != options.tag {
+            return Err(format!(
+                "source tag has leading or trailing spaces — saving it trimmed \
+                 as `{}` would act on a different source; fix the tag before \
+                 editing it",
+                options.tag.trim()
+            ));
+        }
+        // A field the edit leaves exactly as it stands is
+        // saved back verbatim: the form does not show the
+        // hidden fields, so trimming a padded city or DOI
+        // — or refusing an imported kind with spaces, an
+        // over-long accessed date, a control character —
+        // would silently rewrite or block an edit over a
+        // field the panel never offered. Only a field the
+        // caller changed (or a new source's) normalizes.
+        let entry = standing.first();
+        let field = |value: &str, what: &str, standing: Option<&str>| {
+            if standing == Some(value) {
+                Ok(value.to_string())
+            } else {
+                Self::source_field(value, what)
+            }
+        };
+        let mut normalized = SourceOptions {
+            tag: field(&options.tag, "tag", entry.map(|e| e.tag.as_str()))?,
+            kind: field(&options.kind, "type", entry.map(|e| e.kind.as_str()))?,
+            author: field(&options.author, "author", entry.map(|e| e.author.as_str()))?,
+            corporate: field(
+                &options.corporate,
+                "corporate author",
+                entry.map(|e| e.corporate.as_str()),
+            )?,
+            title: field(&options.title, "title", entry.map(|e| e.title.as_str()))?,
+            year: field(&options.year, "year", entry.map(|e| e.year.as_str()))?,
+            publisher: field(
+                &options.publisher,
+                "publisher",
+                entry.map(|e| e.publisher.as_str()),
+            )?,
+            city: field(&options.city, "city", entry.map(|e| e.city.as_str()))?,
+            journal: field(
+                &options.journal,
+                "journal",
+                entry.map(|e| e.journal.as_str()),
+            )?,
+            volume: field(&options.volume, "volume", entry.map(|e| e.volume.as_str()))?,
+            pages: field(&options.pages, "pages", entry.map(|e| e.pages.as_str()))?,
+            url: field(&options.url, "URL", entry.map(|e| e.url.as_str()))?,
+            editor: field(&options.editor, "editor", entry.map(|e| e.editor.as_str()))?,
+            edition: field(
+                &options.edition,
+                "edition",
+                entry.map(|e| e.edition.as_str()),
+            )?,
+            issue: field(&options.issue, "issue", entry.map(|e| e.issue.as_str()))?,
+            month: field(&options.month, "month", entry.map(|e| e.month.as_str()))?,
+            day: field(&options.day, "day", entry.map(|e| e.day.as_str()))?,
+            accessed: field(
+                &options.accessed,
+                "date accessed",
+                entry.map(|e| e.accessed.as_str()),
+            )?,
+            doi: field(&options.doi, "DOI", entry.map(|e| e.doi.as_str()))?,
+        };
+        if normalized.tag.chars().count() > 40
+            || normalized
+                .tag
+                .chars()
+                .any(|c| c.is_whitespace() || matches!(c, '"' | '\\'))
+        {
+            return Err("source tag must be at most 40 characters without spaces, \
+                 quotes, or backslashes"
+                .into());
+        }
+        // An imported kind the edit did not change stands
+        // verbatim, spaces and all — the panel offers no
+        // way to fix it, and the engine stores it as it
+        // stands. A kind the caller picked or typed is
+        // validated, and an empty one is saved as `book`,
+        // which is how the engine already renders it.
+        let kind_unchanged = entry.is_some_and(|e| e.kind == options.kind);
+        if normalized.kind.is_empty() && !kind_unchanged {
+            normalized.kind = "book".to_string();
+        }
+        if !kind_unchanged
+            && (normalized.kind.chars().count() > 40
+                || normalized
+                    .kind
+                    .chars()
+                    .any(|c| c.is_whitespace() || matches!(c, '"' | '\\')))
+        {
+            return Err("source type must be at most 40 characters without spaces, \
+                 quotes, or backslashes"
+                .into());
+        }
+        // Emptiness is judged trimmed even for a verbatim
+        // field: a spaces-only corporate author the edit
+        // preserved does not make an authorless,
+        // titleless source a real entry.
+        if normalized.author.trim().is_empty()
+            && normalized.corporate.trim().is_empty()
+            && normalized.title.trim().is_empty()
+        {
+            return Err("type a source author or title first".into());
+        }
+        if let Some(entry) = standing.first()
+            && entry.options() == normalized
+        {
+            return Ok(entry.tag.clone());
+        }
+        let edit = !standing.is_empty();
+        let (citations, _) = self.body_citations();
+        let refresh = edit
+            || (self.generated_scan().bibliography > 0 && citations.values().sum::<usize>() == 0);
+        if refresh && let Some(blocker) = self.citation_refresh_blocker() {
+            return Err(blocker);
+        }
+        let before: Vec<String> = self
+            .session
+            .doc
+            .sources
+            .iter()
+            .map(|s| s.tag.clone())
+            .collect();
+        let source = serde_json::json!({
+            "tag": normalized.tag,
+            "kind": normalized.kind,
+            "author": normalized.author,
+            "corporate": normalized.corporate,
+            "title": normalized.title,
+            "year": normalized.year,
+            "publisher": normalized.publisher,
+            "city": normalized.city,
+            "journal": normalized.journal,
+            "volume": normalized.volume,
+            "pages": normalized.pages,
+            "url": normalized.url,
+            "editor": normalized.editor,
+            "edition": normalized.edition,
+            "issue": normalized.issue,
+            "month": normalized.month,
+            "day": normalized.day,
+            "accessed": normalized.accessed,
+            "doi": normalized.doi,
+        });
+        let mut commands = vec![("references.sources", serde_json::json!({ "add": source }))];
+        if refresh && !edit {
+            // The add itself refreshes nothing; the
+            // standing bibliography lists every source
+            // while nothing is cited, so it rebuilds in
+            // the same undo step. An edit already
+            // refreshed inside the engine command.
+            let style = self.bibliography_state().style;
+            commands.push((
+                "references.citationStyle",
+                serde_json::json!({ "style": style.name() }),
+            ));
+        }
+        self.run_joined(&commands)?;
+        if !normalized.tag.is_empty() {
+            return Ok(normalized.tag);
+        }
+        // The engine appended the new source under its
+        // auto-tag; read that tag back, never guess it.
+        self.session
+            .doc
+            .sources
+            .iter()
+            .map(|s| s.tag.clone())
+            .find(|tag| !before.contains(tag))
+            .or_else(|| self.session.doc.sources.last().map(|s| s.tag.clone()))
+            .ok_or_else(|| "the source was not added".to_string())
+    }
+
+    /// Remove every source standing under `tag`
+    /// (engine `references.sources`, batch 26),
+    /// returning how many went — zero, changing
+    /// nothing, when none stands. A cited source
+    /// refuses: its `CITATION` fields would keep a
+    /// stale result pointing at a source that no longer
+    /// stands, so delete the citations first. Beside a
+    /// bibliography that lists every source (nothing
+    /// cited yet) the removal chains the rebuild that
+    /// drops its entry, with the same locked and
+    /// unreachable refusals as an add.
+    pub fn remove_source(&mut self, tag: &str) -> Result<usize, String> {
+        let standing = self
+            .session
+            .doc
+            .sources
+            .iter()
+            .filter(|source| source.tag == tag)
+            .count();
+        if standing == 0 {
+            return Ok(0);
+        }
+        let (citations, _) = self.body_citations();
+        let cited = citations.get(tag).copied().unwrap_or(0);
+        if cited > 0 {
+            return Err(format!(
+                "source `{tag}` is cited {cited} time{} in the body — delete \
+                 those citations before removing it",
+                if cited == 1 { "" } else { "s" }
+            ));
+        }
+        let refresh =
+            self.generated_scan().bibliography > 0 && citations.values().sum::<usize>() == 0;
+        if refresh && let Some(blocker) = self.citation_refresh_blocker() {
+            return Err(blocker);
+        }
+        let mut commands = vec![("references.sources", serde_json::json!({ "remove": tag }))];
+        if refresh {
+            let style = self.bibliography_state().style;
+            commands.push((
+                "references.citationStyle",
+                serde_json::json!({ "style": style.name() }),
+            ));
+        }
+        self.run_joined(&commands)?;
+        Ok(standing)
+    }
+
+    /// Insert a citation to `tag` at the caret (engine
+    /// `references.citation`, batch 26), returning the
+    /// citation text as it stands. As in Word the
+    /// selection is replaced by the citation; a refusal
+    /// restores it exactly. A caret in a header, footer,
+    /// or note refuses — the engine collects and
+    /// refreshes body citations only, so one there
+    /// would never be listed or renumbered — as do a
+    /// caret inside a generated list's entries, a
+    /// selection crossing into, out of, or over one
+    /// (replacing it would delete part of the list with
+    /// the selected text), a tag
+    /// no source stands under or two share, a tag the
+    /// field instruction could not carry back, and
+    /// pages with quotes, backslashes, or control
+    /// characters its `\p` parse would mangle. Beside a
+    /// standing bibliography the insert chains the
+    /// refresh that lists and renumbers it, refusing
+    /// beside a locked or unreachable list or locked
+    /// citation; in a numbered style with no
+    /// bibliography the engine renumbers the other
+    /// citations itself, so a locked citation refuses
+    /// there too. The caret lands right after the new
+    /// field even when the chained refresh grows or
+    /// shrinks a bibliography above it and shifts its
+    /// block.
+    pub fn insert_citation(&mut self, tag: &str, pages: &str) -> Result<String, String> {
+        let standing = self
+            .session
+            .doc
+            .sources
+            .iter()
+            .filter(|source| source.tag == tag)
+            .count();
+        if standing == 0 {
+            return Err(format!("no source `{tag}` to cite"));
+        }
+        if standing > 1 {
+            return Err(format!(
+                "two sources share the tag `{tag}` — remove the duplicate before citing it"
+            ));
+        }
+        if tag
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err(format!(
+                "source tag `{tag}` has spaces or quotes a citation field cannot carry"
+            ));
+        }
+        let pages = pages.trim();
+        if pages.chars().count() > 40
+            || pages
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '"' | '\\'))
+        {
+            return Err(
+                "citation pages must be at most 40 characters without quotes, \
+                 backslashes, or control characters"
+                    .into(),
+            );
+        }
+        if self.session.sel.anchor.story != StoryRef::Body
+            || self.session.sel.focus.story != StoryRef::Body
+        {
+            return Err(
+                "insert a citation in the body text — citations in headers, \
+                 footers, and notes are not collected into the bibliography"
+                    .into(),
+            );
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert a citation") {
+            return Err(blocker);
+        }
+        // The citation replaces the selection, so the
+        // whole selection — not only its end — must stand
+        // outside every generated list: one crossing a
+        // wrapped range's field end would delete the
+        // marker with the selected text (Dot PR #43 P2).
+        if let Some(blocker) = self.generated_replace_blocker("insert a citation") {
+            return Err(blocker);
+        }
+        let state = self.bibliography_state();
+        if state.present > 0 {
+            if let Some(blocker) = self.citation_refresh_blocker() {
+                return Err(blocker);
+            }
+        } else if state.style.numbered() && state.locked_citations > 0 {
+            return Err("a citation in the body is locked — unlock it before this, \
+                 so its result is not rewritten"
+                .into());
+        }
+        let mut params = serde_json::json!({ "tag": tag });
+        if !pages.is_empty() {
+            params["pages"] = serde_json::json!(pages);
+        }
+        // The chained refresh rebuilds every generated
+        // list, and a bibliography standing above the
+        // caret can gain or lose entry blocks there —
+        // or a wrapped range above convert — shifting
+        // the new citation's block while the engine
+        // leaves the selection on its stale path, so
+        // typing next would land in an entry or another
+        // paragraph (Dot PR #43 P2). The new field has
+        // no identity of its own and an identical
+        // citation may stand elsewhere (or inside the
+        // old entries the rebuild deletes), so a probe
+        // bookmark with a name no bookmark in the body
+        // carries marks the caret right after the field
+        // before the refresh; after it, the probe's
+        // position is where the field now stands, the
+        // probe comes back out, and the caret is
+        // restored there. The probe never reaches a
+        // save or an undo step: it is removed before
+        // this returns, and a refusal from either
+        // command restores the exact document and
+        // selection from the snapshot, as `run_joined`
+        // would. The two commands still land as one
+        // undo step.
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let attempt = (|| -> Result<String, String> {
+            self.session
+                .run("references.citation", &params)
+                .map_err(|e| e.to_string())?;
+            use wordcraft_engine::doc::InlineObject;
+            let caret = self.session.sel.focus.clone();
+            let mut inserted = self.citation_result_before(&caret, tag);
+            if state.present > 0 {
+                let taken: HashSet<String> = self
+                    .session
+                    .doc
+                    .bookmarks()
+                    .into_iter()
+                    .map(|(name, _)| name)
+                    .collect();
+                let mut probe = "_BridgeCiteProbe".to_string();
+                let mut n = 0;
+                while taken.contains(&probe) {
+                    n += 1;
+                    probe = format!("_BridgeCiteProbe{n}");
+                }
+                self.session
+                    .doc
+                    .insert_object(
+                        &caret,
+                        InlineObject::BookmarkStart {
+                            name: probe.clone(),
+                        },
+                        &wordcraft_engine::doc::props::CharProps::default(),
+                    )
+                    .map_err(|e| e.to_string())?;
+                self.session.join_next_undo();
+                self.session
+                    .run(
+                        "references.citationStyle",
+                        &serde_json::json!({ "style": state.style.name() }),
+                    )
+                    .map_err(|e| e.to_string())?;
+                let Some((_, found)) = self
+                    .session
+                    .doc
+                    .bookmarks()
+                    .into_iter()
+                    .find(|(name, _)| name == &probe)
+                else {
+                    return Err("the bibliography refresh lost the new citation — \
+                         nothing was changed"
+                        .into());
+                };
+                let para = self
+                    .session
+                    .doc
+                    .para_mut(found.story, &found.path)
+                    .map_err(|e| e.to_string())?;
+                para.delete(
+                    found.off,
+                    found.off + wordcraft_engine::doc::para::OBJ.len_utf8(),
+                )
+                .map_err(|e| e.to_string())?;
+                self.session.sel = Selection::caret(found.clone());
+                // The refresh may have renumbered the
+                // field; the status is its text as it
+                // now stands.
+                if let Some(result) = self.citation_result_before(&found, tag) {
+                    inserted = Some(result);
+                }
+            }
+            Ok(inserted.unwrap_or_else(|| tag.to_string()))
+        })();
+        match attempt {
+            Ok(inserted) => {
+                self.change_target = None;
+                self.finish_mutation();
+                Ok(inserted)
+            }
+            Err(e) => {
+                self.session.restore(snapshot);
+                self.change_target = change_target;
+                Err(e)
+            }
+        }
+    }
+
+    /// Give the document a citation style (engine
+    /// `references.citationStyle`, batch 26), returning
+    /// whether anything changed: the style already in
+    /// effect and recorded in the document is an exact
+    /// no-op, while the same style unrecorded (or left
+    /// unrecorded by an undo) is recorded and the
+    /// citations refreshed. The engine refresh rewrites
+    /// every citation and rebuilds every generated
+    /// list, so a locked or unreachable list or a
+    /// locked citation refuses and mutates nothing.
+    pub fn set_citation_style(&mut self, style: CitationStyle) -> Result<bool, String> {
+        if self.bibliography_state().style == style
+            && self.session.doc.settings.bib_style.as_deref() == Some(style.name())
+        {
+            return Ok(false);
+        }
+        if let Some(blocker) = self.citation_refresh_blocker() {
+            return Err(blocker);
+        }
+        self.run_joined(&[(
+            "references.citationStyle",
+            serde_json::json!({ "style": style.name() }),
+        )])?;
+        Ok(true)
+    }
+
+    /// Insert a bibliography at the caret (engine
+    /// `references.bibliography`, batch 26), returning
+    /// how many already stood — inserting again adds
+    /// another, as Word does, and the heading counts
+    /// them. An empty `title` takes the style's default
+    /// heading; a typed title is trimmed and refuses
+    /// control characters or over 200 characters. The
+    /// selection is never deleted: it collapses to its
+    /// end first, and a refusal restores it exactly. A
+    /// caret outside the main text or inside a
+    /// generated list's entries refuses, as does a
+    /// locked or unreachable list or locked citation —
+    /// the insert rebuilds every generated list and
+    /// chains the citation refresh its numbers need.
+    /// With no sources yet the bibliography stands
+    /// empty under its heading, and the status says so.
+    pub fn insert_bibliography(&mut self, title: &str) -> Result<usize, String> {
+        let title = title.trim();
+        if title.chars().count() > 200 || title.chars().any(|c| c.is_control()) {
+            return Err(
+                "bibliography title must be at most 200 characters without control characters"
+                    .into(),
+            );
+        }
+        if !self.selection_in_main_text() {
+            return Err("insert a bibliography in the main text — a list in a \
+                 table, header, footer, or note cannot be updated"
+                .into());
+        }
+        if let Some(blocker) = self.citation_refresh_blocker() {
+            return Err(blocker);
+        }
+        if let Some(blocker) = self.generated_span_blocker("insert a bibliography") {
+            return Err(blocker);
+        }
+        let state = self.bibliography_state();
+        let present = state.present;
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let (_, end) = self.session.sel.ordered();
+        self.session.sel = Selection::caret(end);
+        let mut params = serde_json::json!({});
+        if !title.is_empty() {
+            params["title"] = serde_json::json!(title);
+        }
+        let commands = [
+            ("references.bibliography", params),
+            (
+                "references.citationStyle",
+                serde_json::json!({ "style": state.style.name() }),
+            ),
+        ];
+        if let Err(e) = self.run_commands(&commands) {
+            self.session.restore(snapshot);
+            self.change_target = change_target;
+            return Err(e);
+        }
+        if let Some((page, _)) = self.caret_rect() {
+            self.session.page_hint = page;
+        }
+        Ok(present)
+    }
+
+    /// Rebuild the bibliography's entries and refresh
+    /// the citations (batch 26), wherever the caret is,
+    /// through the engine's citation-style refresh in
+    /// the style already in effect — the one engine
+    /// path that does both, so entry numbers and
+    /// in-text numbers cannot drift apart. With no
+    /// bibliography this is `Ok(false)` and changes
+    /// nothing. The refresh rebuilds every generated
+    /// list, so a locked or unreachable one, or a
+    /// locked citation, refuses and mutates nothing.
+    pub fn update_bibliography(&mut self) -> Result<bool, String> {
+        if let Some(blocker) = self.citation_refresh_blocker() {
+            return Err(blocker);
+        }
+        let state = self.bibliography_state();
+        if state.present == 0 {
+            return Ok(false);
+        }
+        self.run_joined(&[(
+            "references.citationStyle",
+            serde_json::json!({ "style": state.style.name() }),
+        )])?;
         Ok(true)
     }
 
@@ -8705,6 +9854,13 @@ mod xref_tests;
 /// round-trips.
 #[cfg(test)]
 mod figures_index_tests;
+
+/// Batch 26 bibliography/citation tests: source
+/// add/edit/remove, citation insert, style change,
+/// bibliography insert/update, locked/unreachable
+/// refusals, protected honesty, `.docx` round-trips.
+#[cfg(test)]
+mod bibliography_tests;
 
 #[cfg(test)]
 mod tests {
