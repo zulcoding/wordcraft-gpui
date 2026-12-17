@@ -189,6 +189,65 @@ pub struct ThemeState {
     /// The document records no standing style-set
     /// name, so no row is ever checked.
     pub style_sets: Vec<StyleSetChoice>,
+    /// The paragraph-spacing presets the panel
+    /// offers (batch 51, engine
+    /// `design.paragraphSpacing`): id and label.
+    pub spacing: Vec<StyleSetChoice>,
+    /// The spacing preset the document carries
+    /// whole (batch 51): the document defaults
+    /// and every built-in paragraph style stand
+    /// at that preset's space before/after and
+    /// line spacing. `None` when they do not
+    /// stand at one preset whole — a custom or
+    /// imported spacing matches no button, never
+    /// dressed up as the nearest preset.
+    pub spacing_standing: Option<String>,
+    /// The document's page colour (batch 51,
+    /// engine `design.pageColor`) as `0xRRGGBB`,
+    /// or `None` for no page colour. An imported
+    /// colour outside the offered palette stands
+    /// exactly as stored and matches no button.
+    pub page_color: Option<u32>,
+    /// Whether a page picture stands (batch 51):
+    /// applying a page colour (or No Color)
+    /// clears it, as the engine command does,
+    /// so the panel states it where it stands.
+    pub page_picture: bool,
+    /// The page colours the panel offers
+    /// (batch 51): name and `0xRRGGBB`. No Color
+    /// is the separate `None` act.
+    pub page_colors: Vec<PageColorChoice>,
+    /// Page borders as they stand across every
+    /// section (batch 51, engine
+    /// `design.pageBorders` applied to the whole
+    /// document): the standard box on every
+    /// section, no borders on any, or mixed —
+    /// an imported box of another width or style
+    /// is mixed, never dressed up as the box
+    /// the button applies.
+    pub page_borders: PageBordersStanding,
+}
+
+/// One page colour the panel offers (batch 51).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PageColorChoice {
+    pub name: String,
+    pub rgb: u32,
+}
+
+/// Page borders standing across every section
+/// (batch 51).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PageBordersStanding {
+    /// The standard box (single, 1 pt, 24 pt
+    /// from the page edge) on every section.
+    Box,
+    /// No page borders on any section.
+    #[default]
+    None,
+    /// Anything else: some sections bordered,
+    /// or a box that is not the standard one.
+    Mixed,
 }
 
 /// One built-in theme's font pair and accent
@@ -220,6 +279,44 @@ const STYLE_SETS: &[(&str, &str)] = &[
     ("centered", "Centered"),
     ("minimalist", "Minimalist"),
     ("title", "Title"),
+];
+
+/// The engine's paragraph-spacing presets
+/// (batch 51, the `design.paragraphSpacing`
+/// parameter enum): id, the label the panel
+/// shows, and the (space before, space after,
+/// line spacing) the engine applies to the
+/// document defaults and every built-in
+/// paragraph style. The values are held
+/// against the styles after each act, so an
+/// engine change reports instead of silently
+/// checking the wrong preset. The engine
+/// itself reads an unknown value as Default,
+/// which is why only an exact id here runs.
+const SPACING: &[(&str, &str, f32, f32, f32)] = &[
+    ("default", "Default", 0.0, 8.0, 1.15),
+    ("none", "No Paragraph Space", 0.0, 0.0, 1.0),
+    ("compact", "Compact", 0.0, 4.0, 1.0),
+    ("tight", "Tight", 0.0, 6.0, 1.15),
+    ("open", "Open", 0.0, 10.0, 1.15),
+    ("relaxed", "Relaxed", 0.0, 6.0, 1.5),
+    ("double", "Double", 0.0, 8.0, 2.0),
+];
+
+/// The page colours the panel offers
+/// (batch 51): light tints a page of dark text
+/// stays readable on, plus explicit white.
+/// The engine command takes any `RRGGBB`; a
+/// colour outside this palette (imported, or
+/// set elsewhere) stands as stored and
+/// matches no button. No Color is separate.
+const PAGE_COLORS: &[(&str, u32)] = &[
+    ("White", 0xFF_FFFF),
+    ("Pale yellow", 0xFF_F2CC),
+    ("Pale green", 0xE2_EFDA),
+    ("Pale blue", 0xDE_EAF6),
+    ("Pale pink", 0xFC_E4EC),
+    ("Light gray", 0xF2_F2F2),
 ];
 
 /// One style as the Organizer lists it (batch 39,
@@ -15456,7 +15553,83 @@ impl DocumentView {
                     label: label.to_string(),
                 })
                 .collect(),
+            spacing: SPACING
+                .iter()
+                .map(|(id, label, ..)| StyleSetChoice {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                })
+                .collect(),
+            spacing_standing: self.spacing_standing(),
+            page_color: settings
+                .page_color
+                .map(|c| (u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2)),
+            page_picture: settings.page_picture.is_some(),
+            page_colors: PAGE_COLORS
+                .iter()
+                .map(|(name, rgb)| PageColorChoice {
+                    name: name.to_string(),
+                    rgb: *rgb,
+                })
+                .collect(),
+            page_borders: self.page_borders_standing(),
         })
+    }
+
+    /// The spacing preset the document carries
+    /// whole (batch 51), or `None`: the document
+    /// defaults and every built-in paragraph
+    /// style — exactly the styles the engine
+    /// command rewrites — stand at one preset's
+    /// triple. A custom style's spacing never
+    /// counts, as the command never moves it.
+    fn spacing_standing(&self) -> Option<String> {
+        use wordcraft_engine::doc::StyleKind;
+        use wordcraft_engine::doc::props::LineSpacing;
+        let styles = &self.session.doc.styles;
+        SPACING
+            .iter()
+            .find(|(_, _, before, after, line)| {
+                let stands = |para: &wordcraft_engine::doc::props::ParaProps| {
+                    para.space_before == Some(*before)
+                        && para.space_after == Some(*after)
+                        && para.line_spacing == Some(LineSpacing::Multiple(*line))
+                };
+                stands(&styles.default_para)
+                    && styles
+                        .styles
+                        .iter()
+                        .filter(|st| st.builtin && st.kind == StyleKind::Paragraph)
+                        .all(|st| stands(&st.para))
+            })
+            .map(|(id, ..)| id.to_string())
+    }
+
+    /// Page borders across every section
+    /// (batch 51): the standard box the button
+    /// applies (single, 1 pt, automatic colour,
+    /// 24 pt from the page edge — the engine
+    /// command's own defaults) on every section,
+    /// no borders on any, or mixed.
+    fn page_borders_standing(&self) -> PageBordersStanding {
+        use wordcraft_engine::doc::props::{Border, BorderStyle, Borders};
+        let standard = Borders::box_(Border {
+            style: BorderStyle::Single,
+            width: 1.0,
+            color: None,
+            space: 24.0,
+        });
+        let sections = self.session.doc.sections();
+        if sections.iter().all(|(_, s)| s.page_borders.is_none()) {
+            PageBordersStanding::None
+        } else if sections
+            .iter()
+            .all(|(_, s)| s.page_borders == Some(standard))
+        {
+            PageBordersStanding::Box
+        } else {
+            PageBordersStanding::Mixed
+        }
     }
 
     /// Apply one built-in theme (batch 38, engine
@@ -15788,6 +15961,151 @@ impl DocumentView {
             return Err(format!(
                 "the engine applied the {id:?} style set but its mark                  does not stand on the styles — reload the panel"
             ));
+        }
+        Ok(changed)
+    }
+
+    /// Apply one paragraph-spacing preset
+    /// (batch 51, engine
+    /// `design.paragraphSpacing`): the document
+    /// defaults and every built-in paragraph
+    /// style take the preset's space before/
+    /// after and line spacing — custom styles
+    /// and direct paragraph formatting stand,
+    /// so the layout moves exactly where those
+    /// styles govern. `id` must stand exactly
+    /// in the offered list: the engine reads an
+    /// unknown value as Default, so a case
+    /// variant or free text refused here is
+    /// never silently applied as another
+    /// preset. The preset already carried whole
+    /// is an honest no-op; a real apply is one
+    /// undo step, held after the act to the
+    /// preset standing whole and the theme
+    /// name, fonts, and accent unmoved.
+    pub fn apply_paragraph_spacing(&mut self, id: &str) -> Result<bool, String> {
+        if !SPACING.iter().any(|(offered, ..)| *offered == id) {
+            return Err(format!(
+                "{id:?} is not a paragraph-spacing preset the panel offers — \
+                 nothing changed"
+            ));
+        }
+        let state = self.themes()?;
+        let changed = self.design_act(
+            "design.paragraphSpacing",
+            serde_json::json!({ "value": id }),
+        )?;
+        let now = self.themes()?;
+        if now.spacing_standing.as_deref() != Some(id)
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err(format!(
+                "the engine applied the {id:?} paragraph spacing but it does \
+                 not stand whole, or the theme moved beside it — reload the \
+                 panel"
+            ));
+        }
+        Ok(changed)
+    }
+
+    /// Apply one page colour, or No Color
+    /// (batch 51, engine `design.pageColor`):
+    /// the document's page background colour
+    /// moves to exactly the offered colour (or
+    /// none), and a standing page picture is
+    /// cleared with it, as the engine command
+    /// does — the panel states a picture where
+    /// it stands, so that clearing is never
+    /// silent. The shell paints the page quad
+    /// in this colour over the screen paper
+    /// tint (see `paper_rgb`), and the slot
+    /// raster already stands on it. A colour
+    /// the panel does not offer refuses with
+    /// nothing changed; the colour already
+    /// standing (with no picture beside it) is
+    /// an honest no-op. One undo step, held
+    /// after the act to the colour standing
+    /// and the theme unmoved.
+    pub fn apply_page_color(&mut self, rgb: Option<u32>) -> Result<bool, String> {
+        if let Some(rgb) = rgb
+            && !PAGE_COLORS.iter().any(|(_, offered)| *offered == rgb)
+        {
+            return Err(format!(
+                "#{rgb:06X} is not a page colour the panel offers — nothing \
+                 changed"
+            ));
+        }
+        let state = self.themes()?;
+        let changed = self.design_act(
+            "design.pageColor",
+            match rgb {
+                Some(rgb) => serde_json::json!({ "color": format!("{rgb:06X}") }),
+                None => serde_json::json!({ "color": null }),
+            },
+        )?;
+        let now = self.themes()?;
+        if now.page_color != rgb
+            || now.page_picture
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err(
+                "the engine applied the page colour but it does not stand as \
+                 the act left it, or the theme moved beside it — reload the \
+                 panel"
+                    .into(),
+            );
+        }
+        Ok(changed)
+    }
+
+    /// Apply page borders to the whole
+    /// document (batch 51, engine
+    /// `design.pageBorders` with
+    /// `applyTo: "document"`): the standard box
+    /// (single, 1 pt, automatic colour, 24 pt
+    /// from the page edge) on every section,
+    /// or no page borders on any. Whole
+    /// document, stated on the buttons — never
+    /// the caret's section dressed as the
+    /// document's. The layout draws the box on
+    /// every page, so the scene lines stand
+    /// where the act put them. The standing
+    /// whole is an honest no-op; a mixed or
+    /// imported border is replaced whole by
+    /// either act. One undo step, held after
+    /// the act to the borders standing across
+    /// every section and the theme unmoved.
+    pub fn apply_page_borders(&mut self, box_: bool) -> Result<bool, String> {
+        let state = self.themes()?;
+        let changed = self.design_act(
+            "design.pageBorders",
+            serde_json::json!({
+                "kind": if box_ { "box" } else { "none" },
+                "applyTo": "document",
+            }),
+        )?;
+        let now = self.themes()?;
+        let standing = if box_ {
+            PageBordersStanding::Box
+        } else {
+            PageBordersStanding::None
+        };
+        if now.page_borders != standing
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine applied the page borders but they do not stand \
+                 across every section as the act left them, or the theme \
+                 moved beside them — reload the panel"
+                .into());
         }
         Ok(changed)
     }
@@ -17370,9 +17688,20 @@ impl DocumentView {
 
     /// The paper colour standing, as
     /// `0xRRGGBB` for the shell's page quad
-    /// (batch 45). Reading mutates nothing.
+    /// (batch 45; document page colour joined
+    /// in batch 51). The document's own page
+    /// colour paints over the screen paper
+    /// tint where it stands — the same
+    /// precedence the engine's raster gives
+    /// the slot background — and the tint (or
+    /// white, for the Document choice) stands
+    /// only where the document carries no page
+    /// colour. Reading mutates nothing.
     pub fn paper_rgb(&self) -> u32 {
-        PaperChoice::from_engine(self.session.prefs.paper_color).rgb()
+        match self.session.doc.settings.page_color {
+            Some(c) => (u32::from(c.0) << 16) | (u32::from(c.1) << 8) | u32::from(c.2),
+            None => PaperChoice::from_engine(self.session.prefs.paper_color).rgb(),
+        }
     }
 
     /// The text smoothing standing, for the
