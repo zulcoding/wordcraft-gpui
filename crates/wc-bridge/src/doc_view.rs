@@ -12598,6 +12598,112 @@ impl DocumentView {
             || wordcraft_engine::cmd::references::FieldCode::parse(instr).name == "TOC"
     }
 
+    /// The body spans a generated list's entries own,
+    /// for the field-edit location guard below: the
+    /// batch-25/26/27 regions (see
+    /// [`DocumentView::generated_regions`]), an
+    /// imported TOC range field's result, and the
+    /// engine TOC's entry run — the `TOC`-styled
+    /// paragraphs after its inline field, which its
+    /// update rebuilds whole. A field standing in one
+    /// of these spans is part of the list, whatever
+    /// its own instruction says: an entry's page
+    /// number is an ordinary `PAGEREF` by instruction
+    /// and the list's by location (Dot PR #48).
+    /// Read-only.
+    fn list_entry_regions(
+        &self,
+    ) -> Vec<(
+        wordcraft_engine::doc::Path,
+        usize,
+        wordcraft_engine::doc::Path,
+        usize,
+    )> {
+        use wordcraft_engine::doc::InlineObject;
+        let doc = &self.session.doc;
+        let mut regions = self.generated_regions();
+        for range in doc.field_ranges(StoryRef::Body) {
+            if Self::is_toc_instr(&range.instr) {
+                regions.push((
+                    range.start.path,
+                    range.start.off,
+                    range.end.path,
+                    range.end.off,
+                ));
+            }
+        }
+        for (block, para) in doc
+            .body
+            .iter()
+            .enumerate()
+            .filter_map(|(block, b)| b.as_para().map(|para| (block, para)))
+        {
+            if !para.objects.iter().any(|object| {
+                matches!(object, InlineObject::Field { instr, .. }
+                    if Self::is_toc_instr(instr))
+            }) {
+                continue;
+            }
+            let mut run_end = block;
+            while doc
+                .body
+                .get(run_end + 1)
+                .and_then(|b| b.as_para())
+                .is_some_and(|para| {
+                    para.props
+                        .style
+                        .as_deref()
+                        .is_some_and(|style| style.starts_with("TOC") && style != "TOCHeading")
+                })
+            {
+                run_end += 1;
+            }
+            if run_end > block {
+                regions.push((
+                    wordcraft_engine::doc::Path::top(block + 1),
+                    0,
+                    wordcraft_engine::doc::Path::top(run_end),
+                    doc.body[run_end].as_para().map_or(0, |para| para.len()),
+                ));
+            }
+        }
+        regions
+    }
+
+    /// Whether `field` — one of the engine's selected
+    /// fields, by its own selection rule — stands
+    /// inside a generated list's entries (see
+    /// [`DocumentView::list_entry_regions`]): its start
+    /// marker there, or a range field's end marker
+    /// there, so a field crossing into the entries
+    /// refuses too. The list's own field stands on a
+    /// region boundary and counts, though its
+    /// instruction already refuses it; a field wholly
+    /// before or after the entries, or a range field
+    /// containing them with both markers outside,
+    /// passes — re-coding or unlinking it touches no
+    /// entry. Read-only.
+    fn field_in_list_entries(
+        regions: &[(
+            wordcraft_engine::doc::Path,
+            usize,
+            wordcraft_engine::doc::Path,
+            usize,
+        )],
+        field: &wordcraft_engine::cmd::fields::FieldAt,
+    ) -> bool {
+        let inside = |pos: &Pos| {
+            pos.story == StoryRef::Body
+                && regions
+                    .iter()
+                    .any(|(start_path, start_off, end_path, end_off)| {
+                        (pos.path.0.as_slice(), pos.off) >= (start_path.0.as_slice(), *start_off)
+                            && (pos.path.0.as_slice(), pos.off) <= (end_path.0.as_slice(), *end_off)
+                    })
+        };
+        inside(&field.at) || field.end.as_ref().is_some_and(inside)
+    }
+
     /// A typed field code, validated before any command
     /// runs: trimmed, non-empty, at most 4096 bytes (the
     /// engine's own cap), no control characters and no
@@ -12658,19 +12764,36 @@ impl DocumentView {
     /// edits that one field and updates the story, so
     /// its result follows the new code. A generated
     /// list's field refuses — its panel owns it — as
-    /// does a code that would make one. No field in
-    /// the selection refuses with the engine's reason.
-    /// Undoable; protected guard applies.
+    /// does a code that would make one, and so does a
+    /// field standing inside a generated list's
+    /// entries (an entry's `PAGEREF` page number, by
+    /// location not instruction — see
+    /// [`DocumentView::field_in_list_entries`]): the
+    /// list's next update owns that field, and
+    /// re-coding it here would corrupt the entry
+    /// behind a success claim. The refusal is checked
+    /// against the engine's own selected field before
+    /// anything runs, so it changes nothing. No field
+    /// in the selection refuses with the engine's
+    /// reason. Undoable; protected guard applies.
     pub fn set_field_code(&mut self, code: &str) -> Result<String, String> {
         let code = Self::field_code(code)?;
-        if let Some(field) = self.fields_state().selected.first()
-            && Self::is_list_instr(&field.instr)
-        {
-            return Err(
-                "that field is a generated list — change it from its own panel, \
-                 not by re-coding it here"
-                    .into(),
-            );
+        if let Some(field) = wordcraft_engine::cmd::fields::selected(&self.session).first() {
+            if Self::is_list_instr(&field.instr) {
+                return Err(
+                    "that field is a generated list — change it from its own panel, \
+                     not by re-coding it here"
+                        .into(),
+                );
+            }
+            if Self::field_in_list_entries(&self.list_entry_regions(), field) {
+                return Err(
+                    "that field stands inside a generated list's entries — update \
+                     the list from its own panel, not by re-coding its entry here; \
+                     nothing was changed"
+                        .into(),
+                );
+            }
         }
         self.run("fields.setCode", serde_json::json!({ "code": code }))?;
         Ok(code)
@@ -12719,19 +12842,36 @@ impl DocumentView {
     /// field loses its markers and keeps its content.
     /// A generated list among them refuses whole —
     /// unlinking it here would bypass its panel's
-    /// removal preflight — and nothing changes.
-    /// Returns how many fields unlinked. Undoable;
-    /// protected guard applies.
+    /// removal preflight — and so does any field
+    /// standing inside a generated list's entries (an
+    /// entry's `PAGEREF`, by location — see
+    /// [`DocumentView::field_in_list_entries`]), even
+    /// beside ordinary fields the selection also
+    /// holds: every selected field is checked before
+    /// the engine runs, so the refusal is atomic and
+    /// nothing changes. Returns how many fields
+    /// unlinked. Undoable; protected guard applies.
     pub fn unlink_selected_fields(&mut self) -> Result<usize, String> {
-        if self
-            .fields_state()
-            .selected
+        let selected = wordcraft_engine::cmd::fields::selected(&self.session);
+        if selected
             .iter()
             .any(|field| Self::is_list_instr(&field.instr))
         {
             return Err(
                 "a generated list is in the selection — remove it from its own \
                  panel, not by unlinking it here; nothing was unlinked"
+                    .into(),
+            );
+        }
+        let regions = self.list_entry_regions();
+        if selected
+            .iter()
+            .any(|field| Self::field_in_list_entries(&regions, field))
+        {
+            return Err(
+                "a field inside a generated list's entries is in the selection — \
+                 update the list from its own panel, not by unlinking its entry \
+                 here; nothing was unlinked"
                     .into(),
             );
         }

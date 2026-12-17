@@ -229,6 +229,117 @@ fn generated_list_refuses_recode_and_unlink() {
 }
 
 #[test]
+fn nested_pageref_in_generated_entries_refuses_recode_and_unlink() {
+    // A TOC entry's page number is a PAGEREF field
+    // nested in the generated entries: its own
+    // instruction is ordinary, so an instruction-only
+    // guard let the fields panel re-code or unlink it
+    // and corrupt the entry the next TOC update owns
+    // (Dot PR #48). The guard is by location: a field
+    // standing inside generated entries refuses, an
+    // ordinary PAGEREF in the main text stays editable.
+    let mut v = view("Alpha\nBody text.\nBeta\nMore text.");
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading2).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_toc(3).unwrap();
+    assert!(v.has_toc());
+
+    // Walk to the first entry's PAGEREF and try both
+    // edits: both refuse and nothing moves.
+    let walk_to_pageref = |v: &mut DocumentView| {
+        v.nav("caret.docStart", false).unwrap();
+        loop {
+            let field = v.go_to_field(true).unwrap();
+            if field.instr.starts_with("PAGEREF") {
+                return field;
+            }
+        }
+    };
+    let nested = walk_to_pageref(&mut v);
+    assert!(nested.instr.starts_with("PAGEREF"), "{nested:?}");
+    let content = v.content_revision();
+    let before = body_text(&v);
+    let fields = v.fields_state().body_fields;
+    assert!(v.set_field_code("PAGE").is_err(), "no re-coding an entry");
+    assert!(v.unlink_selected_fields().is_err(), "no unlinking an entry");
+    assert_eq!(body_text(&v), before, "refusals mutate nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.fields_state().body_fields, fields);
+    assert!(v.has_toc(), "the list stands");
+
+    // An ordinary PAGEREF in the main text — a page
+    // cross-reference after the entries — re-codes
+    // freely: the location guard, not the PAGEREF
+    // name, is what refused above.
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_cross_reference(&CrossRefKind::Heading, "Alpha", CrossRefShow::Page)
+        .unwrap();
+    let ordinary = v.fields_state().selected[0].clone();
+    assert!(ordinary.instr.starts_with("PAGEREF"), "{ordinary:?}");
+    let ordinary_at = wordcraft_engine::cmd::fields::selected(&v.session)[0]
+        .at
+        .clone();
+    let recoded = match ordinary.instr.strip_suffix(" \\h") {
+        Some(base) => base.to_string(),
+        None => format!("{} \\h", ordinary.instr),
+    };
+    assert_eq!(v.set_field_code(&recoded).unwrap(), recoded);
+    assert_eq!(v.fields_state().selected[0].instr, recoded);
+
+    // A selection holding both the nested entry
+    // PAGEREF and the ordinary one (but not the TOC
+    // field itself) refuses unlink whole: the
+    // ordinary field is not unlinked on the way to
+    // the refusal.
+    walk_to_pageref(&mut v);
+    let nested_at = wordcraft_engine::cmd::fields::selected(&v.session)[0]
+        .at
+        .clone();
+    v.nav("caret.docEnd", false).unwrap();
+    let end = v.session.sel.focus.clone();
+    v.session.sel = Selection {
+        anchor: nested_at,
+        focus: end,
+    };
+    let selected = v.fields_state().selected;
+    assert!(
+        selected
+            .iter()
+            .filter(|f| f.instr.starts_with("PAGEREF"))
+            .count()
+            >= 2
+            && !selected.iter().any(|f| f.instr.starts_with("TOC")),
+        "mixed selection, no list field: {selected:?}"
+    );
+    let content = v.content_revision();
+    let before = body_text(&v);
+    let fields = v.fields_state().body_fields;
+    assert!(v.unlink_selected_fields().is_err(), "mixed unlink refuses");
+    assert_eq!(body_text(&v), before, "refusal is atomic");
+    assert_eq!(v.content_revision(), content);
+    assert_eq!(
+        v.fields_state().body_fields,
+        fields,
+        "ordinary field stands"
+    );
+
+    // The ordinary PAGEREF alone unlinks, and the
+    // table with its nested entry fields stands.
+    v.session.sel = Selection::caret(ordinary_at);
+    assert_eq!(v.unlink_selected_fields().unwrap(), 1);
+    assert_eq!(v.fields_state().body_fields, fields - 1);
+    assert!(v.has_toc(), "the list stands");
+    let nested = walk_to_pageref(&mut v);
+    assert!(
+        nested.instr.starts_with("PAGEREF"),
+        "entries intact: {nested:?}"
+    );
+}
+
+#[test]
 fn protected_document_refuses_edits_not_navigation() {
     let mut v = view("By .");
     v.session.doc.core.creator = "Ada".into();

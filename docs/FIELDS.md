@@ -55,7 +55,11 @@ a field up as a form.
   inserts the typed code instead. A generated
   list's field refuses re-coding here; its own panel
   (TOC, Figures, Index, Sources, Authorities) owns
-  it.
+  it. So does a field standing inside a generated
+  list's entries — an entry's `PAGEREF` page number
+  is ordinary by instruction but the list's by
+  location, and its next update owns it. An ordinary
+  `PAGEREF` in the main text re-codes freely.
 - **Update fields** (F9, in the panel or the
   document): the batch-24 whole-document update —
   caption numbers, cross-references, table of
@@ -90,7 +94,11 @@ a field up as a form.
   its content without markers. Undo restores the
   field. A generated list in the selection refuses
   whole and nothing changes; remove it from its own
-  panel.
+  panel. A field inside a generated list's entries
+  (an entry's `PAGEREF`) in the selection refuses
+  whole too, atomically — ordinary fields beside it
+  in the same selection are not unlinked on the way
+  to the refusal.
 - **Protected documents** refuse insert, set code,
   lock, and unlink outside editable regions through
   the engine guard, with the reason in the status
