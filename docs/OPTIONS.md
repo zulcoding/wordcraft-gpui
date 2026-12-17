@@ -119,9 +119,15 @@ persists the record between runs (batch
   could not land is kept for the
   session as its status said — so the
   latest file plus the explicit delta
-  is what stands, and a lock held past
-  the wait refuses by name (Dot PR #66
-  P2). The suggestions panel's *Add to
+  is what stands — pending removals
+  ride every act's delta too, so a
+  removal whose save could not land is
+  never restored by an unrelated add.
+  A lock held past the short wait
+  refuses by name for a retry; a lock
+  that cannot be taken at all makes
+  the act strictly memory-only with no
+  disk change (Dot PR #66 P2). The suggestions panel's *Add to
   Dictionary* shares the lock, the
   merge, and the three persistence
   states. An invalid draft refuses

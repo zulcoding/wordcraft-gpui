@@ -1682,6 +1682,21 @@ pub struct DictionaryWordReport {
 /// and the file does not hold the act.
 /// The three never share a status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Coordination standing for one
+/// dictionary act (batch 49).
+enum DictionaryLock {
+    /// No dictionary file wired:
+    /// session-only by design.
+    Unwired,
+    /// The advisory lock is held.
+    Held(std::fs::File),
+    /// A dictionary is wired but its
+    /// lock cannot be taken: the act is
+    /// strictly memory-only and invokes
+    /// no persistence.
+    Unavailable,
+}
+
 pub enum DictionaryPersistence {
     SavedToFile,
     SessionOnly,
@@ -14974,8 +14989,17 @@ impl DocumentView {
         // add's save, so no other instance
         // of this frontend can interleave
         // a removal or re-add between them.
-        let _lock = self.dictionary_lock()?;
+        let lock = self.dictionary_lock()?;
+        if matches!(lock, DictionaryLock::Unavailable) {
+            // Strictly memory-only (Dot
+            // PR #66 P2): no persistence
+            // command runs uncoordinated.
+            wordcraft_engine::proof::add_word(&issue.text);
+            self.refresh_proofing_paint();
+            return Ok((issue.text, DictionaryPersistence::NotSaved));
+        }
         self.sync_dictionary_to_disk()?;
+        let pending = self.pending_dictionary_removals();
         self.run(
             "review.addToDictionary",
             serde_json::json!({ "word": issue.text }),
@@ -14998,6 +15022,12 @@ impl DocumentView {
                 }
             }
         };
+        for word in &pending {
+            if *word != issue.text {
+                wordcraft_engine::proof::remove_word(word);
+            }
+        }
+        self.refresh_proofing_paint();
         self.note_dictionary_disk_words();
         Ok((issue.text, persistence))
     }
@@ -17690,18 +17720,22 @@ impl DocumentView {
     /// re-add in another instance cannot
     /// interleave between the read and
     /// the write and be undone by stale
-    /// memory. `None` unwired, or when
-    /// the lock file cannot be created
-    /// (a folder that cannot take it
-    /// cannot take the dictionary save
-    /// either; the act then reports not
-    /// saved and local words stand). A
-    /// lock another instance holds past
-    /// the wait refuses the act by name,
-    /// changing nothing.
-    fn dictionary_lock(&self) -> Result<Option<std::fs::File>, String> {
+    /// memory. The wait is short — a
+    /// held lock refuses by name for a
+    /// retry, never sleeping the click
+    /// handler for seconds (Dot PR #66
+    /// P3). When the lock file cannot be
+    /// opened or locked although a
+    /// dictionary is wired, the act is
+    /// strictly memory-only: it invokes
+    /// no persistence command at all, so
+    /// an uncoordinated save can never
+    /// interleave with a coordinated one,
+    /// and the word stands for this
+    /// session as the status states.
+    fn dictionary_lock(&self) -> Result<DictionaryLock, String> {
         let Some(path) = &self.custom_dictionary else {
-            return Ok(None);
+            return Ok(DictionaryLock::Unwired);
         };
         let mut lock_path = path.clone().into_os_string();
         lock_path.push(".lock");
@@ -17712,21 +17746,45 @@ impl DocumentView {
             .open(&lock_path)
         {
             Ok(file) => file,
-            Err(_) => return Ok(None),
+            Err(_) => return Ok(DictionaryLock::Unavailable),
         };
-        for _ in 0..500 {
+        for _ in 0..25 {
             match file.try_lock() {
-                Ok(()) => return Ok(Some(file)),
+                Ok(()) => return Ok(DictionaryLock::Held(file)),
                 Err(std::fs::TryLockError::WouldBlock) => {
                     std::thread::sleep(std::time::Duration::from_millis(10));
                 }
-                Err(std::fs::TryLockError::Error(_)) => return Ok(None),
+                Err(std::fs::TryLockError::Error(_)) => {
+                    return Ok(DictionaryLock::Unavailable);
+                }
             }
         }
         Err(
-            "the custom dictionary is busy in another window — nothing changed;              try again"
+            "the custom dictionary is busy in another window — nothing changed; \
+             try again"
                 .into(),
         )
+    }
+
+    /// Local removals not yet saved
+    /// (batch 49, Dot PR #66 P2): words
+    /// the baseline file holds that
+    /// memory no longer does — a removal
+    /// whose save could not land. Every
+    /// coordinated act carries them in
+    /// its removal delta even though
+    /// they are already absent from
+    /// memory, or the engine's save
+    /// merge would restore them from
+    /// disk; and they are re-applied to
+    /// memory after an act whose save
+    /// still could not land.
+    fn pending_dictionary_removals(&self) -> Vec<String> {
+        let Some(last) = &self.dictionary_disk_words else {
+            return Vec::new();
+        };
+        let memory: HashSet<String> = self.custom_dictionary_words().into_iter().collect();
+        last.difference(&memory).cloned().collect()
     }
 
     /// Note the wired file's words as
@@ -17781,18 +17839,30 @@ impl DocumentView {
             self.dictionary_disk_words = Some(disk);
             return Ok(());
         };
-        if disk == last {
+        let memory: HashSet<String> = self.custom_dictionary_words().into_iter().collect();
+        let pending_removals: HashSet<String> = last.difference(&memory).cloned().collect();
+        if disk == last && pending_removals.is_empty() {
             return Ok(());
         }
-        let memory: HashSet<String> = self.custom_dictionary_words().into_iter().collect();
         let mut target: HashSet<String> = disk.clone();
         for word in memory.difference(&last) {
             target.insert(word.clone());
         }
-        for word in last.difference(&memory) {
+        for word in &pending_removals {
             target.remove(word);
         }
-        let remove: Vec<String> = memory.difference(&target).cloned().collect();
+        // The removal delta names pending
+        // removals still on disk too, even
+        // though memory already lacks them:
+        // the engine's save excludes only
+        // the current command's removals
+        // from its disk merge (Dot PR #66
+        // P2).
+        let remove: Vec<String> = memory
+            .difference(&target)
+            .chain(pending_removals.intersection(&disk))
+            .cloned()
+            .collect();
         let add: Vec<String> = target.difference(&memory).cloned().collect();
         if remove.is_empty() && add.is_empty() {
             self.dictionary_disk_words = Some(disk);
@@ -17853,8 +17923,31 @@ impl DocumentView {
         add: bool,
     ) -> Result<DictionaryWordReport, String> {
         let word = Self::checked_dictionary_word(typed)?;
-        let _lock = self.dictionary_lock()?;
+        let lock = self.dictionary_lock()?;
+        if matches!(lock, DictionaryLock::Unavailable) {
+            // Strictly memory-only (Dot
+            // PR #66 P2): the word stands
+            // or leaves for this session,
+            // no persistence command runs
+            // uncoordinated, and the disk
+            // baseline is untouched so a
+            // later coordinated act carries
+            // the delta.
+            let standing_before = self.custom_dictionary_words().contains(&word);
+            if add {
+                wordcraft_engine::proof::add_word(&word);
+            } else {
+                wordcraft_engine::proof::remove_word(&word);
+            }
+            self.refresh_proofing_paint();
+            return Ok(DictionaryWordReport {
+                changed: standing_before != add,
+                word,
+                persistence: DictionaryPersistence::NotSaved,
+            });
+        }
         self.sync_dictionary_to_disk()?;
+        let pending = self.pending_dictionary_removals();
         let before_words = self.custom_dictionary_words();
         let standing_before = before_words.iter().any(|standing| standing == &word);
         if add && !standing_before && before_words.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
@@ -17924,6 +18017,12 @@ impl DocumentView {
                 }
             }
         };
+        for pending_word in &pending {
+            if !(add && *pending_word == word) {
+                wordcraft_engine::proof::remove_word(pending_word);
+            }
+        }
+        self.refresh_proofing_paint();
         self.note_dictionary_disk_words();
         Ok(DictionaryWordReport {
             word,

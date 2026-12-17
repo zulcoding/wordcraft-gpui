@@ -2062,3 +2062,132 @@ fn dictionary_act_refuses_while_another_instance_holds_the_lock() {
     v.remove_custom_dictionary_word(word).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn dictionary_unwritable_lock_sidecar_is_memory_only_no_disk_change() {
+    // Batch 49 (Dot PR #66 P2): a wired
+    // dictionary that is writable while
+    // its lock sidecar is not. The act
+    // must not save uncoordinated: it
+    // is strictly memory-only, reports
+    // NotSaved, and the file is
+    // byte-identical. Once the sidecar
+    // is writable again, the next
+    // coordinated act carries the delta.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqsidecaralphazz";
+    let beta = "zxqsidecarbetazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-sidecar-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, "").unwrap();
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let mut v = view("Body text");
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    let report = v.add_custom_dictionary_word(alpha).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(v.custom_dictionary_words().iter().any(|w| w == alpha));
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        "",
+        "no uncoordinated disk change"
+    );
+
+    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let report = v.add_custom_dictionary_word(beta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    for word in [alpha, beta] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} carried by the coordinated act: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn dictionary_failed_remove_survives_external_add_and_recovery() {
+    // Batch 49 (Dot PR #66 P2): pending
+    // removals are deltas too. Removing
+    // alpha while writes cannot land
+    // leaves alpha on disk and out of
+    // memory; an unrelated add in the
+    // same state must not restore it,
+    // and after another editor adds beta
+    // and writes recover, the next act
+    // saves beta+gamma without alpha.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqpendremovealphazz";
+    let beta = "zxqpendremovebetazz";
+    let gamma = "zxqpendremovegammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-pendrm-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    let mut v = view(&format!("A {alpha} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(squiggles(&mut v), 0, "alpha stands from the file");
+
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let report = v.remove_custom_dictionary_word(alpha).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(!v.custom_dictionary_words().iter().any(|w| w == alpha));
+    let report = v.add_custom_dictionary_word(beta).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        !v.custom_dictionary_words().iter().any(|w| w == alpha),
+        "unrelated add does not restore the pending removal"
+    );
+    assert!(v.custom_dictionary_words().iter().any(|w| w == beta));
+
+    // Writes recover; another editor has
+    // added beta to the file meanwhile.
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::SavedToFile,
+        "{report:?}"
+    );
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha stays removed after recovery: {saved:?}"
+    );
+    for word in [beta, gamma] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    assert!(squiggles(&mut v) >= 1, "alpha flagged again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
