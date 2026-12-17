@@ -2697,6 +2697,7 @@ struct DemoFixture {
     batch56: bool,
     batch57: bool,
     batch58: bool,
+    batch59: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2758,6 +2759,7 @@ fn demo_fixture(
     demo_batch56: bool,
     demo_batch57: bool,
     demo_batch58: bool,
+    demo_batch59: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2809,7 +2811,8 @@ fn demo_fixture(
             || demo_batch55
             || demo_batch56
             || demo_batch57
-            || demo_batch58)
+            || demo_batch58
+            || demo_batch59)
     {
         return None;
     }
@@ -2863,6 +2866,7 @@ fn demo_fixture(
         batch56: demo_batch56,
         batch57: demo_batch57,
         batch58: demo_batch58,
+        batch59: demo_batch59,
     })
 }
 
@@ -3666,6 +3670,19 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.apply_page_border_width(24);
         let _ = doc.apply_page_border_color(Some(0xC0_0000));
         let _ = doc.apply_page_border_side("bottom");
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch59 {
+        // Scripted evidence (screenshot):
+        // the standard page border box on
+        // the caret's section alone — the
+        // sample carries one section, so
+        // the themes panel opens over it
+        // in `Shell::new` with this section
+        // (1 of 1) Box checked beside the
+        // whole-document row (batch 59).
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.apply_page_borders_section(true);
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch48 {
@@ -6869,6 +6886,7 @@ impl Shell {
                 || f.batch56
                 || f.batch57
                 || f.batch58
+                || f.batch59
         }) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Themes))
         } else {
@@ -11145,6 +11163,39 @@ impl Shell {
                     format!("Applied page borders {label} to the whole document (Undo restores)")
                 } else {
                     format!("Page borders {label} already stand — nothing changed")
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Apply page borders to the caret's
+    /// section alone (batch 59): pin-gated,
+    /// so the section the row stated is the
+    /// section the click moves; the box or
+    /// none replaces that section's record
+    /// whole, every other section stands,
+    /// and the standing whole there is an
+    /// honest no-op.
+    fn themes_page_borders_section_click(&mut self, box_: bool) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let label = if box_ { "Box" } else { "None" };
+        let result = self
+            .doc
+            .borrow_mut()
+            .apply_page_borders_section(box_)
+            .map(|changed| {
+                if changed {
+                    format!(
+                        "Applied page borders {label} to this section alone \
+                         (Undo restores)"
+                    )
+                } else {
+                    format!(
+                        "Page borders {label} already stand on this section \
+                         — nothing changed"
+                    )
                 }
             });
         self.apply_links(result, true, true, true);
@@ -23440,6 +23491,91 @@ impl Render for Shell {
                                 ));
                             }
                             body = body.child(row);
+                            // Page borders on the
+                            // caret's section alone
+                            // (batch 59): the row
+                            // states which section
+                            // of how many, checked
+                            // only where that
+                            // section itself stands
+                            // at the standard box or
+                            // none — a uniform,
+                            // per-side, or inner
+                            // record there checks
+                            // neither and says so.
+                            // Either act replaces
+                            // that section's record
+                            // whole; every other
+                            // section stands.
+                            let mut row = div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child(format!(
+                                    "Page borders (this section, {} of {}):",
+                                    state.caret_section_index + 1,
+                                    state.caret_section_count
+                                )));
+                            for (index, (box_, name, aria)) in [
+                                (
+                                    true,
+                                    "Box",
+                                    "Apply the standard page border box to \
+                                     this section alone (one undo step; \
+                                     single line 1 pt, 24 pt from the page \
+                                     edge; every other section stands)",
+                                ),
+                                (
+                                    false,
+                                    "None",
+                                    "Remove page borders from this section \
+                                     alone (one undo step; every other \
+                                     section stands)",
+                                ),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let checked = matches!(
+                                    (box_, state.section_borders),
+                                    (true, PageBordersStanding::Box)
+                                        | (false, PageBordersStanding::None)
+                                );
+                                let label = if checked {
+                                    format!("✓ {name}")
+                                } else {
+                                    name.to_string()
+                                };
+                                row = row.child(
+                                    entry(
+                                        format!("themes-sectionborders-{index}"),
+                                        label,
+                                        aria.to_string(),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |s, _, window, cx| {
+                                            s.themes_page_borders_section_click(box_);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        },
+                                    )),
+                                );
+                            }
+                            if matches!(
+                                state.section_borders,
+                                PageBordersStanding::Uniform
+                                    | PageBordersStanding::Sides
+                                    | PageBordersStanding::Mixed
+                            ) {
+                                row = row.child(div().child(
+                                    "(this section's borders stand otherwise \
+                                     — neither button claims them)",
+                                ));
+                            }
+                            body = body.child(row);
                             // Page border style and
                             // width (batch 55): the
                             // uniform box's line,
@@ -29184,6 +29320,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH56"),
         env_flag_named("WC_DEMO_BATCH57"),
         env_flag_named("WC_DEMO_BATCH58"),
+        env_flag_named("WC_DEMO_BATCH59"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -29234,7 +29371,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH55")
             || env_flag_named("WC_DEMO_BATCH56")
             || env_flag_named("WC_DEMO_BATCH57")
-            || env_flag_named("WC_DEMO_BATCH58"))
+            || env_flag_named("WC_DEMO_BATCH58")
+            || env_flag_named("WC_DEMO_BATCH59"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -30501,7 +30639,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             None
         );
@@ -30512,7 +30650,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false
+                false, false, false,
             ),
             None
         );
@@ -30523,7 +30661,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false,
             ),
             None
         );
@@ -30534,7 +30672,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -30586,6 +30724,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             })
         );
         assert_eq!(
@@ -30594,7 +30733,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -30646,6 +30785,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             })
         );
         assert_eq!(
@@ -30654,7 +30794,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -30706,6 +30846,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             })
         );
         assert_eq!(
@@ -30714,7 +30855,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -30766,6 +30907,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             })
         );
         assert_eq!(
@@ -30774,7 +30916,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -30826,6 +30968,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             })
         );
     }
@@ -30946,6 +31089,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -31013,6 +31157,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -31118,6 +31263,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -31547,6 +31693,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             },
         );
         assert_eq!(
@@ -32483,7 +32630,7 @@ mod tests {
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -32535,6 +32682,7 @@ mod tests {
                 batch56: false,
                 batch57: false,
                 batch58: false,
+                batch59: false,
             })
         );
     }
@@ -32988,7 +33136,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -33026,7 +33174,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -33406,7 +33554,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -33848,7 +33996,7 @@ mod tests {
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -34180,7 +34328,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -34343,7 +34491,7 @@ mod tests {
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -34563,7 +34711,7 @@ mod tests {
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -35068,7 +35216,7 @@ mod tests {
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -35313,7 +35461,7 @@ mod tests {
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -35545,7 +35693,7 @@ mod tests {
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -35712,7 +35860,7 @@ mod tests {
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -35891,7 +36039,7 @@ mod tests {
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -36071,7 +36219,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -36238,7 +36386,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -36467,7 +36615,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -36604,7 +36752,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -36746,7 +36894,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -36894,7 +37042,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -37246,7 +37394,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -37599,7 +37747,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -37776,7 +37924,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -38026,7 +38174,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -38163,6 +38311,9 @@ mod tests {
             border_colors: Vec::new(),
             border_standing: None,
             border_sides: Vec::new(),
+            section_borders: PageBordersStanding::None,
+            caret_section_index: 0,
+            caret_section_count: 1,
             watermark: None,
             watermarks: Vec::new(),
             watermark_colors: Vec::new(),
@@ -38192,6 +38343,9 @@ mod tests {
             border_colors: Vec::new(),
             border_standing: None,
             border_sides: Vec::new(),
+            section_borders: PageBordersStanding::None,
+            caret_section_index: 0,
+            caret_section_count: 1,
             watermark: None,
             watermarks: Vec::new(),
             watermark_colors: Vec::new(),
@@ -38219,7 +38373,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -39393,6 +39547,116 @@ mod tests {
         assert_eq!(standing(cx), [false, true, true, true]);
     }
 
+    #[test]
+    fn batch59_fixture_arms_page_border_section_row() {
+        let fixture = DemoFixture {
+            batch59: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.themes().unwrap();
+        assert_eq!(state.page_borders, PageBordersStanding::Box);
+        assert_eq!(state.section_borders, PageBordersStanding::Box);
+        assert_eq!(
+            (state.caret_section_index, state.caret_section_count),
+            (0, 1),
+            "the sample's one section stands stated as such"
+        );
+    }
+
+    /// Batch 59 page border section row
+    /// through real GPUI dispatch: the
+    /// fixture panel stands over the box
+    /// on the sample's one section;
+    /// clicking None takes that section's
+    /// borders off, clicking Box lays it
+    /// back on that section alone, and a
+    /// stale click refuses. (The
+    /// multi-section consumer — lines on
+    /// one section's pages alone — is
+    /// pinned in the bridge test.)
+    #[gpui::test]
+    fn gpui_dispatch_page_border_section_row(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch59: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.themes_state.clone())
+                    .expect("themes captured")
+                    .expect("theme list stands")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        assert_eq!(state(cx).section_borders, PageBordersStanding::Box);
+        assert_eq!(state(cx).page_borders, PageBordersStanding::Box);
+        assert_eq!(
+            (state(cx).caret_section_index, state(cx).caret_section_count),
+            (0, 1)
+        );
+
+        // None is the second section
+        // button: this section's borders
+        // come off, and with the other
+        // section already bare the whole
+        // document stands none.
+        click(cx, "themes-sectionborders-1");
+        assert!(
+            status(cx).contains("Applied page borders None to this section alone"),
+            "section none status: {}",
+            status(cx)
+        );
+        assert_eq!(state(cx).section_borders, PageBordersStanding::None);
+        assert_eq!(state(cx).page_borders, PageBordersStanding::None);
+
+        // Box lays it back on this section
+        // alone.
+        click(cx, "themes-sectionborders-0");
+        assert!(
+            status(cx).contains("Applied page borders Box to this section alone"),
+            "section box status: {}",
+            status(cx)
+        );
+        assert_eq!(state(cx).section_borders, PageBordersStanding::Box);
+        assert_eq!(state(cx).page_borders, PageBordersStanding::Box);
+
+        // Stale panel: a section click
+        // refuses.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().apply_theme("Gallery").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            shell.themes_page_borders_section_click(false)
+        });
+        assert!(
+            status(cx).contains("changed since the panel opened"),
+            "stale section refuse: {}",
+            status(cx)
+        );
+        click(cx, "themes-reload");
+        assert_eq!(state(cx).current, "Gallery");
+        assert_eq!(state(cx).section_borders, PageBordersStanding::Box);
+    }
+
     /// Batch 39 heading honesty: the heading names
     /// the attached reference as stored, the
     /// auto-update flag, and the document style
@@ -39458,7 +39722,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -39660,7 +39924,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -40042,7 +40306,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -40978,7 +41242,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -41330,7 +41594,7 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);

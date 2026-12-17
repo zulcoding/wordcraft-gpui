@@ -280,6 +280,32 @@ pub struct ThemeState {
     /// the row, never offered and then
     /// refused.
     pub border_sides: Vec<BorderSideChoice>,
+    /// Page borders as they stand on the
+    /// caret's section alone (batch 59, the
+    /// engine `design.pageBorders` with
+    /// `applyTo: "section"`): the standard
+    /// box, no borders, one uniform box of
+    /// another line, a per-side record, or
+    /// inner borders beside the sides —
+    /// read off that section's own record,
+    /// never the whole document's standing
+    /// dressed as the section's. The
+    /// section row checks Box or None only
+    /// where that section itself stands so.
+    pub section_borders: PageBordersStanding,
+    /// Which section the caret stands in
+    /// (batch 59), zero-based, and how many
+    /// sections the document carries: the
+    /// section row states both ("section 2
+    /// of 3"), so a section act never reads
+    /// as a whole-document one. In a header
+    /// or footer it is the section the
+    /// engine's own section act would move
+    /// — the caret page's section — read
+    /// through the engine's own focus rule,
+    /// not reimplemented here.
+    pub caret_section_index: usize,
+    pub caret_section_count: usize,
     /// The document watermark as it stands
     /// (batch 52, engine `design.watermark`),
     /// or `None` for none. An imported or
@@ -458,29 +484,31 @@ pub struct PageColorChoice {
 }
 
 /// Page borders standing across every section
-/// (batch 51).
+/// (batch 51), or on the caret's section
+/// alone (batch 59, `section_borders`): the
+/// same words for the one record or the
+/// record every section shares.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PageBordersStanding {
     /// The standard box (single, 1 pt, 24 pt
-    /// from the page edge) on every section.
+    /// from the page edge) standing whole.
     Box,
-    /// No page borders on any section.
+    /// No page borders standing.
     #[default]
     None,
     /// One uniform box that is not the
-    /// standard one on every section
-    /// (batch 55): its style and width stand
-    /// in `border_standing`, checked where
-    /// the panel offers them.
+    /// standard one (batch 55): across
+    /// every section its style and width
+    /// stand in `border_standing`, checked
+    /// where the panel offers them.
     Uniform,
-    /// One per-side record on every
-    /// section (batch 58): the same sides
-    /// stand on each, no inner borders,
-    /// but no one line stands on all four
-    /// — some sides absent, differing, or
-    /// recorded invisible. The side row
-    /// checks the sides that paint; the
-    /// box buttons claim neither.
+    /// One per-side record (batch 58): no
+    /// inner borders, but no one line
+    /// stands on all four sides — some
+    /// absent, differing, or recorded
+    /// invisible. The side row checks the
+    /// sides that paint; the box buttons
+    /// claim neither.
     Sides,
     /// Anything else: sections whose
     /// border records differ, or inner
@@ -15933,6 +15961,23 @@ impl DocumentView {
                     | u32::from(entry.3[0].2),
             })
             .collect();
+        // The caret's section (batch 59), read
+        // through the engine's own focus rule
+        // so the section row states — and a
+        // section act moves — the very section
+        // the engine command would: in a
+        // header or footer that is the caret
+        // page's section, not the section the
+        // story's block index would name.
+        let caret_section_index = self.caret_section_index();
+        let caret_section_count = self.session.doc.sections().len();
+        let section_borders = Self::section_borders_standing(
+            self.session
+                .doc
+                .sections()
+                .get(caret_section_index)
+                .and_then(|(_, section)| section.page_borders),
+        );
         let settings = &self.session.doc.settings;
         // The uniform box as it stands, read
         // once: it states the row, and it
@@ -16035,6 +16080,9 @@ impl DocumentView {
                     enabled: border_sides_enabled,
                 })
                 .collect(),
+            section_borders,
+            caret_section_index,
+            caret_section_count,
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
                 text: wm.text.clone(),
                 diagonal: wm.diagonal,
@@ -16123,6 +16171,112 @@ impl DocumentView {
             PageBordersStanding::Sides
         } else {
             PageBordersStanding::Mixed
+        }
+    }
+
+    /// Which section the caret stands in
+    /// (batch 59), zero-based, by the
+    /// engine's own focus rule
+    /// (`section_end_of_focus` — the very
+    /// section its `applyTo: "section"`
+    /// page-border act moves, header and
+    /// footer carets included), never a
+    /// second rule here that could name
+    /// another section than the act moves.
+    fn caret_section_index(&mut self) -> usize {
+        let end = wordcraft_engine::cmd::page::section_end_of_focus(&mut self.session);
+        self.session
+            .doc
+            .sections()
+            .iter()
+            .position(|(section_end, _)| *section_end == end)
+            .unwrap_or(0)
+    }
+
+    /// Page borders as one section's own
+    /// record stands (batch 59): the
+    /// standard box, no record, one uniform
+    /// line on all four sides, a per-side
+    /// record, or inner borders beside the
+    /// sides. An empty record and a
+    /// recorded line that paints nothing
+    /// stand as they do across the whole
+    /// document — per-side and uniform
+    /// alike — never dressed as None or
+    /// the box they do not paint.
+    fn section_borders_standing(
+        record: Option<wordcraft_engine::doc::props::Borders>,
+    ) -> PageBordersStanding {
+        use wordcraft_engine::doc::props::{Border, BorderStyle, Borders};
+        let Some(borders) = record else {
+            return PageBordersStanding::None;
+        };
+        if borders
+            == Borders::box_(Border {
+                style: BorderStyle::Single,
+                width: 1.0,
+                color: None,
+                space: 24.0,
+            })
+        {
+            return PageBordersStanding::Box;
+        }
+        if borders.between.is_some() || borders.inside_v.is_some() {
+            return PageBordersStanding::Mixed;
+        }
+        let sides = [borders.top, borders.left, borders.bottom, borders.right];
+        let uniform = sides[0].is_some_and(|line| {
+            sides.iter().all(|side| {
+                side.is_some_and(|side| {
+                    side.style == line.style
+                        && side.width.to_bits() == line.width.to_bits()
+                        && side.color == line.color
+                        && side.space.to_bits() == line.space.to_bits()
+                })
+            })
+        });
+        if uniform {
+            PageBordersStanding::Uniform
+        } else {
+            PageBordersStanding::Sides
+        }
+    }
+
+    /// Whether two border records stand bit
+    /// for bit alike (batch 59): every
+    /// side and inner border, NaN width or
+    /// space included — the hold a section
+    /// act is kept to on the sections it
+    /// does not move, where record equality
+    /// alone would call the same hostile
+    /// record moved.
+    fn same_border_record(
+        a: &Option<wordcraft_engine::doc::props::Borders>,
+        b: &Option<wordcraft_engine::doc::props::Borders>,
+    ) -> bool {
+        let same_line =
+            |x: &Option<wordcraft_engine::doc::props::Border>,
+             y: &Option<wordcraft_engine::doc::props::Border>| match (x, y) {
+                (None, None) => true,
+                (Some(x), Some(y)) => {
+                    x.style == y.style
+                        && x.width.to_bits() == y.width.to_bits()
+                        && x.color == y.color
+                        && x.space.to_bits() == y.space.to_bits()
+                }
+                _ => false,
+            };
+        match (a, b) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                same_line(&a.top, &b.top)
+                    && same_line(&a.left, &b.left)
+                    && same_line(&a.bottom, &b.bottom)
+                    && same_line(&a.right, &b.right)
+                    && same_line(&a.between, &b.between)
+                    && same_line(&a.inside_v, &b.inside_v)
+            }
+            _ => false,
         }
     }
 
@@ -16796,6 +16950,119 @@ impl DocumentView {
             return Err("the engine applied the page borders but they do not stand \
                  across every section as the act left them, or the theme \
                  moved beside them — reload the panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
+    /// Apply page borders to the caret's
+    /// section alone (batch 59, engine
+    /// `design.pageBorders` with
+    /// `applyTo: "section"`): the standard
+    /// box (single, 1 pt, automatic colour,
+    /// 24 pt from the page edge) on that
+    /// section, or no page borders on it —
+    /// every other section's record stands
+    /// exactly as it stood, bit for bit, so
+    /// the act can lay a box on one section
+    /// of a mixed document, or take one
+    /// section's borders off, without
+    /// replacing the whole document's as
+    /// the whole-document act does. Which
+    /// section is the caret's is the
+    /// engine's own focus rule, header and
+    /// footer carets included, and the row
+    /// states it ("section 2 of 3") beside
+    /// the buttons. The standing whole on
+    /// that section is an honest no-op
+    /// keeping redo; a per-side, uniform,
+    /// or inner record on it is replaced
+    /// whole, as the row states. One undo
+    /// step, held after the act to that
+    /// section standing as left, the other
+    /// sections unmoved, and the theme
+    /// unmoved; a protected document
+    /// refuses through the engine guard;
+    /// the selection does not move. The
+    /// layout draws the box on that
+    /// section's pages alone, so the scene
+    /// lines stand where the act put them —
+    /// and nowhere else.
+    pub fn apply_page_borders_section(&mut self, box_: bool) -> Result<bool, String> {
+        use wordcraft_engine::doc::props::{Border, BorderStyle, Borders};
+        let state = self.themes()?;
+        let index = self.caret_section_index();
+        let before: Vec<Option<Borders>> = self
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(_, section)| section.page_borders)
+            .collect();
+        let expected = box_.then(|| {
+            Borders::box_(Border {
+                style: BorderStyle::Single,
+                width: 1.0,
+                color: None,
+                space: 24.0,
+            })
+        });
+        // The standing whole on this section
+        // is judged here, bit for bit, before
+        // dispatch (Dot PR #76 P2): the
+        // engine's own no-op judgement
+        // compares the last section with
+        // ordinary equality, so an unchanged
+        // non-finite record on another
+        // section (a NaN width standing in
+        // memory) compares unequal to itself
+        // and a dispatched no-op would
+        // consume redo as a spurious edit.
+        // A protected document still
+        // dispatches, so its refusal stands
+        // exactly as the engine guard gives
+        // it.
+        if self.session.doc.settings.protection.is_none()
+            && before
+                .get(index)
+                .is_some_and(|record| Self::same_border_record(record, &expected))
+        {
+            return Ok(false);
+        }
+        let changed = self.design_act(
+            "design.pageBorders",
+            serde_json::json!({
+                "kind": if box_ { "box" } else { "none" },
+                "applyTo": "section",
+            }),
+        )?;
+        let now = self.themes()?;
+        let sections = self.session.doc.sections();
+        let stands = sections.len() == before.len()
+            && sections.iter().enumerate().all(|(at, (_, section))| {
+                if at == index {
+                    Self::same_border_record(&section.page_borders, &expected)
+                } else {
+                    Self::same_border_record(&section.page_borders, &before[at])
+                }
+            });
+        if !stands
+            || now.caret_section_index != index
+            || now.section_borders
+                != if box_ {
+                    PageBordersStanding::Box
+                } else {
+                    PageBordersStanding::None
+                }
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine applied the page borders to the caret's \
+                 section but they do not stand there as the act left them, \
+                 another section moved beside them, or the theme moved — \
+                 reload the panel"
                 .into());
         }
         Ok(changed)
