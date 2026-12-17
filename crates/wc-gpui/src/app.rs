@@ -23524,13 +23524,17 @@ impl Render for Shell {
                                             // (Dot PR #73
                                             // P3): no act,
                                             // and no focus
-                                            // transfer
-                                            // either — a
-                                            // keyboard-
-                                            // focused
-                                            // neighbour
-                                            // keeps its
-                                            // focus.
+                                            // transfer to
+                                            // the panel
+                                            // either — the
+                                            // button keeps
+                                            // whatever
+                                            // focus GPUI
+                                            // landed on
+                                            // it, so its
+                                            // unavailable
+                                            // reason stays
+                                            // discoverable.
                                             if enabled {
                                                 s.themes_page_border_width_click(
                                                     eighths,
@@ -38661,10 +38665,13 @@ mod tests {
         // the second offered): the click is
         // a true no-op — no refusal status,
         // no revision, the box unmoved, and
-        // no focus transfer either (Dot
-        // PR #73 P3): the document keeps the
-        // focus it held, the panel does not
-        // take it.
+        // no focus transfer to the panel
+        // either (Dot PR #73 P3). The button
+        // itself stays focusable, so its
+        // unavailable reason stays
+        // discoverable, and GPUI lands the
+        // click focus on it as on any panel
+        // button; the handler adds nothing.
         let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
         let links_focus = view.read_with(cx, |shell, _| shell.links_focus.clone());
         cx.update(|window, cx| window.focus(&doc_focus, cx));
@@ -38676,10 +38683,6 @@ mod tests {
         let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
         let before = status(cx);
         click(cx, "themes-border-width-1");
-        assert!(
-            cx.update(|window, _| doc_focus.is_focused(window)),
-            "disabled width leaves focus where it stood"
-        );
         assert!(
             !cx.update(|window, _| links_focus.is_focused(window)),
             "disabled width does not take panel focus"
