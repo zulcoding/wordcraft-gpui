@@ -1815,6 +1815,35 @@ pub struct DocumentPropertyEdit {
     pub category: String,
 }
 
+/// Document statistics (batch 35, engine
+/// `review.wordCount`): Word's Word Count dialog
+/// numbers. `words`, `characters` (no spaces),
+/// `characters_with_spaces`, and `paragraphs`
+/// describe the selection when `selection` stands —
+/// a text selection counts itself — and the whole
+/// counted document otherwise; a selected picture,
+/// shape, or text box is not a text selection and
+/// counts the document, like Word. `pages` and
+/// `lines` always describe the whole counted
+/// document (the engine lays out whole stories;
+/// there is no honest selection line count to
+/// show). `include_text_boxes` is the engine's
+/// standing preference: on (the default) the count
+/// covers the body plus its text boxes, footnotes,
+/// and endnotes; off, the body alone. Headers,
+/// footers, and comments never count.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocumentStatistics {
+    pub pages: usize,
+    pub words: usize,
+    pub characters: usize,
+    pub characters_with_spaces: usize,
+    pub paragraphs: usize,
+    pub lines: usize,
+    pub include_text_boxes: bool,
+    pub selection: bool,
+}
+
 /// A citation and bibliography style (batch 26),
 /// exactly the engine's twelve `references.citationStyle`
 /// styles in picker order — an enum, never a string the
@@ -2775,6 +2804,112 @@ impl DocumentView {
     /// a recount is deferred. `None` before the first count.
     pub fn last_word_count(&self) -> Option<usize> {
         self.word_count_cache.map(|(_, count)| count)
+    }
+
+    /// Insert a text box holding `text` at the
+    /// caret (engine `insert.textBox`, batch 35):
+    /// the statistics fixture and tests need a box
+    /// whose words the include preference can
+    /// count or exclude, and the shell has no
+    /// JSON of its own to run the command with.
+    /// Undoable; the protected guard applies.
+    pub fn insert_text_box(&mut self, text: &str) -> Result<(), String> {
+        self.run("insert.textBox", serde_json::json!({ "text": text }))?;
+        Ok(())
+    }
+
+    /// Document statistics (batch 35): run the
+    /// engine's pure `review.wordCount` and parse
+    /// its answer strictly — a missing or mistyped
+    /// field is an error, never a quiet zero the
+    /// panel would present as a count. Reading
+    /// mutates nothing: no undo step, no dirty
+    /// flag, no revision bump.
+    pub fn document_statistics(&mut self) -> Result<DocumentStatistics, String> {
+        self.statistics(None)
+    }
+
+    /// Flip the include-text-boxes preference
+    /// (batch 35) and recount: the engine stores it
+    /// as its standing `count_notes` preference, so
+    /// the status-bar word count follows the same
+    /// choice, like Word's checkbox. It is a
+    /// preference, not an edit — no undo step and
+    /// no dirty flag — but the bridge's cached
+    /// status-bar count describes the old scope,
+    /// so it is dropped rather than shown stale
+    /// under the new one.
+    pub fn set_statistics_include_text_boxes(
+        &mut self,
+        include: bool,
+    ) -> Result<DocumentStatistics, String> {
+        let stats = self.statistics(Some(include));
+        // Dropped even on failure: the engine sets
+        // the preference before counting, so a
+        // failed recount may still have moved it.
+        self.word_count_cache = None;
+        stats
+    }
+
+    fn statistics(
+        &mut self,
+        include_text_boxes: Option<bool>,
+    ) -> Result<DocumentStatistics, String> {
+        // The scope the engine will count, decided
+        // before the command runs: a collapsed caret
+        // or a selected drawing object counts the
+        // document; any other selection counts
+        // itself. Mirrors the engine's own condition
+        // (`object_selection` is not public), so the
+        // panel's label and the numbers cannot
+        // disagree about what was counted.
+        let selection = !self.session.sel.is_collapsed() && !self.drawing_object_selected();
+        let params = match include_text_boxes {
+            Some(include) => serde_json::json!({ "includeTextBoxes": include }),
+            None => serde_json::json!({}),
+        };
+        let value = self.run("review.wordCount", params)?;
+        let count = |field: &str| -> Result<usize, String> {
+            value
+                .get(field)
+                .and_then(serde_json::Value::as_u64)
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or_else(|| format!("engine word count omitted {field}"))
+        };
+        Ok(DocumentStatistics {
+            pages: count("pages")?,
+            words: count("words")?,
+            characters: count("characters")?,
+            characters_with_spaces: count("charactersWithSpaces")?,
+            paragraphs: count("paragraphs")?,
+            lines: count("lines")?,
+            include_text_boxes: value
+                .get("includeTextBoxes")
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| "engine word count omitted includeTextBoxes".to_string())?,
+            selection,
+        })
+    }
+
+    /// Whether the selection is exactly one drawing
+    /// object (picture, shape, text box) — the
+    /// engine's `object_selection` condition,
+    /// mirrored: same story and paragraph, spanning
+    /// exactly the object marker, and the object
+    /// there is a drawing.
+    fn drawing_object_selected(&self) -> bool {
+        let (a, b) = self.session.sel.ordered();
+        if a.story != b.story
+            || a.path != b.path
+            || b.off != a.off + wordcraft_engine::doc::para::OBJ.len_utf8()
+        {
+            return false;
+        }
+        self.session
+            .doc
+            .para_at(&a)
+            .and_then(|para| para.object_at(a.off))
+            .is_some_and(|object| object.is_drawing())
     }
 
     /// Extracted scene for a page (Arc-cached per paint
@@ -14878,6 +15013,14 @@ mod navigation_tests;
 /// `.docx` round-trip.
 #[cfg(test)]
 mod properties_tests;
+
+/// Batch 35 statistics tests: whole-document and
+/// selection counts, the include-text-boxes
+/// preference (text boxes and notes, cache
+/// invalidation, no dirty/undo), object-selection
+/// scope, CJK counting.
+#[cfg(test)]
+mod statistics_tests;
 
 #[cfg(test)]
 mod tests {

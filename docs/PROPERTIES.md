@@ -107,11 +107,13 @@ on recheck.
 - The fields are one line: an existing multi-line
   comments value is preserved on Apply, but line
   breaks cannot be typed or seen whole in the field.
-- No document statistics (pages / words / sections),
-  version history, or compare in this panel — those
-  are their own surfaces (`file.info`,
-  `file.versions`, `review.compare` in the engine),
-  not claimed here.
+- No document statistics, version history, or
+  compare in this panel — statistics shipped as
+  their own panel in batch 35
+  (`docs/STATISTICS.md`); version history and
+  compare are their own surfaces
+  (`file.versions`, `review.compare` in the
+  engine), not claimed here.
 - Properties are not tracked changes: applying them
   with Track Changes on records no revision, as in
   Word.
