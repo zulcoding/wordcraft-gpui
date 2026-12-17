@@ -16999,13 +16999,6 @@ impl DocumentView {
             .iter()
             .map(|(_, section)| section.page_borders)
             .collect();
-        let changed = self.design_act(
-            "design.pageBorders",
-            serde_json::json!({
-                "kind": if box_ { "box" } else { "none" },
-                "applyTo": "section",
-            }),
-        )?;
         let expected = box_.then(|| {
             Borders::box_(Border {
                 style: BorderStyle::Single,
@@ -17014,6 +17007,35 @@ impl DocumentView {
                 space: 24.0,
             })
         });
+        // The standing whole on this section
+        // is judged here, bit for bit, before
+        // dispatch (Dot PR #76 P2): the
+        // engine's own no-op judgement
+        // compares the last section with
+        // ordinary equality, so an unchanged
+        // non-finite record on another
+        // section (a NaN width standing in
+        // memory) compares unequal to itself
+        // and a dispatched no-op would
+        // consume redo as a spurious edit.
+        // A protected document still
+        // dispatches, so its refusal stands
+        // exactly as the engine guard gives
+        // it.
+        if self.session.doc.settings.protection.is_none()
+            && before
+                .get(index)
+                .is_some_and(|record| Self::same_border_record(record, &expected))
+        {
+            return Ok(false);
+        }
+        let changed = self.design_act(
+            "design.pageBorders",
+            serde_json::json!({
+                "kind": if box_ { "box" } else { "none" },
+                "applyTo": "section",
+            }),
+        )?;
         let now = self.themes()?;
         let sections = self.session.doc.sections();
         let stands = sections.len() == before.len()

@@ -3443,6 +3443,94 @@ fn page_borders_section_moves_the_caret_section_alone() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 
+    // Dot PR #76 P2: a standing section
+    // act is a no-op even where another
+    // section carries an unchanged
+    // non-finite record — the engine's
+    // equality would call the last
+    // section's NaN width moved and a
+    // dispatched no-op would consume the
+    // seeded redo as a spurious edit.
+    let mut hostile = view("Front section.\nBody section.");
+    hostile.nav("caret.paraDown", false).unwrap();
+    hostile
+        .run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    hostile.nav("caret.docStart", false).unwrap();
+    let end = hostile.session.doc.sections()[1].0;
+    let nan_record = Borders::box_(Border {
+        style: BorderStyle::Single,
+        width: f32::NAN,
+        color: None,
+        space: 24.0,
+    });
+    hostile.session.doc.section_mut(end).page_borders = Some(nan_record);
+    assert!(hostile.apply_page_color(Some(0xFF_F2CC)).unwrap());
+    hostile.undo().unwrap();
+    assert!(hostile.can_redo(), "redo seeded beside the NaN record");
+    let revision = hostile.content_revision();
+    assert!(
+        !hostile.apply_page_borders_section(false).unwrap(),
+        "None already stands on the caret section: a no-op"
+    );
+    assert_eq!(hostile.content_revision(), revision);
+    assert!(hostile.can_redo(), "the no-op keeps the seeded redo");
+    let record = hostile.session.doc.sections()[1]
+        .1
+        .page_borders
+        .expect("record stands");
+    assert_eq!(
+        record.top.map(|line| line.width.to_bits()),
+        Some(f32::NAN.to_bits()),
+        "the other section's NaN record stands bit for bit"
+    );
+    hostile.redo().unwrap();
+    assert_eq!(hostile.themes().unwrap().page_color, Some(0xFF_F2CC));
+
+    // Dot PR #76 P3: a caret in a header
+    // the two sections share, on the
+    // second section's page, names the
+    // second section — never the first
+    // section that owns the shared story
+    // — and a section act there moves
+    // the second section alone.
+    let mut headed = view("Front section.\nBody section.");
+    headed.nav("caret.paraDown", false).unwrap();
+    headed
+        .run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    headed.nav("caret.docStart", false).unwrap();
+    headed.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    headed.insert_text("Shared head").unwrap();
+    headed.close_header_footer().unwrap();
+    headed.nav("caret.docEnd", false).unwrap();
+    headed.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(
+        headed.header_footer_kind(),
+        Some(HeaderFooterKind::Header),
+        "the caret stands in the shared header"
+    );
+    let state = headed.themes().unwrap();
+    assert_eq!(
+        (state.caret_section_index, state.caret_section_count),
+        (1, 2),
+        "the row reads the caret page's section, 2 of 2"
+    );
+    assert!(headed.apply_page_borders_section(true).unwrap());
+    assert_eq!(
+        headed.session.doc.sections()[0].1.page_borders,
+        None,
+        "the first section stands unmoved"
+    );
+    assert!(
+        headed.session.doc.sections()[1].1.page_borders.is_some(),
+        "the box lands on the second section alone"
+    );
+    assert_eq!(
+        headed.themes().unwrap().section_borders,
+        PageBordersStanding::Box
+    );
+
     // A protected document refuses a
     // section act with nothing changed —
     // over a seeded redo entry (Dot

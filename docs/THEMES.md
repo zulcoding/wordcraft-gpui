@@ -423,7 +423,15 @@ stands at the click.
   without the whole-document act
   replacing every section. The
   standing whole on that section is
-  a no-op keeping redo; each real
+  a no-op keeping redo — judged bit
+  for bit before dispatch, so an
+  unchanged non-finite record on
+  another section cannot turn it
+  into a spurious edit that consumes
+  redo (Dot PR #76 P2) — and a caret
+  in a header two sections share
+  names the caret page's section
+  (pinned, section 2 of 2); each real
   act is one undo step, and the
   scene lines stand on that
   section's pages alone (pinned
