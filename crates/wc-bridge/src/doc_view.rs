@@ -5,7 +5,7 @@
 //! runs engine commands through here.
 
 use std::collections::{HashMap, HashSet};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -582,10 +582,10 @@ pub struct AutoCorrectExceptionRow {
 /// list in the engine's sorted order, and both
 /// exception lists. Read from the session's
 /// own preferences — the engine keeps them
-/// per user in the session, and this frontend
-/// does not persist them yet, so they live in
-/// this session only and are gone when it
-/// ends, in no file and not in the document.
+/// per user in the session, and the host
+/// persists the whole record between runs
+/// (batch 42; see [`Preferences`]). They
+/// stand in no document.
 /// Reading mutates nothing: no revision bump,
 /// no dirty flag, no undo step, and a
 /// protected document still lists.
@@ -656,6 +656,250 @@ pub struct AutoCorrectExceptionReport {
     pub built_in: bool,
     pub restored_built_in: bool,
     pub already_standing: bool,
+}
+
+/// The engine's whole per-user preferences
+/// (batch 42): the frontend saves and restores
+/// them between runs, as the engine expects.
+/// The AutoCorrect panel is the only panel
+/// that claims persistence so far; the whole
+/// record round-trips so no other preference
+/// standing in the session is dropped by an
+/// AutoCorrect save, and no other panel's
+/// wording claims it saves.
+pub type Preferences = wordcraft_engine::Prefs;
+
+/// Largest preferences file read or written
+/// (batch 42): a file past this is treated as
+/// damaged rather than parsed, and a save
+/// that would pass it refuses before touching
+/// the standing file, so the frontend never
+/// writes a file it would refuse to read
+/// back. Ordinary preferences — even
+/// thousands of AutoCorrect entries — stand
+/// far below it.
+pub const MAX_PREFERENCES_BYTES: u64 = 16 * 1024 * 1024;
+
+/// What loading the preferences file found
+/// (batch 42). `Missing` and `Unusable` both
+/// leave the caller on the engine defaults:
+/// a missing file is the ordinary first run
+/// (the first save creates it), while an
+/// unusable one — corrupt, oversized, or
+/// unreadable — is named with its reason and
+/// must not be silently overwritten, because
+/// the standing file may still hold the
+/// user's preferences in a form a person can
+/// repair. Loading never creates, truncates,
+/// or rewrites the file.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PreferencesLoad {
+    /// The file stood and parsed; these
+    /// preferences, with the AutoCorrect lists
+    /// cleaned by the engine's own rule.
+    Loaded(Preferences),
+    /// No file stood (or it stood empty):
+    /// the engine defaults, and saving may
+    /// create the file.
+    Missing(Preferences),
+    /// A file stood but could not be used:
+    /// the reason, for the status bar. The
+    /// caller runs on defaults for this
+    /// session and does not save over it.
+    Unusable(String),
+}
+
+/// Load preferences from `path` (batch 42):
+/// the whole engine `Prefs` record as JSON,
+/// with the AutoCorrect lists passed through
+/// the engine's `cleaned()` validation, so a
+/// damaged or hostile saved value cannot
+/// carry duplicate, overlong, or unbounded
+/// entries into the session. A missing or
+/// empty file is `Missing` defaults; a
+/// corrupt, oversized, or unreadable file is
+/// `Unusable` with the reason — never a
+/// crash, never a partial record dressed as
+/// the whole, and the file itself stands
+/// untouched either way. The size cap is
+/// checked before and during the read, so a
+/// file growing under the read cannot pass
+/// it. A UTF-8 byte-order mark is tolerated,
+/// as editors add one.
+pub fn load_preferences(path: &Path) -> PreferencesLoad {
+    let unusable = |reason: String| PreferencesLoad::Unusable(reason);
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return PreferencesLoad::Missing(Preferences::default());
+        }
+        Err(e) => {
+            return unusable(format!(
+                "preferences file {} cannot be read: {e}",
+                path.display()
+            ));
+        }
+    };
+    if let Ok(meta) = file.metadata()
+        && meta.len() > MAX_PREFERENCES_BYTES
+    {
+        return unusable(format!(
+            "preferences file {} is {} bytes, larger than the \
+             {MAX_PREFERENCES_BYTES}-byte limit — it was not read",
+            path.display(),
+            meta.len()
+        ));
+    }
+    let mut bytes = Vec::new();
+    if let Err(e) = file
+        .by_ref()
+        .take(MAX_PREFERENCES_BYTES + 1)
+        .read_to_end(&mut bytes)
+    {
+        return unusable(format!(
+            "preferences file {} cannot be read: {e}",
+            path.display()
+        ));
+    }
+    if bytes.len() as u64 > MAX_PREFERENCES_BYTES {
+        return unusable(format!(
+            "preferences file {} is larger than the \
+             {MAX_PREFERENCES_BYTES}-byte limit — it was not read",
+            path.display()
+        ));
+    }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
+    if bytes.iter().all(|b| b.is_ascii_whitespace()) {
+        return PreferencesLoad::Missing(Preferences::default());
+    }
+    match serde_json::from_slice::<Preferences>(bytes) {
+        Ok(mut prefs) => {
+            prefs.autocorrect = prefs.autocorrect.cleaned();
+            PreferencesLoad::Loaded(prefs)
+        }
+        Err(e) => unusable(format!(
+            "preferences file {} is damaged and was not used: {e}",
+            path.display()
+        )),
+    }
+}
+
+/// Save preferences to `path` (batch 42):
+/// the whole engine `Prefs` record as JSON,
+/// AutoCorrect lists cleaned first, written
+/// to a fresh temporary file beside the
+/// target and renamed over it, so a crash or
+/// a failed write never leaves a torn
+/// preferences file — the standing file is
+/// either wholly the old record or wholly
+/// the new one. Parent folders are created.
+/// A record that would pass the read cap
+/// refuses before anything is touched. The
+/// written file is read back and held
+/// against the record saved: success is
+/// claimed only for preferences that stand
+/// in the file as saved. On any failure the
+/// temporary file is removed and the reason
+/// returned — the caller must say the change
+/// was not saved, never claim it persisted.
+pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> {
+    let mut cleaned = prefs.clone();
+    cleaned.autocorrect = cleaned.autocorrect.cleaned();
+    let mut text = serde_json::to_string_pretty(&cleaned).map_err(|e| {
+        format!(
+            "preferences for {} could not be written: {e}",
+            path.display()
+        )
+    })?;
+    text.push('\n');
+    if text.len() as u64 > MAX_PREFERENCES_BYTES {
+        return Err(format!(
+            "preferences for {} would be {} bytes, larger than the \
+             {MAX_PREFERENCES_BYTES}-byte limit — nothing was written",
+            path.display(),
+            text.len()
+        ));
+    }
+    let Some(file_name) = path.file_name() else {
+        return Err(format!(
+            "preferences path {} names no file — nothing was written",
+            path.display()
+        ));
+    };
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "preferences folder {} cannot be created: {e}",
+                parent.display()
+            )
+        })?;
+    }
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+    let mut tmp = None;
+    for _ in 0..16 {
+        let mut name = file_name.to_os_string();
+        name.push(format!(
+            ".tmp-{}-{}",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+        ));
+        let candidate = path.with_file_name(name);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // Preferences can carry folder paths
+            // the user chose; keep the file theirs.
+            options.mode(0o600);
+        }
+        match options.open(&candidate) {
+            Ok(file) => {
+                tmp = Some((candidate, file));
+                break;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "preferences file {} cannot be written: {e}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    let Some((tmp_path, mut tmp_file)) = tmp else {
+        return Err(format!(
+            "preferences file {} cannot be written: no temporary \
+             file name stood free beside it",
+            path.display()
+        ));
+    };
+    let written = tmp_file
+        .write_all(text.as_bytes())
+        .and_then(|()| tmp_file.sync_all());
+    drop(tmp_file);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "preferences file {} cannot be written: {e}",
+            path.display()
+        ));
+    }
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!(
+            "preferences file {} cannot be replaced: {e}",
+            path.display()
+        ));
+    }
+    match load_preferences(path) {
+        PreferencesLoad::Loaded(standing) if standing == cleaned => Ok(()),
+        _ => Err(format!(
+            "preferences file {} was written but could not be read \
+             back as saved",
+            path.display()
+        )),
+    }
 }
 
 /// An AutoCorrect command's answer, parsed
@@ -13910,13 +14154,51 @@ impl DocumentView {
         }
     }
 
+    /// The session's whole preferences as they
+    /// stand (batch 42), for the host to save
+    /// with [`save_preferences`] after an act
+    /// that changed them, and to carry into the
+    /// next document the shell opens — the
+    /// options are the user's, not the
+    /// document's, so opening a document must
+    /// not reset them. Reading mutates nothing.
+    pub fn preferences_snapshot(&self) -> Preferences {
+        self.session.prefs.clone()
+    }
+
+    /// Restore whole preferences into this
+    /// session (batch 42): the host loads them
+    /// once at startup, before the first
+    /// document is shown, and carries the
+    /// standing record into each document
+    /// opened after. The AutoCorrect lists are
+    /// cleaned by the engine's own rule, so a
+    /// record that did not come through
+    /// [`load_preferences`] still cannot carry
+    /// duplicate or overlong entries in. The
+    /// live check-spelling flag follows the
+    /// record, as the engine keeps the two in
+    /// step. Paint-only: the layout refreshes
+    /// (markup and proofing paint from the
+    /// record) and the paint generation bumps,
+    /// but no document edit is booked — no
+    /// dirty flag, no content-revision bump,
+    /// no undo step.
+    pub fn restore_preferences(&mut self, mut prefs: Preferences) {
+        prefs.autocorrect = prefs.autocorrect.cleaned();
+        self.session.view.proofing = prefs.check_spelling;
+        self.session.prefs = prefs;
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+    }
+
     /// AutoCorrect options for the panel (batch
     /// 41): read from the session's own
     /// preferences, where the engine keeps them
-    /// per user. This frontend does not persist
-    /// preferences yet, so the options live in
-    /// this session only — the panel states it
-    /// rather than implying they are saved.
+    /// per user. The host persists the whole
+    /// record between runs (batch 42) and the
+    /// panel states whether saving stands
+    /// active, rather than implying it.
     /// Reading mutates nothing and a protected
     /// document still lists: the options are
     /// not the document's. A preference list
@@ -14254,8 +14536,8 @@ impl DocumentView {
     /// document not marked changed, a protected
     /// document no bar (the options are the
     /// user's session preferences, not the
-    /// document's, and they live in this
-    /// session only).
+    /// document's; the host saves the record
+    /// after the act, batch 42).
     pub fn set_autocorrect_option(
         &mut self,
         option: AutoCorrectOption,
@@ -18142,6 +18424,19 @@ mod building_blocks_tests;
 /// and stops when switched off.
 #[cfg(test)]
 mod autocorrect_tests;
+
+/// Batch 42 preferences tests: the whole
+/// engine record round-trips exactly through
+/// a temporary file, a simulated restart
+/// restores a custom AutoCorrect entry,
+/// corrupt / oversized / unreadable files
+/// fall back to defaults named and untouched,
+/// a failed save is honest and leaves no torn
+/// file, hostile saved lists are cleaned,
+/// and load/restore book no dirty flag,
+/// revision, or undo step.
+#[cfg(test)]
+mod preferences_tests;
 
 #[cfg(test)]
 mod tests {
