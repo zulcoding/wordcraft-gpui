@@ -2216,6 +2216,12 @@ fn dictionary_pending_remove_survives_external_add_while_write_fails() {
     std::fs::create_dir_all(&dir).unwrap();
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    // The lock sidecar exists and stays
+    // writable, so acts are coordinated;
+    // only the dictionary write fails.
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
     let mut v = view(&format!("A {alpha} here."));
     v.wire_custom_dictionary(&dict).unwrap();
 
