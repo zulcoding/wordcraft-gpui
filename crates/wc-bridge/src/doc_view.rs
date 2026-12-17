@@ -343,9 +343,12 @@ impl BuildingBlockWhere {
 /// re-verified against the lists as they stand
 /// when it lands. A name may stand twice in a
 /// document gallery (an imported glossary can
-/// carry duplicates): the rows stand as listed
-/// and the acts name the ambiguity instead of
-/// hiding it.
+/// carry duplicates): the rows stand as listed,
+/// and only the first entry of a duplicated
+/// name may act — the engine targets by name,
+/// so a later duplicate (or one identical to
+/// another row) refuses rather than silently
+/// inserting or deleting the first instead.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BuildingBlockRow {
     pub name: String,
@@ -13353,7 +13356,11 @@ impl DocumentView {
     /// save, refuses before any command runs.
     /// Saving over a name already standing in
     /// that store replaces its content, and the
-    /// report says it replaced. A document save
+    /// report says it replaced. A new name into
+    /// a store already at the panel's list limit
+    /// refuses before any command runs, so the
+    /// save can never land and then lock the
+    /// lists it overflowed. A document save
     /// is one undo step and marks the document
     /// changed; a session save is neither — it
     /// lives in this session only and is gone
@@ -13376,11 +13383,33 @@ impl DocumentView {
                 .into());
         }
         let before = self.building_blocks_state(gallery)?;
-        let replaced = if in_document {
-            before.document.iter().any(|row| row.name == name)
+        let target = if in_document {
+            &before.document
         } else {
-            before.session.iter().any(|row| row.name == name)
+            &before.session
         };
+        let replaced = target.iter().any(|row| row.name == name);
+        // Capacity is checked before the command
+        // runs: a new name at the list limit would
+        // otherwise land first and only then make
+        // every list refuse — mutated, reported as
+        // unchanged, and (in the session store)
+        // with no undo to recover it. Replacing a
+        // standing name adds no row, so it stands
+        // allowed at the limit.
+        if !replaced && target.len() >= Self::MAX_BUILDING_BLOCKS {
+            return Err(format!(
+                "{} already carries {} building blocks, the most the \
+                 panel lists — delete one before saving a new name; \
+                 nothing changed",
+                if in_document {
+                    "this document's gallery"
+                } else {
+                    "this session"
+                },
+                Self::MAX_BUILDING_BLOCKS
+            ));
+        }
         let mut params = serde_json::json!({ "save": name });
         if in_document {
             params["in"] = serde_json::json!("document");
@@ -13421,9 +13450,21 @@ impl DocumentView {
     /// document entry's category and description
     /// — must still stand exactly in its list,
     /// or the act refuses with nothing changed.
-    /// Insert and delete share this gate so
-    /// neither can land on a block the panel did
-    /// not show.
+    /// The engine inserts and deletes by name
+    /// alone and takes the first entry of that
+    /// name, so a duplicated name may act only
+    /// through its first entry, and only when
+    /// that row stands exactly once: a click on
+    /// a later duplicate — or on a row another
+    /// entry matches exactly, where the click
+    /// cannot say which was meant — refuses
+    /// rather than landing on the first entry
+    /// instead. Deleting the first duplicate
+    /// (counted in the report) leaves the next
+    /// one first, so duplicates stay reachable
+    /// one at a time. Insert and delete share
+    /// this gate so neither can land on a block
+    /// the panel did not show.
     fn verified_building_block(
         &self,
         row: &BuildingBlockRow,
@@ -13434,16 +13475,36 @@ impl DocumentView {
             BuildingBlockWhere::Session => &state.session,
             BuildingBlockWhere::Document => &state.document,
         };
-        if listed.iter().any(|standing| standing == row) {
-            Ok(state)
-        } else {
-            Err(format!(
+        let exact: Vec<usize> = listed
+            .iter()
+            .enumerate()
+            .filter(|(_, standing)| *standing == row)
+            .map(|(index, _)| index)
+            .collect();
+        if exact.is_empty() {
+            return Err(format!(
                 "building block {:?} no longer stands in {} as shown — \
                  reload the panel; nothing {act}",
                 row.name,
                 row.where_.label()
-            ))
+            ));
         }
+        let first_of_name = listed
+            .iter()
+            .position(|standing| standing.name == row.name)
+            .expect("an exact row stands, so its name stands");
+        if exact.len() > 1 || exact[0] != first_of_name {
+            return Err(format!(
+                "building block {:?} stands more than once in {} and \
+                 this row is not its first entry — inserting or \
+                 deleting by name would take the first entry instead; \
+                 delete the first entry first, then reload — nothing \
+                 {act}",
+                row.name,
+                row.where_.label()
+            ));
+        }
+        Ok(state)
     }
 
     /// Insert a building block at the caret
@@ -13458,8 +13519,10 @@ impl DocumentView {
     /// name shadows refuses here — inserting it
     /// would silently insert the session block
     /// instead; delete or rename the session
-    /// block first. A protected document refuses
-    /// through the engine guard.
+    /// block first. A later duplicate of a name
+    /// refuses at the shared row gate. A
+    /// protected document refuses through the
+    /// engine guard.
     pub fn insert_building_block(&mut self, row: &BuildingBlockRow) -> Result<(), String> {
         let state = self.verified_building_block(row, "inserted")?;
         if row.where_ == BuildingBlockWhere::Document
@@ -13490,8 +13553,10 @@ impl DocumentView {
     /// only and books no undo step or dirty
     /// flag; a document delete takes this
     /// gallery's first entry of that name (a
-    /// duplicate stands, and the report counts
-    /// what remains), is one undo step, and
+    /// later duplicate's row refuses at the
+    /// shared gate; the duplicate stands, and
+    /// the report counts what remains), is one
+    /// undo step, and
     /// leaves a same-name session block
     /// standing. A protected document refuses
     /// through the engine guard.

@@ -75,7 +75,15 @@ the lists as they stand when it lands.
   longer stands as shown refuses with nothing
   changed — the engine's delete of a missing
   name is a silent success, so the refusal
-  stands in the bridge.
+  stands in the bridge. The engine acts by
+  name and takes the first entry of that name,
+  so a later duplicate's row refuses Insert
+  and Delete rather than landing on the first
+  entry; deleting the first entry (the status
+  counts what remains) leaves the next one
+  actionable. Rows another entry matches
+  exactly refuse too — the click cannot say
+  which was meant.
 - **Reload** re-reads the lists as they now
   stand, keeping the gallery and typed name.
   Like the other Reloads it is deliberately
@@ -103,11 +111,17 @@ the lists as they stand when it lands.
 - A name may stand twice in a document
   gallery (an imported glossary can carry
   duplicates, and unnamed entries): the rows
-  list as the file carries them, Insert takes
-  the first of the name, Delete takes the
-  first and counts the rest. A list past
-  10,000 rows refuses as a whole, named,
-  rather than truncating silently.
+  list as the file carries them, but only the
+  first entry of a duplicated name inserts or
+  deletes — a later duplicate refuses instead
+  of silently taking the first, and identical
+  rows refuse outright. A list past 10,000
+  rows refuses as a whole, named, rather than
+  truncating silently; saving a new name into
+  a store already at 10,000 refuses before
+  anything changes (replacing a standing name
+  adds no row and stands allowed), so a save
+  can never land and then lock the lists.
 - Protection follows the engine guard: a
   read-only document refuses every act here —
   the session save and delete included, since

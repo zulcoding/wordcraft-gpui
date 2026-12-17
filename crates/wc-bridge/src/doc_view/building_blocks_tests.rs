@@ -9,8 +9,13 @@
 //! kept in the file, a session save neither), and
 //! insert / delete honesty (whole-row
 //! re-verification, the session shadow refused,
-//! duplicates counted, stale rows and protected
-//! refusals change nothing) are all pinned here.
+//! a later duplicate refused instead of landing
+//! on the first entry, duplicates counted,
+//! stale rows and protected refusals change
+//! nothing) and the list limit (the 10,000th
+//! save lands, a new name past it refuses
+//! before mutating, replacing at the limit
+//! stands allowed) are all pinned here.
 
 use super::*;
 
@@ -478,4 +483,226 @@ fn protected_document_refuses_acts_but_lists() {
         .unwrap();
     assert_eq!(listed.document.len(), 1);
     assert_eq!(listed.session.len(), 1);
+}
+
+#[test]
+fn later_duplicate_refuses_instead_of_taking_the_first() {
+    let mut v = view("Body text");
+    glossary_entry(
+        &mut v,
+        "Closing",
+        "docParts",
+        "General",
+        "First one",
+        "First.",
+    );
+    glossary_entry(
+        &mut v,
+        "Closing",
+        "docParts",
+        "Legal",
+        "Second one",
+        "Second.",
+    );
+    let state = v
+        .building_blocks_state(BuildingBlockGallery::QuickParts)
+        .unwrap();
+    assert_eq!(state.document.len(), 2);
+    let first = state.document[0].clone();
+    let second = state.document[1].clone();
+    assert_eq!(first.category, "General");
+    assert_eq!(second.category, "Legal");
+    v.nav("caret.docEnd", false).unwrap();
+    // The engine targets by name and would take
+    // the first entry: a click on the second row
+    // refuses, for insert and delete alike, and
+    // both entries stand with nothing booked.
+    for err in [
+        v.insert_building_block(&second).unwrap_err(),
+        v.delete_building_block(&second).unwrap_err(),
+    ] {
+        assert!(err.contains("more than once"), "{err}");
+        assert!(err.contains("first entry"), "{err}");
+    }
+    assert_eq!(body_text(&v).trim(), "Body text");
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    let state = v
+        .building_blocks_state(BuildingBlockGallery::QuickParts)
+        .unwrap();
+    assert_eq!(state.document.len(), 2);
+    // The first entry itself acts, and inserts
+    // its own content exactly.
+    v.insert_building_block(&first).unwrap();
+    assert!(
+        body_text(&v).trim_end().ends_with("First."),
+        "{}",
+        body_text(&v)
+    );
+    assert!(!body_text(&v).contains("Second."));
+    v.undo().unwrap();
+    // Deleting the first entry leaves the second
+    // standing alone, now actionable with its
+    // own content.
+    let report = v.delete_building_block(&first).unwrap();
+    assert_eq!(report.remaining_in_document, 1);
+    let state = v
+        .building_blocks_state(BuildingBlockGallery::QuickParts)
+        .unwrap();
+    assert_eq!(state.document.len(), 1);
+    assert_eq!(state.document[0].category, "Legal");
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_building_block(&state.document[0]).unwrap();
+    assert!(
+        body_text(&v).trim_end().ends_with("Second."),
+        "{}",
+        body_text(&v)
+    );
+}
+
+#[test]
+fn identical_duplicate_rows_refuse() {
+    let mut v = view("Body text");
+    // Same name, category, and description: the
+    // rows are indistinguishable, so neither
+    // click can say which entry was meant.
+    glossary_entry(&mut v, "Closing", "docParts", "General", "", "First.");
+    glossary_entry(&mut v, "Closing", "docParts", "General", "", "Second.");
+    let state = v
+        .building_blocks_state(BuildingBlockGallery::QuickParts)
+        .unwrap();
+    assert_eq!(state.document.len(), 2);
+    assert_eq!(state.document[0], state.document[1]);
+    for row in &state.document {
+        assert!(v.insert_building_block(row).is_err());
+        assert!(v.delete_building_block(row).is_err());
+    }
+    assert_eq!(body_text(&v).trim(), "Body text");
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(
+        v.building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap()
+            .document
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn save_at_the_list_limit_refuses_new_names_before_mutating() {
+    // Session store: 9,999 standing, the 10,000th
+    // save lands, a new name past it refuses with
+    // the store untouched and still listable, and
+    // replacing a standing name stands allowed.
+    let mut v = view("Kind regards, Ann");
+    select(&mut v, "Kind regards, Ann");
+    v.save_building_block("Seed", BuildingBlockGallery::QuickParts, false)
+        .unwrap();
+    let seed = v.session.building_blocks["Seed"].clone();
+    for i in 0..9_998 {
+        v.session
+            .building_blocks
+            .insert(format!("Block {i:05}"), seed.clone());
+    }
+    assert_eq!(v.session.building_blocks.len(), 9_999);
+    select(&mut v, "Kind regards, Ann");
+    let report = v
+        .save_building_block("Last", BuildingBlockGallery::QuickParts, false)
+        .unwrap();
+    assert!(!report.replaced);
+    assert_eq!(v.session.building_blocks.len(), 10_000);
+    let err = v
+        .save_building_block("Overflow", BuildingBlockGallery::QuickParts, false)
+        .unwrap_err();
+    assert!(err.contains("delete one"), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    // Nothing landed, nothing booked, and the
+    // list still reads at exactly the limit.
+    assert_eq!(v.session.building_blocks.len(), 10_000);
+    assert!(!v.session.building_blocks.contains_key("Overflow"));
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(
+        v.building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap()
+            .session
+            .len(),
+        10_000
+    );
+    let report = v
+        .save_building_block("Last", BuildingBlockGallery::QuickParts, false)
+        .unwrap();
+    assert!(report.replaced);
+    assert_eq!(v.session.building_blocks.len(), 10_000);
+
+    // Document store, same boundary in the chosen
+    // gallery: the refused save books no revision
+    // or undo step over the 10,000 standing.
+    let mut v = view("Kind regards, Ann");
+    for i in 0..9_999 {
+        glossary_entry(
+            &mut v,
+            &format!("Block {i:05}"),
+            "docParts",
+            "General",
+            "",
+            "Text.",
+        );
+    }
+    select(&mut v, "Kind regards, Ann");
+    let report = v
+        .save_building_block("Last", BuildingBlockGallery::QuickParts, true)
+        .unwrap();
+    assert!(!report.replaced);
+    assert_eq!(
+        v.building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap()
+            .document
+            .len(),
+        10_000
+    );
+    let revision = v.content_revision();
+    let err = v
+        .save_building_block("Overflow", BuildingBlockGallery::QuickParts, true)
+        .unwrap_err();
+    assert!(err.contains("delete one"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert_eq!(
+        v.building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap()
+            .document
+            .len(),
+        10_000
+    );
+    assert!(
+        !v.building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap()
+            .document
+            .iter()
+            .any(|row| row.name == "Overflow")
+    );
+    // Replacing at the limit stands allowed, and
+    // one undo takes only that replace back: the
+    // refused save booked nothing.
+    let report = v
+        .save_building_block("Last", BuildingBlockGallery::QuickParts, true)
+        .unwrap();
+    assert!(report.replaced);
+    v.undo().unwrap();
+    assert_eq!(
+        v.building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap()
+            .document
+            .len(),
+        10_000
+    );
+    v.undo().unwrap();
+    assert_eq!(
+        v.building_blocks_state(BuildingBlockGallery::QuickParts)
+            .unwrap()
+            .document
+            .len(),
+        9_999
+    );
 }
