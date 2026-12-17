@@ -16507,7 +16507,7 @@ impl DocumentView {
         )?;
         if value.get("paperColor").and_then(serde_json::Value::as_str) != Some(choice.key()) {
             return Err(
-                "the engine's paper colour answer does not describe the choice                  as it now stands — the act may have landed; reload the panel"
+                "the engine's paper colour answer does not describe the choice as it now stands — the act may have landed; reload the panel"
                     .into(),
             );
         }
@@ -16542,7 +16542,7 @@ impl DocumentView {
             != Some(choice.key())
         {
             return Err(
-                "the engine's text smoothing answer does not describe the choice                  as it now stands — the act may have landed; reload the panel"
+                "the engine's text smoothing answer does not describe the choice as it now stands — the act may have landed; reload the panel"
                     .into(),
             );
         }

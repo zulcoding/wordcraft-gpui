@@ -1272,7 +1272,7 @@ fn options_heading(
 ) -> String {
     match &panel.options_state {
         Some(Ok(state)) => format!(
-            "Options — {} of {} proofing and editing options on; paper {},              lengths in {} ({}); {}{stale_note}",
+            "Options — {} of {} proofing and editing options on; paper {}, lengths in {} ({}); {}{stale_note}",
             state.options.iter().filter(|(_, on)| *on).count(),
             state.options.len(),
             state.paper.label().to_lowercase(),
@@ -11486,7 +11486,7 @@ impl Shell {
         };
         self.status = match standing {
             Some((on, total, paper, unit, region)) => format!(
-                "Options: {on} of {total} proofing and editing options on;                  paper {}, lengths in {} ({}){}",
+                "Options: {on} of {total} proofing and editing options on; paper {}, lengths in {} ({}){}",
                 paper.label().to_lowercase(),
                 unit.label().to_lowercase(),
                 region,
