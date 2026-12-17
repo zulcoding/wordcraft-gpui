@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, and 60)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, and 61)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -443,9 +443,10 @@ stands at the click.
   and mixed side refusals too).
   Per-section records survive save
   to `.docx` and reopen, pinned by
-  test. Style, width, and colour
-  remain whole-document acts, as
-  their rows state.
+  test. Style and width on this
+  section followed in batch 61;
+  colour remains a whole-document
+  act, as its row states.
 - **Page border sides on this
   section** (batch 60): Top, Left,
   Bottom, and Right on the caret's
@@ -498,9 +499,87 @@ stands at the click.
   on both sections' pages).
   Per-section sides survive save to
   `.docx` and reopen, pinned by
-  test. Style, width, and colour
-  remain whole-document acts, as
-  their rows state.
+  test. Style and width on this
+  section followed in batch 61;
+  colour remains a whole-document
+  act, as its row states.
+- **Page border style and width on
+  this section** (batch 61): Single,
+  Double, Dotted, Dashed, Thick,
+  Triple, Dot-dash, or Wave, at 0.25,
+  0.5, 0.75, 1, 1.5, 2.25, 3, 4.5, or
+  6 pt, on the caret's section alone,
+  the row stating which section of how
+  many. A uniform box on that section
+  stands in the row's own words —
+  style, width, recorded colour or
+  automatic, and its distance from the
+  page edge — checked where it stands
+  visible in an offered style or at an
+  offered width; a compound imported
+  line or an unoffered width there
+  matches no button, and a recorded
+  line that paints nothing checks
+  neither. Each act moves that field
+  alone where the other stands offered
+  on that section, keeping the recorded
+  colour, and lays that section's box
+  24 pt from the page edge. Thick
+  paints at 1.5 pt however thin it
+  stands recorded, so laying Thick over
+  a thinner width there lays it at
+  1.5 pt, and while a uniform Thick box
+  stands on that section the widths
+  under 1.5 pt stand disabled in the
+  section row, with the floor stated
+  beside them — another section's Thick
+  box disables nothing here, and the
+  whole-document widths answer to the
+  whole-document box alone. With no
+  border, a per-side or inner record,
+  or the other field unoffered standing
+  on that section, the act applies that
+  section's box whole at the standard
+  other field (1 pt, or Single), as the
+  row states. Every other section's
+  record stands exactly as it stood,
+  bit for bit — a mixed document, or a
+  differing, inner, or imported record
+  beside the caret section, never
+  refuses a style or width act that
+  does not move it. The standing whole
+  on that section is a no-op keeping
+  redo — judged bit for bit before
+  dispatch, as the section box act is,
+  and a checked style or width chip
+  re-clicked preserves an imported box
+  whole — its unoffered width, compound
+  style, or inset beside the checked
+  field stands exactly, never silently
+  canonicalized (Dot PR #78 P2; the
+  whole-document chips preserve theirs
+  the same way) —
+  a refusal keeps a seeded redo entry
+  standing and reappliable, each real
+  act is one undo step, and the scene
+  lines at the inset stand in the
+  style's stroke at the width on that
+  section's pages alone (pinned
+  localized, presence and absence on
+  both sections' pages). Per-section
+  style and width survive save to
+  `.docx` and reopen, pinned by test.
+  Colour remains a whole-document act,
+  as its row states; a recorded colour
+  on the caret section stands beside a
+  style or width act there. The themes
+  buttons stand as compact chips from
+  this batch, and the panel footer
+  states its limits more shortly, so
+  the section style/width row fits the
+  window with Reload and the footer
+  painted (CI dispatch failures at the
+  first heads, fixed at the next).
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -571,8 +650,15 @@ stands at the click.
   themes panel open with this
   section (1 of 1) Top, Left, and
   Right checked and Bottom
-  unchecked (fixture-only harness,
-  same guards as every demo flag).
+  unchecked; `WC_DEMO_BATCH61=1`
+  scripts the page border box dashed
+  at 3 pt on the caret's section alone
+  (the sample carries one section),
+  themes panel open with this section
+  (1 of 1) Dashed and 3 pt checked in
+  the section style/width row
+  (fixture-only harness, same guards
+  as every demo flag).
 
 ## Honest limits
 
@@ -592,12 +678,13 @@ stands at the click.
   offered styles, widths, and colours (or
   automatic), with each side toggling
   beside the others' line, for the whole
-  document, and the standard box or none
-  and each side toggling beside the
-  others' line for the caret's section
-  alone, not a per-section style, width,
-  or colour picker, a custom colour, or
-  a distance from the edge, and the
+  document, and the standard box or none,
+  each side toggling beside the others'
+  line, and the offered styles and
+  widths for the caret's section alone,
+  not a per-section colour picker, a
+  custom colour, or a distance from the
+  edge, and the
   watermark the
   gallery texts
   or Remove with the layout and four colours
