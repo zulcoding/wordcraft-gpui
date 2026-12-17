@@ -751,8 +751,7 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
         ));
     }
     let mut bytes = Vec::new();
-    if let Err(e) = file
-        .by_ref()
+    if let Err(e) = std::io::Read::by_ref(&mut file)
         .take(MAX_PREFERENCES_BYTES + 1)
         .read_to_end(&mut bytes)
     {
