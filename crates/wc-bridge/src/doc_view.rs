@@ -5793,6 +5793,46 @@ impl DocumentView {
             .collect()
     }
 
+    /// Freeze generated lists in the main text for a
+    /// fixpoint pass by prefixing their field
+    /// instructions with a name the engine rebuild
+    /// does not recognize, or unfreeze them exactly
+    /// as they stood. `authorities` selects tables of
+    /// authorities; otherwise every other generated
+    /// list (figures, index, bibliography).
+    fn set_generated_frozen(&mut self, prefix: &str, authorities: bool, frozen: bool) {
+        use wordcraft_engine::doc::InlineObject;
+        for index in 0..self.session.doc.body.len() {
+            let Ok(para) = self
+                .session
+                .doc
+                .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
+            else {
+                continue;
+            };
+            let mut changed = false;
+            for object in &mut para.objects {
+                let InlineObject::Field { instr, .. } = object else {
+                    continue;
+                };
+                if frozen {
+                    let is_toa = instr.trim_start().starts_with("TOA");
+                    if Self::is_generated_instr(instr) && is_toa == authorities {
+                        *instr = format!("{prefix}{instr}");
+                        changed = true;
+                    }
+                } else if let Some(rest) = instr.strip_prefix(prefix) {
+                    *instr = rest.to_string();
+                    changed = true;
+                }
+            }
+            if changed {
+                para.touch();
+            }
+        }
+        self.session.touch();
+    }
+
     /// Rebuild the tables of authorities until their
     /// page numbers are the pages the marks stand on
     /// in the rebuilt document (Dot PR #44 P2). The
@@ -5852,6 +5892,19 @@ impl DocumentView {
             n += 1;
             frozen_prefix = format!("_BridgeFrozenTOA{n} ");
         }
+        let mut other_prefix = "_BridgeFrozenList ".to_string();
+        let mut n = 0;
+        while self.session.doc.body.iter().any(|block| {
+            block.as_para().is_some_and(|para| {
+                para.objects.iter().any(|object| {
+                    matches!(object, InlineObject::Field { instr, .. }
+                        if instr.starts_with(&other_prefix))
+                })
+            })
+        }) {
+            n += 1;
+            other_prefix = format!("_BridgeFrozenList{n} ");
+        }
         let mut placeholder_style = "_BridgeAuthPlaceholder".to_string();
         let mut n = 0;
         while self.session.doc.styles.get(&placeholder_style).is_some()
@@ -5878,6 +5931,16 @@ impl DocumentView {
         placeholder.next = None;
         placeholder.linked = None;
         std::sync::Arc::make_mut(&mut self.session.doc.styles).upsert(placeholder);
+        // The other generated lists keep the result
+        // of the initial rebuild while the tables are
+        // corrected: rebuilding one beside a table's
+        // placeholders would count that table's
+        // entries twice in its page numbers, where
+        // the initial rebuild at least counted them
+        // once or not at all. Their entries still
+        // stand at their rebuilt height for the
+        // tables' own page calculation.
+        self.set_generated_frozen(&other_prefix, false, true);
         let attempt = (|| -> Result<(), String> {
             for _sequence in 0..4 {
                 let before = self.authorities_entry_texts();
@@ -5912,6 +5975,12 @@ impl DocumentView {
                             .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
                             .map_err(|e| e.to_string())?;
                         para.props.style = Some(placeholder_style.clone());
+                        // The rebuilt entries carry no
+                        // section break; a placeholder
+                        // keeping one would paginate the
+                        // pass differently from the
+                        // document it stands in for.
+                        para.section = None;
                         let offsets: Vec<usize> =
                             para.objects_with_offsets().map(|(off, _)| off).collect();
                         for off in offsets.into_iter().rev() {
@@ -5974,28 +6043,7 @@ impl DocumentView {
                 // Unfreeze every table exactly as it
                 // stood, then judge stability on the
                 // entry texts the sequence produced.
-                for index in 0..self.session.doc.body.len() {
-                    let Ok(para) = self
-                        .session
-                        .doc
-                        .para_mut(StoryRef::Body, &wordcraft_engine::doc::Path::top(index))
-                    else {
-                        continue;
-                    };
-                    let mut changed = false;
-                    for object in &mut para.objects {
-                        if let InlineObject::Field { instr, .. } = object
-                            && let Some(rest) = instr.strip_prefix(&frozen_prefix)
-                        {
-                            *instr = rest.to_string();
-                            changed = true;
-                        }
-                    }
-                    if changed {
-                        para.touch();
-                    }
-                }
-                self.session.touch();
+                self.set_generated_frozen(&frozen_prefix, true, false);
                 if self.authorities_entry_texts() == before {
                     return Ok(());
                 }
@@ -6004,6 +6052,7 @@ impl DocumentView {
                  nothing was changed"
                 .into())
         })();
+        self.set_generated_frozen(&other_prefix, false, false);
         std::sync::Arc::make_mut(&mut self.session.doc.styles).remove(&placeholder_style);
         self.session.touch();
         attempt

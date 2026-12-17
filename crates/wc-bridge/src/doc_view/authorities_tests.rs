@@ -465,7 +465,7 @@ fn assert_no_probes(v: &DocumentView) {
                 para.props.style.as_deref() != Some("_BridgeAuthPlaceholder")
                     && para.objects.iter().all(|object| {
                         !matches!(object, InlineObject::Field { instr, .. }
-                            if instr.contains("_BridgeFrozenTOA"))
+                            if instr.contains("_BridgeFrozen"))
                     })
             })
         }),
