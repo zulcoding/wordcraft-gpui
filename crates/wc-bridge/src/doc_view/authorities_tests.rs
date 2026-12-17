@@ -1311,8 +1311,7 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
                 Some("Smith v. Jones\t1".into()),
                 Some(format!("{index_name}, 1")),
             );
-            if caption_page(&mut standing) != 1 || actual_page(&mut standing, "Late holding") != 2
-            {
+            if caption_page(&mut standing) != 1 || actual_page(&mut standing, "Late holding") != 2 {
                 continue;
             }
             let mut toa_entryless = build(
