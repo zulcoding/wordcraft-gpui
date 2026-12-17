@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, and 59)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, and 60)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -443,9 +443,64 @@ stands at the click.
   and mixed side refusals too).
   Per-section records survive save
   to `.docx` and reopen, pinned by
-  test. Style, width, colour, and
-  sides remain whole-document acts,
-  as their rows state.
+  test. Style, width, and colour
+  remain whole-document acts, as
+  their rows state.
+- **Page border sides on this
+  section** (batch 60): Top, Left,
+  Bottom, and Right on the caret's
+  section alone, the row stating
+  which section of how many,
+  checked where that side stands
+  visible on that section — a
+  recorded side that paints nothing
+  checks no button. A toggle takes
+  a standing side off alone, or
+  lays an absent side on in that
+  section's standing line (the
+  first visible side's style,
+  width, and recorded colour; the
+  standard single 1 pt automatic
+  line where no side paints there),
+  so a box side off and on restores
+  that section's box exactly. That
+  section's other sides keep their
+  line exactly as recorded, and
+  every other section's record
+  stands exactly as it stood, bit
+  for bit — a mixed document, or a
+  differing, inner, or imported
+  record beside the caret section,
+  never disables these sides. Inner
+  borders on the caret section
+  itself, or an imported record
+  there a toggle cannot preserve
+  exactly (a width outside
+  0.25–6 pt, an inset other than
+  24 pt, a recorded side that
+  paints nothing beside a standing
+  one), stand checked as they paint
+  with every side disabled and the
+  reason in the row, and a toggle
+  refuses with nothing changed, as
+  a side the panel does not offer
+  does; Box or None on this section
+  is the way in. Toggling the last
+  side off leaves no page borders
+  on that section. Each toggle is
+  one undo step, a refusal keeps a
+  seeded redo entry standing and
+  reappliable, and the scene lines
+  at the inset stand on exactly the
+  sides that stand, on that
+  section's pages alone (pinned
+  localized, presence and absence
+  on both sections' pages).
+  Per-section sides survive save to
+  `.docx` and reopen, pinned by
+  test. Style, width, and colour
+  remain whole-document acts, as
+  their rows state.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -508,8 +563,16 @@ stands at the click.
   carries one section), themes panel
   open with this section (1 of 1) Box
   checked beside the whole-document
-  row (fixture-only harness, same
-  guards as every demo flag).
+  row; `WC_DEMO_BATCH60=1` scripts
+  the page border dashed at 3 pt in
+  red with the bottom side off on
+  the caret's section alone (the
+  sample carries one section),
+  themes panel open with this
+  section (1 of 1) Top, Left, and
+  Right checked and Bottom
+  unchecked (fixture-only harness,
+  same guards as every demo flag).
 
 ## Honest limits
 
@@ -530,8 +593,9 @@ stands at the click.
   automatic), with each side toggling
   beside the others' line, for the whole
   document, and the standard box or none
-  for the caret's section alone, not a
-  per-side or per-section style, width,
+  and each side toggling beside the
+  others' line for the caret's section
+  alone, not a per-section style, width,
   or colour picker, a custom colour, or
   a distance from the edge, and the
   watermark the
