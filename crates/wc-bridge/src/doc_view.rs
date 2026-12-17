@@ -16287,12 +16287,11 @@ impl DocumentView {
         match value {
             serde_json::Value::Object(map) => {
                 for (key, value) in map {
-                    if value.is_string() {
-                        if let Some(listed) =
+                    if value.is_string()
+                        && let Some(listed) =
                             KEYS.iter().find(|listed| key.eq_ignore_ascii_case(listed))
-                        {
-                            return Some(listed);
-                        }
+                    {
+                        return Some(listed);
                     }
                     if let Some(found) = Self::macro_params_carry_path(value) {
                         return Some(found);
