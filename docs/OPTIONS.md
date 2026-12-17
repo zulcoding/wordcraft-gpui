@@ -1,4 +1,4 @@
-# Options (batches 44–46)
+# Options (batches 44–47)
 
 An Options panel in the GPUI frontend: the
 proofing, editing, view, regional, and
@@ -39,7 +39,10 @@ persists the record between runs (batch
   Five sections, one at a time like
   AutoCorrect: **Proofing**, **Editing**,
   **View**, **Regional** (batch 45), and
-  **Tracking** (batch 46).
+  **Tracking** (batch 46; colours and
+  moves pages batch 47 — Marks, Colours,
+  and Moves one at a time inside the
+  section).
   None paints a text field, so typing, Tab,
   and Backspace submit nothing; Enter
   reloads, like Themes.
@@ -172,7 +175,36 @@ persists the record between runs (batch
   the deleted text out of the layout —
   caret, and hash), and *Changed lines*
   (outside, left, or right border, or
-  none). The page scene and the raster
+  none) — and (batch 47, on the Colours
+  and Moves pages) the *colours* those
+  marks paint in (insertions, deletions,
+  the changed-lines bar, and each end of
+  a move: by author — automatic for the
+  bar — or a preset colour, with a
+  standing colour outside the presets as
+  its own `#RRGGBB` row, never silently
+  replaced; there is no colour-picker
+  field here yet) and the *move marks*
+  (every engine mark at each end;
+  moved-from Hidden takes the
+  moved-away text out of the layout,
+  and only that text — an ordinary
+  deletion follows its own mark) and
+  *Balloons* (revisions in balloons /
+  comments and formatting in balloons /
+  all inline: no balloons area paints
+  here, so revisions takes tracked body
+  deletions out of the screen layout
+  and they stand hidden even while
+  insertions and deletions stand shown
+  — the panel warns where that choice
+  stands, the status states it when
+  chosen, and all inline or comments
+  and formatting is the path back to
+  deletions in the text; a restored
+  value is never changed silently, Dot
+  PR #64). The
+  page scene and the raster
   slots paint through display options
   carrying the user's whole markup
   record — before batch 46 they painted
@@ -205,7 +237,7 @@ persists the record between runs (batch
   named and never dressed as saved.
 - **The save trigger covers every
   preference act this frontend offers**
-  (batches 44–46): Options toggles and
+  (batches 44–47): Options toggles and
   choices, the Insert key switch, the
   toolbar Spellcheck toggle, Print Markup
   in the Print panel, and the word-count
@@ -231,14 +263,14 @@ persists the record between runs (batch
   colour (no Read Mode paints here; the
   saved value still rides the record whole,
   restores, and syncs the session's live
-  value), the Track Changes ink,
-  balloons, and comment-display options
-  and the revision colours and move
-  marks (no balloons area or colour
-  field paints here yet; a restored
-  record's values still ride the record
-  whole and its move marks and colours
-  paint as they stand), and the
+  value), the Track Changes ink and
+  comment-display options (no ink or
+  margin comments paint here yet, and
+  nothing in the engine's layout or
+  display consumes those values beyond
+  storing them; a restored record's
+  values still ride the record whole),
+  and the
   dictionaries / custom-dictionary /
   user-templates / default-file-location
   folders. There are no language or
@@ -263,13 +295,16 @@ persists the record between runs (batch
 - Alpha HOLD #6 (real display/GPU) and #11
   (IME) unchanged. The screenshot fixtures
   (`WC_DEMO_BATCH44`, `WC_DEMO_BATCH45`,
-  `WC_DEMO_BATCH46`) open the panel on
-  Proofing over a scripted misspelling, on
-  View over warm-cream paper with spaces
-  and paragraph marks shown and lengths in
+  `WC_DEMO_BATCH46`, `WC_DEMO_BATCH47`)
+  open the panel on Proofing over a
+  scripted misspelling, on View over
+  warm-cream paper with spaces and
+  paragraph marks shown and lengths in
   centimetres for the Indonesian region,
-  and on Tracking over a tracked insertion
+  on Tracking over a tracked insertion
   and deletion under bold / caret marks
   with the changed-lines bar on the left,
-  session-only: they read and write no
-  real preferences.
+  and on Tracking's Colours page over a
+  tracked insertion and deletion in
+  chosen colours, session-only: they
+  read and write no real preferences.

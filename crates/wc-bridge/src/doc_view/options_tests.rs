@@ -743,12 +743,379 @@ fn restored_record_stands_in_tracking_state_and_paints() {
         tracking_painted(&mut v).2 < glyphs,
         "restored marks paint as they stand, not as the defaults"
     );
-    // An act beside the restored
-    // unexposed values verifies them
-    // standing, never resetting them.
+    // An act beside the restored values
+    // verifies them standing, never
+    // resetting them.
     v.set_changed_lines(ChangedLinesChoice::Right).unwrap();
     assert_eq!(
         v.preferences_snapshot().markup.move_to_mark,
         wordcraft_engine::layout::display::InsertMark::Italic
+    );
+}
+
+// --- Batch 47: markup colours, move marks ---
+
+/// Every colour painted on page 0, from
+/// glyph runs and lines alike, as
+/// `0xRRGGBB`.
+fn painted_colours(v: &mut DocumentView) -> Vec<u32> {
+    let scene = v.scene(0).expect("scene");
+    let rgb = |c: crate::page_scene::Rgba| {
+        (u32::from(c.r) << 16) | (u32::from(c.g) << 8) | u32::from(c.b)
+    };
+    scene
+        .glyph_runs()
+        .map(|run| rgb(run.color))
+        .chain(scene.lines().map(|line| rgb(line.color)))
+        .collect()
+}
+
+/// A document carrying one tracked move:
+/// the second paragraph cut and pasted
+/// at the start while tracking, as the
+/// engine records a move.
+fn moved_view() -> DocumentView {
+    let mut v = view("First one.\nSecond one.\nThird one.");
+    v.set_track_changes(true).unwrap();
+    v.run(
+        "select.range",
+        serde_json::json!({
+            "anchor": { "block": 1, "off": 0 },
+            "focus": { "block": 2, "off": 0 }
+        }),
+    )
+    .unwrap();
+    v.run("edit.cut", serde_json::json!({})).unwrap();
+    v.run(
+        "caret.set",
+        serde_json::json!({ "pos": { "block": 0, "off": 0 } }),
+    )
+    .unwrap();
+    v.run("edit.paste", serde_json::json!({})).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+#[test]
+fn colour_and_move_state_reads_defaults_without_mutating() {
+    let v = view("Body text");
+    let revision = v.content_revision();
+    let state = v.options_state().unwrap();
+    // By author / automatic until chosen;
+    // the move ends stand double-struck /
+    // double-underlined in the engine's
+    // move green.
+    assert_eq!(state.insert_colour, None);
+    assert_eq!(state.delete_colour, None);
+    assert_eq!(state.changed_lines_colour, None);
+    assert_eq!(state.move_from_mark, DeleteMarkChoice::DoubleStrikethrough);
+    assert_eq!(state.move_to_mark, InsertMarkChoice::DoubleUnderline);
+    assert_eq!(state.move_from_colour, Some(0x1A_7F37));
+    assert_eq!(state.move_to_colour, Some(0x1A_7F37));
+    assert_eq!(
+        MarkupColourTarget::Insertions.colour_label(None),
+        "By author"
+    );
+    assert_eq!(
+        MarkupColourTarget::ChangedLines.colour_label(None),
+        "Automatic"
+    );
+    assert_eq!(
+        MarkupColourTarget::Deletions.colour_label(Some(0xC0_0000)),
+        "Red"
+    );
+    assert_eq!(
+        MarkupColourTarget::Deletions.colour_label(Some(0x12_3456)),
+        "#123456"
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+}
+
+#[test]
+fn each_colour_and_move_choice_moves_alone_and_edits_no_document() {
+    let mut v = view("Body text");
+    let revision = v.content_revision();
+    let record_before = v.preferences_snapshot();
+    for target in MarkupColourTarget::ALL {
+        let standing = v.options_state().unwrap().markup_colour(target);
+        for (name, preset) in MARKUP_COLOUR_PRESETS {
+            let paint = v.paint_generation();
+            assert_eq!(
+                v.set_markup_colour(target, Some(preset)).unwrap(),
+                Some(preset),
+                "{target:?} {name}"
+            );
+            assert!(v.paint_generation() > paint, "{target:?} bumps paint");
+            assert_eq!(
+                v.options_state().unwrap().markup_colour(target),
+                Some(preset)
+            );
+        }
+        // A colour outside the presets
+        // stands as itself, and the
+        // automatic standing restores.
+        assert_eq!(
+            v.set_markup_colour(target, Some(0x12_3456)).unwrap(),
+            Some(0x12_3456)
+        );
+        assert_eq!(v.set_markup_colour(target, standing).unwrap(), standing);
+        assert_eq!(v.preferences_snapshot(), record_before);
+    }
+    for choice in DeleteMarkChoice::ALL {
+        assert_eq!(v.set_move_from_mark(choice).unwrap(), choice);
+        assert_eq!(v.options_state().unwrap().move_from_mark, choice);
+    }
+    v.set_move_from_mark(DeleteMarkChoice::DoubleStrikethrough)
+        .unwrap();
+    for choice in InsertMarkChoice::ALL {
+        assert_eq!(v.set_move_to_mark(choice).unwrap(), choice);
+        assert_eq!(v.options_state().unwrap().move_to_mark, choice);
+    }
+    v.set_move_to_mark(InsertMarkChoice::DoubleUnderline)
+        .unwrap();
+    // Every choice returned: the record
+    // stands exactly as it did, and no
+    // document edit, undo step, or dirty
+    // flag stands beside the acts.
+    assert_eq!(v.preferences_snapshot(), record_before);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), "Body text");
+
+    // A colour past RRGGBB refuses before
+    // any command runs: nothing moves.
+    let paint = v.paint_generation();
+    assert!(
+        v.set_markup_colour(MarkupColourTarget::Insertions, Some(0x1000000))
+            .is_err()
+    );
+    assert_eq!(v.paint_generation(), paint);
+    assert_eq!(v.preferences_snapshot(), record_before);
+}
+
+#[test]
+fn protected_document_colour_and_move_choices_still_change() {
+    let mut v = view("Body text");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let revision = v.content_revision();
+    assert_eq!(
+        v.set_markup_colour(MarkupColourTarget::Deletions, Some(0xC0_0000))
+            .unwrap(),
+        Some(0xC0_0000)
+    );
+    assert_eq!(
+        v.set_move_from_mark(DeleteMarkChoice::Hidden).unwrap(),
+        DeleteMarkChoice::Hidden
+    );
+    assert_eq!(
+        v.set_move_to_mark(InsertMarkChoice::None).unwrap(),
+        InsertMarkChoice::None
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), "Body text");
+}
+
+#[test]
+fn markup_colours_paint_live() {
+    // A chosen colour paints the revision
+    // it names — insertion, deletion, and
+    // the changed-lines bar — and
+    // restoring the automatic standing
+    // clears it from the page.
+    let mut v = tracked_view();
+    for (target, colour) in [
+        (MarkupColourTarget::Insertions, 0x12_3456),
+        (MarkupColourTarget::Deletions, 0x65_4321),
+        (MarkupColourTarget::ChangedLines, 0x0A_0B0C),
+    ] {
+        assert!(
+            !painted_colours(&mut v).contains(&colour),
+            "{target:?} colour absent before it is chosen"
+        );
+        v.set_markup_colour(target, Some(colour)).unwrap();
+        assert!(
+            painted_colours(&mut v).contains(&colour),
+            "{target:?} paints in its chosen colour"
+        );
+        v.set_markup_colour(target, None).unwrap();
+        assert!(
+            !painted_colours(&mut v).contains(&colour),
+            "{target:?} colour cleared with the automatic standing"
+        );
+    }
+}
+
+#[test]
+fn move_marks_and_colours_paint_live() {
+    let mut v = moved_view();
+    let kinds: Vec<_> = v.tracked_changes().iter().map(|c| c.kind.clone()).collect();
+    assert!(
+        kinds.contains(&TrackedChangeKind::MoveFrom),
+        "moved-from end stands: {kinds:?}"
+    );
+    assert!(
+        kinds.contains(&TrackedChangeKind::MoveTo),
+        "moved-to end stands: {kinds:?}"
+    );
+    // The engine's move green paints both
+    // ends by default.
+    assert!(
+        painted_colours(&mut v).contains(&0x1A_7F37),
+        "move colour paints"
+    );
+    // A chosen moved-to colour paints;
+    // by-author clears it.
+    v.set_markup_colour(MarkupColourTarget::MoveTo, Some(0x12_3456))
+        .unwrap();
+    assert!(painted_colours(&mut v).contains(&0x12_3456));
+    v.set_markup_colour(MarkupColourTarget::MoveTo, None)
+        .unwrap();
+    assert!(!painted_colours(&mut v).contains(&0x12_3456));
+
+    // An ordinary deletion beside the
+    // move, so the two Hidden marks can
+    // be told apart: moved-from Hidden
+    // takes only the moved-away text out
+    // of the layout, the ordinary
+    // deletion still standing; deletions
+    // Hidden then takes that out too.
+    v.run(
+        "select.range",
+        serde_json::json!({
+            "anchor": { "block": 3, "off": 0 },
+            "focus": { "block": 3, "off": 5 }
+        }),
+    )
+    .unwrap();
+    v.delete_forward().unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    let glyphs = tracking_painted(&mut v).2;
+    v.set_move_from_mark(DeleteMarkChoice::Hidden).unwrap();
+    let glyphs_move_hidden = tracking_painted(&mut v).2;
+    assert!(
+        glyphs_move_hidden < glyphs,
+        "moved-away text left the layout"
+    );
+    v.set_delete_mark(DeleteMarkChoice::Hidden).unwrap();
+    assert!(
+        tracking_painted(&mut v).2 < glyphs_move_hidden,
+        "the ordinary deletion stood until its own mark hid it"
+    );
+    v.set_delete_mark(DeleteMarkChoice::Strikethrough).unwrap();
+    v.set_move_from_mark(DeleteMarkChoice::DoubleStrikethrough)
+        .unwrap();
+    assert_eq!(tracking_painted(&mut v).2, glyphs);
+
+    // Moved-to None stands the moved text
+    // plain: its double underline clears.
+    let lines = tracking_painted(&mut v).1;
+    v.set_move_to_mark(InsertMarkChoice::None).unwrap();
+    assert!(
+        tracking_painted(&mut v).1 < lines,
+        "no moved-to underline while the mark is None"
+    );
+    v.set_move_to_mark(InsertMarkChoice::DoubleUnderline)
+        .unwrap();
+    assert_eq!(tracking_painted(&mut v).1, lines);
+}
+
+#[test]
+fn restored_custom_colour_and_move_marks_stand_and_paint() {
+    // A saved record restored whole
+    // (batch 42) stands in the state the
+    // panel reads — a colour outside the
+    // presets as itself — and paints as
+    // it stands.
+    let mut source = view("Body text");
+    source
+        .set_markup_colour(MarkupColourTarget::Insertions, Some(0x12_3456))
+        .unwrap();
+    source.set_move_from_mark(DeleteMarkChoice::Caret).unwrap();
+    source.set_move_to_mark(InsertMarkChoice::Italic).unwrap();
+    let record = source.preferences_snapshot();
+
+    let mut v = tracked_view();
+    v.restore_preferences(record);
+    let state = v.options_state().unwrap();
+    assert_eq!(state.insert_colour, Some(0x12_3456));
+    assert_eq!(state.move_from_mark, DeleteMarkChoice::Caret);
+    assert_eq!(state.move_to_mark, InsertMarkChoice::Italic);
+    assert!(
+        painted_colours(&mut v).contains(&0x12_3456),
+        "restored colour paints as it stands"
+    );
+    // An act beside the restored values
+    // verifies them standing.
+    v.set_markup_colour(MarkupColourTarget::Deletions, Some(0xC0_0000))
+        .unwrap();
+    assert_eq!(v.options_state().unwrap().insert_colour, Some(0x12_3456));
+}
+
+#[test]
+fn restored_balloons_revisions_hides_deletions_until_inline() {
+    // Dot PR #64 P2: a restored record
+    // standing on balloons=revisions takes
+    // tracked body deletions out of the
+    // screen layout for balloons this
+    // frontend does not paint — even with
+    // insertions and deletions shown and a
+    // mark other than Hidden. Reading the
+    // state changes no record; the choice
+    // itself is the path back: Inline (or
+    // Comments and formatting) returns the
+    // deletions to the text.
+    let mut source = view("Body text");
+    source.set_balloons(BalloonChoice::Revisions).unwrap();
+    let record = source.preferences_snapshot();
+
+    let mut v = tracked_view();
+    let glyphs = tracking_painted(&mut v).2;
+    assert!(
+        v.options_state()
+            .unwrap()
+            .tracking_on(TrackingToggle::InsertionsDeletions)
+    );
+    v.restore_preferences(record.clone());
+    let state = v.options_state().unwrap();
+    assert_eq!(state.balloons, BalloonChoice::Revisions);
+    assert!(state.tracking_on(TrackingToggle::InsertionsDeletions));
+    assert_eq!(state.delete_mark, DeleteMarkChoice::Strikethrough);
+    assert!(
+        tracking_painted(&mut v).2 < glyphs,
+        "deletions stand hidden under restored revisions balloons"
+    );
+    // Reading and painting changed no
+    // record: the restored value stands
+    // exactly as saved, never silently
+    // rewritten to inline.
+    assert_eq!(v.preferences_snapshot(), record);
+
+    // The path back, through the verified
+    // act: Inline returns the deletions,
+    // and Revisions hides them again.
+    assert_eq!(
+        v.set_balloons(BalloonChoice::Inline).unwrap(),
+        BalloonChoice::Inline
+    );
+    assert_eq!(tracking_painted(&mut v).2, glyphs);
+    assert_eq!(
+        v.set_balloons(BalloonChoice::CommentsAndFormatting)
+            .unwrap(),
+        BalloonChoice::CommentsAndFormatting
+    );
+    assert_eq!(tracking_painted(&mut v).2, glyphs);
+    let revision = v.content_revision();
+    v.set_balloons(BalloonChoice::Revisions).unwrap();
+    assert!(tracking_painted(&mut v).2 < glyphs);
+    assert_eq!(v.preferences_snapshot(), record);
+    assert_eq!(
+        v.content_revision(),
+        revision,
+        "balloons acts edit no document"
     );
 }

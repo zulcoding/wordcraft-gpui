@@ -22,7 +22,7 @@ use gpui::{
 use gpui_platform::application;
 use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, AutoCorrectEntryRow, AutoCorrectExceptionKind,
-    AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BibliographyState,
+    AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BalloonChoice, BibliographyState,
     BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
     CaptionOptions, ChangedLinesChoice, CitationStyle, CommentEntry, CompareSettings,
     CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DocFormat, DocumentProperties,
@@ -31,15 +31,15 @@ use wc_bridge::doc_view::{
     FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
     FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState,
     IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets, ListKind,
-    ListTabLeader, MacroPreset, MacroRow, MacrosState, MailMergeKind, MailMergeRecipients,
-    MailMergeRule, MailMergeState, MarginPreset, MarkToggle, MeasurementUnit, NoteKind,
-    OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES,
-    PageSetupState, PagesPerSheet, PaperChoice, ParaStyle, PictureState, Preferences,
-    PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState, ProofingIssue,
-    ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection, SmoothingChoice, SourceKind,
-    SourceOptions, StyleCopyReport, TableState, TemplateState, ThemeState, ThesaurusEntry,
-    TrackedChange, TrackedResolve, TrackingToggle, UNSUPPORTED_SCAN_BUDGET, autosave_due,
-    load_preferences, save_preferences,
+    ListTabLeader, MARKUP_COLOUR_PRESETS, MacroPreset, MacroRow, MacrosState, MailMergeKind,
+    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
+    MarkupColourTarget, MeasurementUnit, NoteKind, OptionsState, OptionsToggle, OrganizerFile,
+    OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, PaperChoice,
+    ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings,
+    PrintState, ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
+    SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
+    ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -1264,6 +1264,34 @@ fn region_choice_rows(state: Option<&OptionsState>) -> Vec<(Option<String>, Stri
         rows.push((Some(tag.clone()), format!("{tag} (standing choice)")));
     }
     rows
+}
+
+/// The accessible name of one Tracking
+/// toggle button (batches 46–47): the
+/// Show markup toggles name showing or
+/// hiding; Record formatting changes
+/// names recording — never showing — in
+/// both states, so the Recording row
+/// cannot be mistaken for a display
+/// toggle by name either (Dot PR #63 P2,
+/// PR #64 P3). Pure, so the names stand
+/// locked by test in both states.
+fn tracking_toggle_aria(toggle: TrackingToggle, on: bool, heading_phrase: &str) -> String {
+    match toggle {
+        TrackingToggle::TrackFormatting => format!(
+            "Turn {} {} — formatting edits {} recorded while tracking — {}",
+            toggle.label().to_lowercase(),
+            if on { "off" } else { "on" },
+            if on { "stop being" } else { "are" },
+            heading_phrase
+        ),
+        _ => format!(
+            "{} {} — {}",
+            if on { "Hide" } else { "Show" },
+            toggle.label().to_lowercase(),
+            heading_phrase
+        ),
+    }
 }
 
 fn options_heading(
@@ -2546,6 +2574,7 @@ struct DemoFixture {
     batch44: bool,
     batch45: bool,
     batch46: bool,
+    batch47: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2595,6 +2624,7 @@ fn demo_fixture(
     demo_batch44: bool,
     demo_batch45: bool,
     demo_batch46: bool,
+    demo_batch47: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2634,7 +2664,8 @@ fn demo_fixture(
             || demo_batch43
             || demo_batch44
             || demo_batch45
-            || demo_batch46)
+            || demo_batch46
+            || demo_batch47)
     {
         return None;
     }
@@ -2676,6 +2707,7 @@ fn demo_fixture(
         batch44: demo_batch44,
         batch45: demo_batch45,
         batch46: demo_batch46,
+        batch47: demo_batch47,
     })
 }
 
@@ -3333,6 +3365,32 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.set_insert_mark(InsertMarkChoice::Bold);
         let _ = doc.set_delete_mark(DeleteMarkChoice::Caret);
         let _ = doc.set_changed_lines(ChangedLinesChoice::Left);
+    }
+    if fixture.batch47 {
+        // Scripted evidence (screenshot): a
+        // tracked insertion and deletion
+        // standing in chosen colours —
+        // insertions purple, deletions red,
+        // the changed-lines bar blue — with
+        // the move marks standing
+        // non-default beside them; the
+        // Options panel opens over them in
+        // `Shell::new` on Tracking's Colours
+        // page, session-only (the fixture
+        // saves no preferences).
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Colours fixture: alpha beta gamma.");
+        let _ = doc.set_track_changes(true);
+        let _ = doc.insert_text(" delta");
+        doc.set_paragraph_selection_bytes(23, 27);
+        let _ = doc.delete_forward();
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.set_markup_colour(MarkupColourTarget::Insertions, Some(0x70_30A0));
+        let _ = doc.set_markup_colour(MarkupColourTarget::Deletions, Some(0xC0_0000));
+        let _ = doc.set_markup_colour(MarkupColourTarget::ChangedLines, Some(0x0000FF));
+        let _ = doc.set_move_from_mark(DeleteMarkChoice::Strikethrough);
+        let _ = doc.set_move_to_mark(InsertMarkChoice::Underline);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -5049,6 +5107,13 @@ struct LinksPanel {
     /// clamped on refresh like the other
     /// panels' pages.
     options_region_page: usize,
+    /// Which page of the Tracking section
+    /// paints (batch 47): 0 marks (what
+    /// shows, recording, insert / delete
+    /// marks, changed lines), 1 colours,
+    /// 2 moves — one at a time, so every
+    /// control stays inside the window.
+    options_tracking_page: u8,
 }
 
 impl LinksPanel {
@@ -5427,6 +5492,7 @@ impl LinksPanel {
             options_state,
             options_section: 0,
             options_region_page: 0,
+            options_tracking_page: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -5595,6 +5661,7 @@ impl LinksPanel {
         let macros_section = self.macros_section;
         let options_section = self.options_section;
         let options_region_page = self.options_region_page;
+        let options_tracking_page = self.options_tracking_page;
         *self = Self::capture_with_print(doc, mode, Some(print_settings));
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -5704,6 +5771,7 @@ impl LinksPanel {
         self.macro_draft = macro_draft;
         self.macros_section = macros_section;
         self.options_section = options_section;
+        self.options_tracking_page = options_tracking_page.min(2);
         self.options_region_page = nav_clamped_page(
             options_region_page,
             region_choice_rows(
@@ -6338,6 +6406,11 @@ impl Shell {
         } else if fixture.is_some_and(|f| f.batch46) {
             let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
             panel.options_section = 4;
+            Some(panel)
+        } else if fixture.is_some_and(|f| f.batch47) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+            panel.options_section = 4;
+            panel.options_tracking_page = 1;
             Some(panel)
         } else {
             None
@@ -11896,6 +11969,120 @@ impl Shell {
             format!(
                 "Changed lines: {}{}",
                 choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Switch the Tracking page shown
+    /// (batch 47): panel state only —
+    /// marks, colours, or moves, one at a
+    /// time so every control stays
+    /// reachable inside the window.
+    /// Pin-gated like the section switch.
+    /// No page paints a field, so no draft
+    /// can submit from behind any.
+    fn options_tracking_page_click(&mut self, page: u8) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.options_tracking_page = page.min(2);
+            self.status = match page {
+                1 => "Tracking colours".into(),
+                2 => "Tracking moves".into(),
+                _ => "Tracking marks".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Choose one markup colour (batch
+    /// 47), or restore its automatic
+    /// standing: pin-gated, verified, and
+    /// saved like the marks; the revisions
+    /// repaint in the colour at once. The
+    /// button clicked carries its whole
+    /// choice — a preset, the standing
+    /// colour outside the presets, or the
+    /// automatic standing — never an index
+    /// into a refreshed list.
+    fn options_markup_colour_click(&mut self, target: MarkupColourTarget, colour: Option<u32>) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_markup_colour(target, colour);
+        let result = outcome.map(|colour| {
+            format!(
+                "{}: {}{}",
+                target.label(),
+                target.colour_label(colour),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose how moved-from text is
+    /// marked (batch 47): pin-gated,
+    /// verified, and saved like the delete
+    /// mark; Hidden takes the moved-away
+    /// text out of the layout with it.
+    fn options_move_from_mark_click(&mut self, choice: DeleteMarkChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_move_from_mark(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Moved from mark: {}{}",
+                choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose how moved-to text is marked
+    /// (batch 47): pin-gated, verified,
+    /// and saved like the insert mark.
+    fn options_move_to_mark_click(&mut self, choice: InsertMarkChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_move_to_mark(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Moved to mark: {}{}",
+                choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose where revisions stand
+    /// (batch 47): pin-gated, verified,
+    /// and saved like the marks. Revisions
+    /// hides tracked deletions here (no
+    /// balloons area paints), and the
+    /// status says so; the other choices
+    /// return them to the text.
+    fn options_balloons_click(&mut self, choice: BalloonChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_balloons(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Balloons: {}{}{}",
+                choice.label(),
+                if choice == BalloonChoice::Revisions {
+                    " — tracked deletions stand hidden here, no balloons area paints"
+                } else {
+                    ""
+                },
                 self.persist_preferences("options")
             )
         });
@@ -23358,165 +23545,488 @@ LinksMode::AutoCorrect => {
                             );
                         }
                         4 => {
-                            // Tracking (batch 46):
-                            // what markup shows, how
-                            // insertions and deletions
-                            // are marked, and where
-                            // the changed-lines bar
-                            // stands. Every button
+                            // Tracking (batches
+                            // 46–47): what markup
+                            // shows, how insertions,
+                            // deletions, and moves are
+                            // marked, where the
+                            // changed-lines bar
+                            // stands, and in what
+                            // colours they paint —
+                            // marks, colours, and
+                            // moves one page at a
+                            // time, so every control
+                            // stays inside the
+                            // window. Every button
                             // carries its whole
                             // choice.
-                            // Show markup holds the
-                            // display toggles only;
-                            // recording formatting
-                            // changes is not a display
-                            // choice and stands in
-                            // its own Recording row
-                            // below (Dot PR #63 P2):
-                            // hiding it there would
-                            // read as cleaning the
-                            // view while silently
-                            // stopping the history.
-                            let mut tracking_row = choice_row("Show markup:");
-                            for toggle in TrackingToggle::ALL
-                                .into_iter()
-                                .filter(|toggle| *toggle != TrackingToggle::TrackFormatting)
-                            {
-                                let on = state.is_some_and(|state| state.tracking_on(toggle));
-                                tracking_row = tracking_row.child(
+                            let page = panel.options_tracking_page.min(2);
+                            let mut page_row = choice_row("Tracking:");
+                            for (value, name, selector) in [
+                                (0u8, "Marks", "options-tracking-page-marks"),
+                                (1, "Colours", "options-tracking-page-colours"),
+                                (2, "Moves", "options-tracking-page-moves"),
+                            ] {
+                                page_row = page_row.child(
                                     entry(
-                                        format!("options-tracking-{}", toggle.key()),
+                                        selector.to_string(),
                                         format!(
-                                            "{} {}",
-                                            if on { "✓" } else { "○" },
-                                            toggle.label()
+                                            "{} {name}",
+                                            if page == value { "✓" } else { "○" }
                                         ),
-                                        format!(
-                                            "{} {} — {}",
-                                            if on { "Hide" } else { "Show" },
-                                            toggle.label().to_lowercase(),
-                                            preferences.heading_phrase()
-                                        ),
-                                        state.is_some(),
+                                        format!("Show the tracking {name} page"),
+                                        true,
                                     )
                                     .on_click(cx.listener(move |s, _, window, cx| {
-                                        s.options_tracking_click(toggle);
+                                        s.options_tracking_page_click(value);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
                                     })),
                                 );
                             }
-                            body = body.child(tracking_row);
-                            let mut recording_row = choice_row("Recording:");
-                            {
-                                let toggle = TrackingToggle::TrackFormatting;
-                                let on = state.is_some_and(|state| state.tracking_on(toggle));
-                                recording_row = recording_row.child(
-                                    entry(
-                                        format!("options-tracking-{}", toggle.key()),
-                                        format!(
-                                            "{} {}",
-                                            if on { "✓" } else { "○" },
-                                            toggle.label()
+                            body = body.child(page_row);
+                            // The balloons warning
+                            // stands on every
+                            // Tracking page while
+                            // Revisions hides
+                            // deletions (Dot PR #64
+                            // P3): switching to
+                            // Colours or Moves must
+                            // not leave them hidden
+                            // behind only the
+                            // generic note.
+                            if state.is_some_and(|state| {
+                                state.balloons == BalloonChoice::Revisions
+                            }) {
+                                body = body.child(
+                                    div()
+                                        .debug_selector(|| {
+                                            "options-balloons-warning".to_string()
+                                        })
+                                        .text_color(rgb(palette::TEXT_DIM))
+                                        .child(
+                                            "Revisions in balloons stands, and no \
+                                             balloons area paints here — tracked \
+                                             deletions stand hidden on the page \
+                                             even while Insertions and deletions \
+                                             stands shown. Choose All inline or \
+                                             Comments and formatting in balloons \
+                                             on the Marks page to see deletions \
+                                             in the text.",
                                         ),
-                                        format!(
-                                            "Turn {} {} — formatting edits {} recorded while tracking — {}",
-                                            toggle.label().to_lowercase(),
-                                            if on { "off" } else { "on" },
-                                            if on { "stop being" } else { "are" },
-                                            preferences.heading_phrase()
-                                        ),
-                                        state.is_some(),
-                                    )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
-                                        s.options_tracking_click(toggle);
-                                        window.focus(&s.links_focus, cx);
-                                        cx.notify();
-                                    })),
                                 );
                             }
-                            body = body.child(recording_row);
-                            let mut insert_row = choice_row("Insertions:");
-                            for choice in InsertMarkChoice::ALL {
-                                let standing =
-                                    state.is_some_and(|state| state.insert_mark == choice);
-                                insert_row = insert_row.child(
-                                    entry(
-                                        format!("options-insert-mark-{}", choice.key()),
-                                        format!(
-                                            "{} {}",
-                                            if standing { "✓" } else { "○" },
-                                            choice.label()
-                                        ),
-                                        format!(
-                                            "Mark insertions: {} — {}",
-                                            choice.label().to_lowercase(),
-                                            preferences.heading_phrase()
-                                        ),
-                                        state.is_some(),
-                                    )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
-                                        s.options_insert_mark_click(choice);
-                                        window.focus(&s.links_focus, cx);
-                                        cx.notify();
-                                    })),
-                                );
+                            // One colour row: the
+                            // automatic standing,
+                            // the preset colours,
+                            // and the standing
+                            // colour as its own row
+                            // when it stands outside
+                            // the presets — never
+                            // silently replaced.
+                            // There is no
+                            // colour-picker field
+                            // here yet; the note
+                            // below says so.
+                            let colour_choices = |target: MarkupColourTarget| {
+                                let standing = state.and_then(|state| state.markup_colour(target));
+                                let mut choices: Vec<(Option<u32>, String)> = vec![(
+                                    None,
+                                    target.automatic_label().to_string(),
+                                )];
+                                for (name, preset) in MARKUP_COLOUR_PRESETS {
+                                    choices.push((Some(preset), name.to_string()));
+                                }
+                                if let Some(rgb) = standing
+                                    && !MARKUP_COLOUR_PRESETS
+                                        .iter()
+                                        .any(|(_, preset)| *preset == rgb)
+                                {
+                                    choices.push((Some(rgb), format!("#{rgb:06X}")));
+                                }
+                                choices
+                            };
+                            match page {
+                                1 => {
+                                    for target in [
+                                        MarkupColourTarget::Insertions,
+                                        MarkupColourTarget::Deletions,
+                                        MarkupColourTarget::ChangedLines,
+                                    ] {
+                                        let mut row =
+                                            choice_row(match target {
+                                                MarkupColourTarget::Insertions => {
+                                                    "Insertions colour:"
+                                                }
+                                                MarkupColourTarget::Deletions => {
+                                                    "Deletions colour:"
+                                                }
+                                                _ => "Changed lines colour:",
+                                            });
+                                        for (colour, label) in colour_choices(target) {
+                                            let standing = state.is_some_and(|state| {
+                                                state.markup_colour(target) == colour
+                                            });
+                                            row = row.child(
+                                                entry(
+                                                    format!(
+                                                        "options-colour-{}-{}",
+                                                        target.key(),
+                                                        colour.map_or_else(
+                                                            || "auto".to_string(),
+                                                            |rgb| format!("{rgb:06x}")
+                                                        )
+                                                    ),
+                                                    format!(
+                                                        "{} {label}",
+                                                        if standing { "✓" } else { "○" }
+                                                    ),
+                                                    format!(
+                                                        "{}: {} — {}",
+                                                        target.label(),
+                                                        label,
+                                                        preferences.heading_phrase()
+                                                    ),
+                                                    state.is_some(),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |s, _, window, cx| {
+                                                        s.options_markup_colour_click(
+                                                            target, colour,
+                                                        );
+                                                        window.focus(&s.links_focus, cx);
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                            );
+                                        }
+                                        body = body.child(row);
+                                    }
+                                }
+                                2 => {
+                                    let mut from_row = choice_row("Moved from:");
+                                    for choice in DeleteMarkChoice::ALL {
+                                        let standing = state.is_some_and(|state| {
+                                            state.move_from_mark == choice
+                                        });
+                                        from_row = from_row.child(
+                                            entry(
+                                                format!(
+                                                    "options-move-from-mark-{}",
+                                                    choice.key()
+                                                ),
+                                                format!(
+                                                    "{} {}",
+                                                    if standing { "✓" } else { "○" },
+                                                    choice.label()
+                                                ),
+                                                format!(
+                                                    "Mark moved-from text: {} — {}",
+                                                    choice.label().to_lowercase(),
+                                                    preferences.heading_phrase()
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_move_from_mark_click(choice);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(from_row);
+                                    let mut to_row = choice_row("Moved to:");
+                                    for choice in InsertMarkChoice::ALL {
+                                        let standing = state.is_some_and(|state| {
+                                            state.move_to_mark == choice
+                                        });
+                                        to_row = to_row.child(
+                                            entry(
+                                                format!(
+                                                    "options-move-to-mark-{}",
+                                                    choice.key()
+                                                ),
+                                                format!(
+                                                    "{} {}",
+                                                    if standing { "✓" } else { "○" },
+                                                    choice.label()
+                                                ),
+                                                format!(
+                                                    "Mark moved-to text: {} — {}",
+                                                    choice.label().to_lowercase(),
+                                                    preferences.heading_phrase()
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_move_to_mark_click(choice);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(to_row);
+                                    for target in [
+                                        MarkupColourTarget::MoveFrom,
+                                        MarkupColourTarget::MoveTo,
+                                    ] {
+                                        let mut row = choice_row(match target {
+                                            MarkupColourTarget::MoveFrom => {
+                                                "Moved from colour:"
+                                            }
+                                            _ => "Moved to colour:",
+                                        });
+                                        for (colour, label) in colour_choices(target) {
+                                            let standing = state.is_some_and(|state| {
+                                                state.markup_colour(target) == colour
+                                            });
+                                            row = row.child(
+                                                entry(
+                                                    format!(
+                                                        "options-colour-{}-{}",
+                                                        target.key(),
+                                                        colour.map_or_else(
+                                                            || "auto".to_string(),
+                                                            |rgb| format!("{rgb:06x}")
+                                                        )
+                                                    ),
+                                                    format!(
+                                                        "{} {label}",
+                                                        if standing { "✓" } else { "○" }
+                                                    ),
+                                                    format!(
+                                                        "{}: {} — {}",
+                                                        target.label(),
+                                                        label,
+                                                        preferences.heading_phrase()
+                                                    ),
+                                                    state.is_some(),
+                                                )
+                                                .on_click(cx.listener(
+                                                    move |s, _, window, cx| {
+                                                        s.options_markup_colour_click(
+                                                            target, colour,
+                                                        );
+                                                        window.focus(&s.links_focus, cx);
+                                                        cx.notify();
+                                                    },
+                                                )),
+                                            );
+                                        }
+                                        body = body.child(row);
+                                    }
+                                }
+                                _ => {
+                                    // Show markup holds
+                                    // the display
+                                    // toggles only;
+                                    // recording
+                                    // formatting changes
+                                    // is not a display
+                                    // choice and stands
+                                    // in its own
+                                    // Recording row below
+                                    // (Dot PR #63 P2):
+                                    // hiding it there
+                                    // would read as
+                                    // cleaning the view
+                                    // while silently
+                                    // stopping the
+                                    // history.
+                                    let mut tracking_row = choice_row("Show markup:");
+                                    for toggle in TrackingToggle::ALL.into_iter().filter(
+                                        |toggle| *toggle != TrackingToggle::TrackFormatting,
+                                    ) {
+                                        let on = state
+                                            .is_some_and(|state| state.tracking_on(toggle));
+                                        tracking_row = tracking_row.child(
+                                            entry(
+                                                format!("options-tracking-{}", toggle.key()),
+                                                format!(
+                                                    "{} {}",
+                                                    if on { "✓" } else { "○" },
+                                                    toggle.label()
+                                                ),
+                                                tracking_toggle_aria(
+                                                    toggle,
+                                                    on,
+                                                    preferences.heading_phrase(),
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_tracking_click(toggle);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(tracking_row);
+                                    let mut recording_row = choice_row("Recording:");
+                                    {
+                                        let toggle = TrackingToggle::TrackFormatting;
+                                        let on = state
+                                            .is_some_and(|state| state.tracking_on(toggle));
+                                        recording_row = recording_row.child(
+                                            entry(
+                                                format!("options-tracking-{}", toggle.key()),
+                                                format!(
+                                                    "{} {}",
+                                                    if on { "✓" } else { "○" },
+                                                    toggle.label()
+                                                ),
+                                                tracking_toggle_aria(
+                                                    toggle,
+                                                    on,
+                                                    preferences.heading_phrase(),
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_tracking_click(toggle);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(recording_row);
+                                    // Balloons (batch
+                                    // 47, Dot PR #64
+                                    // P2): no balloons
+                                    // area paints here,
+                                    // so Revisions
+                                    // stands deletions
+                                    // hidden — stated
+                                    // where the choice
+                                    // stands, with the
+                                    // other choices as
+                                    // the path back to
+                                    // deletions in the
+                                    // text. A restored
+                                    // value is never
+                                    // changed silently.
+                                    let mut balloons_row = choice_row("Balloons:");
+                                    for choice in BalloonChoice::ALL {
+                                        let standing = state
+                                            .is_some_and(|state| state.balloons == choice);
+                                        balloons_row = balloons_row.child(
+                                            entry(
+                                                format!(
+                                                    "options-balloons-{}",
+                                                    choice.key()
+                                                ),
+                                                format!(
+                                                    "{} {}",
+                                                    if standing { "✓" } else { "○" },
+                                                    choice.label()
+                                                ),
+                                                format!(
+                                                    "Balloons: {} — {}",
+                                                    choice.label().to_lowercase(),
+                                                    preferences.heading_phrase()
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_balloons_click(choice);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(balloons_row);
+                                    let mut insert_row = choice_row("Insertions:");
+                                    for choice in InsertMarkChoice::ALL {
+                                        let standing = state
+                                            .is_some_and(|state| state.insert_mark == choice);
+                                        insert_row = insert_row.child(
+                                            entry(
+                                                format!(
+                                                    "options-insert-mark-{}",
+                                                    choice.key()
+                                                ),
+                                                format!(
+                                                    "{} {}",
+                                                    if standing { "✓" } else { "○" },
+                                                    choice.label()
+                                                ),
+                                                format!(
+                                                    "Mark insertions: {} — {}",
+                                                    choice.label().to_lowercase(),
+                                                    preferences.heading_phrase()
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_insert_mark_click(choice);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(insert_row);
+                                    let mut delete_row = choice_row("Deletions:");
+                                    for choice in DeleteMarkChoice::ALL {
+                                        let standing = state
+                                            .is_some_and(|state| state.delete_mark == choice);
+                                        delete_row = delete_row.child(
+                                            entry(
+                                                format!(
+                                                    "options-delete-mark-{}",
+                                                    choice.key()
+                                                ),
+                                                format!(
+                                                    "{} {}",
+                                                    if standing { "✓" } else { "○" },
+                                                    choice.label()
+                                                ),
+                                                format!(
+                                                    "Mark deletions: {} — {}",
+                                                    choice.label().to_lowercase(),
+                                                    preferences.heading_phrase()
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_delete_mark_click(choice);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(delete_row);
+                                    let mut changed_row = choice_row("Changed lines:");
+                                    for choice in ChangedLinesChoice::ALL {
+                                        let standing = state
+                                            .is_some_and(|state| state.changed_lines == choice);
+                                        changed_row = changed_row.child(
+                                            entry(
+                                                format!(
+                                                    "options-changed-lines-{}",
+                                                    choice.key()
+                                                ),
+                                                format!(
+                                                    "{} {}",
+                                                    if standing { "✓" } else { "○" },
+                                                    choice.label()
+                                                ),
+                                                format!(
+                                                    "Changed-lines bar: {} — {}",
+                                                    choice.label().to_lowercase(),
+                                                    preferences.heading_phrase()
+                                                ),
+                                                state.is_some(),
+                                            )
+                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                                s.options_changed_lines_click(choice);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        );
+                                    }
+                                    body = body.child(changed_row);
+                                }
                             }
-                            body = body.child(insert_row);
-                            let mut delete_row = choice_row("Deletions:");
-                            for choice in DeleteMarkChoice::ALL {
-                                let standing =
-                                    state.is_some_and(|state| state.delete_mark == choice);
-                                delete_row = delete_row.child(
-                                    entry(
-                                        format!("options-delete-mark-{}", choice.key()),
-                                        format!(
-                                            "{} {}",
-                                            if standing { "✓" } else { "○" },
-                                            choice.label()
-                                        ),
-                                        format!(
-                                            "Mark deletions: {} — {}",
-                                            choice.label().to_lowercase(),
-                                            preferences.heading_phrase()
-                                        ),
-                                        state.is_some(),
-                                    )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
-                                        s.options_delete_mark_click(choice);
-                                        window.focus(&s.links_focus, cx);
-                                        cx.notify();
-                                    })),
-                                );
-                            }
-                            body = body.child(delete_row);
-                            let mut changed_row = choice_row("Changed lines:");
-                            for choice in ChangedLinesChoice::ALL {
-                                let standing =
-                                    state.is_some_and(|state| state.changed_lines == choice);
-                                changed_row = changed_row.child(
-                                    entry(
-                                        format!("options-changed-lines-{}", choice.key()),
-                                        format!(
-                                            "{} {}",
-                                            if standing { "✓" } else { "○" },
-                                            choice.label()
-                                        ),
-                                        format!(
-                                            "Changed-lines bar: {} — {}",
-                                            choice.label().to_lowercase(),
-                                            preferences.heading_phrase()
-                                        ),
-                                        state.is_some(),
-                                    )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
-                                        s.options_changed_lines_click(choice);
-                                        window.focus(&s.links_focus, cx);
-                                        cx.notify();
-                                    })),
-                                );
-                            }
-                            body = body.child(changed_row);
                         }
                         _ => {
                             let toggles: &[OptionsToggle] = if section == 1 {
@@ -23583,16 +24093,28 @@ LinksMode::AutoCorrect => {
                              deletions mark), and formatting changed lines \
                              paint or clear at once, the insert and delete \
                              marks and the changed-lines bar stand as chosen, \
-                             and recording formatting changes decides whether \
-                             formatting edits enter the history while \
-                             tracking. There are no detect-language, Read \
-                             Mode page-colour, dictionary-folder, ink, \
-                             balloons, or comment display settings here — \
-                             nothing in this frontend would honour them yet, \
-                             so no dead toggle stands in their place; saved \
-                             revision colours and move marks still paint as \
-                             they stand, they just cannot be edited here \
-                             yet. The proofing language itself \
+                             the revision and changed-lines colours paint as \
+                             chosen (preset colours, or the standing colour \
+                             as its own row — there is no colour-picker field \
+                             here yet), moved-from and moved-to text stand \
+                             under their own marks and colours (moved-from \
+                             Hidden takes the moved-away text out of the \
+                             layout), and recording formatting changes \
+                             decides whether formatting edits enter the \
+                             history while tracking. Balloons stands \
+                             where it stands: no balloons area paints \
+                             here, so Revisions in balloons hides tracked \
+                             deletions on the page (the panel warns where \
+                             it stands), and All inline or Comments and \
+                             formatting in balloons returns them to the \
+                             text. There are no detect-language, Read \
+                             Mode page-colour, dictionary-folder, ink, or \
+                             comment display settings here — nothing in \
+                             this frontend would honour them yet (no ink \
+                             or margin comments paint here), so no dead \
+                             toggle stands in their place; saved values \
+                             for them still ride the preferences record \
+                             whole. The proofing language itself \
                              is the toolbar Language menu, AutoCorrect has its \
                              own panel, Print Markup stands in the Print panel, \
                              and the word-count scope in Statistics. Enter \
@@ -25880,6 +26402,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH44"),
         env_flag_named("WC_DEMO_BATCH45"),
         env_flag_named("WC_DEMO_BATCH46"),
+        env_flag_named("WC_DEMO_BATCH47"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -25918,7 +26441,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH43")
             || env_flag_named("WC_DEMO_BATCH44")
             || env_flag_named("WC_DEMO_BATCH45")
-            || env_flag_named("WC_DEMO_BATCH46"))
+            || env_flag_named("WC_DEMO_BATCH46")
+            || env_flag_named("WC_DEMO_BATCH47"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -27170,7 +27694,7 @@ mod tests {
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             None
         );
@@ -27180,7 +27704,7 @@ mod tests {
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             None
         );
@@ -27190,7 +27714,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             None
         );
@@ -27200,7 +27724,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27240,6 +27764,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27247,7 +27772,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -27287,6 +27812,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27294,7 +27820,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27334,6 +27860,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27341,7 +27868,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27381,6 +27908,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
         assert_eq!(
@@ -27388,7 +27916,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27428,6 +27956,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
     }
@@ -27536,6 +28065,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -27591,6 +28121,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -27684,6 +28215,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -28101,6 +28633,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             },
         );
         assert_eq!(
@@ -29036,7 +29569,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -29076,6 +29609,7 @@ mod tests {
                 batch44: false,
                 batch45: false,
                 batch46: false,
+                batch47: false,
             })
         );
     }
@@ -29528,7 +30062,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -29565,7 +30099,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -29944,7 +30478,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -30384,7 +30918,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -30715,7 +31249,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -30877,7 +31411,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -31096,7 +31630,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -31600,7 +32134,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -31844,7 +32378,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -32075,7 +32609,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -32241,7 +32775,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -32419,7 +32953,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -32598,7 +33132,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -32764,7 +33298,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -32992,7 +33526,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -33128,7 +33662,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -33269,7 +33803,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -33416,7 +33950,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -33767,7 +34301,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -34119,7 +34653,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -34295,7 +34829,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -34544,7 +35078,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -34700,7 +35234,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -34876,7 +35410,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -35077,7 +35611,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -35458,7 +35992,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -36393,7 +36927,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false,
+            false, false, false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -36709,7 +37243,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false,
+            true, false, false, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);
@@ -37120,6 +37654,37 @@ mod tests {
             cx.debug_bounds("options-tracking-comments").is_some(),
             "fixture opens the panel on Tracking"
         );
+        // The Show markup group and the
+        // Recording row stand apart (Dot
+        // PR #63 P3): comments, insertions
+        // and deletions, and formatting
+        // share one row, and Record
+        // formatting changes paints below
+        // them in its own row — never among
+        // the display toggles it could be
+        // mistaken for.
+        let row_y = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            f32::from(
+                cx.debug_bounds(selector)
+                    .unwrap_or_else(|| panic!("{selector} painted"))
+                    .origin
+                    .y,
+            )
+        };
+        let show_y = row_y(cx, "options-tracking-comments");
+        for selector in [
+            "options-tracking-insertionsDeletions",
+            "options-tracking-formatting",
+        ] {
+            assert!(
+                (row_y(cx, selector) - show_y).abs() < 2.0,
+                "{selector} stands in the Show markup row"
+            );
+        }
+        assert!(
+            row_y(cx, "options-tracking-trackFormatting") > show_y + 4.0,
+            "Record formatting changes stands in its own Recording row below Show markup"
+        );
 
         click(cx, "options-tracking-comments");
         assert!(!state(cx).tracking_on(TrackingToggle::Comments));
@@ -37163,6 +37728,234 @@ mod tests {
         assert!(
             cx.debug_bounds("options-tracking-comments").is_some(),
             "reload keeps the Tracking section"
+        );
+    }
+
+    #[test]
+    fn tracking_toggle_aria_names_recording_in_both_states() {
+        // Dot PR #64 P3: the accessible
+        // names stand locked in both states —
+        // Record formatting changes names
+        // recording, never showing or hiding;
+        // the Show markup toggles name
+        // showing and hiding.
+        let on = tracking_toggle_aria(TrackingToggle::TrackFormatting, true, "saved");
+        assert!(
+            on.contains("record formatting changes off") && on.contains("stop being recorded"),
+            "{on}"
+        );
+        let off = tracking_toggle_aria(TrackingToggle::TrackFormatting, false, "saved");
+        assert!(
+            off.contains("record formatting changes on") && off.contains("are recorded"),
+            "{off}"
+        );
+        for name in [&on, &off] {
+            assert!(
+                !name.contains("Hide") && !name.contains("Show"),
+                "recording is not a display toggle by name: {name}"
+            );
+        }
+        assert_eq!(
+            tracking_toggle_aria(TrackingToggle::Comments, true, "saved"),
+            "Hide comments — saved"
+        );
+        assert_eq!(
+            tracking_toggle_aria(TrackingToggle::Comments, false, "saved"),
+            "Show comments — saved"
+        );
+    }
+
+    #[test]
+    fn batch47_fixture_arms_tracking_colours_panel() {
+        let fixture = DemoFixture {
+            batch47: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.options_state().unwrap();
+        assert_eq!(state.insert_colour, Some(0x70_30A0));
+        assert_eq!(state.delete_colour, Some(0xC0_0000));
+        assert_eq!(state.changed_lines_colour, Some(0x0000FF));
+        assert_eq!(state.move_from_mark, DeleteMarkChoice::Strikethrough);
+        assert_eq!(state.move_to_mark, InsertMarkChoice::Underline);
+        // The fixture document carries the
+        // tracked insertion and deletion the
+        // colours stand over.
+        let kinds: Vec<_> = doc
+            .tracked_changes()
+            .iter()
+            .map(|c| c.kind.clone())
+            .collect();
+        assert!(
+            kinds.contains(&wc_bridge::doc_view::TrackedChangeKind::Insert),
+            "tracked insertion stands: {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&wc_bridge::doc_view::TrackedChangeKind::Delete),
+            "tracked deletion stands: {kinds:?}"
+        );
+    }
+
+    /// Batch 47 tracking colours and moves
+    /// through real GPUI dispatch: the
+    /// fixture panel stands on Tracking's
+    /// Colours page, colours move and
+    /// restore their automatic standing,
+    /// the Moves page sets the move marks
+    /// and colours, the Marks page still
+    /// stands apart from Recording, and
+    /// typing / Tab submit nothing (no
+    /// page paints a field). The fixture
+    /// saves no preferences, so every
+    /// status states session-only.
+    #[gpui::test]
+    fn gpui_dispatch_options_tracking_colours_and_moves(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch47: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        assert_eq!(state(cx).insert_colour, Some(0x70_30A0));
+        assert!(
+            cx.debug_bounds("options-colour-insertColor-7030a0")
+                .is_some(),
+            "fixture opens the panel on Tracking Colours"
+        );
+        assert!(
+            cx.debug_bounds("options-tracking-comments").is_none(),
+            "the Marks page does not paint beside Colours"
+        );
+
+        click(cx, "options-colour-insertColor-c00000");
+        assert_eq!(state(cx).insert_colour, Some(0xC0_0000));
+        assert!(
+            status(cx).contains("Insertions colour: Red"),
+            "{}",
+            status(cx)
+        );
+        assert!(status(cx).contains("this session only"), "{}", status(cx));
+        click(cx, "options-colour-insertColor-auto");
+        assert_eq!(state(cx).insert_colour, None);
+        assert!(
+            status(cx).contains("Insertions colour: By author"),
+            "{}",
+            status(cx)
+        );
+        click(cx, "options-colour-changedLinesColor-auto");
+        assert_eq!(state(cx).changed_lines_colour, None);
+        assert!(
+            status(cx).contains("Changed lines colour: Automatic"),
+            "{}",
+            status(cx)
+        );
+
+        // Moves: marks and colours at both
+        // ends.
+        click(cx, "options-tracking-page-moves");
+        assert!(status(cx).contains("Tracking moves"), "{}", status(cx));
+        click(cx, "options-move-from-mark-hidden");
+        assert_eq!(state(cx).move_from_mark, DeleteMarkChoice::Hidden);
+        assert!(
+            status(cx).contains("Moved from mark: Hidden"),
+            "{}",
+            status(cx)
+        );
+        click(cx, "options-move-to-mark-bold");
+        assert_eq!(state(cx).move_to_mark, InsertMarkChoice::Bold);
+        click(cx, "options-colour-moveToColor-7030a0");
+        assert_eq!(state(cx).move_to_colour, Some(0x70_30A0));
+        assert!(
+            status(cx).contains("Moved to colour: Purple"),
+            "{}",
+            status(cx)
+        );
+        click(cx, "options-colour-moveFromColor-auto");
+        assert_eq!(state(cx).move_from_colour, None);
+
+        // Marks page again: Show markup and
+        // Recording stand as batch 46 left
+        // them, and a reload keeps the page.
+        click(cx, "options-tracking-page-marks");
+        assert!(
+            cx.debug_bounds("options-tracking-trackFormatting")
+                .is_some(),
+            "Marks page paints the Recording row"
+        );
+        // Balloons (Dot PR #64 P2):
+        // Revisions warns where it stands —
+        // deletions hidden, no balloons area
+        // — and All inline is the path back.
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_none(),
+            "no warning while comments-and-formatting stands"
+        );
+        click(cx, "options-balloons-revisions");
+        assert_eq!(state(cx).balloons, BalloonChoice::Revisions);
+        assert!(
+            status(cx).contains("tracked deletions stand hidden here"),
+            "{}",
+            status(cx)
+        );
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "the warning paints where Revisions stands"
+        );
+        // The warning follows across
+        // Tracking pages (Dot PR #64 P3):
+        // Colours and Moves must not leave
+        // deletions hidden behind only the
+        // generic note.
+        click(cx, "options-tracking-page-colours");
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "the warning stands on the Colours page too"
+        );
+        click(cx, "options-tracking-page-moves");
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_some(),
+            "the warning stands on the Moves page too"
+        );
+        click(cx, "options-tracking-page-marks");
+        click(cx, "options-balloons-inline");
+        assert_eq!(state(cx).balloons, BalloonChoice::Inline);
+        assert!(
+            cx.debug_bounds("options-balloons-warning").is_none(),
+            "the warning clears with All inline"
+        );
+        for keys in ["tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(state(cx).move_from_mark, DeleteMarkChoice::Hidden);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(status(cx).contains("Options:"), "{}", status(cx));
+        assert!(
+            cx.debug_bounds("options-tracking-comments").is_some(),
+            "reload keeps the Tracking Marks page"
         );
     }
 
