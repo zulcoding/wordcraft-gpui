@@ -22,11 +22,11 @@ use gpui_platform::application;
 use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, BibliographyState, CaptionFormat,
     CaptionOptions, CitationStyle, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
-    DocumentProperties, DocumentPropertyEdit, DocumentView, EQUATION_BUILTINS, EquationFormat,
-    EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus,
-    FontColor, FontFamilies, FontState, FormControlKind, FormProperties, FormsState,
-    HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState, IndexType,
-    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
+    DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentView, EQUATION_BUILTINS,
+    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
+    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
+    FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState,
+    IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
     MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS,
     PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
     PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
@@ -344,6 +344,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Document properties panel",
             "Inspect and edit document properties and custom properties",
             None,
+        ),
+        "Statistics" => (
+            "Word count and statistics panel",
+            "Count pages, words, characters, paragraphs, and lines; include text boxes, footnotes, and endnotes",
+            Some("Ctrl+Shift+G"),
         ),
         "Print" => (
             "Print panel",
@@ -784,7 +789,7 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// 28, mail merge batch 29, print batch 30, fields
 /// batch 31, forms batch 32, navigation and
 /// accessibility batch 33, document properties
-/// batch 34): the hyperlink dialog,
+/// batch 34, statistics batch 35): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
@@ -792,8 +797,9 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// dialog, the equations dialog, the mail merge
 /// dialog, the print dialog, the fields dialog,
 /// the forms dialog, or the navigation and
-/// accessibility dialog, or the document
-/// properties dialog — one panel, sixteen
+/// accessibility dialog, the document
+/// properties dialog, or the statistics
+/// dialog — one panel, seventeen
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -816,6 +822,91 @@ enum LinksMode {
     Forms,
     Navigate,
     Properties,
+    Statistics,
+}
+
+/// Statistics heading (batch 35): the word count and
+/// the scope it describes — the selection itself when
+/// a text selection stands (wherever it stands, a
+/// header included), the counted document otherwise.
+fn statistics_heading(stats: &DocumentStatistics, stale_note: &str) -> String {
+    format!(
+        "Statistics — {} word{} in the {}{stale_note}",
+        stats.words,
+        if stats.words == 1 { "" } else { "s" },
+        if stats.selection {
+            "selection"
+        } else {
+            "document"
+        }
+    )
+}
+
+/// Statistics row labels (batch 35): every row names
+/// its own scope, because the six numbers do not all
+/// describe the same text. Pages always count the
+/// whole document; words, characters, and paragraphs
+/// count the selection itself or the counted
+/// document; lines never count a selection and follow
+/// the include-text-boxes preference (body plus its
+/// text boxes, footnotes, and endnotes, or the body
+/// alone). Headers, footers, and comments are in no
+/// document scope here.
+fn statistics_row_labels(stats: &DocumentStatistics) -> [String; 6] {
+    let text_scope = if stats.selection {
+        "selection"
+    } else if stats.include_text_boxes {
+        "body + text boxes/notes"
+    } else {
+        "body alone"
+    };
+    let lines_scope = if stats.include_text_boxes {
+        "body + text boxes/notes"
+    } else {
+        "body alone"
+    };
+    [
+        "Pages (whole document)".to_string(),
+        format!("Words ({text_scope})"),
+        format!("Characters, no spaces ({text_scope})"),
+        format!("Characters, with spaces ({text_scope})"),
+        format!("Paragraphs ({text_scope})"),
+        format!("Lines ({lines_scope})"),
+    ]
+}
+
+/// Statistics scope note (batch 35): what the
+/// checkbox can and cannot move in the state shown,
+/// stated exactly — with a selection standing it
+/// moves only the lines row (and the status-bar
+/// count); without one it moves every row but pages.
+fn statistics_scope_note(stats: &DocumentStatistics) -> &'static str {
+    match (stats.selection, stats.include_text_boxes) {
+        (true, true) => {
+            "Words, characters, and paragraphs count the selected text itself, \
+             wherever it stands. Pages count the whole document; lines count the \
+             body with its text boxes, footnotes, and endnotes. Unchecking moves \
+             only the lines row here (and the status-bar count) — pages and the \
+             selection rows stand."
+        }
+        (true, false) => {
+            "Words, characters, and paragraphs count the selected text itself, \
+             wherever it stands. Pages count the whole document; lines count the \
+             body alone. Checking moves only the lines row here (and the \
+             status-bar count) — pages and the selection rows stand."
+        }
+        (false, true) => {
+            "Counting the body with its text boxes, footnotes, and endnotes; \
+             pages count the whole document. Headers, footers, and comments \
+             never count. Unchecking drops text boxes, footnotes, and endnotes \
+             from words, characters, paragraphs, and lines — pages stand."
+        }
+        (false, false) => {
+            "Counting the body alone — text boxes, footnotes, and endnotes stand \
+             excluded; pages still count the whole document. Headers, footers, \
+             and comments never count."
+        }
+    }
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -1268,6 +1359,13 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             };
             format!("Properties — {title}{author}; {custom}{stale_note}")
         }
+        LinksMode::Statistics => match &panel.stats_state {
+            Some(Ok(stats)) => statistics_heading(stats, stale_note),
+            Some(Err(e)) => {
+                format!("Statistics — count unavailable: {e}{stale_note}")
+            }
+            None => format!("Statistics{stale_note}"),
+        },
     }
 }
 
@@ -1573,6 +1671,7 @@ struct DemoFixture {
     batch32: bool,
     batch33: bool,
     batch34: bool,
+    batch35: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1611,6 +1710,7 @@ fn demo_fixture(
     demo_batch32: bool,
     demo_batch33: bool,
     demo_batch34: bool,
+    demo_batch35: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1639,7 +1739,8 @@ fn demo_fixture(
             || demo_batch31
             || demo_batch32
             || demo_batch33
-            || demo_batch34)
+            || demo_batch34
+            || demo_batch35)
     {
         return None;
     }
@@ -1670,6 +1771,7 @@ fn demo_fixture(
         batch32: demo_batch32,
         batch33: demo_batch33,
         batch34: demo_batch34,
+        batch35: demo_batch35,
     })
 }
 
@@ -2169,6 +2271,18 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         });
         let _ = doc.set_custom_document_property("Project", "Atlas");
         let _ = doc.set_custom_document_property("Reviewer", "Grace");
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch35 {
+        // Scripted evidence (screenshot): a closing
+        // paragraph and a text box with words of its
+        // own — the statistics panel opens over it
+        // in `Shell::new`, and the include-text-boxes
+        // checkbox visibly moves the count.
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Statistics fixture counts these words.");
+        let _ = doc.insert_text_box("boxed words count too");
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -3693,6 +3807,12 @@ struct LinksPanel {
     /// (batch 34): rows past the first page stay
     /// reachable, absolute indices kept.
     props_custom_page: usize,
+    /// Statistics mode (batch 35): the count as
+    /// captured, or the engine's refusal — an
+    /// error stands as an error, never as zeros.
+    /// `None` in every other mode: opening Link or
+    /// Forms does not pay a whole-document count.
+    stats_state: Option<Result<DocumentStatistics, String>>,
 }
 
 impl LinksPanel {
@@ -3734,6 +3854,7 @@ impl LinksPanel {
             LinksMode::Forms => LinksField::FormTitle,
             LinksMode::Navigate => LinksField::Text,
             LinksMode::Properties => LinksField::PropTitle,
+            LinksMode::Statistics => LinksField::Text,
         };
         let text = if matches!(
             mode,
@@ -3746,6 +3867,7 @@ impl LinksPanel {
                 | LinksMode::Forms
                 | LinksMode::Navigate
                 | LinksMode::Properties
+                | LinksMode::Statistics
         ) {
             String::new()
         } else {
@@ -3810,6 +3932,13 @@ impl LinksPanel {
             doc.document_properties()
         } else {
             DocumentProperties::default()
+        };
+        // The count runs only for its own panel
+        // (batch 35), like the checker.
+        let stats_state = if mode == LinksMode::Statistics {
+            Some(doc.document_statistics())
+        } else {
+            None
         };
         let print_state = doc.print_state();
         let caption_labels = doc.caption_labels();
@@ -3894,6 +4023,7 @@ impl LinksPanel {
             prop_custom_value: TextField::new(String::new()),
             props_custom_page: 0,
             props_state,
+            stats_state,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4438,6 +4568,8 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Navigate))
         } else if fixture.is_some_and(|f| f.batch34) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Properties))
+        } else if fixture.is_some_and(|f| f.batch35) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Statistics))
         } else {
             None
         };
@@ -8297,6 +8429,82 @@ impl Shell {
         self.caret_on.set(true);
     }
 
+    /// Recount (batch 35; Enter in the statistics
+    /// panel): re-snapshot the count as the
+    /// document and selection now stand.
+    /// Deliberately not pin-gated — it is how a
+    /// stale panel recovers without closing, like
+    /// Recheck / Reload — and it edits nothing.
+    fn stats_recount_click(&mut self) {
+        if self.links_panel.is_some() {
+            self.links_panel = Some(LinksPanel::capture(
+                &mut self.doc.borrow_mut(),
+                LinksMode::Statistics,
+            ));
+            self.status = match self
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.stats_state.as_ref())
+            {
+                Some(Ok(stats)) => format!(
+                    "Recounted — {} word{} in the {}",
+                    stats.words,
+                    if stats.words == 1 { "" } else { "s" },
+                    if stats.selection {
+                        "selection"
+                    } else {
+                        "document"
+                    }
+                ),
+                Some(Err(e)) => format!("Count unavailable: {e}"),
+                None => "Recounted".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Flip Include text boxes, footnotes and
+    /// endnotes (batch 35): the engine's standing
+    /// preference, so the status-bar count follows
+    /// it too — the status says so rather than
+    /// letting the bar change unexplained. A
+    /// preference, not an edit: no undo step, no
+    /// dirty flag. Pin-gated like every other
+    /// panel act; a stale panel recounts first.
+    fn stats_include_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(include) = self.links_panel.as_ref().and_then(|panel| {
+            panel
+                .stats_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map(|stats| !stats.include_text_boxes)
+        }) else {
+            self.status = "Count unavailable — Recount first".into();
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_statistics_include_text_boxes(include)
+            .map(|stats| {
+                format!(
+                    "{} text boxes, footnotes and endnotes — {} word{} in the {}; the status-bar count follows this choice",
+                    if include { "Including" } else { "Excluding" },
+                    stats.words,
+                    if stats.words == 1 { "" } else { "s" },
+                    if stats.selection {
+                        "selection"
+                    } else {
+                        "document"
+                    }
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -8598,6 +8806,13 @@ impl Shell {
                     self.open_links_panel(LinksMode::Bookmark, window, cx);
                     return;
                 }
+                // Word Count (Word: Ctrl+Shift+G,
+                // batch 35) switches to the
+                // statistics mode likewise.
+                "g" if extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Statistics, window, cx);
+                    return;
+                }
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8712,6 +8927,7 @@ impl Shell {
                         }
                     }
                     Some(LinksMode::Navigate) => self.a11y_recheck_click(),
+                    Some(LinksMode::Statistics) => self.stats_recount_click(),
                     Some(LinksMode::Properties) => {
                         // Enter in a custom field sets
                         // that property; anywhere else
@@ -8772,6 +8988,7 @@ impl Shell {
                         (LinksMode::Forms, LinksField::FormPlaceholder) => LinksField::FormFormat,
                         (LinksMode::Forms, _) => LinksField::FormTitle,
                         (LinksMode::Navigate, _) => LinksField::Text,
+                        (LinksMode::Statistics, _) => LinksField::Text,
                         (LinksMode::Properties, LinksField::PropTitle) => LinksField::PropSubject,
                         (LinksMode::Properties, LinksField::PropSubject) => LinksField::PropAuthor,
                         (LinksMode::Properties, LinksField::PropAuthor) => LinksField::PropKeywords,
@@ -9788,6 +10005,13 @@ impl Shell {
                 }
                 "f5" if extend && !ks.modifiers.alt => {
                     self.open_links_panel(LinksMode::Bookmark, window, cx);
+                    return;
+                }
+                // Word Count (Word: Ctrl+Shift+G,
+                // batch 35) switches to the
+                // statistics mode likewise.
+                "g" if extend && !ks.modifiers.alt => {
+                    self.open_links_panel(LinksMode::Statistics, window, cx);
                     return;
                 }
                 // Print panel (Word: Ctrl+P, batch 30):
@@ -12603,7 +12827,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, sixteen modes. Link: display
+        // open: one panel, seventeen modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -12623,12 +12847,15 @@ impl Render for Shell {
                          aria: String,
                          enabled: bool|
              -> gpui::Stateful<gpui::Div> {
-                // Recheck / Reload is the stale panel's
-                // recovery (batch 33 / 34): it stays enabled and is
+                // Recheck / Reload / Recount is the stale panel's
+                // recovery (batch 33 / 34 / 35): it stays enabled and is
                 // never announced unavailable while it
                 // is the one control that still works.
                 let enabled = enabled
-                        && (!stale || selector == "a11y-recheck" || selector == "props-reload");
+                        && (!stale
+                            || selector == "a11y-recheck"
+                            || selector == "props-reload"
+                            || selector == "stats-recount");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -16611,6 +16838,137 @@ impl Render for Shell {
                              discards typed edits.",
                         ))
                 }
+                LinksMode::Statistics => {
+                    // Word count / statistics
+                    // (batch 35): the engine's
+                    // review.wordCount numbers as
+                    // captured — words, characters,
+                    // and paragraphs for the
+                    // selection or the counted
+                    // document, pages for the whole
+                    // document, lines for the counted
+                    // scope — the
+                    // include-text-boxes checkbox,
+                    // and Recount. A failed count
+                    // stands as its error, never as
+                    // zeros.
+                    let mut body = div().flex().flex_col().gap_2();
+                    match &panel.stats_state {
+                        Some(Ok(stats)) => {
+                            let row = |label: &str, value: usize| {
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .w(px(230.0))
+                                            .text_color(rgb(palette::TEXT_DIM))
+                                            .child(label.to_string()),
+                                    )
+                                    .child(div().child(value.to_string()))
+                            };
+                            // Each row labels its own
+                            // scope (pages whole
+                            // document, text rows the
+                            // selection or counted
+                            // document, lines following
+                            // the checkbox), and the
+                            // note states exactly what
+                            // the checkbox moves in
+                            // this state.
+                            let labels = statistics_row_labels(stats);
+                            let scope = statistics_scope_note(stats);
+                            body = body
+                                .child(row(&labels[0], stats.pages))
+                                .child(row(&labels[1], stats.words))
+                                .child(row(&labels[2], stats.characters))
+                                .child(row(&labels[3], stats.characters_with_spaces))
+                                .child(row(&labels[4], stats.paragraphs))
+                                .child(row(&labels[5], stats.lines))
+                                .child(
+                                    div()
+                                        .text_color(rgb(palette::TEXT_DIM))
+                                        .child(scope),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            entry(
+                                                "stats-include".to_string(),
+                                                format!(
+                                                    "{} Include text boxes, footnotes and endnotes",
+                                                    if stats.include_text_boxes {
+                                                        "✓"
+                                                    } else {
+                                                        "○"
+                                                    }
+                                                ),
+                                                "Include text boxes, footnotes, and endnotes in the count; the status-bar count follows this choice"
+                                                    .to_string(),
+                                                true,
+                                            )
+                                            .on_click(cx.listener(
+                                                |s, _, window, cx| {
+                                                    s.stats_include_click();
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            entry(
+                                                "stats-recount".to_string(),
+                                                "Recount".to_string(),
+                                                "Count again as the document and selection now stand (Enter)"
+                                                    .to_string(),
+                                                true,
+                                            )
+                                            .on_click(cx.listener(
+                                                |s, _, window, cx| {
+                                                    s.stats_recount_click();
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        ),
+                                );
+                        }
+                        Some(Err(e)) => {
+                            body = body
+                                .child(div().child(format!("Count unavailable: {e}")))
+                                .child(
+                                    entry(
+                                        "stats-recount".to_string(),
+                                        "Recount".to_string(),
+                                        "Try the count again (Enter)".to_string(),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.stats_recount_click();
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                        }
+                        None => {}
+                    }
+                    body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                        "A text selection counts itself; a selected picture, shape, \
+                         or text box counts the document, like Word. Headers, \
+                         footers, and comments never count. Numbered-list labels \
+                         count as words, not as characters. The checkbox is a \
+                         standing preference — the status-bar word count follows \
+                         it — not an edit: it adds no undo step and does not mark \
+                         the document dirty. Enter recounts.",
+                    ))
+                }
                 LinksMode::Sources => {
                     // Source manager (batch 26): style
                     // choice, one row per source with Cite
@@ -17429,6 +17787,9 @@ impl Render for Shell {
                     .child(toggle("Properties", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Properties), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Properties, window, cx);
                     })))
+                    .child(toggle("Statistics", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Statistics), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Statistics, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -18009,6 +18370,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH32"),
         env_flag_named("WC_DEMO_BATCH33"),
         env_flag_named("WC_DEMO_BATCH34"),
+        env_flag_named("WC_DEMO_BATCH35"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -18036,7 +18398,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH31")
             || env_flag_named("WC_DEMO_BATCH32")
             || env_flag_named("WC_DEMO_BATCH33")
-            || env_flag_named("WC_DEMO_BATCH34"))
+            || env_flag_named("WC_DEMO_BATCH34")
+            || env_flag_named("WC_DEMO_BATCH35"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -19279,7 +19642,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             None
         );
@@ -19288,7 +19651,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false,
+                false, false, false, false,
             ),
             None
         );
@@ -19297,7 +19660,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             None
         );
@@ -19306,7 +19669,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19335,13 +19698,14 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -19370,13 +19734,14 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19405,13 +19770,14 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19440,13 +19806,14 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -19475,6 +19842,7 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             })
         );
     }
@@ -19572,6 +19940,7 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -19616,6 +19985,7 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -19698,6 +20068,7 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -20104,6 +20475,7 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             },
         );
         assert_eq!(
@@ -21038,7 +21410,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false,
+                false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -21067,6 +21439,7 @@ mod tests {
                 batch32: false,
                 batch33: false,
                 batch34: false,
+                batch35: false,
             })
         );
     }
@@ -21518,7 +21891,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -21554,7 +21927,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -21932,7 +22305,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -22365,7 +22738,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -22665,7 +23038,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -22819,7 +23192,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -23037,7 +23410,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -23519,7 +23892,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -23755,7 +24128,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -23985,7 +24358,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -24150,7 +24523,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -24327,7 +24700,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -24505,7 +24878,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -24670,7 +25043,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -24897,7 +25270,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false,
+            false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -25032,7 +25405,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false,
+            true, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -25172,7 +25545,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false,
+            false, true, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -25318,7 +25691,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false,
+            false, false, true, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -25668,7 +26041,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true,
+            false, false, false, true, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -25926,6 +26299,216 @@ mod tests {
             }),
             1,
             "stale paging does not move the page"
+        );
+    }
+
+    /// Batch 35 scope honesty (Dot PR #52): every
+    /// row labels its own scope in all four
+    /// selection × include states, the heading names
+    /// the selection when one stands, and the note
+    /// states exactly what the checkbox moves —
+    /// lines only under a selection, every row but
+    /// pages without one.
+    #[test]
+    fn batch35_statistics_scope_per_row() {
+        let stats = |selection: bool, include_text_boxes: bool| DocumentStatistics {
+            pages: 2,
+            words: 3,
+            characters: 10,
+            characters_with_spaces: 12,
+            paragraphs: 1,
+            lines: 4,
+            include_text_boxes,
+            selection,
+        };
+        // Selected text (a header selection included):
+        // text rows are the selection's, pages the
+        // whole document's, lines follow the checkbox.
+        assert_eq!(
+            statistics_heading(&stats(true, true), ""),
+            "Statistics — 3 words in the selection"
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(true, true)),
+            [
+                "Pages (whole document)",
+                "Words (selection)",
+                "Characters, no spaces (selection)",
+                "Characters, with spaces (selection)",
+                "Paragraphs (selection)",
+                "Lines (body + text boxes/notes)",
+            ]
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(true, false))[5],
+            "Lines (body alone)",
+            "excluding notes/boxes moves the lines scope, not the selection rows"
+        );
+        assert!(
+            statistics_scope_note(&stats(true, true)).contains("moves only the lines row"),
+            "under a selection the checkbox moves lines only"
+        );
+        assert!(statistics_scope_note(&stats(true, false)).contains("moves only the lines row"));
+        // No selection: text and lines rows share the
+        // counted scope; pages never follow it.
+        assert_eq!(
+            statistics_heading(&stats(false, false), ""),
+            "Statistics — 3 words in the document"
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(false, true)),
+            [
+                "Pages (whole document)",
+                "Words (body + text boxes/notes)",
+                "Characters, no spaces (body + text boxes/notes)",
+                "Characters, with spaces (body + text boxes/notes)",
+                "Paragraphs (body + text boxes/notes)",
+                "Lines (body + text boxes/notes)",
+            ]
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(false, false)),
+            [
+                "Pages (whole document)",
+                "Words (body alone)",
+                "Characters, no spaces (body alone)",
+                "Characters, with spaces (body alone)",
+                "Paragraphs (body alone)",
+                "Lines (body alone)",
+            ]
+        );
+        assert!(
+            statistics_scope_note(&stats(false, true)).contains("pages stand"),
+            "without a selection the checkbox moves every row but pages"
+        );
+        assert!(
+            statistics_scope_note(&stats(false, false))
+                .contains("pages still count the whole document")
+        );
+    }
+
+    #[test]
+    fn batch35_fixture_arms_statistics_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, true,
+        )
+        .expect("batch35 fixture");
+        assert!(fixture.batch35);
+        let mut doc = DocumentView::sample();
+        let before = doc.document_statistics().unwrap();
+        apply_demo_fixture(&mut doc, fixture);
+        let after = doc.document_statistics().unwrap();
+        assert!(
+            after.words > before.words,
+            "fixture adds counted words: {} -> {}",
+            before.words,
+            after.words
+        );
+        assert!(after.include_text_boxes);
+        let excluded = doc.set_statistics_include_text_boxes(false).unwrap();
+        assert_eq!(
+            after.words - excluded.words,
+            4,
+            "the fixture text box holds four words"
+        );
+        assert_eq!(
+            control_spec("Statistics").0,
+            "Word count and statistics panel"
+        );
+        assert_eq!(control_spec("Statistics").2, Some("Ctrl+Shift+G"));
+    }
+
+    /// Batch 35 statistics through real GPUI
+    /// dispatch: the fixture panel opens counted,
+    /// the include checkbox moves the count by the
+    /// text box's words and back, a stale toggle
+    /// refuses, and Recount recovers.
+    #[gpui::test]
+    fn gpui_dispatch_statistics_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch35: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        macro_rules! stats {
+            () => {
+                view.read_with(cx, |shell, _| {
+                    shell
+                        .links_panel
+                        .as_ref()
+                        .and_then(|panel| panel.stats_state.clone())
+                        .expect("statistics captured")
+                        .expect("count stands")
+                })
+            };
+        }
+        assert!(
+            cx.debug_bounds("stats-recount").is_some(),
+            "fixture opens the statistics panel"
+        );
+        let counted = stats!();
+        assert!(counted.include_text_boxes);
+        assert!(!counted.selection);
+
+        click(cx, "stats-include");
+        let excluded = stats!();
+        assert!(!excluded.include_text_boxes);
+        assert_eq!(
+            counted.words - excluded.words,
+            4,
+            "excluding drops the text box's four words"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("status-bar count follows"),
+            "toggle status names the status-bar consequence: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        click(cx, "stats-include");
+        assert_eq!(stats!().words, counted.words, "including restores");
+
+        // Stale panel: the toggle refuses and the
+        // preference stands; Recount recovers.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.stats_include_click());
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale toggle refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            stats!().include_text_boxes,
+            "stale toggle does not flip the preference"
+        );
+        click(cx, "stats-recount");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .starts_with("Recounted"),
+            "recount recovers the stale panel: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "stats-include");
+        assert!(
+            !stats!().include_text_boxes,
+            "toggle works again after recount"
         );
     }
 }
