@@ -18300,7 +18300,6 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH33"),
         env_flag_named("WC_DEMO_BATCH34"),
         env_flag_named("WC_DEMO_BATCH35"),
-        false,
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -26237,7 +26236,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true,
+            false, false, false, false, true,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
