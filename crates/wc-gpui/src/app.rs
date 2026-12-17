@@ -27401,7 +27401,6 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH47"),
         env_flag_named("WC_DEMO_BATCH48"),
         env_flag_named("WC_DEMO_BATCH49"),
-        false,
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -29080,7 +29079,6 @@ mod tests {
                 batch48: false,
                 batch49: false,
             },
-            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -29139,7 +29137,6 @@ mod tests {
                 batch48: false,
                 batch49: false,
             },
-            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -29236,7 +29233,6 @@ mod tests {
                 batch48: false,
                 batch49: false,
             },
-            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -29657,7 +29653,6 @@ mod tests {
                 batch48: false,
                 batch49: false,
             },
-            false,
         );
         assert_eq!(
             doc.table_state(),
@@ -36072,7 +36067,6 @@ mod tests {
                 batch37: true,
                 ..DemoFixture::default()
             },
-            false,
         );
         let mut panel = LinksPanel::capture(&mut doc, LinksMode::Thesaurus);
         let heading = thesaurus_heading(&panel, "");
