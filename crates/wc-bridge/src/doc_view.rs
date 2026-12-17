@@ -14074,8 +14074,7 @@ impl DocumentView {
             .headings
             .iter()
             .map(|heading| heading.block)
-            .filter(|block| *block <= caret_block)
-            .last()
+            .rfind(|block| *block <= caret_block)
     }
 
     /// Recovery file beside the document (never the document
