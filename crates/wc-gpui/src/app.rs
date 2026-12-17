@@ -17651,13 +17651,13 @@ impl Render for Shell {
                     // caret now stands.
                     let mut body = div().flex().flex_col().gap_2();
                     match &panel.thesaurus_state {
-                        Some(Ok(entry)) => {
-                            if entry.synonyms.is_empty() {
+                        Some(Ok(found)) => {
+                            if found.synonyms.is_empty() {
                                 body = body.child(div().child(format!(
                                     "No synonyms in the built-in list for “{}” — \
                                      the list covers common words only, and no \
                                      online thesaurus is wired",
-                                    entry.word
+                                    found.word
                                 )));
                             } else {
                                 let mut row = div()
@@ -17668,12 +17668,12 @@ impl Render for Shell {
                                     .gap_2()
                                     .child(div().child(format!(
                                         "Replace “{}” with:",
-                                        entry.word
+                                        found.word
                                     )));
                                 for (index, synonym) in
-                                    entry.synonyms.iter().enumerate()
+                                    found.synonyms.iter().enumerate()
                                 {
-                                    let word = entry.word.clone();
+                                    let word = found.word.clone();
                                     let synonym = synonym.clone();
                                     let label = synonym.clone();
                                     row = row.child(
