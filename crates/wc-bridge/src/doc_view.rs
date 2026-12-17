@@ -1823,15 +1823,21 @@ pub struct DocumentPropertyEdit {
 /// a text selection counts itself — and the whole
 /// counted document otherwise; a selected picture,
 /// shape, or text box is not a text selection and
-/// counts the document, like Word. `pages` and
-/// `lines` always describe the whole counted
-/// document (the engine lays out whole stories;
-/// there is no honest selection line count to
-/// show). `include_text_boxes` is the engine's
-/// standing preference: on (the default) the count
-/// covers the body plus its text boxes, footnotes,
-/// and endnotes; off, the body alone. Headers,
-/// footers, and comments never count.
+/// counts the document, like Word — but selected
+/// text counts itself wherever it stands, a header
+/// included. `pages` always describes the whole
+/// document, whatever the selection or preference.
+/// `lines` never describes a selection (the engine
+/// lays out whole stories; there is no honest
+/// selection line count to show) and follows
+/// `include_text_boxes`, the engine's standing
+/// preference: on (the default) the counted scope
+/// is the body plus its text boxes, footnotes, and
+/// endnotes; off, the body alone. Headers, footers,
+/// and comments are in no document scope. So under
+/// a text selection the preference moves only
+/// `lines`; without one it moves every field but
+/// `pages`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DocumentStatistics {
     pub pages: usize,

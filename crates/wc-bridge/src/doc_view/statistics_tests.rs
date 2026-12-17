@@ -58,7 +58,18 @@ fn a_text_selection_counts_itself() {
     assert_eq!(stats.characters_with_spaces, 9);
     assert_eq!(stats.paragraphs, 1);
     assert_eq!(stats.pages, 1, "pages still describe the document");
-    assert!(stats.lines >= 1, "lines still describe the document");
+    assert_eq!(
+        stats.lines, 1,
+        "lines describe the counted scope, not the selection: {stats:?}"
+    );
+    // Under a selection the preference moves only
+    // lines; with no notes/boxes it moves nothing,
+    // and the selection rows stand either way.
+    let stats = v.set_statistics_include_text_boxes(false).unwrap();
+    assert!(stats.selection);
+    assert_eq!(stats.words, 2);
+    assert_eq!(stats.lines, 1);
+    assert_eq!(stats.pages, 1);
 }
 
 #[test]
@@ -73,12 +84,22 @@ fn include_text_boxes_toggle_counts_boxes_and_sticks() {
     let stats = v.document_statistics().unwrap();
     assert_eq!(stats.words, 5);
     assert_eq!(stats.paragraphs, 2, "body plus the box's paragraph");
+    assert_eq!(
+        stats.lines, 2,
+        "one body line plus the box's line: {stats:?}"
+    );
+    assert_eq!(stats.pages, 1);
 
     let revision = v.content_revision();
     let stats = v.set_statistics_include_text_boxes(false).unwrap();
     assert!(!stats.include_text_boxes);
     assert_eq!(stats.words, 2, "body alone");
     assert_eq!(stats.paragraphs, 1);
+    assert_eq!(
+        stats.lines, 1,
+        "excluding the box drops exactly its line: {stats:?}"
+    );
+    assert_eq!(stats.pages, 1, "pages never follow the preference");
     // The preference is not an edit...
     assert_eq!(v.content_revision(), revision);
     // ...it sticks for the next plain read...
@@ -105,8 +126,20 @@ fn include_text_boxes_covers_footnotes() {
     v.nav("caret.docStart", false).unwrap();
     let stats = v.document_statistics().unwrap();
     assert_eq!(stats.words, 5, "2 body + 3 note");
+    assert_eq!(
+        stats.lines, 2,
+        "one body line plus the footnote's line: {stats:?}"
+    );
+    assert_eq!(stats.pages, 1);
     let stats = v.set_statistics_include_text_boxes(false).unwrap();
     assert_eq!(stats.words, 2, "body alone");
+    assert_eq!(
+        stats.lines, 1,
+        "excluding notes drops exactly the footnote's line: {stats:?}"
+    );
+    assert_eq!(stats.pages, 1, "pages never follow the preference");
+    let stats = v.set_statistics_include_text_boxes(true).unwrap();
+    assert_eq!(stats.lines, 2, "including restores the note line exactly");
 }
 
 #[test]
@@ -131,6 +164,49 @@ fn a_selected_text_box_counts_the_document() {
         v.paragraph_selection_bytes()
     );
     assert_eq!(stats.words, 3);
+}
+
+#[test]
+fn a_selected_header_counts_itself_not_the_document() {
+    // Regression (Dot PR #52): headers never join
+    // the document count, but selected header text
+    // is a text selection and counts itself — the
+    // heading/rows must say "selection", and the
+    // include preference must not move those rows.
+    // Lines stay the counted scope's (the body),
+    // never the header's.
+    let mut v = view("one two");
+    v.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    v.insert_text("head words here").unwrap();
+    v.set_paragraph_selection_bytes(0, "head words here".len());
+    let stats = v.document_statistics().unwrap();
+    assert!(
+        stats.selection,
+        "selected header text is a selection: {stats:?}"
+    );
+    assert_eq!(stats.words, 3, "the header selection itself");
+    assert_eq!(stats.paragraphs, 1);
+    assert_eq!(
+        stats.lines, 1,
+        "lines count the body alone here, never the header: {stats:?}"
+    );
+    assert_eq!(stats.pages, 1);
+    // The preference moves only lines under a
+    // selection — and with no notes/boxes standing,
+    // not even that; the selection rows stand.
+    let stats = v.set_statistics_include_text_boxes(false).unwrap();
+    assert!(stats.selection);
+    assert_eq!(stats.words, 3, "the checkbox cannot move a selection row");
+    assert_eq!(stats.lines, 1);
+    assert_eq!(stats.pages, 1);
+    // Back in the body with no selection, the
+    // header is excluded from the document count.
+    v.close_header_footer().unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    let stats = v.set_statistics_include_text_boxes(true).unwrap();
+    assert!(!stats.selection);
+    assert_eq!(stats.words, 2, "body alone; the header never counts");
+    assert_eq!(stats.lines, 1);
 }
 
 #[test]

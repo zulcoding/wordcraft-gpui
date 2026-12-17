@@ -24,15 +24,22 @@ the engine counted.
   the document.
 - **The six numbers**: pages, words, characters
   (no spaces), characters (with spaces),
-  paragraphs, and lines. Words, characters, and
-  paragraphs describe the selection when a text
-  selection stands and the counted document
-  otherwise; pages and lines always describe the
-  whole counted document, because the engine lays
-  out whole stories and there is no honest
-  selection line count to show. The panel says
-  which scope stands instead of letting the rows
-  imply one.
+  paragraphs, and lines — and every row labels its
+  own scope, because they do not all describe the
+  same text. Pages always count the whole
+  document. Words, characters, and paragraphs
+  count the selection itself when a text selection
+  stands (wherever it stands, a header included)
+  and the counted scope otherwise. Lines never
+  count a selection — the engine lays out whole
+  stories and there is no honest selection line
+  count to show — and follow the checkbox: body
+  plus text boxes, footnotes, and endnotes when
+  included, body alone when not. The scope note
+  states exactly what the checkbox moves in the
+  state shown: only the lines row (and the
+  status-bar count) under a selection, every row
+  but pages without one.
 - **Selection honesty**: a selected picture, shape,
   or text box is not a text selection and counts
   the document, like Word. The bridge mirrors the
@@ -44,7 +51,9 @@ the engine counted.
   (on by default, as in Word): on, the count
   covers the body plus its text boxes, footnotes,
   and endnotes; off, the body alone. Headers,
-  footers, and comments never count. The checkbox
+  footers, and comments are in no document scope
+  (selected header text still counts itself as a
+  selection). The checkbox
   is the engine's standing preference, so the
   status-bar word count follows the same choice —
   the toggle's status says so, and the bridge drops

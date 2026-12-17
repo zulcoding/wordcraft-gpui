@@ -825,6 +825,90 @@ enum LinksMode {
     Statistics,
 }
 
+/// Statistics heading (batch 35): the word count and
+/// the scope it describes — the selection itself when
+/// a text selection stands (wherever it stands, a
+/// header included), the counted document otherwise.
+fn statistics_heading(stats: &DocumentStatistics, stale_note: &str) -> String {
+    format!(
+        "Statistics — {} word{} in the {}{stale_note}",
+        stats.words,
+        if stats.words == 1 { "" } else { "s" },
+        if stats.selection {
+            "selection"
+        } else {
+            "document"
+        }
+    )
+}
+
+/// Statistics row labels (batch 35): every row names
+/// its own scope, because the six numbers do not all
+/// describe the same text. Pages always count the
+/// whole document; words, characters, and paragraphs
+/// count the selection itself or the counted
+/// document; lines never count a selection and follow
+/// the include-text-boxes preference (body plus its
+/// text boxes, footnotes, and endnotes, or the body
+/// alone). Headers, footers, and comments are in no
+/// document scope here.
+fn statistics_row_labels(stats: &DocumentStatistics) -> [String; 6] {
+    let text_scope = if stats.selection {
+        "selection"
+    } else if stats.include_text_boxes {
+        "body + text boxes/notes"
+    } else {
+        "body alone"
+    };
+    let lines_scope = if stats.include_text_boxes {
+        "body + text boxes/notes"
+    } else {
+        "body alone"
+    };
+    [
+        "Pages (whole document)".to_string(),
+        format!("Words ({text_scope})"),
+        format!("Characters, no spaces ({text_scope})"),
+        format!("Characters, with spaces ({text_scope})"),
+        format!("Paragraphs ({text_scope})"),
+        format!("Lines ({lines_scope})"),
+    ]
+}
+
+/// Statistics scope note (batch 35): what the
+/// checkbox can and cannot move in the state shown,
+/// stated exactly — with a selection standing it
+/// moves only the lines row (and the status-bar
+/// count); without one it moves every row but pages.
+fn statistics_scope_note(stats: &DocumentStatistics) -> &'static str {
+    match (stats.selection, stats.include_text_boxes) {
+        (true, true) => {
+            "Words, characters, and paragraphs count the selected text itself, \
+             wherever it stands. Pages count the whole document; lines count the \
+             body with its text boxes, footnotes, and endnotes. Unchecking moves \
+             only the lines row here (and the status-bar count) — pages and the \
+             selection rows stand."
+        }
+        (true, false) => {
+            "Words, characters, and paragraphs count the selected text itself, \
+             wherever it stands. Pages count the whole document; lines count the \
+             body alone. Checking moves only the lines row here (and the \
+             status-bar count) — pages and the selection rows stand."
+        }
+        (false, true) => {
+            "Counting the body with its text boxes, footnotes, and endnotes; \
+             pages count the whole document. Headers, footers, and comments \
+             never count. Unchecking drops text boxes, footnotes, and endnotes \
+             from words, characters, paragraphs, and lines — pages stand."
+        }
+        (false, false) => {
+            "Counting the body alone — text boxes, footnotes, and endnotes stand \
+             excluded; pages still count the whole document. Headers, footers, \
+             and comments never count."
+        }
+    }
+}
+
 /// Links panel heading (batch 23): what the snapshot
 /// holds for the open mode — the selection's link (or
 /// honestly none / mixed), the body bookmark count, or
@@ -1276,16 +1360,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             format!("Properties — {title}{author}; {custom}{stale_note}")
         }
         LinksMode::Statistics => match &panel.stats_state {
-            Some(Ok(stats)) => format!(
-                "Statistics — {} word{} in the {}{stale_note}",
-                stats.words,
-                if stats.words == 1 { "" } else { "s" },
-                if stats.selection {
-                    "selection"
-                } else {
-                    "document"
-                }
-            ),
+            Some(Ok(stats)) => statistics_heading(stats, stale_note),
             Some(Err(e)) => {
                 format!("Statistics — count unavailable: {e}{stale_note}")
             }
@@ -16770,8 +16845,9 @@ impl Render for Shell {
                     // captured — words, characters,
                     // and paragraphs for the
                     // selection or the counted
-                    // document, pages and lines for
-                    // the whole document — the
+                    // document, pages for the whole
+                    // document, lines for the counted
+                    // scope — the
                     // include-text-boxes checkbox,
                     // and Recount. A failed count
                     // stands as its error, never as
@@ -16793,29 +16869,24 @@ impl Render for Shell {
                                     )
                                     .child(div().child(value.to_string()))
                             };
-                            let scope = if stats.selection {
-                                "Words, characters, and paragraphs count the selection; \
-                                 pages and lines count the whole document."
-                            } else if stats.include_text_boxes {
-                                "Counting the document with its text boxes, footnotes, \
-                                 and endnotes."
-                            } else {
-                                "Counting the body alone — text boxes, footnotes, and \
-                                 endnotes stand excluded."
-                            };
+                            // Each row labels its own
+                            // scope (pages whole
+                            // document, text rows the
+                            // selection or counted
+                            // document, lines following
+                            // the checkbox), and the
+                            // note states exactly what
+                            // the checkbox moves in
+                            // this state.
+                            let labels = statistics_row_labels(stats);
+                            let scope = statistics_scope_note(stats);
                             body = body
-                                .child(row("Pages", stats.pages))
-                                .child(row("Words", stats.words))
-                                .child(row(
-                                    "Characters (no spaces)",
-                                    stats.characters,
-                                ))
-                                .child(row(
-                                    "Characters (with spaces)",
-                                    stats.characters_with_spaces,
-                                ))
-                                .child(row("Paragraphs", stats.paragraphs))
-                                .child(row("Lines", stats.lines))
+                                .child(row(&labels[0], stats.pages))
+                                .child(row(&labels[1], stats.words))
+                                .child(row(&labels[2], stats.characters))
+                                .child(row(&labels[3], stats.characters_with_spaces))
+                                .child(row(&labels[4], stats.paragraphs))
+                                .child(row(&labels[5], stats.lines))
                                 .child(
                                     div()
                                         .text_color(rgb(palette::TEXT_DIM))
@@ -26228,6 +26299,91 @@ mod tests {
             }),
             1,
             "stale paging does not move the page"
+        );
+    }
+
+    /// Batch 35 scope honesty (Dot PR #52): every
+    /// row labels its own scope in all four
+    /// selection × include states, the heading names
+    /// the selection when one stands, and the note
+    /// states exactly what the checkbox moves —
+    /// lines only under a selection, every row but
+    /// pages without one.
+    #[test]
+    fn batch35_statistics_scope_per_row() {
+        let stats = |selection: bool, include_text_boxes: bool| DocumentStatistics {
+            pages: 2,
+            words: 3,
+            characters: 10,
+            characters_with_spaces: 12,
+            paragraphs: 1,
+            lines: 4,
+            include_text_boxes,
+            selection,
+        };
+        // Selected text (a header selection included):
+        // text rows are the selection's, pages the
+        // whole document's, lines follow the checkbox.
+        assert_eq!(
+            statistics_heading(&stats(true, true), ""),
+            "Statistics — 3 words in the selection"
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(true, true)),
+            [
+                "Pages (whole document)",
+                "Words (selection)",
+                "Characters, no spaces (selection)",
+                "Characters, with spaces (selection)",
+                "Paragraphs (selection)",
+                "Lines (body + text boxes/notes)",
+            ]
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(true, false))[5],
+            "Lines (body alone)",
+            "excluding notes/boxes moves the lines scope, not the selection rows"
+        );
+        assert!(
+            statistics_scope_note(&stats(true, true)).contains("moves only the lines row"),
+            "under a selection the checkbox moves lines only"
+        );
+        assert!(statistics_scope_note(&stats(true, false)).contains("moves only the lines row"));
+        // No selection: text and lines rows share the
+        // counted scope; pages never follow it.
+        assert_eq!(
+            statistics_heading(&stats(false, false), ""),
+            "Statistics — 3 words in the document"
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(false, true)),
+            [
+                "Pages (whole document)",
+                "Words (body + text boxes/notes)",
+                "Characters, no spaces (body + text boxes/notes)",
+                "Characters, with spaces (body + text boxes/notes)",
+                "Paragraphs (body + text boxes/notes)",
+                "Lines (body + text boxes/notes)",
+            ]
+        );
+        assert_eq!(
+            statistics_row_labels(&stats(false, false)),
+            [
+                "Pages (whole document)",
+                "Words (body alone)",
+                "Characters, no spaces (body alone)",
+                "Characters, with spaces (body alone)",
+                "Paragraphs (body alone)",
+                "Lines (body alone)",
+            ]
+        );
+        assert!(
+            statistics_scope_note(&stats(false, true)).contains("pages stand"),
+            "without a selection the checkbox moves every row but pages"
+        );
+        assert!(
+            statistics_scope_note(&stats(false, false))
+                .contains("pages still count the whole document")
         );
     }
 
