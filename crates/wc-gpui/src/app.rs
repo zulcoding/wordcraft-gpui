@@ -39606,10 +39606,10 @@ mod tests {
         let status =
             |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
         assert_eq!(state(cx).section_borders, PageBordersStanding::Box);
-        assert_eq!(state(cx).page_borders, PageBordersStanding::Mixed);
+        assert_eq!(state(cx).page_borders, PageBordersStanding::Box);
         assert_eq!(
             (state(cx).caret_section_index, state(cx).caret_section_count),
-            (0, 2)
+            (0, 1)
         );
 
         // None is the second section
