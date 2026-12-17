@@ -1335,7 +1335,7 @@ fn save_folder_home_prefix_expands_as_the_engine_stores_it() {
     let mut v = view("Body text");
     assert_eq!(
         v.set_default_file_location(Some("~/")).unwrap(),
-        Some(home.to_string_lossy().into_owned())
+        Some(home.join("").to_string_lossy().into_owned())
     );
     assert_eq!(v.default_file_location_dir(), Some(home));
 }
