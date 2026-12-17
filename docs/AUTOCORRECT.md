@@ -34,10 +34,13 @@ and exceptions survive a restart.
   entries stand and how many are the user's
   own, and both exception counts — with
   persistence stated in the heading itself:
-  saved to preferences when saving stands
-  active, session-only when there is no
-  preferences file to save to or the last
-  save failed.
+  saved only when the session record equals
+  the last verified saved snapshot,
+  will-save with nothing saved yet before
+  the first save, unsaved changes when the
+  session has moved past the snapshot, and
+  session-only when there is nowhere to
+  save or saving stands blocked.
 - **Sections**: Options, Entries, or
   Exceptions paint one at a time (Show
   switch), so every control stays inside
@@ -122,16 +125,27 @@ and exceptions survive a restart.
   pages. Like the other Reloads it is
   deliberately not pin-gated — it is how a
   stale panel recovers without closing —
-  and it edits nothing.
+  and it edits nothing. Its status states
+  the standing against the last verified
+  saved snapshot: Reload itself saves
+  nothing, so on first launch it states
+  nothing saved yet and will-save, and
+  with an auto-added exception standing it
+  states unsaved changes.
 - **Persistence** (batch 42): each act that
   changes the options saves the whole
   preferences record atomically, and the
   status states whether it actually
-  persisted. A damaged preferences file is
-  named at startup and never overwritten; a
+  persisted. A damaged or non-regular
+  preferences file — at startup or appearing
+  after launch — is named and never
+  overwritten, the save refusing at commit
+  time with the standing bytes preserved; a
   failed save leaves the change standing in
-  the session, stated as not saved. See
-  `docs/PREFERENCES.md`.
+  the session, stated as not saved, and
+  fixing or removing the file and changing
+  an option again recovers without a
+  restart. See `docs/PREFERENCES.md`.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH41=1` scripts a custom entry
   (`wc` → `WordCraft`) and exception
@@ -149,15 +163,20 @@ and exceptions survive a restart.
 
 - **Persistence has edges, stated where
   they stand.** With no config folder known,
-  a damaged preferences file, or a failed
-  save, options live in that session only —
-  the heading, the panel note, and every
-  status say so with the reason rather than
-  implying they are saved, and a damaged
-  file is never overwritten. An exception
-  the engine auto-adds while typing persists
-  only when a later AutoCorrect panel change
-  saves. The options stand in no document,
+  a damaged or non-regular preferences file,
+  or a failed save, options live in that
+  session only — the heading, the panel
+  note, and every status say so with the
+  reason rather than implying they are
+  saved, and such a file is never
+  overwritten. Before the first save the
+  wording is will-save, not saved. An
+  exception the engine auto-adds while
+  typing persists only when a later
+  AutoCorrect panel change saves, and stands
+  stated as unsaved changes — in the
+  heading, note, and Reload status — until
+  then. The options stand in no document,
   either way. See `docs/PREFERENCES.md`.
 - **Protection does not bar this panel**,
   pinned by test as the engine classifies
