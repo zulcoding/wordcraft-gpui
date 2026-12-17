@@ -31091,7 +31091,6 @@ mod tests {
                 batch58: false,
                 batch59: false,
             },
-            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -31160,7 +31159,6 @@ mod tests {
                 batch58: false,
                 batch59: false,
             },
-            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -31267,7 +31265,6 @@ mod tests {
                 batch58: false,
                 batch59: false,
             },
-            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -31698,7 +31695,6 @@ mod tests {
                 batch58: false,
                 batch59: false,
             },
-            false,
         );
         assert_eq!(
             doc.table_state(),
@@ -38146,7 +38142,6 @@ mod tests {
                 batch37: true,
                 ..DemoFixture::default()
             },
-            false,
         );
         let mut panel = LinksPanel::capture(&mut doc, LinksMode::Thesaurus);
         let heading = thesaurus_heading(&panel, "");
