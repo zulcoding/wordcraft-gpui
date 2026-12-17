@@ -27153,6 +27153,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -27206,6 +27207,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -27297,6 +27299,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -27712,6 +27715,7 @@ mod tests {
                 batch41: false,
                 batch43: false,
                 batch44: false,
+                batch45: false,
             },
         );
         assert_eq!(
