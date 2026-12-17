@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, and 57)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, and 58)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -343,6 +343,63 @@ stands at the click.
   all four sides). Colour survives
   save to `.docx` and reopen, pinned
   by test.
+- **Page border sides** (batch 58):
+  Top, Left, Bottom, and Right, whole
+  document, checked where that side
+  stands visible on every section — a
+  recorded side that paints nothing
+  checks no button. A toggle takes a
+  standing side off alone, or lays an
+  absent side on in the standing line
+  (the first visible side's style,
+  width, and recorded colour; the
+  standard single 1 pt automatic line
+  where no side paints), so a box
+  side off and on restores the box
+  exactly. The other sides keep their
+  line exactly as recorded — style,
+  width, colour, and inset alike,
+  differing imported lines included
+  where they stand in the form the
+  command carries (visible, 0.25–6 pt,
+  24 pt from the page edge). A record
+  outside that form — an imported
+  12 pt box at a 10 pt inset, a
+  recorded side that paints nothing
+  (`nil`, zero, negative, or NaN
+  width) beside a standing one —
+  stands checked as it paints with
+  every side disabled and the reason
+  in the row, and a toggle refuses
+  with nothing changed (Dot PR #75):
+  the command could only rewrite the
+  sides the toggle does not state,
+  and off/on could never restore
+  them. Where no side paints, a first
+  toggle lays the standard line
+  alone. Toggling the last side off
+  leaves no page borders. Where the
+  sections' records differ, or inner
+  borders stand beside the sides,
+  every side likewise stands disabled
+  and the act refuses with nothing
+  changed, as a side the panel does
+  not offer does;
+  a style, width, or colour act over
+  per-side borders still replaces
+  them whole, as its row states.
+  Each toggle is one undo step, and
+  the scene lines at the inset stand
+  on exactly the sides that stand, on
+  every section's page (pinned
+  localized, presence and absence).
+  Sides survive save to `.docx` and
+  reopen, pinned by test. In a
+  vertical-text section the layout
+  turns the sides with the text
+  frame, as the engine lays them —
+  the checked side is the recorded
+  side.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -394,9 +451,13 @@ stands at the click.
   stated in the row; `WC_DEMO_BATCH57=1`
   scripts the page border box dashed at
   3 pt in red, themes panel open with
-  Dashed, 3 pt, and Red checked
-  (fixture-only harness, same guards as
-  every demo flag).
+  Dashed, 3 pt, and Red checked;
+  `WC_DEMO_BATCH58=1` scripts that
+  border with the bottom side off,
+  themes panel open with Top, Left,
+  and Right checked and Bottom
+  unchecked (fixture-only harness,
+  same guards as every demo flag).
 
 ## Honest limits
 
@@ -414,8 +475,10 @@ stands at the click.
   above, not a custom colour picker, page
   borders the standard box or none, in the
   offered styles, widths, and colours (or
-  automatic), for the whole document, not
-  per-side styles, a single section, a
+  automatic), with each side toggling
+  beside the others' line, for the whole
+  document, not a per-side style, width,
+  or colour picker, a single section, a
   custom colour, or a distance from the
   edge, and the watermark the
   gallery texts
