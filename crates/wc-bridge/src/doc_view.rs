@@ -311,6 +311,32 @@ pub struct ThemeState {
     /// exactly, disable every side with
     /// the reason stated in the row.
     pub section_border_sides: Vec<BorderSideChoice>,
+    /// The uniform page border box as it
+    /// stands on the caret's section alone
+    /// (batch 61), or `None` where no such
+    /// box stands there — none, per-side,
+    /// or inner borders on that section,
+    /// whatever the other sections carry.
+    /// The section style/width row states
+    /// it whole, because a style or width
+    /// act there keeps the other field
+    /// where it stands offered and the
+    /// recorded colour beside it, and lays
+    /// that section's box 24 pt from the
+    /// page edge; every other section's
+    /// record stands exactly as it stood.
+    pub section_border_standing: Option<BorderStanding>,
+    /// The page border widths as they can
+    /// stand beside the caret section's
+    /// box (batch 61): the offered widths,
+    /// with the ones under a uniform
+    /// Thick box's 1.5 pt painted floor on
+    /// that section disabled, exactly
+    /// where the section width act would
+    /// refuse them. Another section's
+    /// Thick box never disables these:
+    /// the act does not move it.
+    pub section_border_widths: Vec<BorderWidthChoice>,
     /// Which section the caret stands in
     /// (batch 59), zero-based, and how many
     /// sections the document carries: the
@@ -16013,6 +16039,21 @@ impl DocumentView {
         let section_sides_standing = Self::section_border_sides_standing(caret_record);
         let section_sides_enabled =
             section_sides_standing.is_some_and(|sides| Self::border_sides_toggleable(&sides));
+        // The caret section's uniform box
+        // as it stands (batch 61), read
+        // once: it states the section
+        // style/width row, and it decides
+        // which widths can stand beside
+        // that section's box — a sub-floor
+        // width under a uniform Thick box
+        // there is disabled, exactly where
+        // the section width act would
+        // refuse it. Another section's
+        // record never counts.
+        let section_border_standing = Self::uniform_border_standing(caret_record);
+        let section_thick_standing = section_border_standing
+            .as_ref()
+            .is_some_and(|border| border.style == "thick");
         let settings = &self.session.doc.settings;
         // The uniform box as it stands, read
         // once: it states the row, and it
@@ -16134,6 +16175,15 @@ impl DocumentView {
                             .is_some_and(|line| line.is_visible())
                     }),
                     enabled: section_sides_enabled,
+                })
+                .collect(),
+            section_border_standing,
+            section_border_widths: BORDER_WIDTHS
+                .iter()
+                .map(|(eighths, label)| BorderWidthChoice {
+                    eighths: *eighths,
+                    label: label.to_string(),
+                    enabled: !(section_thick_standing && *eighths < 12),
                 })
                 .collect(),
             caret_section_index,
@@ -16484,29 +16534,50 @@ impl DocumentView {
     /// such box stands.
     fn border_standing(&self) -> Option<BorderStanding> {
         let sections = self.session.doc.sections();
-        let first = sections.first()?.1.page_borders?;
-        let line = first.top?;
-        // The stored record whole, bit for
-        // bit: `Border` equality alone would
-        // call a NaN width on one section
-        // different from the same NaN on the
-        // next, and a -0.0 space the same as
-        // 0.0.
+        let first = sections.first()?.1.page_borders;
+        // Every section's record the first
+        // section's, bit for bit: `Border`
+        // equality alone would call a NaN
+        // width on one section different
+        // from the same NaN on the next, and
+        // a -0.0 space the same as 0.0.
+        if !sections
+            .iter()
+            .all(|(_, s)| Self::same_border_record(&s.page_borders, &first))
+        {
+            return None;
+        }
+        Self::uniform_border_standing(first)
+    }
+
+    /// The uniform page border box one
+    /// section's own record stands as
+    /// (batch 61): the same line on all
+    /// four sides, no inner borders
+    /// recorded beside it, compared bit
+    /// for bit as the whole-document box
+    /// is. `None` where that section
+    /// carries no such box — no record, a
+    /// per-side record, or inner borders
+    /// beside the sides — whatever any
+    /// other section carries.
+    fn uniform_border_standing(
+        record: Option<wordcraft_engine::doc::props::Borders>,
+    ) -> Option<BorderStanding> {
+        let borders = record?;
+        if borders.between.is_some() || borders.inside_v.is_some() {
+            return None;
+        }
+        let line = borders.top?;
         let same = |b: &wordcraft_engine::doc::props::Border| {
             b.style == line.style
                 && b.width.to_bits() == line.width.to_bits()
                 && b.color == line.color
                 && b.space.to_bits() == line.space.to_bits()
         };
-        let uniform = sections.iter().all(|(_, s)| {
-            s.page_borders.is_some_and(|b| {
-                [b.top, b.left, b.bottom, b.right]
-                    .into_iter()
-                    .all(|side| side.is_some_and(|side| same(&side)))
-                    && b.between.is_none()
-                    && b.inside_v.is_none()
-            })
-        });
+        let uniform = [borders.top, borders.left, borders.bottom, borders.right]
+            .into_iter()
+            .all(|side| side.is_some_and(|side| same(&side)));
         uniform.then(|| BorderStanding {
             style: line.style.ooxml().to_string(),
             width: line.width,
@@ -17700,6 +17771,262 @@ impl DocumentView {
             return Err("the engine toggled the page border side on the \
                  caret's section but the sides do not stand there as the \
                  act left them, another section moved beside them, or \
+                 the theme moved — reload the panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
+    /// Lay the caret section's page border
+    /// box out in one offered style
+    /// (batch 61, engine
+    /// `design.pageBorders` style form
+    /// with `applyTo: "section"`): the
+    /// style alone moves where a uniform
+    /// box stands on that section at an
+    /// offered width — that width and the
+    /// recorded colour stand beside it,
+    /// the box laid 24 pt from the page
+    /// edge as the engine command lays
+    /// it. With no border, a per-side or
+    /// inner record, or a width the panel
+    /// does not offer standing on that
+    /// section, the act applies that
+    /// section's box whole at 1 pt, as
+    /// the row states; a compound
+    /// imported style there matches no
+    /// button until one is picked. Every
+    /// other section's record stands
+    /// exactly as it stood, bit for bit —
+    /// a differing, inner, or imported
+    /// record beside the caret section
+    /// never refuses a style act that
+    /// does not move it. A style the
+    /// panel does not offer refuses with
+    /// nothing changed. Thick paints at
+    /// 1.5 pt however thin it stands
+    /// recorded, so laying Thick over a
+    /// thinner standing width on that
+    /// section lays it at 1.5 pt, as the
+    /// row states. The standing whole on
+    /// that section is an honest no-op
+    /// keeping redo; one undo step, held
+    /// after the act to that section
+    /// standing exactly as left, the
+    /// other sections unmoved, and the
+    /// theme unmoved; a protected
+    /// document refuses through the
+    /// engine guard; the selection does
+    /// not move. The layout draws the
+    /// styled line on that section's
+    /// pages alone, so the scene lines
+    /// stand where the act put them —
+    /// and nowhere else. Colour remains
+    /// a whole-document act, as its row
+    /// states; a recorded colour on that
+    /// section stands beside the style.
+    pub fn apply_page_border_style_section(&mut self, style: &str) -> Result<bool, String> {
+        if !BORDER_STYLES.iter().any(|(id, _)| *id == style) {
+            return Err(format!(
+                "{style:?} is not a page border style the panel offers — \
+                 nothing changed"
+            ));
+        }
+        self.apply_page_border_format_section(Some(style), None)
+    }
+
+    /// Set the caret section's page border
+    /// box to one offered width
+    /// (batch 61, engine
+    /// `design.pageBorders` width form
+    /// with `applyTo: "section"`), in
+    /// eighths of a point: the width
+    /// alone moves where a uniform box
+    /// stands on that section in an
+    /// offered style — that style and
+    /// the recorded colour stand beside
+    /// it, the box laid 24 pt from the
+    /// page edge. With no border, a
+    /// per-side or inner record, or a
+    /// style the panel does not offer
+    /// standing on that section, the act
+    /// applies that section's box whole
+    /// in Single, as the row states.
+    /// Every other section stands
+    /// exactly as it stood, bit for bit.
+    /// A width the panel does not offer
+    /// refuses with nothing changed, and
+    /// so does a width under 1.5 pt
+    /// where a uniform Thick box stands
+    /// on that section: the page would
+    /// still paint 1.5 pt there, so the
+    /// act could only record a width no
+    /// page of that section shows. The
+    /// section row disables those widths
+    /// while Thick stands there, so this
+    /// refusal is the guard behind a
+    /// disabled button. Another
+    /// section's Thick box never refuses
+    /// it. The standing whole on that
+    /// section is an honest no-op
+    /// keeping redo; one undo step, held
+    /// after the act as the section style
+    /// act is.
+    pub fn apply_page_border_width_section(&mut self, eighths: u32) -> Result<bool, String> {
+        if !BORDER_WIDTHS.iter().any(|(offered, _)| *offered == eighths) {
+            return Err(format!(
+                "{eighths} eighths of a point is not a page border width \
+                 the panel offers — nothing changed"
+            ));
+        }
+        if eighths < 12
+            && self
+                .themes()?
+                .section_border_standing
+                .is_some_and(|border| border.style == "thick")
+        {
+            return Err("a Thick page border on this section paints at \
+                 least 1.5 pt — pick 1.5 pt or wider, or another style \
+                 first; nothing changed"
+                .into());
+        }
+        self.apply_page_border_format_section(None, Some(eighths))
+    }
+
+    /// One page border style/width act on
+    /// the caret's section alone
+    /// (batch 61): the moved field at
+    /// its offered value, the other field
+    /// and the recorded colour kept where
+    /// a uniform box stands on that
+    /// section with them offered or
+    /// recorded, the standard field where
+    /// it does not — and after the act
+    /// that section's box stands exactly
+    /// as left and every other section
+    /// stands bit for bit as it stood, or
+    /// the act reports instead of
+    /// claiming a line the page does not
+    /// draw.
+    fn apply_page_border_format_section(
+        &mut self,
+        style: Option<&str>,
+        eighths: Option<u32>,
+    ) -> Result<bool, String> {
+        use wordcraft_engine::doc::props::{Border, BorderStyle, Borders, Rgb};
+        let state = self.themes()?;
+        let at = self.caret_section_index();
+        let before: Vec<Option<Borders>> = self
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(_, section)| section.page_borders)
+            .collect();
+        let standing = state.section_border_standing.clone();
+        let style = style
+            .map(str::to_string)
+            .or_else(|| {
+                standing
+                    .as_ref()
+                    .map(|b| b.style.clone())
+                    .filter(|id| BORDER_STYLES.iter().any(|(offered, _)| offered == id))
+            })
+            .unwrap_or_else(|| "single".to_string());
+        let eighths = eighths
+            .or_else(|| {
+                standing.as_ref().and_then(|b| {
+                    BORDER_WIDTHS
+                        .iter()
+                        .find(|(offered, _)| b.width == *offered as f32 / 8.0)
+                        .map(|(offered, _)| *offered)
+                })
+            })
+            .unwrap_or(8);
+        // Thick paints at 1.5 pt however
+        // thin it stands recorded (Dot
+        // PR #72 P2): laying it over a
+        // thinner width on this section
+        // lays it at the floor, so the
+        // checked width is the painted
+        // width.
+        let eighths = if style == "thick" && eighths < 12 {
+            12
+        } else {
+            eighths
+        };
+        let color = standing.as_ref().and_then(|b| b.color);
+        let expected = Some(Borders::box_(Border {
+            style: BorderStyle::from_ooxml(&style),
+            width: eighths as f32 / 8.0,
+            color: color.map(|rgb| Rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)),
+            space: 24.0,
+        }));
+        // The standing whole on this
+        // section is judged here, bit for
+        // bit, before dispatch (Dot
+        // PR #76 P2): the engine's own
+        // no-op judgement compares the last
+        // section with ordinary equality,
+        // so an unchanged non-finite record
+        // on another section would turn a
+        // dispatched no-op into a spurious
+        // edit that consumes redo. A
+        // protected document still
+        // dispatches, so its refusal stands
+        // exactly as the engine guard
+        // gives it.
+        if self.session.doc.settings.protection.is_none()
+            && before
+                .get(at)
+                .is_some_and(|record| Self::same_border_record(record, &expected))
+        {
+            return Ok(false);
+        }
+        let mut params = serde_json::json!({
+            "kind": "box",
+            "style": style,
+            "width": eighths as f32 / 8.0,
+            "applyTo": "section",
+        });
+        if let Some(color) = color {
+            params["color"] = serde_json::json!(format!("{color:06X}"));
+        }
+        let changed = self.design_act("design.pageBorders", params)?;
+        let now = self.themes()?;
+        let sections = self.session.doc.sections();
+        let stands = sections.len() == before.len()
+            && sections.iter().enumerate().all(|(pos, (_, section))| {
+                if pos == at {
+                    Self::same_border_record(&section.page_borders, &expected)
+                } else {
+                    Self::same_border_record(&section.page_borders, &before[pos])
+                }
+            });
+        let whole = if style == "single" && eighths == 8 && color.is_none() {
+            PageBordersStanding::Box
+        } else {
+            PageBordersStanding::Uniform
+        };
+        if !stands
+            || now.caret_section_index != at
+            || now.section_borders != whole
+            || now.section_border_standing.as_ref().is_none_or(|after| {
+                after.style != style
+                    || after.width.to_bits() != (eighths as f32 / 8.0).to_bits()
+                    || after.effective_width.to_bits() != after.width.to_bits()
+                    || after.color != color
+                    || after.space.to_bits() != 24.0f32.to_bits()
+                    || !after.visible
+            })
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine applied the page border style or width \
+                 to the caret's section but it does not stand there as \
+                 the act left it, another section moved beside it, or \
                  the theme moved — reload the panel"
                 .into());
         }
