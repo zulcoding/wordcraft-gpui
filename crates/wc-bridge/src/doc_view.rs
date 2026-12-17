@@ -14093,8 +14093,8 @@ impl DocumentView {
     // and the protected-document refusal stay the
     // engine's; this bridge validates what the
     // engine would store unchecked (core text past
-    // its stated 1 MiB, control characters that
-    // cannot go into the saved XML) and refuses a
+    // its stated 1 MiB, characters that cannot go
+    // into the saved XML) and refuses a
     // typed custom property instead of converting
     // it to text behind a success claim.
 
@@ -14137,17 +14137,27 @@ impl DocumentView {
     /// characters but tab and line breaks — an
     /// existing comments value may carry those, and
     /// an untouched field must preserve it exactly —
-    /// and no object markers. A refusal changes
-    /// nothing.
+    /// no object markers, and no U+FFFE / U+FFFF.
+    /// Those two are not control characters, but
+    /// XML 1.0 cannot carry them even as character
+    /// references, so the saved file's serializer
+    /// drops them silently; accepting them here
+    /// would claim a value the next save loses.
+    /// The refusal set matches what the serializer
+    /// drops (its `is_xml_char`), plus the object
+    /// marker and the other controls this panel
+    /// already refused. A refusal changes nothing.
     fn property_text(what: &str, text: &str) -> Result<(), String> {
         if text.len() > 1024 * 1024 {
             return Err(format!("the {what} here is at most 1 MiB of text"));
         }
-        if text
-            .chars()
-            .any(|c| (c.is_control() && !matches!(c, '\t' | '\n' | '\r')) || c == '\u{fffc}')
-        {
-            return Err(format!("the {what} holds control characters"));
+        if text.chars().any(|c| {
+            (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+                || matches!(c, '\u{fffc}' | '\u{fffe}' | '\u{ffff}')
+        }) {
+            return Err(format!(
+                "the {what} holds characters the saved XML cannot carry"
+            ));
         }
         Ok(())
     }
@@ -14232,7 +14242,10 @@ impl DocumentView {
     /// 34, engine `file.properties` custom). The
     /// name is trimmed (the engine would store the
     /// spaces and match past them) and must stand
-    /// 1–255 characters with no control characters;
+    /// 1–255 characters with no control characters
+    /// and no U+FFFE / U+FFFF (the name is saved as
+    /// an XML attribute value, whose serializer
+    /// drops those two silently, like a value);
     /// the value stands literally. An existing
     /// property of the same name in another case
     /// keeps its file spelling — the returned
@@ -14255,8 +14268,13 @@ impl DocumentView {
         if name.is_empty() || name.chars().count() > 255 {
             return Err("a custom property name here is 1–255 characters".into());
         }
-        if name.chars().any(|c| c.is_control() || c == '\u{fffc}') {
-            return Err("the custom property name holds control characters".into());
+        if name
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '\u{fffc}' | '\u{fffe}' | '\u{ffff}'))
+        {
+            return Err(
+                "the custom property name holds characters the saved XML cannot carry".into(),
+            );
         }
         Self::property_text("custom property value", value)?;
         // Match past surrounding spaces too: a file

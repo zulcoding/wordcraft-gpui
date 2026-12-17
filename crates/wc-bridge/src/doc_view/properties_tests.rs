@@ -141,7 +141,7 @@ fn apply_refuses_control_characters_and_oversize_whole() {
     let mut bad = edit("New");
     bad.keywords = "alpha\u{7}beta".into();
     let err = v.apply_document_properties(&bad).unwrap_err();
-    assert!(err.contains("control"), "{err}");
+    assert!(err.contains("XML cannot carry"), "{err}");
 
     let mut bad = edit("New");
     bad.comments = "marker \u{fffc}".into();
@@ -156,6 +156,77 @@ fn apply_refuses_control_characters_and_oversize_whole() {
     // edits carried never landed.
     assert_eq!(v.document_properties().title, "Kept");
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
+}
+
+#[test]
+fn non_xml_characters_refuse_and_the_boundary_round_trips() {
+    // U+FFFE / U+FFFF are not control characters,
+    // but XML 1.0 cannot carry them even as
+    // character references: the saved file's
+    // serializer drops them silently. Accepting
+    // them would claim a value the next save
+    // loses, so every property surface refuses
+    // them whole — the editable six, a custom
+    // value, and a custom name (saved as an XML
+    // attribute value, dropped the same way).
+    let mut v = view("Body text.");
+    v.apply_document_properties(&edit("Kept")).unwrap();
+    v.set_custom_document_property("Project", "Atlas").unwrap();
+    let content = v.content_revision();
+
+    for bad_char in ['\u{fffe}', '\u{ffff}'] {
+        let mut bad = edit("New");
+        bad.title = format!("Title{bad_char}");
+        let err = v.apply_document_properties(&bad).unwrap_err();
+        assert!(err.contains("XML cannot carry"), "{err}");
+
+        let mut bad = edit("New");
+        bad.comments = format!("note{bad_char}");
+        assert!(v.apply_document_properties(&bad).is_err());
+
+        let err = v
+            .set_custom_document_property("Project", &format!("Atlas{bad_char}"))
+            .unwrap_err();
+        assert!(err.contains("XML cannot carry"), "{err}");
+        let err = v
+            .set_custom_document_property(&format!("Proj{bad_char}ect"), "Atlas")
+            .unwrap_err();
+        assert!(err.contains("XML cannot carry"), "{err}");
+    }
+
+    // Every refusal is whole: nothing landed, no
+    // revision bumped behind one.
+    assert_eq!(v.document_properties().title, "Kept");
+    assert_eq!(v.document_properties().custom.len(), 1);
+    assert_eq!(v.document_properties().custom[0].value, "Atlas");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+
+    // The boundary the serializer does carry —
+    // U+FFFD, just below the refused pair, and an
+    // astral noncharacter, which XML 1.0 allows —
+    // is accepted and survives a save/reopen
+    // exactly, in a core field, a custom name,
+    // and a custom value alike. Refusing those
+    // would be stricter than the file format.
+    let dir = temp_dir("non-xml-boundary");
+    let mut boundary = edit("Kept \u{fffd} \u{1fffe}");
+    boundary.comments = "note \u{fffd}".into();
+    v.apply_document_properties(&boundary).unwrap();
+    v.set_custom_document_property("Proj\u{fffd}ect", "Atlas \u{fffd} \u{1fffe}")
+        .unwrap();
+    let path = dir.join("boundary.docx");
+    v.save_to(&path).unwrap();
+
+    let reopened = DocumentView::open_path(&path).unwrap();
+    let props = reopened.document_properties();
+    assert_eq!(props.title, "Kept \u{fffd} \u{1fffe}");
+    assert_eq!(props.comments, "note \u{fffd}");
+    let custom = props
+        .custom
+        .iter()
+        .find(|prop| prop.name == "Proj\u{fffd}ect")
+        .expect("boundary custom name survives");
+    assert_eq!(custom.value, "Atlas \u{fffd} \u{1fffe}");
 }
 
 #[test]

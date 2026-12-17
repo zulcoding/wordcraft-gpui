@@ -43,10 +43,14 @@ on recheck.
   on a protected document. A real change is one
   undo step; a protected document refuses through
   the engine guard with its reason. The bridge
-  refuses control characters and text past the
-  engine's stated 1 MiB before any command runs, so
-  a refusal is whole and the other fields never
-  land behind it.
+  refuses characters the saved XML cannot carry
+  (control characters, and U+FFFE / U+FFFF, which
+  the serializer would drop silently) and text
+  past the engine's stated 1 MiB before any
+  command runs, so a refusal is whole and the
+  other fields never land behind it. The same
+  refusal covers a custom property's name and
+  value.
 - **Inspector record**, read-only beside Apply: last
   modified by, created, modified, and revision, as
   the file records them ("not recorded" when empty).
