@@ -24368,11 +24368,20 @@ impl DocumentView {
                 num += diff * span;
                 den += span * span;
             }
-            // Ink the colour of what stands under
-            // it paints nothing visible there; a
-            // vanishing denominator is that case,
-            // never a division to invent alpha.
-            let alpha = if den > 64.0 {
+            // Only ink exactly the colour of what
+            // stands under it paints nothing
+            // visible there (denominator zero, and
+            // the renders agree). A near-tone ink
+            // — #FBFBFB on white paper — has a
+            // small denominator but a real
+            // difference to recover: solving it
+            // paints the mark the engine raster
+            // paints, and any rounding noise in
+            // the recovered alpha composites back
+            // over a near-identical under-colour,
+            // so it cannot invent visible ink
+            // (Dot PR #69 P2).
+            let alpha = if den > 0.0 {
                 (num / den).clamp(0.0, max_alpha)
             } else {
                 0.0

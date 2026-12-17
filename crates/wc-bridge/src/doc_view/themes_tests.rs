@@ -1330,4 +1330,40 @@ fn watermark_paints_under_the_body_and_stands_honest() {
         watermark_slot(&mut blank, 0).is_none(),
         "blank paints nothing"
     );
+
+    // A near-tone imported watermark paints
+    // too (Dot PR #69 P2): opaque #FBFBFB on
+    // white paper differs from what stands
+    // under it by 4 per channel, and the
+    // extraction must recover that ink, not
+    // erase the mark the engine raster
+    // paints while the row shows it checked.
+    let mut near = view("Body text");
+    near.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "CONFIDENTIAL".into(),
+        font: "Georgia".into(),
+        color: wordcraft_engine::doc::props::Rgb(0xFB, 0xFB, 0xFB),
+        diagonal: false,
+        semitransparent: false,
+        size: None,
+    });
+    let slot = watermark_slot(&mut near, 0).expect("near-tone slot");
+    let (_, _, px) = near.slot_raster(0, &slot, 1.0).expect("near-tone raster");
+    let ink: Vec<&[u8; 4]> = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).collect();
+    assert!(
+        ink.len() > 100,
+        "near-tone ink recovered, not erased: {} pixels",
+        ink.len()
+    );
+    assert!(
+        ink.iter().any(|p| p[3] > 100),
+        "opaque near-tone ink at strength"
+    );
+    // Composited over white paper the ink
+    // stands off-white, as the engine
+    // raster's 0.8 of #FBFBFB over white
+    // does — never back at paper white.
+    let strongest = ink.iter().max_by_key(|p| p[3]).unwrap();
+    let over_white = f32::from(strongest[0]) + (255.0 - f32::from(strongest[3]));
+    assert!(over_white < 254.0, "near-tone ink over paper: {over_white}");
 }
