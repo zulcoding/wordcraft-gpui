@@ -658,6 +658,18 @@ pub struct AutoCorrectExceptionReport {
     pub already_standing: bool,
 }
 
+/// An AutoCorrect command's answer, parsed
+/// (batch 41): the options, the entry list,
+/// and both exception lists as words — held
+/// against the preferences re-read after the
+/// act before the act is claimed.
+type AutoCorrectAnswer = (
+    Vec<(AutoCorrectOption, bool)>,
+    Vec<AutoCorrectEntryRow>,
+    Vec<String>,
+    Vec<String>,
+);
+
 /// Font families for the toolbar dropdowns (batch 12),
 /// per menu: `document` is every Latin/complex-script
 /// family the shown stories' text actually resolves to
@@ -14060,17 +14072,7 @@ impl DocumentView {
     /// says the act may have landed and to
     /// reload — never "nothing changed" over a
     /// change that happened.
-    fn parse_autocorrect_answer(
-        value: &serde_json::Value,
-    ) -> Result<
-        (
-            Vec<(AutoCorrectOption, bool)>,
-            Vec<AutoCorrectEntryRow>,
-            Vec<String>,
-            Vec<String>,
-        ),
-        String,
-    > {
+    fn parse_autocorrect_answer(value: &serde_json::Value) -> Result<AutoCorrectAnswer, String> {
         let bad = |what: &str| {
             format!(
                 "the engine's AutoCorrect answer {what} — the act may \
