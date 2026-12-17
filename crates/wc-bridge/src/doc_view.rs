@@ -882,6 +882,310 @@ impl MarkToggle {
     }
 }
 
+/// One Track Changes option the Options
+/// panel toggles (batch 46, engine
+/// `review.trackingOptions`): exactly the
+/// boolean markup preferences with a live
+/// consumer in this frontend — comments
+/// paint or clear their marks on the page
+/// (and print in balloons under Print
+/// Markup), insertions and deletions paint
+/// as markup or stand plain (deletions
+/// leaving the layout while it stands
+/// off), formatting decides whether a
+/// formatting revision draws its changed
+/// line, and track formatting decides
+/// whether formatting edits record while
+/// tracking. The markup preferences
+/// without a live consumer here — ink,
+/// balloons, comment display — stand
+/// unexposed rather than as dead toggles;
+/// a restored record's values for them
+/// still ride the record whole (see
+/// `docs/OPTIONS.md`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TrackingToggle {
+    Comments,
+    InsertionsDeletions,
+    Formatting,
+    TrackFormatting,
+}
+
+impl TrackingToggle {
+    pub const ALL: [TrackingToggle; 4] = [
+        TrackingToggle::Comments,
+        TrackingToggle::InsertionsDeletions,
+        TrackingToggle::Formatting,
+        TrackingToggle::TrackFormatting,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TrackingToggle::Comments => "Comments",
+            TrackingToggle::InsertionsDeletions => "Insertions and deletions",
+            TrackingToggle::Formatting => "Formatting",
+            TrackingToggle::TrackFormatting => "Track formatting",
+        }
+    }
+
+    /// The engine command's parameter key.
+    pub fn key(self) -> &'static str {
+        match self {
+            TrackingToggle::Comments => "comments",
+            TrackingToggle::InsertionsDeletions => "insertionsDeletions",
+            TrackingToggle::Formatting => "formatting",
+            TrackingToggle::TrackFormatting => "trackFormatting",
+        }
+    }
+}
+
+/// How inserted text is marked (batch 46,
+/// engine `review.trackingOptions`
+/// `insertMark`): painted on the page and
+/// in the raster slots through the display
+/// options, in the author's colour (the
+/// colour choice itself stands unexposed —
+/// no colour field paints here yet).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum InsertMarkChoice {
+    #[default]
+    Underline,
+    DoubleUnderline,
+    Bold,
+    Italic,
+    Strikethrough,
+    ColorOnly,
+    None,
+}
+
+impl InsertMarkChoice {
+    pub const ALL: [InsertMarkChoice; 7] = [
+        InsertMarkChoice::Underline,
+        InsertMarkChoice::DoubleUnderline,
+        InsertMarkChoice::Bold,
+        InsertMarkChoice::Italic,
+        InsertMarkChoice::Strikethrough,
+        InsertMarkChoice::ColorOnly,
+        InsertMarkChoice::None,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            InsertMarkChoice::Underline => "Underline",
+            InsertMarkChoice::DoubleUnderline => "Double underline",
+            InsertMarkChoice::Bold => "Bold",
+            InsertMarkChoice::Italic => "Italic",
+            InsertMarkChoice::Strikethrough => "Strikethrough",
+            InsertMarkChoice::ColorOnly => "Colour only",
+            InsertMarkChoice::None => "None",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            InsertMarkChoice::Underline => "underline",
+            InsertMarkChoice::DoubleUnderline => "doubleUnderline",
+            InsertMarkChoice::Bold => "bold",
+            InsertMarkChoice::Italic => "italic",
+            InsertMarkChoice::Strikethrough => "strikethrough",
+            InsertMarkChoice::ColorOnly => "colorOnly",
+            InsertMarkChoice::None => "none",
+        }
+    }
+
+    fn engine(self) -> wordcraft_engine::layout::display::InsertMark {
+        use wordcraft_engine::layout::display::InsertMark;
+        match self {
+            InsertMarkChoice::Underline => InsertMark::Underline,
+            InsertMarkChoice::DoubleUnderline => InsertMark::DoubleUnderline,
+            InsertMarkChoice::Bold => InsertMark::Bold,
+            InsertMarkChoice::Italic => InsertMark::Italic,
+            InsertMarkChoice::Strikethrough => InsertMark::Strikethrough,
+            InsertMarkChoice::ColorOnly => InsertMark::ColorOnly,
+            InsertMarkChoice::None => InsertMark::None,
+        }
+    }
+
+    fn from_engine(mark: wordcraft_engine::layout::display::InsertMark) -> Self {
+        use wordcraft_engine::layout::display::InsertMark;
+        match mark {
+            InsertMark::Underline => InsertMarkChoice::Underline,
+            InsertMark::DoubleUnderline => InsertMarkChoice::DoubleUnderline,
+            InsertMark::Bold => InsertMarkChoice::Bold,
+            InsertMark::Italic => InsertMarkChoice::Italic,
+            InsertMark::Strikethrough => InsertMarkChoice::Strikethrough,
+            InsertMark::ColorOnly => InsertMarkChoice::ColorOnly,
+            InsertMark::None => InsertMarkChoice::None,
+        }
+    }
+}
+
+/// How deleted text is marked (batch 46,
+/// engine `review.trackingOptions`
+/// `deleteMark`): painted as the insert
+/// mark is; `Hidden` also takes the
+/// deleted text out of the layout, as
+/// insertions-and-deletions off does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DeleteMarkChoice {
+    #[default]
+    Strikethrough,
+    DoubleStrikethrough,
+    Hidden,
+    Caret,
+    Hash,
+    Underline,
+    ColorOnly,
+    None,
+    Bold,
+    Italic,
+    DoubleUnderline,
+}
+
+impl DeleteMarkChoice {
+    pub const ALL: [DeleteMarkChoice; 11] = [
+        DeleteMarkChoice::Strikethrough,
+        DeleteMarkChoice::DoubleStrikethrough,
+        DeleteMarkChoice::Hidden,
+        DeleteMarkChoice::Caret,
+        DeleteMarkChoice::Hash,
+        DeleteMarkChoice::Underline,
+        DeleteMarkChoice::ColorOnly,
+        DeleteMarkChoice::None,
+        DeleteMarkChoice::Bold,
+        DeleteMarkChoice::Italic,
+        DeleteMarkChoice::DoubleUnderline,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DeleteMarkChoice::Strikethrough => "Strikethrough",
+            DeleteMarkChoice::DoubleStrikethrough => "Double strikethrough",
+            DeleteMarkChoice::Hidden => "Hidden",
+            DeleteMarkChoice::Caret => "Caret (^)",
+            DeleteMarkChoice::Hash => "Hash (#)",
+            DeleteMarkChoice::Underline => "Underline",
+            DeleteMarkChoice::ColorOnly => "Colour only",
+            DeleteMarkChoice::None => "None",
+            DeleteMarkChoice::Bold => "Bold",
+            DeleteMarkChoice::Italic => "Italic",
+            DeleteMarkChoice::DoubleUnderline => "Double underline",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DeleteMarkChoice::Strikethrough => "strikethrough",
+            DeleteMarkChoice::DoubleStrikethrough => "doubleStrikethrough",
+            DeleteMarkChoice::Hidden => "hidden",
+            DeleteMarkChoice::Caret => "caret",
+            DeleteMarkChoice::Hash => "hash",
+            DeleteMarkChoice::Underline => "underline",
+            DeleteMarkChoice::ColorOnly => "colorOnly",
+            DeleteMarkChoice::None => "none",
+            DeleteMarkChoice::Bold => "bold",
+            DeleteMarkChoice::Italic => "italic",
+            DeleteMarkChoice::DoubleUnderline => "doubleUnderline",
+        }
+    }
+
+    fn engine(self) -> wordcraft_engine::layout::display::DeleteMark {
+        use wordcraft_engine::layout::display::DeleteMark;
+        match self {
+            DeleteMarkChoice::Strikethrough => DeleteMark::Strikethrough,
+            DeleteMarkChoice::DoubleStrikethrough => DeleteMark::DoubleStrikethrough,
+            DeleteMarkChoice::Hidden => DeleteMark::Hidden,
+            DeleteMarkChoice::Caret => DeleteMark::Caret,
+            DeleteMarkChoice::Hash => DeleteMark::Hash,
+            DeleteMarkChoice::Underline => DeleteMark::Underline,
+            DeleteMarkChoice::ColorOnly => DeleteMark::ColorOnly,
+            DeleteMarkChoice::None => DeleteMark::None,
+            DeleteMarkChoice::Bold => DeleteMark::Bold,
+            DeleteMarkChoice::Italic => DeleteMark::Italic,
+            DeleteMarkChoice::DoubleUnderline => DeleteMark::DoubleUnderline,
+        }
+    }
+
+    fn from_engine(mark: wordcraft_engine::layout::display::DeleteMark) -> Self {
+        use wordcraft_engine::layout::display::DeleteMark;
+        match mark {
+            DeleteMark::Strikethrough => DeleteMarkChoice::Strikethrough,
+            DeleteMark::DoubleStrikethrough => DeleteMarkChoice::DoubleStrikethrough,
+            DeleteMark::Hidden => DeleteMarkChoice::Hidden,
+            DeleteMark::Caret => DeleteMarkChoice::Caret,
+            DeleteMark::Hash => DeleteMarkChoice::Hash,
+            DeleteMark::Underline => DeleteMarkChoice::Underline,
+            DeleteMark::ColorOnly => DeleteMarkChoice::ColorOnly,
+            DeleteMark::None => DeleteMarkChoice::None,
+            DeleteMark::Bold => DeleteMarkChoice::Bold,
+            DeleteMark::Italic => DeleteMarkChoice::Italic,
+            DeleteMark::DoubleUnderline => DeleteMarkChoice::DoubleUnderline,
+        }
+    }
+}
+
+/// Where the changed-lines bar stands
+/// (batch 46, engine
+/// `review.trackingOptions`
+/// `changedLines`): the bar beside lines
+/// carrying a shown revision, painted on
+/// the page through the display options.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChangedLinesChoice {
+    #[default]
+    Outside,
+    Left,
+    Right,
+    None,
+}
+
+impl ChangedLinesChoice {
+    pub const ALL: [ChangedLinesChoice; 4] = [
+        ChangedLinesChoice::Outside,
+        ChangedLinesChoice::Left,
+        ChangedLinesChoice::Right,
+        ChangedLinesChoice::None,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ChangedLinesChoice::Outside => "Outside border",
+            ChangedLinesChoice::Left => "Left border",
+            ChangedLinesChoice::Right => "Right border",
+            ChangedLinesChoice::None => "None",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            ChangedLinesChoice::Outside => "outside",
+            ChangedLinesChoice::Left => "left",
+            ChangedLinesChoice::Right => "right",
+            ChangedLinesChoice::None => "none",
+        }
+    }
+
+    fn engine(self) -> wordcraft_engine::layout::display::ChangeBar {
+        use wordcraft_engine::layout::display::ChangeBar;
+        match self {
+            ChangedLinesChoice::Outside => ChangeBar::Outside,
+            ChangedLinesChoice::Left => ChangeBar::Left,
+            ChangedLinesChoice::Right => ChangeBar::Right,
+            ChangedLinesChoice::None => ChangeBar::None,
+        }
+    }
+
+    fn from_engine(bar: wordcraft_engine::layout::display::ChangeBar) -> Self {
+        use wordcraft_engine::layout::display::ChangeBar;
+        match bar {
+            ChangeBar::Outside => ChangedLinesChoice::Outside,
+            ChangeBar::Left => ChangedLinesChoice::Left,
+            ChangeBar::Right => ChangedLinesChoice::Right,
+            ChangeBar::None => ChangedLinesChoice::None,
+        }
+    }
+}
+
 /// A measurement unit lengths are shown in
 /// (batch 45, engine `file.options`
 /// `units`): the Page Setup and Picture
@@ -1055,6 +1359,10 @@ pub struct OptionsState {
     pub effective_region: String,
     pub region_paper: String,
     pub decimal: char,
+    pub tracking: Vec<(TrackingToggle, bool)>,
+    pub insert_mark: InsertMarkChoice,
+    pub delete_mark: DeleteMarkChoice,
+    pub changed_lines: ChangedLinesChoice,
 }
 
 impl OptionsState {
@@ -1071,6 +1379,15 @@ impl OptionsState {
         self.marks
             .iter()
             .find(|(standing, _)| *standing == mark)
+            .is_some_and(|(_, on)| *on)
+    }
+
+    /// Whether `toggle` stands on (batch
+    /// 46).
+    pub fn tracking_on(&self, toggle: TrackingToggle) -> bool {
+        self.tracking
+            .iter()
+            .find(|(standing, _)| *standing == toggle)
             .is_some_and(|(_, on)| *on)
     }
 
@@ -5751,20 +6068,28 @@ impl DocumentView {
             .is_some_and(|object| object.is_drawing())
     }
 
-    /// How the page paints (batch 45): the
-    /// formatting marks the user chose to
-    /// always show stand in the draw list,
-    /// and Show/Hide ¶ (the view flag, no
-    /// toolbar control here yet) would show
-    /// them all. Everything else stands as
-    /// the display defaults this frontend
-    /// has always painted — markup
-    /// revisions from the saved record are
-    /// not exposed here yet.
+    /// How the page paints (batches 45–46):
+    /// the formatting marks the user chose
+    /// to always show stand in the draw
+    /// list, and Show/Hide ¶ (the view
+    /// flag, no toolbar control here yet)
+    /// would show them all; tracked
+    /// revisions and comments paint under
+    /// the user's Track Changes Options
+    /// whole — the exposed toggles and
+    /// marks, and a restored record's
+    /// unexposed values (move marks,
+    /// colours) with them — never the
+    /// display defaults. The screen layout
+    /// beside it already leaves hidden
+    /// deletions out under the same record
+    /// (the engine's revision layout
+    /// options), so scene and layout agree.
     fn display_options(&self) -> DisplayOptions {
         DisplayOptions {
             marks: self.session.view.marks,
             always: self.session.prefs.marks,
+            revisions: self.session.prefs.markup.clone(),
             ..DisplayOptions::default()
         }
     }
@@ -16247,6 +16572,25 @@ impl DocumentView {
             },
             region_paper: region.paper().0.to_string(),
             decimal: region.decimal(),
+            tracking: TrackingToggle::ALL
+                .into_iter()
+                .map(|toggle| {
+                    (
+                        toggle,
+                        match toggle {
+                            TrackingToggle::Comments => prefs.markup.comments,
+                            TrackingToggle::InsertionsDeletions => {
+                                prefs.markup.insertions_deletions
+                            }
+                            TrackingToggle::Formatting => prefs.markup.formatting,
+                            TrackingToggle::TrackFormatting => prefs.markup.track_formatting,
+                        },
+                    )
+                })
+                .collect(),
+            insert_mark: InsertMarkChoice::from_engine(prefs.markup.insert_mark),
+            delete_mark: DeleteMarkChoice::from_engine(prefs.markup.delete_mark),
+            changed_lines: ChangedLinesChoice::from_engine(prefs.markup.changed_lines),
         })
     }
 
@@ -16721,6 +17065,206 @@ impl DocumentView {
         record_expected.region = chosen;
         let after = self.verified_preference_act("the region", expected, record_expected)?;
         Ok(after.region)
+    }
+
+    /// Hold a `review.trackingOptions`
+    /// answer to the record as the act left
+    /// it (batch 46): every field the
+    /// command names — the exposed toggles
+    /// and marks, and the unexposed ink,
+    /// balloons, comment display, colours,
+    /// and move marks beside them, plus the
+    /// document's own track-moves setting
+    /// the command also reports — each
+    /// describing the standing record, or
+    /// the act refuses as a report instead
+    /// of claiming the intent alone landed.
+    /// A side change in a field this panel
+    /// does not expose is still a change a
+    /// save would persist unclaimed.
+    fn verified_tracking_answer(
+        value: &serde_json::Value,
+        record: &Preferences,
+        track_moves: bool,
+    ) -> Result<(), String> {
+        let bad = |what: &str| {
+            format!(
+                "the engine's Track Changes Options answer does not describe {what} as it now stands — the act may have landed; reload the panel"
+            )
+        };
+        let markup = &record.markup;
+        for (key, want) in [
+            ("comments", markup.comments),
+            ("ink", markup.ink),
+            ("insertionsDeletions", markup.insertions_deletions),
+            ("formatting", markup.formatting),
+            ("trackFormatting", markup.track_formatting),
+            ("trackMoves", track_moves),
+        ] {
+            if value.get(key).and_then(serde_json::Value::as_bool) != Some(want) {
+                return Err(bad(key));
+            }
+        }
+        for (key, want) in [
+            ("balloons", markup.balloons.name()),
+            ("commentDisplay", markup.comment_display.name()),
+            ("insertMark", markup.insert_mark.name()),
+            ("deleteMark", markup.delete_mark.name()),
+            ("changedLines", markup.changed_lines.name()),
+            ("moveFromMark", markup.move_from_mark.name()),
+            ("moveToMark", markup.move_to_mark.name()),
+        ] {
+            if value.get(key).and_then(serde_json::Value::as_str) != Some(want) {
+                return Err(bad(key));
+            }
+        }
+        for (key, colour, automatic) in [
+            ("insertColor", markup.insert_color, "byAuthor"),
+            ("deleteColor", markup.delete_color, "byAuthor"),
+            ("changedLinesColor", markup.changed_lines_color, "auto"),
+            ("moveFromColor", markup.move_from_color, "byAuthor"),
+            ("moveToColor", markup.move_to_color, "byAuthor"),
+        ] {
+            let want = colour.map_or_else(|| automatic.to_string(), |colour| colour.hex());
+            if value.get(key).and_then(serde_json::Value::as_str) != Some(want.as_str()) {
+                return Err(bad(key));
+            }
+        }
+        Ok(())
+    }
+
+    /// Run one Track Changes Options intent
+    /// (batch 46, engine
+    /// `review.trackingOptions`): exactly
+    /// the named field moves — the command
+    /// carries the one intent, its answer
+    /// is held to the whole markup record
+    /// as the act left it (unexposed fields
+    /// included), and the whole preferences
+    /// record beside the intended field
+    /// stands as it stood. The document's
+    /// track-moves setting is never sent:
+    /// it is the document's, an undo step
+    /// under protection, and this panel
+    /// sets the user's options only — so a
+    /// protected document is no bar, no
+    /// document edit and no undo step stand,
+    /// and the content revision does not
+    /// move. The layout refreshes and the
+    /// paint generation bumps: hidden
+    /// deletions join or leave the layout,
+    /// and the marks paint or clear at
+    /// once. Setting the value already
+    /// standing still runs and verifies.
+    /// The host saves the record after the
+    /// act (batch 42).
+    fn set_tracking_option(
+        &mut self,
+        what: &str,
+        params: serde_json::Value,
+        expected: OptionsState,
+        record_expected: Preferences,
+    ) -> Result<OptionsState, String> {
+        let track_moves = self.session.doc.settings.track_moves;
+        let value = self.run("review.trackingOptions", params)?;
+        Self::verified_tracking_answer(&value, &record_expected, track_moves)?;
+        self.verified_preference_act(what, expected, record_expected)
+    }
+
+    /// Set one Track Changes toggle (batch
+    /// 46): comments, insertions and
+    /// deletions, formatting, or track
+    /// formatting, verified as
+    /// [`Self::set_tracking_option`] states.
+    pub fn set_tracking_toggle(
+        &mut self,
+        toggle: TrackingToggle,
+        on: bool,
+    ) -> Result<bool, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        for (standing, value) in &mut expected.tracking {
+            if *standing == toggle {
+                *value = on;
+            }
+        }
+        match toggle {
+            TrackingToggle::Comments => record_expected.markup.comments = on,
+            TrackingToggle::InsertionsDeletions => record_expected.markup.insertions_deletions = on,
+            TrackingToggle::Formatting => record_expected.markup.formatting = on,
+            TrackingToggle::TrackFormatting => record_expected.markup.track_formatting = on,
+        }
+        let mut params = serde_json::Map::new();
+        params.insert(toggle.key().to_string(), serde_json::json!(on));
+        let after = self.set_tracking_option(
+            &format!("the {:?} tracking option", toggle.key()),
+            serde_json::Value::Object(params),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.tracking_on(toggle))
+    }
+
+    /// Set how inserted text is marked
+    /// (batch 46), verified as
+    /// [`Self::set_tracking_option`] states.
+    pub fn set_insert_mark(
+        &mut self,
+        choice: InsertMarkChoice,
+    ) -> Result<InsertMarkChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        expected.insert_mark = choice;
+        record_expected.markup.insert_mark = choice.engine();
+        let after = self.set_tracking_option(
+            "the insertions mark",
+            serde_json::json!({ "insertMark": choice.key() }),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.insert_mark)
+    }
+
+    /// Set how deleted text is marked
+    /// (batch 46), verified as
+    /// [`Self::set_tracking_option`] states.
+    /// `Hidden` takes the deleted text out
+    /// of the layout with it.
+    pub fn set_delete_mark(
+        &mut self,
+        choice: DeleteMarkChoice,
+    ) -> Result<DeleteMarkChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        expected.delete_mark = choice;
+        record_expected.markup.delete_mark = choice.engine();
+        let after = self.set_tracking_option(
+            "the deletions mark",
+            serde_json::json!({ "deleteMark": choice.key() }),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.delete_mark)
+    }
+
+    /// Set where the changed-lines bar
+    /// stands (batch 46), verified as
+    /// [`Self::set_tracking_option`] states.
+    pub fn set_changed_lines(
+        &mut self,
+        choice: ChangedLinesChoice,
+    ) -> Result<ChangedLinesChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        expected.changed_lines = choice;
+        record_expected.markup.changed_lines = choice.engine();
+        let after = self.set_tracking_option(
+            "the changed-lines bar",
+            serde_json::json!({ "changedLines": choice.key() }),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.changed_lines)
     }
 
     /// The Insert key (batch 44): switch

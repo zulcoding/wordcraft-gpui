@@ -24,20 +24,21 @@ use wc_bridge::doc_view::{
     AccessibilityState, Alignment, AuthoritiesState, AutoCorrectEntryRow, AutoCorrectExceptionKind,
     AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BibliographyState,
     BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
-    CaptionOptions, CitationStyle, CommentEntry, CompareSettings, CompareShowIn, CrossRefKind,
-    CrossRefShow, DocFormat, DocumentProperties, DocumentPropertyEdit, DocumentStatistics,
-    DocumentVersion, DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES,
-    FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
-    FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
-    IndexEntryOptions, IndexOptions, IndexState, IndexType, LengthFormat, LinkDestination,
-    LinkState, LinkTargets, ListKind, ListTabLeader, MacroPreset, MacroRow, MacrosState,
-    MailMergeKind, MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
-    MeasurementUnit, NoteKind, OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle,
-    PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, PaperChoice, ParaStyle,
-    PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
-    ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
-    SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
-    ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET,
+    CaptionOptions, ChangedLinesChoice, CitationStyle, CommentEntry, CompareSettings,
+    CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DocFormat, DocumentProperties,
+    DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView, EQUATION_BUILTINS,
+    EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
+    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
+    FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions, IndexState,
+    IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets, ListKind,
+    ListTabLeader, MacroPreset, MacroRow, MacrosState, MailMergeKind, MailMergeRecipients,
+    MailMergeRule, MailMergeState, MarginPreset, MarkToggle, MeasurementUnit, NoteKind,
+    OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES,
+    PageSetupState, PagesPerSheet, PaperChoice, ParaStyle, PictureState, Preferences,
+    PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState, ProofingIssue,
+    ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection, SmoothingChoice, SourceKind,
+    SourceOptions, StyleCopyReport, TableState, TemplateState, ThemeState, ThesaurusEntry,
+    TrackedChange, TrackedChangeKind, TrackedResolve, TrackingToggle, UNSUPPORTED_SCAN_BUDGET,
     autosave_due, load_preferences, save_preferences,
 };
 
@@ -1272,9 +1273,11 @@ fn options_heading(
 ) -> String {
     match &panel.options_state {
         Some(Ok(state)) => format!(
-            "Options — {} of {} proofing and editing options on; paper {}, lengths in {} ({}); {}{stale_note}",
+            "Options — {} of {} proofing and editing options on, {} of {} tracking options on; paper {}, lengths in {} ({}); {}{stale_note}",
             state.options.iter().filter(|(_, on)| *on).count(),
             state.options.len(),
+            state.tracking.iter().filter(|(_, on)| *on).count(),
+            state.tracking.len(),
             state.paper.label().to_lowercase(),
             state.effective_unit.label().to_lowercase(),
             state.effective_region,
@@ -2542,6 +2545,7 @@ struct DemoFixture {
     batch43: bool,
     batch44: bool,
     batch45: bool,
+    batch46: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2590,6 +2594,7 @@ fn demo_fixture(
     demo_batch43: bool,
     demo_batch44: bool,
     demo_batch45: bool,
+    demo_batch46: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2628,7 +2633,8 @@ fn demo_fixture(
             || demo_batch41
             || demo_batch43
             || demo_batch44
-            || demo_batch45)
+            || demo_batch45
+            || demo_batch46)
     {
         return None;
     }
@@ -2669,6 +2675,7 @@ fn demo_fixture(
         batch43: demo_batch43,
         batch44: demo_batch44,
         batch45: demo_batch45,
+        batch46: demo_batch46,
     })
 }
 
@@ -3304,6 +3311,28 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.set_region(Some("id-ID"));
         let _ = doc.set_measurement_units(Some(MeasurementUnit::Centimeters));
         let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch46 {
+        // Scripted evidence (screenshot): a
+        // tracked insertion and deletion
+        // standing under non-default marks —
+        // insertions bold, deletions caret,
+        // changed lines on the left — the
+        // Options panel opens over them in
+        // `Shell::new` on Tracking,
+        // session-only (the fixture saves no
+        // preferences).
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.new_paragraph();
+        let _ = doc.insert_text("Tracking fixture: alpha beta gamma.");
+        let _ = doc.set_track_changes(true);
+        let _ = doc.insert_text(" delta");
+        doc.set_paragraph_selection_bytes(24, 28);
+        let _ = doc.delete_forward();
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.set_insert_mark(InsertMarkChoice::Bold);
+        let _ = doc.set_delete_mark(DeleteMarkChoice::Caret);
+        let _ = doc.set_changed_lines(ChangedLinesChoice::Left);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -5024,6 +5053,26 @@ struct LinksPanel {
 
 impl LinksPanel {
     fn capture(doc: &mut DocumentView, mode: LinksMode) -> Self {
+        Self::capture_with_print(doc, mode, None)
+    }
+
+    /// Capture with the print job settings
+    /// that survive a refresh (batch 46,
+    /// Dot PR #62 P3): the print indication
+    /// is read once, under the surviving
+    /// settings' final Markup choice —
+    /// never first under the session
+    /// preference in `capture` and then
+    /// again under the surviving choice in
+    /// `refresh`, two whole-document print
+    /// layouts for one heading. A fresh
+    /// capture passes `None` and opens on
+    /// the preference, as before.
+    fn capture_with_print(
+        doc: &mut DocumentView,
+        mode: LinksMode,
+        surviving_print: Option<PrintSettings>,
+    ) -> Self {
         let targets = doc.link_targets();
         let link_state = doc.link_state();
         let has_toc = doc.has_toc();
@@ -5243,11 +5292,14 @@ impl LinksPanel {
         // print layout is a whole-document layout no
         // other mode should pay for; the settings
         // still open on the preference either way.
+        let print_markup = surviving_print
+            .as_ref()
+            .map_or_else(|| doc.print_markup_pref(), |settings| settings.markup);
         let print_state = if mode == LinksMode::Print {
-            doc.print_state(doc.print_markup_pref())
+            doc.print_state(print_markup)
         } else {
             PrintState {
-                print_markup: doc.print_markup_pref(),
+                print_markup,
                 ..PrintState::default()
             }
         };
@@ -5302,10 +5354,10 @@ impl LinksPanel {
             merge_pending: None,
             merge_sheets: Vec::new(),
             print_state,
-            print_settings: PrintSettings {
+            print_settings: surviving_print.unwrap_or(PrintSettings {
                 markup: print_state.print_markup,
                 ..PrintSettings::default()
-            },
+            }),
             fields_state,
             forms_state,
             form_title: TextField::new(form_title),
@@ -5543,7 +5595,7 @@ impl LinksPanel {
         let macros_section = self.macros_section;
         let options_section = self.options_section;
         let options_region_page = self.options_region_page;
-        *self = Self::capture(doc, mode);
+        *self = Self::capture_with_print(doc, mode, Some(print_settings));
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
         self.nav_bookmark_page = nav_clamped_page(
@@ -5743,15 +5795,13 @@ impl LinksPanel {
         self.merge_sheets = merge_sheets;
         // Job settings survive an apply (a markup
         // toggle, a print) like the other modes'
-        // choices; the state snapshot re-reads under
-        // the surviving settings' Markup choice, so
-        // the heading never names one choice over
-        // another choice's print pagination (Dot
-        // PR #62 P2).
-        self.print_settings = print_settings;
-        if mode == LinksMode::Print {
-            self.print_state = doc.print_state(self.print_settings.markup);
-        }
+        // choices, handed to the capture above so
+        // the state snapshot reads once under the
+        // surviving settings' final Markup choice
+        // — the heading never names one choice
+        // over another choice's print pagination
+        // (Dot PR #62 P2), and no second print
+        // layout is computed to re-read it (P3).
         self.form_title = form_title;
         self.form_tag = form_tag;
         self.form_items = form_items;
@@ -6284,6 +6334,10 @@ impl Shell {
         } else if fixture.is_some_and(|f| f.batch45) {
             let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
             panel.options_section = 2;
+            Some(panel)
+        } else if fixture.is_some_and(|f| f.batch46) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::Options);
+            panel.options_section = 4;
             Some(panel)
         } else {
             None
@@ -11509,6 +11563,8 @@ impl Shell {
                     (
                         state.options.iter().filter(|(_, on)| *on).count(),
                         state.options.len(),
+                        state.tracking.iter().filter(|(_, on)| *on).count(),
+                        state.tracking.len(),
                         state.paper,
                         state.effective_unit,
                         state.effective_region.clone(),
@@ -11516,8 +11572,8 @@ impl Shell {
                 })
         };
         self.status = match standing {
-            Some((on, total, paper, unit, region)) => format!(
-                "Options: {on} of {total} proofing and editing options on; paper {}, lengths in {} ({}){}",
+            Some((on, total, tracking_on, tracking_total, paper, unit, region)) => format!(
+                "Options: {on} of {total} proofing and editing options on, {tracking_on} of {tracking_total} tracking options on; paper {}, lengths in {} ({}){}",
                 paper.label().to_lowercase(),
                 unit.label().to_lowercase(),
                 region,
@@ -11582,6 +11638,7 @@ impl Shell {
                 1 => "Editing options".into(),
                 2 => "View options".into(),
                 3 => "Regional options".into(),
+                4 => "Tracking options".into(),
                 _ => "Proofing options".into(),
             };
         }
@@ -11743,6 +11800,106 @@ impl Shell {
             );
         }
         self.caret_on.set(true);
+    }
+
+    /// Toggle one Track Changes option
+    /// (batch 46): pin-gated like every
+    /// panel act, and the bridge verifies
+    /// exactly that toggle flipped with the
+    /// whole markup record beside it
+    /// standing. No document edit and no
+    /// undo step; the preferences save
+    /// after the act and the status states
+    /// whether they actually persisted.
+    /// The marks paint or clear at once.
+    fn options_tracking_click(&mut self, toggle: TrackingToggle) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(on) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.options_state.as_ref())
+            .and_then(|state| state.as_ref().ok())
+            .map(|state| state.tracking_on(toggle))
+        else {
+            self.status = "Options unavailable — see the panel heading".into();
+            return;
+        };
+        let outcome = self.doc.borrow_mut().set_tracking_toggle(toggle, !on);
+        let result = outcome.map(|on| {
+            format!(
+                "{} {}{}",
+                toggle.label(),
+                match (toggle, on) {
+                    (TrackingToggle::TrackFormatting, true) => "on",
+                    (TrackingToggle::TrackFormatting, false) => "off",
+                    (_, true) => "shown",
+                    (_, false) => "hidden",
+                },
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose how inserted text is marked
+    /// (batch 46): pin-gated, verified, and
+    /// saved like the tracking toggles; the
+    /// insertions repaint under the new
+    /// mark at once.
+    fn options_insert_mark_click(&mut self, choice: InsertMarkChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_insert_mark(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Insertions mark: {}{}",
+                choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose how deleted text is marked
+    /// (batch 46): pin-gated, verified, and
+    /// saved like the insert mark; Hidden
+    /// takes the deleted text out of the
+    /// layout with it.
+    fn options_delete_mark_click(&mut self, choice: DeleteMarkChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_delete_mark(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Deletions mark: {}{}",
+                choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose where the changed-lines bar
+    /// stands (batch 46): pin-gated,
+    /// verified, and saved like the marks;
+    /// the bar repaints at once.
+    fn options_changed_lines_click(&mut self, choice: ChangedLinesChoice) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let outcome = self.doc.borrow_mut().set_changed_lines(choice);
+        let result = outcome.map(|choice| {
+            format!(
+                "Changed lines: {}{}",
+                choice.label(),
+                self.persist_preferences("options")
+            )
+        });
+        self.apply_links(result, true, true, true);
     }
 
     /// Reload (batch 43): re-snapshot the
@@ -22933,6 +23090,7 @@ LinksMode::AutoCorrect => {
                         (1, "Editing", "options-section-editing"),
                         (2, "View", "options-section-view"),
                         (3, "Regional", "options-section-regional"),
+                        (4, "Tracking", "options-section-tracking"),
                     ] {
                         section_row = section_row.child(
                             entry(
@@ -23199,6 +23357,124 @@ LinksMode::AutoCorrect => {
                                     ),
                             );
                         }
+                        4 => {
+                            // Tracking (batch 46):
+                            // what markup shows, how
+                            // insertions and deletions
+                            // are marked, and where
+                            // the changed-lines bar
+                            // stands. Every button
+                            // carries its whole
+                            // choice.
+                            let mut tracking_row = choice_row("Show markup:");
+                            for toggle in TrackingToggle::ALL {
+                                let on = state.is_some_and(|state| state.tracking_on(toggle));
+                                tracking_row = tracking_row.child(
+                                    entry(
+                                        format!("options-tracking-{}", toggle.key()),
+                                        format!(
+                                            "{} {}",
+                                            if on { "✓" } else { "○" },
+                                            toggle.label()
+                                        ),
+                                        format!(
+                                            "{} {} — {}",
+                                            if on { "Hide" } else { "Show" },
+                                            toggle.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_tracking_click(toggle);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(tracking_row);
+                            let mut insert_row = choice_row("Insertions:");
+                            for choice in InsertMarkChoice::ALL {
+                                let standing =
+                                    state.is_some_and(|state| state.insert_mark == choice);
+                                insert_row = insert_row.child(
+                                    entry(
+                                        format!("options-insert-mark-{}", choice.key()),
+                                        format!(
+                                            "{} {}",
+                                            if standing { "✓" } else { "○" },
+                                            choice.label()
+                                        ),
+                                        format!(
+                                            "Mark insertions: {} — {}",
+                                            choice.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_insert_mark_click(choice);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(insert_row);
+                            let mut delete_row = choice_row("Deletions:");
+                            for choice in DeleteMarkChoice::ALL {
+                                let standing =
+                                    state.is_some_and(|state| state.delete_mark == choice);
+                                delete_row = delete_row.child(
+                                    entry(
+                                        format!("options-delete-mark-{}", choice.key()),
+                                        format!(
+                                            "{} {}",
+                                            if standing { "✓" } else { "○" },
+                                            choice.label()
+                                        ),
+                                        format!(
+                                            "Mark deletions: {} — {}",
+                                            choice.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_delete_mark_click(choice);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(delete_row);
+                            let mut changed_row = choice_row("Changed lines:");
+                            for choice in ChangedLinesChoice::ALL {
+                                let standing =
+                                    state.is_some_and(|state| state.changed_lines == choice);
+                                changed_row = changed_row.child(
+                                    entry(
+                                        format!("options-changed-lines-{}", choice.key()),
+                                        format!(
+                                            "{} {}",
+                                            if standing { "✓" } else { "○" },
+                                            choice.label()
+                                        ),
+                                        format!(
+                                            "Changed-lines bar: {} — {}",
+                                            choice.label().to_lowercase(),
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_changed_lines_click(choice);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(changed_row);
+                        }
                         _ => {
                             let toggles: &[OptionsToggle] = if section == 1 {
                                 &OptionsToggle::EDITING
@@ -23257,9 +23533,19 @@ LinksMode::AutoCorrect => {
                              Measurement units and region decide how the Page \
                              Setup and Picture panels show and read lengths — \
                              the region's paper and decimal separator included \
-                             — while font sizes stay in points. There are no \
-                             detect-language, Read Mode page-colour, or \
-                             dictionary-folder settings here — nothing in this \
+                             — while font sizes stay in points. Tracking \
+                             decides what markup shows: comments, insertions \
+                             and deletions (deleted text leaves the layout \
+                             while they stand hidden, or under the Hidden \
+                             deletions mark), and formatting changed lines \
+                             paint or clear at once, the insert and delete \
+                             marks and the changed-lines bar stand as chosen, \
+                             and track formatting decides whether formatting \
+                             edits record while tracking. There are no \
+                             detect-language, Read Mode page-colour, \
+                             dictionary-folder, ink, balloons, comment \
+                             display, or revision-colour settings here — \
+                             nothing in this \
                              frontend would honour them yet, so no dead toggle \
                              stands in their place; the proofing language itself \
                              is the toolbar Language menu, AutoCorrect has its \
@@ -25548,6 +25834,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH43"),
         env_flag_named("WC_DEMO_BATCH44"),
         env_flag_named("WC_DEMO_BATCH45"),
+        env_flag_named("WC_DEMO_BATCH46"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -25585,7 +25872,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH41")
             || env_flag_named("WC_DEMO_BATCH43")
             || env_flag_named("WC_DEMO_BATCH44")
-            || env_flag_named("WC_DEMO_BATCH45"))
+            || env_flag_named("WC_DEMO_BATCH45")
+            || env_flag_named("WC_DEMO_BATCH46"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -26837,7 +27125,7 @@ mod tests {
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             None
         );
@@ -26847,7 +27135,7 @@ mod tests {
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false,
+                false, false,
             ),
             None
         );
@@ -26857,7 +27145,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             None
         );
@@ -26867,7 +27155,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -26906,6 +27194,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             })
         );
         assert_eq!(
@@ -26913,7 +27202,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -26952,6 +27241,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             })
         );
         assert_eq!(
@@ -26959,7 +27249,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -26998,6 +27288,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             })
         );
         assert_eq!(
@@ -27005,7 +27296,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27044,6 +27335,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             })
         );
         assert_eq!(
@@ -27051,7 +27343,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -27090,6 +27382,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             })
         );
     }
@@ -27197,6 +27490,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -27251,6 +27545,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -27343,6 +27638,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -27759,6 +28055,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             },
         );
         assert_eq!(
@@ -28694,7 +28991,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false,
+                false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -28733,6 +29030,7 @@ mod tests {
                 batch43: false,
                 batch44: false,
                 batch45: false,
+                batch46: false,
             })
         );
     }
@@ -29185,7 +29483,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -29222,7 +29520,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -29601,7 +29899,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -30041,7 +30339,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -30372,7 +30670,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -30534,7 +30832,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -30753,7 +31051,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -31257,7 +31555,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -31501,7 +31799,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -31732,7 +32030,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -31898,7 +32196,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -32076,7 +32374,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -32255,7 +32553,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -32421,7 +32719,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -32649,7 +32947,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -32785,7 +33083,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -32926,7 +33224,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -33073,7 +33371,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -33424,7 +33722,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -33776,7 +34074,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -33952,7 +34250,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -34201,7 +34499,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -34357,7 +34655,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -34533,7 +34831,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -34734,7 +35032,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -35115,7 +35413,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false,
+            false, false, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -36050,7 +36348,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false,
+            false, false, false,
         )
         .expect("batch43 fixture");
         assert!(fixture.batch43);
@@ -36334,9 +36632,9 @@ mod tests {
         // than claiming saved.
         assert_eq!(
             links_heading(&panel, false, &standing),
-            "Options — 6 of 8 proofing and editing options on; paper document \
-             background, lengths in inches (en-US); options live in this \
-             session only, not saved"
+            "Options — 6 of 8 proofing and editing options on, 4 of 4 tracking \
+             options on; paper document background, lengths in inches \
+             (en-US); options live in this session only, not saved"
         );
         doc.set_options_toggle(OptionsToggle::IgnoreInternet, false)
             .unwrap();
@@ -36354,7 +36652,7 @@ mod tests {
         assert_eq!(control_spec("Options").0, "Options panel");
         assert_eq!(control_spec("Options").2, None);
         // No field paints in any section.
-        for section in 0..=3 {
+        for section in 0..=4 {
             panel.options_section = section;
             assert!(!panel.active_field_visible(), "section {section}");
         }
@@ -36366,7 +36664,7 @@ mod tests {
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false,
+            true, false, false,
         )
         .expect("batch44 fixture");
         assert!(fixture.batch44);
@@ -36690,6 +36988,125 @@ mod tests {
         assert!(
             cx.debug_bounds("options-units-points").is_some(),
             "reload keeps the Regional section"
+        );
+    }
+
+    #[test]
+    fn batch46_fixture_arms_tracking_panel() {
+        let fixture = DemoFixture {
+            batch46: true,
+            ..DemoFixture::default()
+        };
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.options_state().unwrap();
+        assert_eq!(state.insert_mark, InsertMarkChoice::Bold);
+        assert_eq!(state.delete_mark, DeleteMarkChoice::Caret);
+        assert_eq!(state.changed_lines, ChangedLinesChoice::Left);
+        for toggle in TrackingToggle::ALL {
+            assert!(state.tracking_on(toggle), "{toggle:?} on in the fixture");
+        }
+        // The fixture document carries the
+        // tracked insertion and deletion the
+        // marks stand over.
+        let kinds: Vec<_> = doc.tracked_changes().iter().map(|c| c.kind).collect();
+        assert!(
+            kinds.contains(&TrackedChangeKind::Insert),
+            "tracked insertion stands: {kinds:?}"
+        );
+        assert!(
+            kinds.contains(&TrackedChangeKind::Delete),
+            "tracked deletion stands: {kinds:?}"
+        );
+    }
+
+    /// Batch 46 tracking options through
+    /// real GPUI dispatch: the fixture
+    /// panel stands on Tracking over a
+    /// tracked insertion and deletion,
+    /// toggles and marks move, typing and
+    /// Tab submit nothing (no section
+    /// paints a field), and Enter reloads
+    /// on the same section. The fixture
+    /// saves no preferences, so every
+    /// status states session-only.
+    #[gpui::test]
+    fn gpui_dispatch_options_tracking(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch46: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.options_state.clone())
+                    .expect("options captured")
+                    .expect("options stand")
+            })
+        };
+        let status =
+            |cx: &mut gpui::VisualTestContext| view.read_with(cx, |shell, _| shell.status.clone());
+        assert_eq!(state(cx).insert_mark, InsertMarkChoice::Bold);
+        assert!(
+            cx.debug_bounds("options-tracking-comments").is_some(),
+            "fixture opens the panel on Tracking"
+        );
+
+        click(cx, "options-tracking-comments");
+        assert!(!state(cx).tracking_on(TrackingToggle::Comments));
+        assert!(status(cx).contains("Comments hidden"), "{}", status(cx));
+        assert!(status(cx).contains("this session only"), "{}", status(cx));
+        click(cx, "options-tracking-trackFormatting");
+        assert!(!state(cx).tracking_on(TrackingToggle::TrackFormatting));
+        assert!(
+            status(cx).contains("Track formatting off"),
+            "{}",
+            status(cx)
+        );
+        click(cx, "options-insert-mark-underline");
+        assert_eq!(state(cx).insert_mark, InsertMarkChoice::Underline);
+        assert!(
+            status(cx).contains("Insertions mark: Underline"),
+            "{}",
+            status(cx)
+        );
+        click(cx, "options-delete-mark-hidden");
+        assert_eq!(state(cx).delete_mark, DeleteMarkChoice::Hidden);
+        click(cx, "options-changed-lines-none");
+        assert_eq!(state(cx).changed_lines, ChangedLinesChoice::None);
+        assert!(status(cx).contains("Changed lines: None"), "{}", status(cx));
+
+        // Tab and typing submit nothing; Enter
+        // reloads on the same section.
+        for keys in ["tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(state(cx).delete_mark, DeleteMarkChoice::Hidden);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(status(cx).contains("Options:"), "{}", status(cx));
+        assert!(
+            status(cx).contains("2 of 4 tracking options on"),
+            "{}",
+            status(cx)
+        );
+        assert!(
+            cx.debug_bounds("options-tracking-comments").is_some(),
+            "reload keeps the Tracking section"
         );
     }
 

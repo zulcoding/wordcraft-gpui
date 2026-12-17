@@ -125,10 +125,15 @@ round-trip are the engine's.
   no id, and a style-definition or table/cell change
   can only be resolved as the navigated target, so
   Previous/Next plus Accept is the honest path.
-- No Display for Review (markup on/off), Show Markup
-  filters, Track Changes Options (marks, colors,
-  balloons, track formatting/moves toggles), or
-  author settings yet. Compare shipped as its own
+- No Display for Review (markup on/off) or author
+  settings yet. Track Changes Options shipped in
+  batch 46 as the Options panel's Tracking section
+  (show-markup toggles, insert/delete marks,
+  changed-lines bar, track formatting; see
+  `docs/OPTIONS.md`); ink, balloons, comment
+  display, revision colours, move marks, and the
+  document's track-moves toggle stand unexposed
+  there, for the reasons that document states. Compare shipped as its own
   panel in batch 36 (`docs/COMPARE-VERSIONS.md`);
   Combine is not offered there, for the reason
   stated in that document.
