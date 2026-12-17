@@ -293,6 +293,24 @@ pub struct ThemeState {
     /// section row checks Box or None only
     /// where that section itself stands so.
     pub section_borders: PageBordersStanding,
+    /// The page border sides as they stand
+    /// on the caret's section alone
+    /// (batch 60, the engine
+    /// `design.pageBorders` sides form with
+    /// `applyTo: "section"`): checked where
+    /// that side stands visible on that
+    /// section, enabled where a toggle
+    /// there can keep that section's
+    /// record exactly. Another section's
+    /// record — differing, inner, or
+    /// imported — never disables these:
+    /// a section toggle does not move it.
+    /// Inner borders on the caret section
+    /// itself, or an imported record there
+    /// the sides form cannot carry
+    /// exactly, disable every side with
+    /// the reason stated in the row.
+    pub section_border_sides: Vec<BorderSideChoice>,
     /// Which section the caret stands in
     /// (batch 59), zero-based, and how many
     /// sections the document carries: the
@@ -15971,13 +15989,30 @@ impl DocumentView {
         // story's block index would name.
         let caret_section_index = self.caret_section_index();
         let caret_section_count = self.session.doc.sections().len();
-        let section_borders = Self::section_borders_standing(
-            self.session
-                .doc
-                .sections()
-                .get(caret_section_index)
-                .and_then(|(_, section)| section.page_borders),
-        );
+        let caret_record = self
+            .session
+            .doc
+            .sections()
+            .get(caret_section_index)
+            .and_then(|(_, section)| section.page_borders);
+        let section_borders = Self::section_borders_standing(caret_record);
+        // The caret section's sides as they
+        // stand (batch 60), read once: they
+        // check the sides that paint on
+        // that section, and they decide
+        // whether a toggle there can stand
+        // beside that section's record at
+        // all — inner borders on it, and an
+        // imported record on it the sides
+        // form cannot carry exactly,
+        // disable every side, exactly where
+        // the section side act would
+        // refuse. Another section's record
+        // never counts: the act does not
+        // move it, bit for bit.
+        let section_sides_standing = Self::section_border_sides_standing(caret_record);
+        let section_sides_enabled =
+            section_sides_standing.is_some_and(|sides| Self::border_sides_toggleable(&sides));
         let settings = &self.session.doc.settings;
         // The uniform box as it stands, read
         // once: it states the row, and it
@@ -16081,6 +16116,26 @@ impl DocumentView {
                 })
                 .collect(),
             section_borders,
+            section_border_sides: BORDER_SIDES
+                .iter()
+                .enumerate()
+                .map(|(index, (id, label))| BorderSideChoice {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    // Checked as it paints on
+                    // that section, inner
+                    // borders beside it or
+                    // not: disabled is the
+                    // refusal, never an
+                    // unchecked side the
+                    // page draws.
+                    standing: caret_record.is_some_and(|borders| {
+                        [borders.top, borders.left, borders.bottom, borders.right][index]
+                            .is_some_and(|line| line.is_visible())
+                    }),
+                    enabled: section_sides_enabled,
+                })
+                .collect(),
             caret_section_index,
             caret_section_count,
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
@@ -16239,6 +16294,37 @@ impl DocumentView {
             PageBordersStanding::Uniform
         } else {
             PageBordersStanding::Sides
+        }
+    }
+
+    /// The per-side page border record as
+    /// one section's own record stands
+    /// (batch 60): its four sides — top,
+    /// left, bottom, right, each a line
+    /// or none. No record stands as four
+    /// absent sides, as an empty record
+    /// does: neither paints, and a first
+    /// toggle over either lays the same
+    /// side. `None` where inner borders
+    /// stand beside the sides on that
+    /// section — there a toggle could
+    /// only drop a record the row does
+    /// not state, so the sides stand
+    /// disabled and the act refuses.
+    /// Another section's record is never
+    /// read here: a section toggle
+    /// leaves it exactly as it stood.
+    fn section_border_sides_standing(
+        record: Option<wordcraft_engine::doc::props::Borders>,
+    ) -> Option<[Option<wordcraft_engine::doc::props::Border>; 4]> {
+        match record {
+            None => Some([None, None, None, None]),
+            Some(borders) => {
+                if borders.between.is_some() || borders.inside_v.is_some() {
+                    return None;
+                }
+                Some([borders.top, borders.left, borders.bottom, borders.right])
+            }
         }
     }
 
@@ -17352,7 +17438,6 @@ impl DocumentView {
     /// the act put them — and nowhere
     /// else.
     pub fn apply_page_border_side(&mut self, side: &str) -> Result<bool, String> {
-        use wordcraft_engine::doc::props::{Border, BorderStyle};
         let Some(index) = BORDER_SIDES.iter().position(|(id, _)| *id == side) else {
             return Err(format!(
                 "{side:?} is not a page border side the panel offers — \
@@ -17373,54 +17458,11 @@ impl DocumentView {
                  style, width, or colour first; nothing changed"
                 .into());
         }
-        // A kept side exactly as recorded:
-        // toggleable above means every
-        // standing line already stands in
-        // the form the engine sides form
-        // carries, so keeping it is the
-        // identity, never a clamp or a new
-        // inset. Where no side paints, the
-        // invisible record drops beside
-        // the first standard line.
-        let kept = |line: Option<Border>| line.filter(|line| line.is_visible());
-        let mut expected = standing.map(kept);
-        expected[index] = match kept(standing[index]) {
-            // Standing visible: off.
-            Some(_) => None,
-            // Absent or invisible: on, in
-            // the standing line where one
-            // paints, else the standard
-            // line a first side takes.
-            None => Some(
-                standing
-                    .iter()
-                    .find_map(|line| kept(*line))
-                    .unwrap_or(Border {
-                        style: BorderStyle::Single,
-                        width: 1.0,
-                        color: None,
-                        space: 24.0,
-                    }),
-            ),
-        };
-        let mut sides = serde_json::Map::new();
-        for ((id, _), line) in BORDER_SIDES.iter().zip(&expected) {
-            if let Some(line) = line {
-                let mut form = serde_json::json!({
-                    "style": line.style.ooxml(),
-                    "width": line.width,
-                });
-                if let Some(color) = line.color {
-                    form["color"] =
-                        serde_json::json!(format!("{:02X}{:02X}{:02X}", color.0, color.1, color.2));
-                }
-                sides.insert(id.to_string(), form);
-            }
-        }
+        let expected = Self::border_side_toggled(&standing, index);
         let changed = self.design_act(
             "design.pageBorders",
             serde_json::json!({
-                "sides": sides,
+                "sides": Self::border_sides_param(&expected),
                 "applyTo": "document",
             }),
         )?;
@@ -17450,6 +17492,215 @@ impl DocumentView {
             return Err("the engine toggled the page border side but the sides \
                  do not stand across every section as the act left them, or \
                  the theme moved beside them — reload the panel"
+                .into());
+        }
+        Ok(changed)
+    }
+
+    /// The sides as a toggle leaves them
+    /// (batches 58 and 60): the toggled
+    /// side off where it stands visible,
+    /// on in the standing line — the
+    /// first visible side's style,
+    /// width, and recorded colour — or
+    /// the standard single 1 pt
+    /// automatic line where no side
+    /// paints, where it stands absent or
+    /// recorded invisible; every other
+    /// side kept exactly as recorded.
+    /// Toggleable means every standing
+    /// line already stands in the form
+    /// the engine sides form carries, so
+    /// keeping it is the identity, never
+    /// a clamp or a new inset. Where no
+    /// side paints, the invisible record
+    /// drops beside the first standard
+    /// line.
+    fn border_side_toggled(
+        standing: &[Option<wordcraft_engine::doc::props::Border>; 4],
+        index: usize,
+    ) -> [Option<wordcraft_engine::doc::props::Border>; 4] {
+        use wordcraft_engine::doc::props::{Border, BorderStyle};
+        let kept = |line: Option<Border>| line.filter(|line| line.is_visible());
+        let mut expected = standing.map(kept);
+        expected[index] = match kept(standing[index]) {
+            // Standing visible: off.
+            Some(_) => None,
+            // Absent or invisible: on, in
+            // the standing line where one
+            // paints, else the standard
+            // line a first side takes.
+            None => Some(
+                standing
+                    .iter()
+                    .find_map(|line| kept(*line))
+                    .unwrap_or(Border {
+                        style: BorderStyle::Single,
+                        width: 1.0,
+                        color: None,
+                        space: 24.0,
+                    }),
+            ),
+        };
+        expected
+    }
+
+    /// The engine sides form of a toggled
+    /// record (batches 58 and 60): each
+    /// standing side's style, width, and
+    /// recorded colour where it carries
+    /// one — automatic stays unrecorded,
+    /// never dressed as black.
+    fn border_sides_param(
+        expected: &[Option<wordcraft_engine::doc::props::Border>; 4],
+    ) -> serde_json::Value {
+        let mut sides = serde_json::Map::new();
+        for ((id, _), line) in BORDER_SIDES.iter().zip(expected) {
+            if let Some(line) = line {
+                let mut form = serde_json::json!({
+                    "style": line.style.ooxml(),
+                    "width": line.width,
+                });
+                if let Some(color) = line.color {
+                    form["color"] =
+                        serde_json::json!(format!("{:02X}{:02X}{:02X}", color.0, color.1, color.2));
+                }
+                sides.insert(id.to_string(), form);
+            }
+        }
+        serde_json::Value::Object(sides)
+    }
+
+    /// Toggle one page border side on
+    /// the caret's section alone
+    /// (batch 60, engine
+    /// `design.pageBorders` sides form
+    /// with `applyTo: "section"`): a
+    /// side that stands visible on that
+    /// section comes off; a side absent
+    /// or recorded invisible there goes
+    /// on in that section's standing
+    /// line — the first visible side's
+    /// style, width, and recorded
+    /// colour — or the standard single
+    /// 1 pt automatic line where no side
+    /// paints there, so toggling a box
+    /// side off and on restores that
+    /// section's box exactly. The other
+    /// sides of that section keep their
+    /// line exactly as recorded, and
+    /// every other section's record
+    /// stands exactly as it stood, bit
+    /// for bit — a differing, inner, or
+    /// imported record beside the caret
+    /// section never refuses a toggle
+    /// that does not move it. Which
+    /// section is the caret's is the
+    /// engine's own focus rule, header
+    /// and footer carets included, and
+    /// the row states it beside the
+    /// buttons. Inner borders on the
+    /// caret section itself, or an
+    /// imported record there a toggle
+    /// cannot preserve exactly (a width
+    /// outside 0.25–6 pt, an inset other
+    /// than 24 pt, a recorded side that
+    /// paints nothing beside a standing
+    /// one), refuse with nothing
+    /// changed, as a side the panel does
+    /// not offer does — the row disables
+    /// the sides in every refusal case,
+    /// so this is the guard behind a
+    /// disabled button. Toggling the
+    /// last standing side off leaves no
+    /// page borders on that section. One
+    /// undo step, held after the act to
+    /// the sides standing exactly as
+    /// left on the caret section, the
+    /// other sections unmoved, and the
+    /// theme unmoved; a protected
+    /// document refuses through the
+    /// engine guard; the selection does
+    /// not move. The layout draws each
+    /// standing side on that section's
+    /// pages alone, so the scene lines
+    /// stand where the act put them —
+    /// and nowhere else.
+    pub fn apply_page_border_side_section(&mut self, side: &str) -> Result<bool, String> {
+        use wordcraft_engine::doc::props::Borders;
+        let Some(index) = BORDER_SIDES.iter().position(|(id, _)| *id == side) else {
+            return Err(format!(
+                "{side:?} is not a page border side the panel offers — \
+                 nothing changed"
+            ));
+        };
+        let state = self.themes()?;
+        let at = self.caret_section_index();
+        let before: Vec<Option<Borders>> = self
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(_, section)| section.page_borders)
+            .collect();
+        let Some(standing) = Self::section_border_sides_standing(before.get(at).copied().flatten())
+        else {
+            return Err("inner page borders stand on this section — apply \
+                 Box or None to this section first; nothing changed"
+                .into());
+        };
+        if !Self::border_sides_toggleable(&standing) {
+            return Err("imported page borders stand on this section that \
+                 a side toggle cannot preserve exactly — a width outside \
+                 0.25–6 pt, an inset other than 24 pt, or a recorded side \
+                 that paints nothing beside a standing side; apply Box or \
+                 None to this section first; nothing changed"
+                .into());
+        }
+        let expected = Self::border_side_toggled(&standing, index);
+        let changed = self.design_act(
+            "design.pageBorders",
+            serde_json::json!({
+                "sides": Self::border_sides_param(&expected),
+                "applyTo": "section",
+            }),
+        )?;
+        let now = self.themes()?;
+        let sections = self.session.doc.sections();
+        // The caret section stands exactly
+        // as left — no record at all where
+        // the last side came off, as the
+        // engine sides form leaves it —
+        // and every other section stands
+        // bit for bit as it stood, a
+        // non-finite record included.
+        let expected_record = expected.iter().any(Option::is_some).then(|| Borders {
+            top: expected[0],
+            left: expected[1],
+            bottom: expected[2],
+            right: expected[3],
+            ..Default::default()
+        });
+        let stands = sections.len() == before.len()
+            && sections.iter().enumerate().all(|(pos, (_, section))| {
+                if pos == at {
+                    Self::same_border_record(&section.page_borders, &expected_record)
+                } else {
+                    Self::same_border_record(&section.page_borders, &before[pos])
+                }
+            });
+        if !stands
+            || now.caret_section_index != at
+            || now.section_borders == PageBordersStanding::Mixed
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine toggled the page border side on the \
+                 caret's section but the sides do not stand there as the \
+                 act left them, another section moved beside them, or \
+                 the theme moved — reload the panel"
                 .into());
         }
         Ok(changed)
