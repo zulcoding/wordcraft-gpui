@@ -39543,10 +39543,14 @@ mod tests {
             "the refused draft stands beside its refusal"
         );
 
-        // Typing and Enter in another
-        // section submit nothing: the
-        // folder field is parked there.
-        click(cx, "options-section-proofing");
+        // Typing and Enter in a section
+        // that paints no field submit
+        // nothing: the folder field is
+        // parked there (Proofing paints
+        // the dictionary field since batch
+        // 49, so Editing is the parked
+        // section here).
+        click(cx, "options-section-editing");
         for keys in ["tab", "x", "backspace"] {
             cx.simulate_keystrokes(keys);
             cx.run_until_parked();
@@ -39555,6 +39559,16 @@ mod tests {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         assert!(status(cx).contains("Options:"), "{}", status(cx));
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .unwrap()
+                .options_save_folder
+                .text
+                == missing),
+            "the parked folder draft stands untouched"
+        );
     }
 
     /// Dot PR #64 P3: Options opened from
