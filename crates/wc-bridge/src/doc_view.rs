@@ -658,6 +658,234 @@ pub struct AutoCorrectExceptionReport {
     pub already_standing: bool,
 }
 
+/// Most macros the panel lists (batch 43):
+/// a session carrying more — only a value
+/// another frontend or a hostile define
+/// could have stored — refuses the list
+/// whole, named, never truncated to fit.
+/// Defining or recording a new name at the
+/// limit refuses before anything runs, so
+/// an act can never land and then lock the
+/// list it overflowed; replacing a standing
+/// name adds no row and stands allowed.
+pub const MAX_MACROS: usize = 1_000;
+
+/// Most steps a macro may carry and still
+/// run from the panel (batch 43): the
+/// engine's own run cap. A macro standing
+/// with more steps — recorded past it, or
+/// defined elsewhere — still lists and
+/// deletes; only running it refuses, named
+/// in its row, before any step runs.
+pub const MAX_MACRO_STEPS: usize = 10_000;
+
+/// Most parameter bytes a macro may carry
+/// and still run from the panel (batch
+/// 43), counted as the steps' JSON. The
+/// preset palette defines no parameters at
+/// all; a recording's parameters are what
+/// the recorded commands carried. Past
+/// this the macro lists and deletes, and
+/// running refuses before any step runs.
+pub const MAX_MACRO_PARAMS_BYTES: usize = 1_000_000;
+
+/// One safe preset step the panel can put
+/// in a macro it defines (batch 43):
+/// bold / italic / underline and the four
+/// paragraph alignments, each an engine
+/// command with no parameters. The panel
+/// defines macros from this palette only —
+/// no arbitrary command, and no JSON a
+/// person could paste a password or a file
+/// command into. Recording is the other
+/// way a macro is made, from commands the
+/// person actually ran.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacroPreset {
+    Bold,
+    Italic,
+    Underline,
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    Justify,
+}
+
+impl MacroPreset {
+    /// Every preset, in palette order.
+    pub const ALL: [MacroPreset; 7] = [
+        MacroPreset::Bold,
+        MacroPreset::Italic,
+        MacroPreset::Underline,
+        MacroPreset::AlignLeft,
+        MacroPreset::AlignCenter,
+        MacroPreset::AlignRight,
+        MacroPreset::Justify,
+    ];
+
+    /// The preset's name as the palette and
+    /// the draft list show it.
+    pub fn label(self) -> &'static str {
+        match self {
+            MacroPreset::Bold => "Bold",
+            MacroPreset::Italic => "Italic",
+            MacroPreset::Underline => "Underline",
+            MacroPreset::AlignLeft => "Align left",
+            MacroPreset::AlignCenter => "Center",
+            MacroPreset::AlignRight => "Align right",
+            MacroPreset::Justify => "Justify",
+        }
+    }
+
+    /// The engine command the step runs,
+    /// always with no parameters.
+    fn command(self) -> &'static str {
+        match self {
+            MacroPreset::Bold => "format.bold",
+            MacroPreset::Italic => "format.italic",
+            MacroPreset::Underline => "format.underline",
+            MacroPreset::AlignLeft => "para.alignLeft",
+            MacroPreset::AlignCenter => "para.alignCenter",
+            MacroPreset::AlignRight => "para.alignRight",
+            MacroPreset::Justify => "para.justify",
+        }
+    }
+}
+
+/// One step of a macro as it stands (batch
+/// 43): the engine command id and the
+/// parameters it runs with, exactly as the
+/// session stores them. Parameters ride in
+/// the row so a Run or Delete click
+/// re-verifies the whole macro it showed —
+/// they are never painted: a recorded step
+/// can carry typed text, and the panel
+/// shows command ids and counts only.
+#[derive(Clone, PartialEq)]
+pub struct MacroStep {
+    pub command: String,
+    pub params: serde_json::Value,
+}
+
+impl std::fmt::Debug for MacroStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Parameters can carry typed text (or,
+        // in a macro defined elsewhere, worse):
+        // a debug print names the command and
+        // the parameters' size, never their
+        // content.
+        f.debug_struct("MacroStep")
+            .field("command", &self.command)
+            .field(
+                "params",
+                &format_args!("{} bytes", self.params.to_string().len()),
+            )
+            .finish()
+    }
+}
+
+/// One macro as the panel lists it (batch
+/// 43): its name exactly as stored, its
+/// steps whole, and why running it from
+/// the panel stands refused (`blocked`) —
+/// an unknown or dangerous step, a
+/// password or path-backed parameter, or
+/// a step / parameter count past the
+/// panel's caps —
+/// or `None` when it may run. A blocked
+/// macro still deletes. Rows carry the
+/// whole record, never an index, so a Run
+/// or Delete click re-verifies name and
+/// steps against the session as it stands
+/// when it lands; a stale row refuses and
+/// nothing runs or deletes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MacroRow {
+    pub name: String,
+    pub steps: Vec<MacroStep>,
+    pub blocked: Option<String>,
+}
+
+/// The macro being recorded (batch 43):
+/// its name and how many steps stand
+/// captured so far. The steps themselves
+/// are the engine's until recording stops
+/// and saves them under the name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacroRecording {
+    pub name: String,
+    pub steps: usize,
+}
+
+/// Macros for the panel (batch 43, engine
+/// `tools.macros` / `tools.recordMacro`):
+/// this session's macros in name order and
+/// the recording standing, if any. Macros
+/// live in the session only — in no
+/// document, in no preferences file, gone
+/// when the session ends — and the heading
+/// and every status say so. Reading reads
+/// the session's own store directly and
+/// mutates nothing: no revision bump, no
+/// dirty flag, no undo step, and a
+/// protected document still lists.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MacrosState {
+    pub macros: Vec<MacroRow>,
+    pub recording: Option<MacroRecording>,
+}
+
+/// What defining a macro from the preset
+/// palette did (batch 43): the name as
+/// stored (trimmed), how many steps it
+/// carries, and whether it replaced a
+/// macro already standing under that name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacroDefineReport {
+    pub name: String,
+    pub steps: usize,
+    pub replaced: bool,
+}
+
+/// What running a macro did (batch 43):
+/// the name that ran and how many steps
+/// it carried, as the engine's answer
+/// reported them and the bridge verified.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacroRunReport {
+    pub name: String,
+    pub steps: usize,
+}
+
+/// What starting a recording did (batch
+/// 43): the name recording under, and
+/// whether a macro already stands under
+/// it — stopping replaces that macro, and
+/// the status says so before it happens.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacroRecordReport {
+    pub name: String,
+    pub replaced: bool,
+}
+
+/// What stopping a recording did (batch
+/// 43): the name saved, how many steps
+/// were captured, whether it replaced a
+/// macro standing under that name, and
+/// why the saved macro stands blocked
+/// from running, if it does — a recording
+/// past the step or parameter caps, or
+/// one that captured a dangerous step,
+/// still saves and deletes; only running
+/// refuses.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MacroStopReport {
+    pub name: String,
+    pub steps: usize,
+    pub replaced: bool,
+    pub blocked: Option<String>,
+}
+
 /// The engine's whole per-user preferences
 /// (batch 42): the frontend saves and restores
 /// them between runs, as the engine expects.
@@ -967,7 +1195,31 @@ fn salvage_autocorrect(raw: &serde_json::Value) -> serde_json::Value {
 /// or marks sub-record, a wrong-typed
 /// option) is likewise refused whole and
 /// preserved, rather than partially
-/// projected and overwritten.
+/// projected and overwritten. The legacy
+/// `units` key migrates as the engine
+/// states it (batch 43, Dot PR #59 P3): an
+/// older value other than inches — the old
+/// default — carries over into the session
+/// as `measurementUnits` when the record
+/// carries no `measurementUnits` of its
+/// own, so a standing choice is honoured
+/// instead of merely retained in the file
+/// while the session follows the region.
+/// Inches itself was the old default, not a
+/// choice, so it projects as no choice
+/// (follow the region) exactly as the
+/// engine's record states. The raw legacy
+/// key itself stands in the file until the
+/// session actually sets measurement
+/// units, which supersede it (see
+/// [`merge_standing_preferences`]); a
+/// legacy value this version cannot read
+/// migrates nothing and stands retained
+/// the same way, and a record carrying
+/// `measurementUnits` — even null, follow
+/// the region chosen in the new key — is
+/// the newer record and the legacy key
+/// beside it migrates nothing.
 fn project_preferences(
     path: &Path,
     raw: &serde_json::Map<String, serde_json::Value>,
@@ -993,6 +1245,26 @@ fn project_preferences(
     serde_json::from_value::<Preferences>(serde_json::Value::Object(input))
         .map(|mut prefs| {
             prefs.autocorrect = prefs.autocorrect.cleaned();
+            // Legacy `units` migration (batch
+            // 43): only where the newer key
+            // does not stand at all, and only
+            // a value other than the old
+            // inches default. The unit itself
+            // is read through the engine
+            // record, so the names accepted
+            // are exactly the engine's; a
+            // value it cannot read migrates
+            // nothing and stands in the raw
+            // record for a save to retain.
+            if !raw.contains_key("measurementUnits")
+                && let Some(legacy) = raw.get("units")
+                && legacy.as_str() != Some("inches")
+                && let Ok(probe) = serde_json::from_value::<Preferences>(
+                    serde_json::json!({ "measurementUnits": legacy }),
+                )
+            {
+                prefs.units = probe.units;
+            }
             prefs
         })
         .map_err(|e| {
@@ -15680,6 +15952,1197 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Macros for the panel (batch 43,
+    /// engine `tools.macros`): this
+    /// session's macros and the recording
+    /// standing, read from the session's
+    /// own store — the engine command with
+    /// no parameters answers the same map,
+    /// but reading it here mutates nothing
+    /// at all and a protected document
+    /// still lists, as the building-block
+    /// and AutoCorrect lists read. Macros
+    /// live in this session only: in no
+    /// document and no preferences file,
+    /// gone when the session ends. A
+    /// session carrying more macros than
+    /// the panel lists refuses whole,
+    /// named; one macro past the step or
+    /// parameter caps, or carrying a step
+    /// the panel will not run, lists with
+    /// the refusal in its row and still
+    /// deletes.
+    pub fn macros_state(&self) -> Result<MacrosState, String> {
+        if self.session.macros.len() > MAX_MACROS {
+            return Err(format!(
+                "this session carries {} macros, more than the {} the \
+                 panel lists — nothing changed",
+                self.session.macros.len(),
+                MAX_MACROS
+            ));
+        }
+        Ok(MacrosState {
+            macros: self
+                .session
+                .macros
+                .iter()
+                .map(|(name, steps)| self.macro_row(name, steps))
+                .collect(),
+            recording: self
+                .session
+                .recording
+                .as_ref()
+                .map(|(name, steps)| MacroRecording {
+                    name: name.clone(),
+                    steps: steps.len(),
+                }),
+        })
+    }
+
+    /// One macro row as it stands (batch
+    /// 43): name and steps whole, with the
+    /// run refusal the audit finds, if any.
+    fn macro_row(&self, name: &str, steps: &[(String, serde_json::Value)]) -> MacroRow {
+        let steps: Vec<MacroStep> = steps
+            .iter()
+            .map(|(command, params)| MacroStep {
+                command: command.clone(),
+                params: params.clone(),
+            })
+            .collect();
+        let blocked = self.macro_blocked(&steps);
+        MacroRow {
+            name: name.to_string(),
+            steps,
+            blocked,
+        }
+    }
+
+    /// Why the panel will not run these
+    /// steps (batch 43), or `None` when it
+    /// may. The audit stands before any
+    /// step runs, so a refused macro lands
+    /// nothing — the engine itself would
+    /// run the steps in order and stop at
+    /// the failure with the earlier steps
+    /// standing. Refused: more steps than
+    /// the engine's own run cap, more
+    /// parameter bytes than the panel
+    /// allows, a step carrying a password
+    /// parameter (recording strips one, so
+    /// it arrived by another route), a
+    /// path-backed step (one that reads or
+    /// writes a file by a recorded path:
+    /// replay would reread whatever the
+    /// file holds then, and a failure
+    /// could print the path), an unknown
+    /// command (the engine would fail on
+    /// it partway), and a dangerous
+    /// command — macro and recording
+    /// commands themselves (recursion and
+    /// the recording toggle), undo / redo /
+    /// repeat, file commands, session and
+    /// preference tools, template defaults,
+    /// and protection changes. What a
+    /// recording legitimately captures —
+    /// typing, formatting, caret and
+    /// selection moves, ordinary edits —
+    /// runs.
+    fn macro_blocked(&self, steps: &[MacroStep]) -> Option<String> {
+        if steps.len() > MAX_MACRO_STEPS {
+            return Some(format!(
+                "{} steps, more than the {} the panel runs",
+                steps.len(),
+                MAX_MACRO_STEPS
+            ));
+        }
+        let params_bytes: usize = steps.iter().map(|step| step.params.to_string().len()).sum();
+        if params_bytes > MAX_MACRO_PARAMS_BYTES {
+            return Some(format!(
+                "step parameters of {params_bytes} bytes, more than the \
+                 {} the panel runs",
+                MAX_MACRO_PARAMS_BYTES
+            ));
+        }
+        for (index, step) in steps.iter().enumerate() {
+            let id: String = step.command.chars().take(64).collect();
+            if Self::macro_params_carry_password(&step.params) {
+                return Some(format!(
+                    "step {} ({id}) carries a password parameter",
+                    index + 1
+                ));
+            }
+            if let Some(key) = Self::macro_step_path_backed(&step.command, &step.params) {
+                if key == "url" {
+                    return Some(format!(
+                        "step {} ({id}) carries a `url` parameter in a \
+                         form the panel will not run — only a web \
+                         (`http:` / `https:`), `mailto:`, in-document \
+                         anchor (`#…`), or plain relative document \
+                         target (one filename, no directory) hyperlink \
+                         stands, stored as document content and never \
+                         read on replay; every local path form and \
+                         every other scheme refuses",
+                        index + 1
+                    ));
+                }
+                return Some(format!(
+                    "step {} ({id}) carries a `{key}` parameter — the \
+                     panel will not run a step that reads or writes a \
+                     file by a recorded path, so a changed file is \
+                     never reread on replay",
+                    index + 1
+                ));
+            }
+            if Self::macro_step_dangerous(&step.command) {
+                return Some(format!(
+                    "step {} ({id}) is a command the panel will not run \
+                     from a macro",
+                    index + 1
+                ));
+            }
+            if self.session.registry.get(&step.command).is_none() {
+                return Some(format!(
+                    "step {} ({id}) is not a command this version knows",
+                    index + 1
+                ));
+            }
+        }
+        None
+    }
+
+    /// Whether a step's parameters carry a
+    /// password anywhere inside them (batch
+    /// 43). Recording strips a top-level
+    /// password before a step is captured,
+    /// so one standing here arrived by
+    /// another route and never runs.
+    fn macro_params_carry_password(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::Object(map) => map.iter().any(|(key, value)| {
+                key.eq_ignore_ascii_case("password") || Self::macro_params_carry_password(value)
+            }),
+            serde_json::Value::Array(items) => items.iter().any(Self::macro_params_carry_password),
+            _ => false,
+        }
+    }
+
+    /// The parameter key that makes a step
+    /// path-backed (batch 43, Dot PR #60
+    /// P2), or `None` when the step carries
+    /// no file by path. Judged by effect
+    /// and parameters, not by command
+    /// prefix: the audit enumerates every
+    /// registered command whose spec or
+    /// handler takes a path — recorded
+    /// `insert.picture` / `picture.change`
+    /// (a `data` step beside the path still
+    /// refuses: the path stands recorded),
+    /// `insert.textFromFile`,
+    /// `insert.object`, `styles.copyFrom`,
+    /// `styles.organizer`,
+    /// `mailings.recipients`,
+    /// `mailings.finish` (saves the merged
+    /// document to the path),
+    /// `review.compare` / `review.combine`
+    /// (`path` and `original`),
+    /// `references.sources` (`import`),
+    /// `font.add`, `tools.attachTemplate`,
+    /// `tools.updateStyles`,
+    /// `file.listTemplates` (`dir`), and
+    /// the `file.*` path commands — plus a
+    /// generic rule for a command added
+    /// later: a string parameter, at any
+    /// depth, under a path / file / folder
+    /// / dictionary / template key. The
+    /// value's shape keeps structural
+    /// parameters standing: a shape or
+    /// equation `path` is an array of node
+    /// indices, and `dir` / `template`
+    /// enums (`equation.move`,
+    /// `shape.textDirection`) are not
+    /// folders, so those keys refuse only
+    /// on the commands enumerated above.
+    /// A hyperlink is document content, not
+    /// a file read, and its form is
+    /// validated explicitly
+    /// ([`Self::macro_link_url_allowed`]):
+    /// a web, `mailto:`, in-document
+    /// anchor, or plain relative document
+    /// target stands stored in the
+    /// document, read by no replay; a
+    /// `file:` address, every other local
+    /// path form, and every other scheme
+    /// refuses. The key name is all a
+    /// refusal ever prints — never the
+    /// address itself.
+    fn macro_step_path_backed(command: &str, params: &serde_json::Value) -> Option<&'static str> {
+        // Commands whose whole effect is a
+        // file, a download, or a preference
+        // outside the document, whatever
+        // parameters they carry: adding a
+        // word writes the custom dictionary,
+        // a language pack downloads and
+        // installs (or is removed), a font
+        // installs into the user font folder
+        // (or is removed), and the preferred
+        // proofing language saves a default.
+        // None is recordable — each is pure
+        // and not caret / selection — so one
+        // standing here arrived by another
+        // route and never runs.
+        if matches!(
+            command,
+            "review.addToDictionary"
+                | "review.language.preferred"
+                | "proof.installPack"
+                | "proof.removePack"
+                | "font.add"
+                | "font.remove"
+                | "font.loadSystem"
+        ) {
+            return Some("file");
+        }
+        // Enumerated command + key pairs
+        // whose key is not path-shaped on
+        // its own (`import`, `original`,
+        // `dir`), or whose command must
+        // refuse even beside embedded data.
+        const ENUMERATED: &[(&str, &str)] = &[
+            ("insert.picture", "path"),
+            ("picture.change", "path"),
+            ("insert.textFromFile", "path"),
+            ("insert.object", "path"),
+            ("styles.copyFrom", "path"),
+            ("styles.organizer", "path"),
+            ("mailings.recipients", "path"),
+            ("mailings.finish", "path"),
+            ("review.compare", "path"),
+            ("review.compare", "original"),
+            ("review.combine", "path"),
+            ("review.combine", "original"),
+            ("references.sources", "import"),
+            ("font.add", "path"),
+            ("tools.attachTemplate", "path"),
+            ("tools.updateStyles", "path"),
+            ("file.listTemplates", "dir"),
+        ];
+        if let Some(map) = params.as_object() {
+            for (listed, key) in ENUMERATED {
+                if command == *listed && map.get(*key).is_some_and(serde_json::Value::is_string) {
+                    return Some(key);
+                }
+            }
+            if command == "insert.link"
+                && map
+                    .get("url")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|url| !Self::macro_link_url_allowed(url))
+            {
+                return Some("url");
+            }
+            if command == "proof.packs"
+                && map.get("refresh").and_then(serde_json::Value::as_bool) == Some(true)
+            {
+                return Some("file");
+            }
+        }
+        Self::macro_params_carry_path(params)
+    }
+
+    /// Whether a recorded hyperlink address
+    /// stands in a form the panel runs
+    /// (batch 43, Dot PR #60 P3), validated
+    /// explicitly rather than by refusing a
+    /// list of local spellings. Exactly
+    /// four forms stand, each stored as
+    /// document content and read by no
+    /// replay: a web address (`http://` or
+    /// `https://` with an authority), a
+    /// `mailto:` address, an in-document
+    /// anchor (`#` and a name), and a plain
+    /// relative document target — one
+    /// filename segment such as
+    /// `quarterly-notes.docx`, optionally
+    /// carrying a `?query` or `#fragment`,
+    /// with no directory. Everything else
+    /// refuses: a `file:` address, an
+    /// absolute, home-relative, `./` or
+    /// `../` path, a directory-relative
+    /// path (`folder/notes.docx`), a drive
+    /// or UNC path, a protocol-relative
+    /// address, and every other scheme
+    /// (`tel:`, `data:`, `javascript:`, …).
+    /// No form carries a space, a control
+    /// character, a backslash, or a quote.
+    fn macro_link_url_allowed(url: &str) -> bool {
+        let url = url.trim();
+        if url.is_empty()
+            || url
+                .chars()
+                .any(|c| c.is_control() || matches!(c, ' ' | '\\' | '"' | '<' | '>'))
+        {
+            return false;
+        }
+        let lower = url.to_ascii_lowercase();
+        for scheme in ["https://", "http://"] {
+            if let Some(rest) = lower.strip_prefix(scheme) {
+                let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+                return !authority.is_empty()
+                    && authority
+                        .chars()
+                        .next()
+                        .is_some_and(|c| c.is_alphanumeric() || c == '[')
+                    && authority.chars().all(|c| {
+                        c.is_alphanumeric() || matches!(c, '.' | '-' | ':' | '@' | '_' | '[' | ']')
+                    })
+                    && !authority.contains("..");
+            }
+        }
+        if let Some(rest) = lower.strip_prefix("mailto:") {
+            let address = rest.split('?').next().unwrap_or_default();
+            return !address.contains('/')
+                && address
+                    .split_once('@')
+                    .is_some_and(|(local, domain)| !local.is_empty() && !domain.is_empty());
+        }
+        if let Some(anchor) = url.strip_prefix('#') {
+            return !anchor.is_empty()
+                && anchor
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        }
+        // A plain relative document target:
+        // one filename segment, then an
+        // optional query or fragment. A
+        // colon anywhere in the segment is a
+        // scheme or a drive, a slash is a
+        // directory — both refuse above by
+        // never matching this form.
+        let (name, suffix) = match url.find(['?', '#']) {
+            Some(at) => (&url[..at], Some(&url[at + 1..])),
+            None => (url, None),
+        };
+        !name.is_empty()
+            && name.chars().next().is_some_and(char::is_alphanumeric)
+            && !name.contains("..")
+            && !name.ends_with('.')
+            && name.chars().all(|c| {
+                c.is_alphanumeric()
+                    || matches!(
+                        c,
+                        '.' | '_'
+                            | '~'
+                            | '%'
+                            | '+'
+                            | '-'
+                            | '('
+                            | ')'
+                            | '\''
+                            | '@'
+                            | '&'
+                            | '='
+                            | ';'
+                            | ','
+                    )
+            })
+            && suffix.is_none_or(|suffix| {
+                !suffix.is_empty()
+                    && suffix.chars().all(|c| {
+                        c.is_alphanumeric()
+                            || matches!(c, '.' | '_' | '~' | '%' | '+' | '-' | '=' | '&' | ';')
+                    })
+            })
+    }
+
+    /// The path-shaped parameter key a
+    /// step's parameters carry a string
+    /// under, at any depth (batch 43), or
+    /// `None`. The generic half of the
+    /// path audit: a command added to the
+    /// engine later that takes a `path`,
+    /// `file`, `folder`, `directory`,
+    /// `filename`, `dictionary`,
+    /// `customDictionary`, `templatePath`,
+    /// or `templatesFolder` string stands
+    /// refused until it is judged, exactly
+    /// as a new command in a dangerous
+    /// family does. Only a string value
+    /// counts — a structural `path` array
+    /// of node indices is not a file.
+    fn macro_params_carry_path(value: &serde_json::Value) -> Option<&'static str> {
+        const KEYS: &[&str] = &[
+            "path",
+            "file",
+            "folder",
+            "directory",
+            "filename",
+            "dictionary",
+            "customDictionary",
+            "templatePath",
+            "templatesFolder",
+        ];
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if value.is_string()
+                        && let Some(listed) =
+                            KEYS.iter().find(|listed| key.eq_ignore_ascii_case(listed))
+                    {
+                        return Some(listed);
+                    }
+                    if let Some(found) = Self::macro_params_carry_path(value) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(Self::macro_params_carry_path),
+            _ => None,
+        }
+    }
+
+    /// The safe category of an engine
+    /// error (batch 43, Dot PR #60 P2):
+    /// the engine's own error kinds, named
+    /// from the message's fixed prefix and
+    /// nothing else. The message itself is
+    /// never interpolated into a macro
+    /// error or status — it can quote a
+    /// recorded parameter whole, in part
+    /// (a two-character bookmark name), or
+    /// transformed (quoted, escaped,
+    /// prefixed), and no substring
+    /// redaction can promise to catch
+    /// every form. A category and the
+    /// command identity are what a failure
+    /// reports instead.
+    fn macro_error_category(error: &str) -> &'static str {
+        if error.starts_with("bad parameters") {
+            "bad parameters"
+        } else if error.starts_with("not available") {
+            "not available"
+        } else if error.starts_with("unknown command") {
+            "unknown command"
+        } else if error.starts_with("the clipboard is empty") {
+            "clipboard empty"
+        } else {
+            "command failed"
+        }
+    }
+
+    /// The command identities a macro's
+    /// steps carry, distinct, in step
+    /// order (batch 43): what a run
+    /// failure may name. The audit has
+    /// already held every step to a
+    /// command this version knows, so
+    /// these are the registry's own ids —
+    /// never a recorded parameter.
+    fn macro_step_commands(steps: &[MacroStep]) -> String {
+        let mut commands: Vec<&str> = Vec::new();
+        for step in steps {
+            if !commands.contains(&step.command.as_str()) {
+                commands.push(step.command.as_str());
+            }
+        }
+        if commands.is_empty() {
+            "no steps".into()
+        } else {
+            commands.join(", ")
+        }
+    }
+
+    /// A macro run failure as the panel
+    /// reports it (batch 43, Dot PR #60
+    /// P2): the safe category and the
+    /// step commands, never the engine's
+    /// message, which can quote a recorded
+    /// parameter in a form no redaction
+    /// catches. The engine runner does not
+    /// say which step stopped, so none is
+    /// claimed — the commands the macro
+    /// carries are named, and the steps
+    /// before the failure stand.
+    fn macro_run_failure(row: &MacroRow, error: &str) -> String {
+        format!(
+            "macro {:?} stopped: a step failed (category: {}; step \
+             commands: {}) — any steps before the failure stand, and \
+             the edits they landed undo as the commands they were; \
+             reload the panel",
+            row.name,
+            Self::macro_error_category(error),
+            Self::macro_step_commands(&row.steps)
+        )
+    }
+
+    /// The engine status a macro act
+    /// leaves (batch 43, Dot PR #60 P2):
+    /// always a safe summary written
+    /// here, never the engine's own
+    /// status, which a failing step sets
+    /// to its message — recorded
+    /// parameters quoted whole, in part,
+    /// or transformed included. Every
+    /// macro act starts from the session
+    /// summary and overwrites it with its
+    /// own outcome, so no refusal, failure,
+    /// or success leaves an earlier
+    /// command's quoting standing either.
+    fn macro_leave_status(&mut self, status: String) {
+        self.session.status = status;
+    }
+
+    /// Whether a command may never run from
+    /// a macro the panel runs (batch 43):
+    /// the macro and recording commands
+    /// (the engine skips a nested
+    /// `tools.macros` step itself, but a
+    /// `tools.recordMacro` step would toggle
+    /// recording mid-run), every other
+    /// session tool, file commands, undo /
+    /// redo / repeat, template defaults,
+    /// and protection changes. The refusal
+    /// is by command family, so a command
+    /// added to one of those families later
+    /// stands refused until it is judged.
+    fn macro_step_dangerous(id: &str) -> bool {
+        id.starts_with("tools.")
+            || id.starts_with("file.")
+            || id.starts_with("defaults.")
+            || id.ends_with(".setDefault")
+            || matches!(
+                id,
+                "edit.undo" | "edit.redo" | "edit.repeat" | "review.restrict"
+            )
+    }
+
+    /// A macro name as the panel may store
+    /// it (batch 43): trimmed, 1–255
+    /// characters, no control characters —
+    /// the building-block rule. The engine
+    /// stores a name exactly as typed, an
+    /// empty one included, so the check
+    /// stands here before any command runs
+    /// and the trimmed name is the name
+    /// stored and reported. A macro already
+    /// standing under an unusable name
+    /// still lists, runs, and deletes by
+    /// its whole row; only naming a new
+    /// one is checked.
+    fn checked_macro_name(name: &str) -> Result<&str, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 255 || name.chars().any(char::is_control) {
+            return Err("a macro name has 1 to 255 characters and no control \
+                 characters — nothing changed"
+                .into());
+        }
+        Ok(name)
+    }
+
+    /// Parse a `tools.macros` answer
+    /// strictly (batch 43): the whole map,
+    /// name to steps, each step exactly a
+    /// command and its parameters. The
+    /// answer is checked after the act it
+    /// reports, so a report that does not
+    /// stand says the act may have landed
+    /// and to reload — never "nothing
+    /// changed" over a change that
+    /// happened.
+    fn parse_macros_answer(&self, value: &serde_json::Value) -> Result<Vec<MacroRow>, String> {
+        let bad = |what: &str| {
+            format!(
+                "the engine's macros answer {what} — the act may have \
+                 landed; reload the panel"
+            )
+        };
+        let map = value
+            .as_object()
+            .ok_or_else(|| bad("was not the macro map"))?;
+        let mut rows = Vec::new();
+        for (name, steps) in map {
+            let steps = steps
+                .as_array()
+                .ok_or_else(|| bad("named a macro with no step list"))?;
+            let mut parsed = Vec::new();
+            for step in steps {
+                let step = step
+                    .as_object()
+                    .filter(|step| step.len() == 2)
+                    .ok_or_else(|| bad("named a step that is not a command and its parameters"))?;
+                let command = step
+                    .get("command")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| bad("named a step with no command"))?;
+                let params = step
+                    .get("params")
+                    .ok_or_else(|| bad("named a step with no parameters"))?;
+                parsed.push((command.to_string(), params.clone()));
+            }
+            rows.push(self.macro_row(name, &parsed));
+        }
+        rows.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(rows)
+    }
+
+    /// Run one `tools.macros` act that
+    /// changes the macro store — define or
+    /// delete, exactly one intent per call,
+    /// never combined (the engine would run
+    /// a define, a delete, and a run from
+    /// one call in that order) — and hold
+    /// it to its answer and to the store as
+    /// it then stands: both must describe
+    /// exactly the expected state, recording
+    /// included, or the act is reported as
+    /// one that may have landed. The engine
+    /// classifies the command pure: it
+    /// edits no document, books no undo
+    /// step or dirty flag, and a protected
+    /// document is no bar — the macros are
+    /// the session's, not the document's.
+    fn run_macros_store(
+        &mut self,
+        params: serde_json::Value,
+        expected: &MacrosState,
+        what: &str,
+    ) -> Result<(), String> {
+        // The engine's message is never
+        // interpolated: it can quote the
+        // name or a step parameter the act
+        // carried, whole, in part, or
+        // transformed. The category and the
+        // command identity report instead,
+        // and the status left is the same
+        // safe summary.
+        let value = match self.run("tools.macros", params) {
+            Ok(value) => value,
+            Err(e) => {
+                let failure = format!(
+                    "tools.macros failed (category: {}) — the act may \
+                     have landed; reload the panel",
+                    Self::macro_error_category(&e)
+                );
+                self.macro_leave_status(failure.clone());
+                return Err(failure);
+            }
+        };
+        let answered = match self.parse_macros_answer(&value) {
+            Ok(answered) => answered,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macros answer did not stand — reload the panel".into(),
+                );
+                return Err(e);
+            }
+        };
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!("{e} — the act may have landed; reload the panel"));
+            }
+        };
+        if answered != expected.macros || after != *expected {
+            self.macro_leave_status(
+                "The macros do not stand as the act left them — reload the panel".into(),
+            );
+            return Err(format!(
+                "the engine {what} but the macros do not stand as the \
+                 act left them — reload the panel"
+            ));
+        }
+        self.macro_leave_status("Macros live in this session only".into());
+        Ok(())
+    }
+
+    /// Define a macro from the preset
+    /// palette (batch 43, engine
+    /// `tools.macros` define): the trimmed
+    /// name over the chosen preset steps in
+    /// order, each with no parameters — no
+    /// arbitrary command and no JSON stands
+    /// behind this act. An unusable name,
+    /// an empty palette, or a new name at
+    /// the list limit refuses before any
+    /// command runs; a name already
+    /// standing is replaced and the report
+    /// says so. While a recording stands
+    /// under a name not yet saved, its slot
+    /// is reserved: a define that would
+    /// fill the list past it refuses, so
+    /// stopping the recording can never
+    /// overflow the list it saves into. No
+    /// document edit, no undo step, the
+    /// document not marked changed, a
+    /// protected document no bar.
+    pub fn define_macro(
+        &mut self,
+        name: &str,
+        presets: &[MacroPreset],
+    ) -> Result<MacroDefineReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
+        let name = Self::checked_macro_name(name)?;
+        if presets.is_empty() {
+            return Err("add at least one preset step first — a macro defined \
+                 from the palette needs a step; nothing changed"
+                .into());
+        }
+        if presets.len() > MAX_MACRO_STEPS {
+            return Err(format!(
+                "a macro defined from the palette carries at most {} \
+                 steps — nothing changed",
+                MAX_MACRO_STEPS
+            ));
+        }
+        let before = self.macros_state()?;
+        let replaced = before.macros.iter().any(|row| row.name == name);
+        let reserved = before.recording.as_ref().is_some_and(|recording| {
+            recording.name != name && !before.macros.iter().any(|row| row.name == recording.name)
+        });
+        if !replaced && before.macros.len() + usize::from(reserved) >= MAX_MACROS {
+            return Err(format!(
+                "this session already carries {} macros, the most the \
+                 panel lists — delete one before defining a new name; \
+                 nothing changed",
+                MAX_MACROS
+            ));
+        }
+        let steps: Vec<(String, serde_json::Value)> = presets
+            .iter()
+            .map(|preset| (preset.command().to_string(), serde_json::json!({})))
+            .collect();
+        let row = self.macro_row(name, &steps);
+        let mut expected = before;
+        expected.macros.retain(|standing| standing.name != name);
+        expected.macros.push(row);
+        expected.macros.sort_by(|a, b| a.name.cmp(&b.name));
+        let params = serde_json::json!({
+            "define": {
+                "name": name,
+                "steps": steps
+                    .iter()
+                    .map(|(command, params)| {
+                        serde_json::json!({ "command": command, "params": params })
+                    })
+                    .collect::<Vec<_>>(),
+            }
+        });
+        self.run_macros_store(params, &expected, "defined a macro")?;
+        Ok(MacroDefineReport {
+            name: name.to_string(),
+            steps: presets.len(),
+            replaced,
+        })
+    }
+
+    /// Delete a macro (batch 43, engine
+    /// `tools.macros` delete): the captured
+    /// row — name and steps whole — must
+    /// still stand exactly, or the delete
+    /// refuses with nothing changed; the
+    /// engine's delete of a name that
+    /// stands nowhere is a silent success,
+    /// so the refusal for a stale row
+    /// stands here. A blocked macro deletes
+    /// like any other. No document edit,
+    /// no undo step, a protected document
+    /// no bar.
+    pub fn delete_macro(&mut self, row: &MacroRow) -> Result<(), String> {
+        self.macro_leave_status("Macros live in this session only".into());
+        let before = self.macros_state()?;
+        if !before.macros.iter().any(|standing| standing == row) {
+            return Err(format!(
+                "macro {:?} no longer stands as shown — reload the \
+                 panel; nothing deleted",
+                row.name
+            ));
+        }
+        let mut expected = before;
+        expected.macros.retain(|standing| standing != row);
+        self.run_macros_store(
+            serde_json::json!({ "delete": row.name }),
+            &expected,
+            "deleted a macro",
+        )
+    }
+
+    /// Run a macro (batch 43, engine
+    /// `tools.macros` run): the captured
+    /// row — name and steps whole — must
+    /// still stand exactly, or nothing
+    /// runs. The audit stands first: a
+    /// blocked macro (unknown or dangerous
+    /// step, password or path-backed
+    /// parameter, past the caps) refuses
+    /// before any step runs,
+    /// and so does a macro with a mutating
+    /// step on a protected document —
+    /// the engine guard would refuse that
+    /// step partway with the steps before
+    /// it standing, so the refusal stands
+    /// here whole instead; a macro of
+    /// caret and selection steps alone
+    /// still runs there. Running while
+    /// recording refuses: the engine would
+    /// capture the macro's own steps into
+    /// the recording. The steps then run
+    /// in order, each its own engine
+    /// command: an edit a step lands
+    /// undoes as that command normally
+    /// undoes — a macro is not one undo
+    /// step — and a navigation or no-op
+    /// step books no undo entry at all, as
+    /// it would run by hand; the status
+    /// says so. A step that
+    /// fails for a reason the audit cannot
+    /// see (a table command with the caret
+    /// outside a table, say) stops the
+    /// macro there with the earlier steps
+    /// standing; the error and the status
+    /// left name the safe category and the
+    /// step commands, never the engine's
+    /// message, which can quote a recorded
+    /// parameter whole, in part, or
+    /// transformed. The
+    /// engine classifies `tools.macros`
+    /// pure, so the bridge books the
+    /// mutation the steps actually made —
+    /// layout, revision, dirty — from the
+    /// undo mark they moved, exactly as
+    /// the header/footer commands book
+    /// theirs; a macro that changed
+    /// nothing books nothing.
+    pub fn run_macro(&mut self, row: &MacroRow) -> Result<MacroRunReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
+        let before = self.macros_state()?;
+        if !before.macros.iter().any(|standing| standing == row) {
+            return Err(format!(
+                "macro {:?} no longer stands as shown — reload the \
+                 panel; nothing ran",
+                row.name
+            ));
+        }
+        if let Some(recording) = &before.recording {
+            return Err(format!(
+                "macro {:?} is recording — stop the recording before \
+                 running a macro, or its steps would be captured into \
+                 the recording; nothing ran",
+                recording.name
+            ));
+        }
+        if let Some(blocked) = &row.blocked {
+            return Err(format!(
+                "macro {:?} will not run from the panel: {blocked} — \
+                 nothing ran; delete it, or record it again without \
+                 that step",
+                row.name
+            ));
+        }
+        if self.session.doc.settings.protection.is_some()
+            && row.steps.iter().any(|step| {
+                self.session
+                    .registry
+                    .get(&step.command)
+                    .is_some_and(|spec| spec.mutates)
+            })
+        {
+            return Err(format!(
+                "this document is protected and macro {:?} carries a \
+                 step that edits it — nothing ran",
+                row.name
+            ));
+        }
+        let undo_mark_before = self.session.undo_mark();
+        let result = self.run("tools.macros", serde_json::json!({ "run": row.name }));
+        if self.session.undo_mark() != undo_mark_before {
+            // The pure outer command did not
+            // clear the navigated-change target
+            // the steps' edits invalidated, as
+            // a mutating command's run would.
+            self.change_target = None;
+            self.finish_mutation();
+        }
+        // A step's own message can quote a
+        // recorded parameter — whole, in
+        // part, or transformed — and the
+        // engine keeps it as its status, so
+        // neither the error nor the status
+        // left carries the engine's text:
+        // the safe category and the step
+        // commands report instead, landed or
+        // failed.
+        let value = match result {
+            Ok(value) => value,
+            Err(e) => {
+                let failure = Self::macro_run_failure(row, &e);
+                self.macro_leave_status(format!(
+                    "Macro stopped: a step failed (category: {}; step \
+                     commands: {})",
+                    Self::macro_error_category(&e),
+                    Self::macro_step_commands(&row.steps)
+                ));
+                return Err(failure);
+            }
+        };
+        let answered = value.as_object().filter(|answer| answer.len() == 2);
+        let ran = answered
+            .and_then(|answer| answer.get("ran"))
+            .and_then(|ran| ran.as_str());
+        let steps = answered
+            .and_then(|answer| answer.get("steps"))
+            .and_then(|steps| steps.as_u64());
+        if ran != Some(row.name.as_str()) || steps != Some(row.steps.len() as u64) {
+            self.macro_leave_status(
+                "The macros answer did not report the run — reload the panel".into(),
+            );
+            return Err(format!(
+                "the engine's macros answer did not report macro {:?} \
+                 running its {} steps — the run may have landed; reload \
+                 the panel",
+                row.name,
+                row.steps.len()
+            ));
+        }
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!("{e} — the run may have landed; reload the panel"));
+            }
+        };
+        if after != before {
+            self.macro_leave_status(
+                "The macro store changed while the macro ran — reload the panel".into(),
+            );
+            return Err("the macro store changed while the macro ran — reload \
+                 the panel"
+                .into());
+        }
+        self.macro_leave_status(format!(
+            "Ran a macro in this session only — {} step{}",
+            row.steps.len(),
+            if row.steps.len() == 1 { "" } else { "s" }
+        ));
+        Ok(MacroRunReport {
+            name: row.name.clone(),
+            steps: row.steps.len(),
+        })
+    }
+
+    /// Start recording a macro (batch 43,
+    /// engine `tools.recordMacro`): the
+    /// trimmed name, checked before any
+    /// command runs, and a new name at the
+    /// list limit refuses here so stopping
+    /// can never overflow the list. The
+    /// engine command is a toggle — called
+    /// while a recording stands it would
+    /// stop and save that one — so a start
+    /// while recording refuses here and
+    /// the standing recording is untouched.
+    /// From here the engine captures the
+    /// mutating, caret, and selection
+    /// commands the person runs (never the
+    /// macro commands, undo / redo /
+    /// repeat, or template defaults, and
+    /// never a password parameter) until
+    /// [`Self::stop_recording_macro`]
+    /// saves them under the name, replacing
+    /// a macro standing there — the report
+    /// says when one stands. No document
+    /// edit, no undo step, a protected
+    /// document no bar to starting.
+    pub fn start_recording_macro(&mut self, name: &str) -> Result<MacroRecordReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
+        let name = Self::checked_macro_name(name)?;
+        let before = self.macros_state()?;
+        if let Some(recording) = &before.recording {
+            return Err(format!(
+                "macro {:?} is already recording — stop it before \
+                 recording another; nothing changed",
+                recording.name
+            ));
+        }
+        let replaced = before.macros.iter().any(|row| row.name == name);
+        if !replaced && before.macros.len() >= MAX_MACROS {
+            return Err(format!(
+                "this session already carries {} macros, the most the \
+                 panel lists — delete one before recording a new name; \
+                 nothing changed",
+                MAX_MACROS
+            ));
+        }
+        let value = match self.run("tools.recordMacro", serde_json::json!({ "name": name })) {
+            Ok(value) => value,
+            Err(e) => {
+                let failure = format!(
+                    "tools.recordMacro failed (category: {}) — recording \
+                     may have started; reload the panel",
+                    Self::macro_error_category(&e)
+                );
+                self.macro_leave_status(failure.clone());
+                return Err(failure);
+            }
+        };
+        let answered = value.as_object().filter(|answer| answer.len() == 2);
+        let recording = answered
+            .and_then(|answer| answer.get("recording"))
+            .and_then(|recording| recording.as_bool());
+        let answered_name = answered
+            .and_then(|answer| answer.get("name"))
+            .and_then(|answered| answered.as_str());
+        if recording != Some(true) || answered_name != Some(name) {
+            self.macro_leave_status(
+                "The record answer did not report recording — reload the panel".into(),
+            );
+            return Err(format!(
+                "the engine's record answer did not report recording \
+                 {name:?} — recording may have started; reload the panel"
+            ));
+        }
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!(
+                    "{e} — recording may have started; reload the panel"
+                ));
+            }
+        };
+        let mut expected = before;
+        expected.recording = Some(MacroRecording {
+            name: name.to_string(),
+            steps: 0,
+        });
+        if after != expected {
+            self.macro_leave_status(
+                "The macros do not stand as starting the recording left \
+                 them — reload the panel"
+                    .into(),
+            );
+            return Err("the macros do not stand as starting the recording left \
+                 them — reload the panel"
+                .into());
+        }
+        self.macro_leave_status("Recording a macro in this session only".into());
+        Ok(MacroRecordReport {
+            name: name.to_string(),
+            replaced,
+        })
+    }
+
+    /// Stop recording and save the macro
+    /// (batch 43, engine
+    /// `tools.recordMacro`): the captured
+    /// steps save under the recording's
+    /// name, replacing a macro standing
+    /// there, and the report counts them
+    /// and names a run refusal the saved
+    /// macro carries. With no recording
+    /// standing this refuses — the engine
+    /// toggle would start recording a
+    /// default-named macro instead, which
+    /// is never what a Stop click means.
+    /// An empty recording saves an empty
+    /// macro, as the engine keeps it;
+    /// running it changes nothing. No
+    /// document edit of its own, no undo
+    /// step, a protected document no bar.
+    pub fn stop_recording_macro(&mut self) -> Result<MacroStopReport, String> {
+        self.macro_leave_status("Macros live in this session only".into());
+        let before = self.macros_state()?;
+        let Some((name, captured)) = self.session.recording.clone() else {
+            return Err("no macro is recording — nothing changed".into());
+        };
+        let replaced = before.macros.iter().any(|row| row.name == name);
+        let row = self.macro_row(&name, &captured);
+        let blocked = row.blocked.clone();
+        let steps = captured.len();
+        let mut expected = before;
+        expected.macros.retain(|standing| standing.name != name);
+        expected.macros.push(row);
+        expected.macros.sort_by(|a, b| a.name.cmp(&b.name));
+        expected.recording = None;
+        let value = match self.run("tools.recordMacro", serde_json::json!({})) {
+            Ok(value) => value,
+            Err(e) => {
+                // The captured steps are the
+                // recording's parameters: the
+                // engine's message and the status
+                // it left can quote them, so the
+                // category and the command
+                // identity report instead.
+                let failure = format!(
+                    "tools.recordMacro failed (category: {}) — the save \
+                     may have landed; reload the panel",
+                    Self::macro_error_category(&e)
+                );
+                self.macro_leave_status(failure.clone());
+                return Err(failure);
+            }
+        };
+        let answered = value.as_object().filter(|answer| answer.len() == 3);
+        let recording = answered
+            .and_then(|answer| answer.get("recording"))
+            .and_then(|recording| recording.as_bool());
+        let saved = answered
+            .and_then(|answer| answer.get("saved"))
+            .and_then(|saved| saved.as_str());
+        let answered_steps = answered
+            .and_then(|answer| answer.get("steps"))
+            .and_then(|steps| steps.as_u64());
+        if recording != Some(false)
+            || saved != Some(name.as_str())
+            || answered_steps != Some(steps as u64)
+        {
+            self.macro_leave_status(
+                "The record answer did not report saving — reload the panel".into(),
+            );
+            return Err(format!(
+                "the engine's record answer did not report saving \
+                 {name:?} with {steps} steps — the save may have \
+                 landed; reload the panel"
+            ));
+        }
+        let after = match self.macros_state() {
+            Ok(after) => after,
+            Err(e) => {
+                self.macro_leave_status(
+                    "The macro list could not be re-read — reload the panel".into(),
+                );
+                return Err(format!("{e} — the save may have landed; reload the panel"));
+            }
+        };
+        if after != expected {
+            self.macro_leave_status(
+                "The macros do not stand as stopping the recording left \
+                 them — reload the panel"
+                    .into(),
+            );
+            return Err("the macros do not stand as stopping the recording left \
+                 them — reload the panel"
+                .into());
+        }
+        self.macro_leave_status(format!(
+            "Saved a macro in this session only — {steps} recorded step{}",
+            if steps == 1 { "" } else { "s" }
+        ));
+        Ok(MacroStopReport {
+            name,
+            steps,
+            replaced,
+            blocked,
+        })
+    }
+
     fn checked_family(family: &str) -> Result<&str, String> {
         let family = family.trim();
         if family.is_empty() || family.len() > 128 {
@@ -19291,6 +20754,16 @@ mod autocorrect_tests;
 /// file, hostile saved lists are cleaned,
 /// and load/restore book no dirty flag,
 /// revision, or undo step.
+/// Batch 43 macros tests: the session
+/// store read without mutating, preset
+/// define and whole-row run / delete
+/// honesty, the dangerous-step audit,
+/// capacity and protected refusals, undo
+/// per step, partway failure, and
+/// recording gated by intent.
+#[cfg(test)]
+mod macros_tests;
+
 #[cfg(test)]
 mod preferences_tests;
 

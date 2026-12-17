@@ -29,13 +29,13 @@ use wc_bridge::doc_view::{
     FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
     FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
     IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
-    LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
-    MailMergeState, MarginPreset, NoteKind, OrganizerFile, OrganizerStyle, PRINT_PAPERS,
-    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, Preferences,
-    PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState, ProofingIssue,
-    ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions, StyleCopyReport,
-    TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
+    LinkTargets, ListKind, ListTabLeader, MacroPreset, MacroRow, MacrosState, MailMergeKind,
+    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, OrganizerFile,
+    OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle,
+    PictureState, Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
+    StyleCopyReport, TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange,
+    TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -383,6 +383,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "AutoCorrect options panel",
             "AutoCorrect and AutoFormat-as-you-type options, replacement entries, and exceptions",
             None,
+        ),
+        "Macros" => (
+            "Macros panel",
+            "Run, record, define from preset steps, and delete this session's macros",
+            Some("Alt+F8"),
         ),
         "Print" => (
             "Print panel",
@@ -839,8 +844,9 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// dialog, the compare and versions
 /// dialog, the thesaurus dialog, the themes
 /// dialog, the templates dialog, or the
-/// building blocks dialog — one panel,
-/// twenty-two
+/// building blocks dialog, the AutoCorrect
+/// dialog, or the macros dialog — one panel,
+/// twenty-four
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -870,6 +876,7 @@ enum LinksMode {
     Templates,
     Blocks,
     AutoCorrect,
+    Macros,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -1186,6 +1193,75 @@ fn autocorrect_exception_label(row: &AutoCorrectExceptionRow) -> String {
         "{word} · {}",
         if row.built_in { "built-in" } else { "yours" }
     )
+}
+
+/// Macros heading (batch 43): how many
+/// macros stand in this session and
+/// whether one is recording, with the
+/// session-only limit stated in the
+/// heading itself — macros live in no
+/// document and no preferences file, gone
+/// when the session ends. A failed read
+/// stands as its reason, never as "none".
+fn macros_heading(panel: &LinksPanel, stale_note: &str) -> String {
+    match &panel.macros_state {
+        Some(Ok(state)) => {
+            let recording = match &state.recording {
+                Some(recording) => format!(
+                    "; recording “{}” ({} step{} captured)",
+                    recording.name,
+                    recording.steps,
+                    if recording.steps == 1 { "" } else { "s" }
+                ),
+                None => String::new(),
+            };
+            format!(
+                "Macros — {} in this session only, in no document or \
+                 preferences file{recording}{stale_note}",
+                state.macros.len()
+            )
+        }
+        Some(Err(e)) => format!("Macros — macro list unavailable: {e}{stale_note}"),
+        None => format!("Macros{stale_note}"),
+    }
+}
+
+/// One macro row's label (batch 43): the
+/// name as it stands (an unnamed macro
+/// from another route says so), how many
+/// steps it carries, the first steps'
+/// command ids — parameters never paint,
+/// a recorded step can carry typed text —
+/// and why running it stands refused,
+/// when it does.
+fn macro_row_label(row: &MacroRow) -> String {
+    let name: String = row.name.chars().take(48).collect();
+    let name = if name.trim().is_empty() {
+        "(unnamed)".to_string()
+    } else {
+        name
+    };
+    let mut label = format!(
+        "{name} · {} step{}",
+        row.steps.len(),
+        if row.steps.len() == 1 { "" } else { "s" }
+    );
+    if !row.steps.is_empty() {
+        let shown: Vec<String> = row
+            .steps
+            .iter()
+            .take(4)
+            .map(|step| step.command.chars().take(32).collect())
+            .collect();
+        label = format!("{label} · {}", shown.join(", "));
+        if row.steps.len() > shown.len() {
+            label = format!("{label}, …");
+        }
+    }
+    if let Some(blocked) = &row.blocked {
+        label = format!("{label} · will not run: {blocked}");
+    }
+    label
 }
 
 /// One Organizer row's label (batch 39): the
@@ -1718,6 +1794,7 @@ fn links_heading(panel: &LinksPanel, stale: bool, preferences: &PreferencesStand
         LinksMode::Templates => templates_heading(panel, stale_note),
         LinksMode::Blocks => blocks_heading(panel, stale_note),
         LinksMode::AutoCorrect => autocorrect_heading(panel, stale_note, preferences),
+        LinksMode::Macros => macros_heading(panel, stale_note),
     }
 }
 
@@ -1763,6 +1840,11 @@ const BLOCKS_PAGE_ROWS: usize = 6;
 /// exception lists stay reachable with their
 /// absolute index.
 const AUTOCORRECT_PAGE_ROWS: usize = 6;
+/// Macro rows a page in the macros panel
+/// (batch 43), paged like the AutoCorrect
+/// lists: every macro stays reachable
+/// with its absolute index.
+const MACROS_PAGE_ROWS: usize = 6;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -2385,6 +2467,7 @@ struct DemoFixture {
     batch39: bool,
     batch40: bool,
     batch41: bool,
+    batch43: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2430,6 +2513,7 @@ fn demo_fixture(
     demo_batch39: bool,
     demo_batch40: bool,
     demo_batch41: bool,
+    demo_batch43: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2465,7 +2549,8 @@ fn demo_fixture(
             || demo_batch38
             || demo_batch39
             || demo_batch40
-            || demo_batch41)
+            || demo_batch41
+            || demo_batch43)
     {
         return None;
     }
@@ -2503,6 +2588,7 @@ fn demo_fixture(
         batch39: demo_batch39,
         batch40: demo_batch40,
         batch41: demo_batch41,
+        batch43: demo_batch43,
     })
 }
 
@@ -3092,6 +3178,21 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.add_autocorrect_entry("wc", "WordCraft");
         let _ = doc.add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "dept.");
         let _ = doc.set_autocorrect_option(AutoCorrectOption::BoldItalic, true);
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch43 {
+        // Scripted evidence (screenshot): a
+        // preset macro defined from the
+        // palette and a recorded greeting
+        // standing beside it — the macros
+        // panel opens over them in
+        // `Shell::new` listing both, session
+        // only.
+        let _ = doc.define_macro("Emphasis", &[MacroPreset::Bold, MacroPreset::AlignCenter]);
+        let _ = doc.start_recording_macro("Greeting");
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.insert_text("Macros fixture greeting.");
+        let _ = doc.stop_recording_macro();
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -4431,6 +4532,11 @@ enum LinksField {
     AcFrom,
     AcTo,
     AcException,
+    // Macros mode (batch 43): the name a
+    // defined or recorded macro saves
+    // under, painted in the create section
+    // only.
+    MacroName,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -4729,6 +4835,27 @@ struct LinksPanel {
     /// control stays inside the window instead
     /// of below its bottom edge.
     autocorrect_section: u8,
+    /// Macros mode (batch 43): this
+    /// session's macros and the recording
+    /// standing as captured, or the read's
+    /// refusal. `None` in every other mode.
+    /// The name field, the preset draft,
+    /// the page, and the section survive a
+    /// refresh like the other modes'
+    /// choices; the name starts empty — a
+    /// selection is not a macro name, and
+    /// prefill would claim it is.
+    macros_state: Option<Result<MacrosState, String>>,
+    macro_name: TextField,
+    macro_draft: Vec<MacroPreset>,
+    macros_page: usize,
+    /// Which macros section paints (batch
+    /// 43): 0 the macro list, 1 record /
+    /// create — one at a time, so every
+    /// control stays inside the window, and
+    /// the name field paints only in the
+    /// section that uses it.
+    macros_section: u8,
 }
 
 impl LinksPanel {
@@ -4777,6 +4904,7 @@ impl LinksPanel {
             LinksMode::Templates => LinksField::TemplatePath,
             LinksMode::Blocks => LinksField::BlockName,
             LinksMode::AutoCorrect => LinksField::AcFrom,
+            LinksMode::Macros => LinksField::MacroName,
         };
         let text = if matches!(
             mode,
@@ -4796,6 +4924,7 @@ impl LinksPanel {
                 | LinksMode::Templates
                 | LinksMode::Blocks
                 | LinksMode::AutoCorrect
+                | LinksMode::Macros
         ) {
             String::new()
         } else {
@@ -4910,6 +5039,14 @@ impl LinksPanel {
         // lists.
         let autocorrect_state = if mode == LinksMode::AutoCorrect {
             Some(doc.autocorrect_state())
+        } else {
+            None
+        };
+        // The macro list reads only for its
+        // own panel (batch 43), like the
+        // options.
+        let macros_state = if mode == LinksMode::Macros {
+            Some(doc.macros_state())
         } else {
             None
         };
@@ -5036,6 +5173,11 @@ impl LinksPanel {
             autocorrect_exceptions_page: 0,
             autocorrect_initial_page: 0,
             autocorrect_section: 0,
+            macros_state,
+            macro_name: TextField::new(String::new()),
+            macro_draft: Vec::new(),
+            macros_page: 0,
+            macros_section: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -5193,6 +5335,15 @@ impl LinksPanel {
         let autocorrect_exceptions_page = self.autocorrect_exceptions_page;
         let autocorrect_initial_page = self.autocorrect_initial_page;
         let autocorrect_section = self.autocorrect_section;
+        // Macros choices survive a refresh
+        // like the AutoCorrect fields:
+        // running or deleting a macro must
+        // not erase a typed name or a preset
+        // draft.
+        let macro_name = self.macro_name.clone();
+        let macro_draft = self.macro_draft.clone();
+        let macros_page = self.macros_page;
+        let macros_section = self.macros_section;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -5297,6 +5448,17 @@ impl LinksPanel {
             autocorrect_initial_page,
             autocorrect_counts.2,
             AUTOCORRECT_PAGE_ROWS,
+        );
+        self.macro_name = macro_name;
+        self.macro_draft = macro_draft;
+        self.macros_section = macros_section;
+        self.macros_page = nav_clamped_page(
+            macros_page,
+            self.macros_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map_or(0, |state| state.macros.len()),
+            MACROS_PAGE_ROWS,
         );
         self.templates_file_page = nav_clamped_page(
             templates_file_page,
@@ -5434,26 +5596,37 @@ impl LinksPanel {
             LinksField::AcFrom => &mut self.ac_from,
             LinksField::AcTo => &mut self.ac_to,
             LinksField::AcException => &mut self.ac_exception,
+            LinksField::MacroName => &mut self.macro_name,
         }
     }
 
     /// Whether the active field paints in the
     /// section now shown (batch 41, Dot PR #58
-    /// P2). AutoCorrect is the one mode with
-    /// sections — Options paints no field,
-    /// Entries paints Replace/With, Exceptions
-    /// paints the exception word — so a field
-    /// from a hidden section must never take
-    /// typing, Tab, or Enter. Every other mode
-    /// paints its fields whole.
+    /// P2; macros batch 43). AutoCorrect and
+    /// Macros paint sections — AutoCorrect
+    /// Options paints no field, Entries
+    /// paints Replace/With, Exceptions paints
+    /// the exception word; the macros list
+    /// paints no field and record / create
+    /// paints the name — so a field from a
+    /// hidden section must never take typing,
+    /// Tab, or Enter. Every other mode paints
+    /// its fields whole.
     fn active_field_visible(&self) -> bool {
-        if self.mode != LinksMode::AutoCorrect {
-            return true;
-        }
-        match self.autocorrect_section {
-            1 => matches!(self.field, LinksField::AcFrom | LinksField::AcTo),
-            2 => self.field == LinksField::AcException,
-            _ => false,
+        match self.mode {
+            LinksMode::AutoCorrect => match self.autocorrect_section {
+                1 => matches!(self.field, LinksField::AcFrom | LinksField::AcTo),
+                2 => self.field == LinksField::AcException,
+                _ => false,
+            },
+            // Macros paints its name field in
+            // the record / create section only
+            // (batch 43): the list section
+            // paints no field, so a name typed
+            // there can never take typing, Tab,
+            // or Enter from behind the list.
+            LinksMode::Macros => self.macros_section == 1 && self.field == LinksField::MacroName,
+            _ => true,
         }
     }
 
@@ -5881,6 +6054,8 @@ impl Shell {
             panel.autocorrect_entries_page = nav_page_count(entries, AUTOCORRECT_PAGE_ROWS) - 1;
             panel.autocorrect_section = 1;
             Some(panel)
+        } else if fixture.is_some_and(|f| f.batch43) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Macros))
         } else {
             None
         };
@@ -10960,6 +11135,326 @@ impl Shell {
         self.caret_on.set(true);
     }
 
+    /// Reload (batch 43): re-snapshot the
+    /// macros as they now stand, keeping
+    /// the typed name, preset draft, page,
+    /// and section. Deliberately not
+    /// pin-gated — it is how a stale panel
+    /// recovers without closing, like
+    /// Reload in the blocks and AutoCorrect
+    /// panels — and it edits nothing.
+    fn macros_reload_click(&mut self) {
+        if let Some(panel) = &mut self.links_panel {
+            panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            self.status = match panel
+                .macros_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+            {
+                Some(state) => format!(
+                    "{} macro{} in this session only, in no document or \
+                     preferences file{}",
+                    state.macros.len(),
+                    if state.macros.len() == 1 { "" } else { "s" },
+                    match &state.recording {
+                        Some(recording) => format!(
+                            "; recording “{}” ({} steps captured)",
+                            recording.name, recording.steps
+                        ),
+                        None => String::new(),
+                    }
+                ),
+                None => "Macro list unavailable — see the panel heading".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Switch the macros section shown
+    /// (batch 43): panel state only — the
+    /// macro list, or record / create, one
+    /// at a time so every control stays
+    /// reachable inside the window.
+    /// Pin-gated like the AutoCorrect
+    /// section switch. The active field
+    /// moves to the section now shown —
+    /// the name in record / create, parked
+    /// (with its selection cleared) in the
+    /// list, which paints no field — so a
+    /// name typed in one section can never
+    /// submit from the other; keyboard
+    /// dispatch gates on the visible
+    /// section besides.
+    fn macros_section_click(&mut self, section: u8) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.macros_section = section;
+            panel.field = LinksField::MacroName;
+            panel.macro_name.anchor = None;
+            self.status = if section == 1 {
+                "Record a macro, or define one from preset steps".into()
+            } else {
+                "Macros in this session only".into()
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Page the macro list (batch 43),
+    /// pin-gated like the AutoCorrect
+    /// pager.
+    fn macros_page_click(&mut self, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let total = panel
+            .macros_state
+            .as_ref()
+            .and_then(|state| state.as_ref().ok())
+            .map_or(0, |state| state.macros.len());
+        let wanted = (panel.macros_page as isize + delta).max(0) as usize;
+        panel.macros_page = nav_clamped_page(wanted, total, MACROS_PAGE_ROWS);
+        let (first, last) = nav_page_range(panel.macros_page, total, MACROS_PAGE_ROWS);
+        self.status = format!(
+            "Macros {first}–{last} of {total} (page {} of {})",
+            panel.macros_page + 1,
+            nav_page_count(total, MACROS_PAGE_ROWS)
+        );
+        self.caret_on.set(true);
+    }
+
+    /// Run the clicked macro (batch 43):
+    /// the button captures the whole row it
+    /// shows and the bridge re-verifies
+    /// name and steps as they stand now,
+    /// audits the steps, and refuses a
+    /// protected document whole. The status
+    /// states the undo semantics exactly:
+    /// landed edits undo as the commands
+    /// they were, and navigation or no-op
+    /// steps book no undo entry.
+    fn macro_run_click(&mut self, row: MacroRow) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().run_macro(&row).map(|report| {
+            format!(
+                "Ran macro “{}” — {} step{} at the selection; edits \
+                 landed undo as their commands, navigation and no-op \
+                 steps book no undo entry",
+                report.name,
+                report.steps,
+                if report.steps == 1 { "" } else { "s" }
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Delete the clicked macro (batch
+    /// 43): the captured row is re-verified
+    /// by the bridge; a blocked macro
+    /// deletes like any other. No undo
+    /// step — the macro lived in this
+    /// session only, and the status says
+    /// so.
+    fn macro_delete_click(&mut self, row: MacroRow) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().delete_macro(&row).map(|()| {
+            format!(
+                "Deleted macro “{}” from this session — it lived in no \
+                 file, and there is no undo for it",
+                row.name
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Add one preset step to the draft
+    /// (batch 43): panel state only,
+    /// pin-gated like the section switch.
+    /// The draft is the steps a Create
+    /// defines, in order; duplicates stand
+    /// — Bold twice toggles twice, as
+    /// recording the clicks would.
+    fn macro_preset_click(&mut self, preset: MacroPreset) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.macro_draft.push(preset);
+            self.status = format!(
+                "Preset steps: {}",
+                panel
+                    .macro_draft
+                    .iter()
+                    .map(|step| step.label())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Clear the preset draft (batch 43):
+    /// panel state only, pin-gated.
+    fn macro_draft_clear_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.macro_draft.clear();
+            self.status = "Preset steps cleared".into();
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Define the typed name over the
+    /// preset draft (batch 43; Enter in
+    /// the name field defines): pin-gated,
+    /// and the bridge refuses an unusable
+    /// name, an empty draft, or a new name
+    /// at the limit before anything runs.
+    /// The name and draft clear on success,
+    /// ready for the next macro; the
+    /// status states the session-only
+    /// limit and any replacement.
+    fn macro_define_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let name = panel.macro_name.text.clone();
+        let draft = panel.macro_draft.clone();
+        if name.trim().is_empty() {
+            self.status = "Type a macro name first".into();
+            return;
+        }
+        if draft.is_empty() {
+            self.status = "Add at least one preset step first — or record the macro instead".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .define_macro(&name, &draft)
+            .map(|report| {
+                format!(
+                    "Defined macro “{}” from {} preset step{} in this session \
+                 only — in no document or preferences file{}",
+                    report.name,
+                    report.steps,
+                    if report.steps == 1 { "" } else { "s" },
+                    if report.replaced {
+                        " — replaced the macro of that name already standing"
+                    } else {
+                        ""
+                    }
+                )
+            });
+        let defined = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if defined && let Some(panel) = &mut self.links_panel {
+            panel.macro_name = TextField::new(String::new());
+            panel.macro_draft.clear();
+            panel.field = LinksField::MacroName;
+        }
+    }
+
+    /// Start recording under the typed name
+    /// (batch 43): pin-gated, and the
+    /// bridge refuses an unusable name, a
+    /// recording already standing, or a new
+    /// name at the limit before anything
+    /// runs. The status tells the person
+    /// to close the panel and edit — the
+    /// engine captures the commands they
+    /// run — and names a standing macro
+    /// stopping will replace. The name
+    /// field clears; the recording's name
+    /// stands in the heading.
+    fn macro_record_start_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let name = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.macro_name.text.clone())
+            .unwrap_or_default();
+        if name.trim().is_empty() {
+            self.status = "Type a macro name first".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .start_recording_macro(&name)
+            .map(|report| {
+                format!(
+                    "Recording macro “{}” — close this panel (Esc), edit \
+                     the document, then reopen Macros (Alt+F8) and Stop \
+                     recording to save it in this session only{}",
+                    report.name,
+                    if report.replaced {
+                        " — stopping replaces the macro of that name \
+                         already standing"
+                    } else {
+                        ""
+                    }
+                )
+            });
+        let started = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if started && let Some(panel) = &mut self.links_panel {
+            panel.macro_name = TextField::new(String::new());
+        }
+    }
+
+    /// Stop recording and save the macro
+    /// (batch 43): pin-gated, and the
+    /// bridge refuses with no recording
+    /// standing — the engine toggle would
+    /// start one instead. The status
+    /// counts the captured steps, names a
+    /// replacement and a run refusal the
+    /// saved macro carries, and states the
+    /// session-only limit.
+    fn macro_record_stop_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().stop_recording_macro().map(|report| {
+            format!(
+                "Saved macro “{}” with {} recorded step{} in this \
+                 session only — in no document or preferences file{}{}",
+                report.name,
+                report.steps,
+                if report.steps == 1 { "" } else { "s" },
+                if report.replaced {
+                    " — replaced the macro of that name already standing"
+                } else {
+                    ""
+                },
+                match &report.blocked {
+                    Some(blocked) => {
+                        format!(" — it will not run from the panel: {blocked}")
+                    }
+                    None => String::new(),
+                }
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save a version snapshot (batch 36; Enter in
     /// the label field): the document as it stands,
     /// under the typed label. Session-only and not
@@ -11549,6 +12044,12 @@ impl Shell {
             self.open_links_panel(LinksMode::Equations, window, cx);
             return;
         }
+        // Macros (Word: Alt+F8, batch 43)
+        // switches to the macros mode likewise.
+        if ks.key == "f8" && ks.modifiers.alt && !extend && !cmd_mod {
+            self.open_links_panel(LinksMode::Macros, window, cx);
+            return;
+        }
         // Field keys (Word, batch 31) act in the panel
         // too: F9 updates, Alt+F9 shows every code,
         // Shift+F9 flips the selected field's, Alt+F1 /
@@ -11759,6 +12260,28 @@ impl Shell {
                             _ => {}
                         }
                     }
+                    Some(LinksMode::Macros) => {
+                        // Enter defines from the
+                        // preset draft, only from
+                        // the name field the create
+                        // section paints (batch 43):
+                        // in the list section, or
+                        // with the hidden field
+                        // somehow active, Enter
+                        // submits nothing; the draft
+                        // stands. Recording starts
+                        // and stops by its buttons.
+                        let shown = self.links_panel.as_ref().map(|panel| {
+                            (
+                                panel.macros_section,
+                                panel.field,
+                                panel.active_field_visible(),
+                            )
+                        });
+                        if shown == Some((1, LinksField::MacroName, true)) {
+                            self.macro_define_click();
+                        }
+                    }
                     Some(LinksMode::Templates) => {
                         // Enter in the name field
                         // renames the selected style;
@@ -11816,6 +12339,25 @@ impl Shell {
                 // alone in Exceptions, and nothing
                 // in Options — never into a hidden
                 // section's field.
+                // Macros Tab stays in the name
+                // field the create section paints
+                // (batch 43), and does nothing in
+                // the list section — never into
+                // the hidden name field.
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Macros)
+                {
+                    if let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
+                    {
+                        panel.field = LinksField::MacroName;
+                        panel.active_field().select_all();
+                    }
+                    cx.notify();
+                    return;
+                }
                 if self
                     .links_panel
                     .as_ref()
@@ -11882,6 +12424,9 @@ impl Shell {
                         // AutoCorrect Tab is handled
                         // above, by visible section.
                         (LinksMode::AutoCorrect, _) => LinksField::AcFrom,
+                        // Macros Tab is handled
+                        // above, by visible section.
+                        (LinksMode::Macros, _) => LinksField::MacroName,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
                         (LinksMode::Compare, _) => LinksField::VersionLabel,
@@ -11963,6 +12508,20 @@ impl Shell {
                 // exception lists page by their
                 // buttons.
                 self.autocorrect_page_click("entries", if ks.key == "pagedown" { 1 } else { -1 });
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
+                if self.links_panel.as_ref().is_some_and(|panel| {
+                    panel.mode == LinksMode::Macros && panel.macros_section == 0
+                }) =>
+            {
+                // Page the macro list (batch 43),
+                // in the list section that paints
+                // it: PageDown reaches macro 7
+                // and past without leaving the
+                // keyboard.
+                self.macros_page_click(if ks.key == "pagedown" { 1 } else { -1 });
                 cx.notify();
                 return;
             }
@@ -12640,6 +13199,12 @@ impl Shell {
                     && !ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
+                // Alt+F8 macros (batch 43) opens the
+                // macros panel, not an edit.
+                "f8" if ks.modifiers.alt
+                    && !ks.modifiers.shift
+                    && !ks.modifiers.control
+                    && !ks.modifiers.platform => {}
                 "f10" if ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt => {}
                 _ => return,
             }
@@ -12693,6 +13258,7 @@ impl Shell {
                             | "end"
                             | "f9"
                             | "f1"
+                            | "f8"
                     )
             };
             if panel_key {
@@ -12729,6 +13295,12 @@ impl Shell {
         // equations panel over the selection.
         if ks.key == "=" && !extend && ks.modifiers.alt && !cmd_mod {
             self.open_links_panel(LinksMode::Equations, window, cx);
+            return;
+        }
+        // Macros (Word: Alt+F8, batch 43) opens
+        // the macros panel.
+        if ks.key == "f8" && !extend && ks.modifiers.alt && !cmd_mod {
+            self.open_links_panel(LinksMode::Macros, window, cx);
             return;
         }
         // Field keys (Word, batch 31): F9 updates the
@@ -21572,6 +22144,435 @@ LinksMode::AutoCorrect => {
                         preferences.panel_note()
                     )))
                 }
+                LinksMode::Macros => {
+                    // Macros (batch 43): this
+                    // session's macros with Run /
+                    // Delete beside each row, and
+                    // record / create — recording
+                    // from the commands the person
+                    // runs, or defining from the
+                    // safe preset palette. One
+                    // section at a time, like
+                    // AutoCorrect, so every
+                    // control stays inside the
+                    // window and the name field
+                    // paints only where it is used.
+                    // Every button captures the
+                    // whole row it shows, never an
+                    // index into a refreshed list.
+                    let mut body = div().flex().flex_col().gap_2();
+                    let state = panel
+                        .macros_state
+                        .as_ref()
+                        .and_then(|state| state.as_ref().ok());
+                    let recording = state.and_then(|state| state.recording.clone());
+                    let section_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "macros-section-list".to_string(),
+                                format!(
+                                    "{} Macros",
+                                    if panel.macros_section == 0 {
+                                        "✓"
+                                    } else {
+                                        "○"
+                                    }
+                                ),
+                                "List this session's macros — run or delete each one"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.macros_section_click(0);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "macros-section-create".to_string(),
+                                format!(
+                                    "{} Record & create",
+                                    if panel.macros_section == 1 {
+                                        "✓"
+                                    } else {
+                                        "○"
+                                    }
+                                ),
+                                "Record a macro from the commands you run, or define one from preset steps"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.macros_section_click(1);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "macros-reload".to_string(),
+                                "Reload".to_string(),
+                                "Re-read this session's macros as they now stand, keeping the typed name and preset draft"
+                                    .to_string(),
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.macros_reload_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    body = body.child(section_row);
+                    if let Some(recording) = &recording {
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child(format!(
+                                    "Recording “{}” — {} step{} captured. Close \
+                                     this panel (Esc), edit, then Stop \
+                                     recording to save it in this session \
+                                     only.",
+                                    recording.name,
+                                    recording.steps,
+                                    if recording.steps == 1 { "" } else { "s" }
+                                )))
+                                .child(
+                                    entry(
+                                        "macros-record-stop".to_string(),
+                                        "Stop recording".to_string(),
+                                        format!(
+                                            "Stop recording and save “{}” in this session only",
+                                            recording.name
+                                        ),
+                                        true,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.macro_record_stop_click();
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                    if panel.macros_section == 0 {
+                        if let Some(Err(e)) = &panel.macros_state {
+                            body = body.child(div().child(e.clone()));
+                        }
+                        if let Some(state) = state {
+                            let page = nav_clamped_page(
+                                panel.macros_page,
+                                state.macros.len(),
+                                MACROS_PAGE_ROWS,
+                            );
+                            let mut list = div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().child(format!(
+                                    "In this session only ({}):",
+                                    state.macros.len()
+                                )));
+                            if state.macros.is_empty() {
+                                list = list.child(
+                                    div().text_color(rgb(palette::TEXT_DIM)).child(
+                                        "No macros yet — record one, or define \
+                                         one from preset steps, in Record & \
+                                         create.",
+                                    ),
+                                );
+                            }
+                            for (offset, row) in state
+                                .macros
+                                .iter()
+                                .skip(page * MACROS_PAGE_ROWS)
+                                .take(MACROS_PAGE_ROWS)
+                                .enumerate()
+                            {
+                                let index = page * MACROS_PAGE_ROWS + offset;
+                                let run_row = row.clone();
+                                let delete_row = row.clone();
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().child(macro_row_label(row)))
+                                        .child(
+                                            entry(
+                                                format!("macros-{index}-run"),
+                                                "Run".to_string(),
+                                                match &row.blocked {
+                                                    Some(blocked) => format!(
+                                                        "“{}” will not run from the panel: {blocked}",
+                                                        row.name
+                                                    ),
+                                                    None if recording.is_some() => {
+                                                        "Stop the recording before running a macro"
+                                                            .to_string()
+                                                    }
+                                                    None => format!(
+                                                        "Run “{}” at the selection — landed edits undo as their commands; navigation and no-op steps book no undo entry",
+                                                        row.name
+                                                    ),
+                                                },
+                                                row.blocked.is_none()
+                                                    && recording.is_none(),
+                                            )
+                                            .on_click(cx.listener(
+                                                move |s, _, window, cx| {
+                                                    s.macro_run_click(run_row.clone());
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
+                                        .child(
+                                            entry(
+                                                format!("macros-{index}-delete"),
+                                                "Delete".to_string(),
+                                                format!(
+                                                    "Delete “{}” from this session — it lives in no file, and there is no undo for it",
+                                                    row.name
+                                                ),
+                                                true,
+                                            )
+                                            .on_click(cx.listener(
+                                                move |s, _, window, cx| {
+                                                    s.macro_delete_click(
+                                                        delete_row.clone(),
+                                                    );
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        ),
+                                );
+                            }
+                            if state.macros.len() > MACROS_PAGE_ROWS {
+                                let (first, last) = nav_page_range(
+                                    page,
+                                    state.macros.len(),
+                                    MACROS_PAGE_ROWS,
+                                );
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            entry(
+                                                "macros-prev".to_string(),
+                                                "Previous".to_string(),
+                                                "Previous page of macros (PageUp / PageDown)"
+                                                    .to_string(),
+                                                page > 0,
+                                            )
+                                            .on_click(cx.listener(|s, _, window, cx| {
+                                                s.macros_page_click(-1);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        )
+                                        .child(
+                                            div().text_color(rgb(palette::TEXT_DIM)).child(
+                                                format!(
+                                                    "{first}–{last} of {} (page {} of {})",
+                                                    state.macros.len(),
+                                                    page + 1,
+                                                    nav_page_count(
+                                                        state.macros.len(),
+                                                        MACROS_PAGE_ROWS
+                                                    )
+                                                ),
+                                            ),
+                                        )
+                                        .child(
+                                            entry(
+                                                "macros-next".to_string(),
+                                                "Next".to_string(),
+                                                "Next page of macros (PageUp / PageDown)"
+                                                    .to_string(),
+                                                page + 1
+                                                    < nav_page_count(
+                                                        state.macros.len(),
+                                                        MACROS_PAGE_ROWS,
+                                                    ),
+                                            )
+                                            .on_click(cx.listener(|s, _, window, cx| {
+                                                s.macros_page_click(1);
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            })),
+                                        ),
+                                );
+                            }
+                            body = body.child(list);
+                        }
+                    } else {
+                        let name_row = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child("Name:"))
+                            .child(
+                                field_el(
+                                    &panel.macro_name,
+                                    "Macro name",
+                                    panel.field == LinksField::MacroName,
+                                    "macro-name-field",
+                                    240.0,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::MacroName;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                entry(
+                                    "macros-record-start".to_string(),
+                                    "Record".to_string(),
+                                    "Start recording under the typed name — close the panel, edit, then Stop recording to save it in this session only"
+                                        .to_string(),
+                                    recording.is_none(),
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.macro_record_start_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            );
+                        body = body.child(name_row);
+                        let mut palette_row = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child("Preset steps:"));
+                        for preset in MacroPreset::ALL {
+                            palette_row = palette_row.child(
+                                entry(
+                                    format!(
+                                        "macros-preset-{}",
+                                        preset.label().to_lowercase().replace(' ', "-")
+                                    ),
+                                    format!("+ {}", preset.label()),
+                                    format!(
+                                        "Add a {} step to the macro being defined",
+                                        preset.label()
+                                    ),
+                                    true,
+                                )
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    s.macro_preset_click(preset);
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            );
+                        }
+                        body = body.child(palette_row);
+                        let draft = if panel.macro_draft.is_empty() {
+                            "No preset steps yet — add Bold, Italic, Underline, \
+                             or an alignment above, then Create macro (Enter \
+                             in the name field)."
+                                .to_string()
+                        } else {
+                            format!(
+                                "Steps: {}",
+                                panel
+                                    .macro_draft
+                                    .iter()
+                                    .map(|step| step.label())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        };
+                        body = body.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .flex_wrap()
+                                .items_center()
+                                .gap_2()
+                                .child(div().child(draft))
+                                .child(
+                                    entry(
+                                        "macros-draft-clear".to_string(),
+                                        "Clear steps".to_string(),
+                                        "Clear the preset steps".to_string(),
+                                        !panel.macro_draft.is_empty(),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.macro_draft_clear_click();
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    entry(
+                                        "macros-define".to_string(),
+                                        "Create macro".to_string(),
+                                        "Define the typed name over the preset steps, in this session only (Enter in the name field)"
+                                            .to_string(),
+                                        !panel.macro_draft.is_empty(),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.macro_define_click();
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
+                    body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                        "Macros live in this session only — in no document, \
+                         in no preferences file, gone when the session \
+                         ends, and a macro in a document file (VBA) never \
+                         runs here. Record captures the editing, caret, \
+                         and selection commands you run until Stop \
+                         recording saves them under the name; a command \
+                         that fails is captured too and fails again on \
+                         Run. Create defines from the preset steps only — \
+                         Bold, Italic, Underline, and the alignments, the \
+                         toggle buttons themselves, so running a macro \
+                         twice toggles back; there is no arbitrary \
+                         command or JSON to paste. Run replays the steps \
+                         in order at the selection — edits landed undo \
+                         as the commands they were, navigation and \
+                         no-op steps book no undo entry — and refuses \
+                         whole, before any step, a macro carrying an \
+                         unknown or dangerous command (file, tools, \
+                         undo, protection, macro commands themselves), \
+                         a password or path-backed parameter (a step \
+                         that reads or writes a file by a recorded \
+                         path, so a changed file is never reread), or \
+                         more steps or parameters than the panel runs; \
+                         a protected document refuses a macro with an \
+                         editing step whole. Saving over a name replaces \
+                         the macro standing there. Tab stays in the name \
+                         field in Record & create; Enter there creates \
+                         from the preset steps and submits nothing from \
+                         the list; PageUp / PageDown page the list.",
+                    ))
+                }
                 LinksMode::Compare => {
                     // Compare & versions (batch 36):
                     // session version snapshots with
@@ -22795,6 +23796,9 @@ LinksMode::AutoCorrect => {
                     .child(toggle("AutoCorrect", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::AutoCorrect), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::AutoCorrect, window, cx);
                     })))
+                    .child(toggle("Macros", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Macros), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Macros, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -23382,6 +24386,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH39"),
         env_flag_named("WC_DEMO_BATCH40"),
         env_flag_named("WC_DEMO_BATCH41"),
+        env_flag_named("WC_DEMO_BATCH43"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -24667,7 +25672,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -24676,7 +25681,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -24685,7 +25690,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -24694,7 +25699,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -24730,13 +25735,14 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -24772,13 +25778,14 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -24814,13 +25821,14 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -24856,13 +25864,14 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -24898,6 +25907,7 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             })
         );
     }
@@ -25002,6 +26012,7 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -25053,6 +26064,7 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -25142,6 +26154,7 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -25555,6 +26568,7 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             },
         );
         assert_eq!(
@@ -26489,7 +27503,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -26525,6 +27539,7 @@ mod tests {
                 batch39: false,
                 batch40: false,
                 batch41: false,
+                batch43: false,
             })
         );
     }
@@ -26976,7 +27991,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -27012,7 +28027,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -27390,7 +28405,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -27829,7 +28844,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -28129,7 +29144,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -28283,7 +29298,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -28501,7 +29516,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -29004,7 +30019,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -29247,7 +30262,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -29477,7 +30492,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -29642,7 +30657,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -29819,7 +30834,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -29997,7 +31012,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -30162,7 +31177,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -30389,7 +31404,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -30524,7 +31539,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -30664,7 +31679,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false, false, false, false, false,
+            false, true, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -30810,7 +31825,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false, false, false, false, false,
+            false, false, true, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -31160,7 +32175,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false, false, false, false, false,
+            false, false, false, true, false, false, false, false, false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -31511,7 +32526,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false, false, false, false, false,
+            false, false, false, false, true, false, false, false, false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -31686,7 +32701,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false, false, false, false, false,
+            false, false, false, false, false, true, false, false, false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -31934,7 +32949,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true, false, false, false, false,
+            false, false, false, false, false, false, true, false, false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -32089,7 +33104,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, true, false, false, false,
+            false, false, false, false, false, false, false, true, false, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -32264,7 +33279,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, true, false, false,
+            false, false, false, false, false, false, false, false, true, false, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -32464,7 +33479,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, true, false,
+            false, false, false, false, false, false, false, false, false, true, false, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -32825,7 +33840,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false, true,
+            false, false, false, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch41 fixture");
         assert!(fixture.batch41);
@@ -33697,5 +34712,336 @@ mod tests {
                 .any(|row| row.word == "xyz." && !row.built_in),
             "deliberate Enter in Exceptions adds the exception"
         );
+    }
+    #[test]
+    fn batch43_macros_heading_and_labels() {
+        let mut doc = DocumentView::sample();
+        doc.define_macro("Emphasis", &[MacroPreset::Bold, MacroPreset::AlignCenter])
+            .unwrap();
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::Macros);
+        let standing = PreferencesPersistence::SessionOnly {
+            reason: "test".into(),
+        }
+        .standing(&Preferences::default());
+        let heading = links_heading(&panel, false, &standing);
+        assert_eq!(
+            heading,
+            "Macros — 1 in this session only, in no document or \
+             preferences file"
+        );
+        // Recording stands in the heading with
+        // its captured count.
+        doc.start_recording_macro("Greeting").unwrap();
+        panel = LinksPanel::capture(&mut doc, LinksMode::Macros);
+        let heading = links_heading(&panel, false, &standing);
+        assert!(
+            heading.contains("recording “Greeting” (0 steps captured)"),
+            "{heading}"
+        );
+        doc.stop_recording_macro().unwrap();
+        // Row labels name steps by command id
+        // only — parameters never paint — and
+        // state a run refusal where one stands.
+        let state = doc.macros_state().unwrap();
+        let emphasis = state
+            .macros
+            .iter()
+            .find(|row| row.name == "Emphasis")
+            .unwrap();
+        assert_eq!(
+            macro_row_label(emphasis),
+            "Emphasis · 2 steps · format.bold, para.alignCenter"
+        );
+        assert_eq!(
+            macro_row_label(&MacroRow {
+                name: String::new(),
+                steps: Vec::new(),
+                blocked: Some("step 1 (edit.undo) is refused".into()),
+            }),
+            "(unnamed) · 0 steps · will not run: step 1 (edit.undo) is refused"
+        );
+        panel.macros_state = Some(Err("macros refused".into()));
+        assert_eq!(
+            links_heading(&panel, false, &standing),
+            "Macros — macro list unavailable: macros refused"
+        );
+        assert_eq!(control_spec("Macros").0, "Macros panel");
+        assert_eq!(control_spec("Macros").2, Some("Alt+F8"));
+    }
+
+    #[test]
+    fn batch43_fixture_arms_macros_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch43 fixture");
+        assert!(fixture.batch43);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.macros_state().unwrap();
+        assert_eq!(state.macros.len(), 2);
+        let emphasis = state
+            .macros
+            .iter()
+            .find(|row| row.name == "Emphasis")
+            .expect("preset macro stands");
+        assert_eq!(emphasis.steps.len(), 2);
+        let greeting = state
+            .macros
+            .iter()
+            .find(|row| row.name == "Greeting")
+            .expect("recorded macro stands");
+        assert_eq!(greeting.steps.len(), 2);
+        assert_eq!(state.recording, None);
+    }
+
+    /// Batch 43 macros through real GPUI
+    /// dispatch: the fixture panel runs a
+    /// preset macro, defines one from the
+    /// palette, records one across a panel
+    /// close, deletes one, a stale act
+    /// refuses, Reload recovers, and the
+    /// toolbar toggle closes and reopens it.
+    #[gpui::test]
+    fn gpui_dispatch_macros_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch43: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("macros-reload").is_some(),
+            "fixture opens the macros panel"
+        );
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.macros_state.clone())
+                    .expect("macros captured")
+                    .expect("macros stand")
+            })
+        };
+        assert_eq!(state(cx).macros.len(), 2);
+        assert_eq!(state(cx).macros[0].name, "Emphasis");
+
+        // Run the preset macro; the status
+        // states the undo semantics exactly.
+        click(cx, "macros-0-run");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Ran macro “Emphasis”"), "{status}");
+        assert!(
+            status.contains("navigation and no-op steps book no undo entry"),
+            "{status}"
+        );
+
+        // Define one from the palette in
+        // Record & create.
+        click(cx, "macros-section-create");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().macro_name = TextField::new("Shout".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "macros-preset-bold");
+        click(cx, "macros-preset-italic");
+        click(cx, "macros-define");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Defined macro “Shout”"), "{status}");
+        assert!(status.contains("in this session only"), "{status}");
+        assert!(
+            state(cx)
+                .macros
+                .iter()
+                .any(|row| row.name == "Shout" && row.steps.len() == 2),
+            "defined macro stands"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().unwrap();
+                panel.macro_name.text.is_empty() && panel.macro_draft.is_empty()
+            }),
+            "name and draft clear on success"
+        );
+
+        // Record one across a panel close:
+        // start, close, edit, reopen, stop
+        // from the recording banner.
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().macro_name = TextField::new("Typed".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "macros-record-start");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Recording macro “Typed”"), "{status}");
+        click(cx, "toolbar-Macros");
+        assert!(
+            cx.debug_bounds("macros-reload").is_none(),
+            "toolbar toggle closes the panel while recording"
+        );
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().insert_text("Recorded. ").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Macros");
+        assert!(
+            cx.debug_bounds("macros-record-stop").is_some(),
+            "the recording banner paints on reopen"
+        );
+        click(cx, "macros-record-stop");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Saved macro “Typed”"), "{status}");
+        assert!(
+            state(cx)
+                .macros
+                .iter()
+                .any(|row| row.name == "Typed" && row.steps.len() == 1),
+            "recorded macro stands with its captured step"
+        );
+
+        // Delete Shout from its row.
+        click(cx, "macros-section-list");
+        let index = state(cx)
+            .macros
+            .iter()
+            .position(|row| row.name == "Shout")
+            .unwrap();
+        click(cx, &format!("macros-{index}-delete"));
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("Deleted macro “Shout”"), "{status}");
+        assert!(!state(cx).macros.iter().any(|row| row.name == "Shout"));
+
+        // Stale panel: an act refuses and
+        // changes nothing; Reload recovers
+        // without the pin.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.macros_section_click(1));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale section switch refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "macros-reload");
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.contains("in this session only"), "{status}");
+        click(cx, "macros-section-create");
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().unwrap().macros_section
+            }),
+            1,
+            "Reload recovered the panel"
+        );
+
+        // The toolbar toggle closes and
+        // reopens it.
+        click(cx, "toolbar-Macros");
+        assert!(
+            cx.debug_bounds("macros-reload").is_none(),
+            "toolbar toggle closes the panel"
+        );
+        click(cx, "toolbar-Macros");
+        assert!(
+            cx.debug_bounds("macros-reload").is_some(),
+            "toolbar toggle reopens the macros panel"
+        );
+    }
+
+    /// Batch 43 hidden-section field: the
+    /// name field paints only in Record &
+    /// create, so Enter, Tab, typing, and
+    /// Backspace in the list section submit
+    /// and edit nothing — the draft stands
+    /// until Enter in the section that
+    /// paints it defines deliberately.
+    #[gpui::test]
+    fn gpui_dispatch_macros_hidden_name_field_stays_inert(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch43: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let draft = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().unwrap();
+                (
+                    panel.macros_section,
+                    panel.field,
+                    panel.macro_name.text.clone(),
+                    panel.macro_draft.len(),
+                    panel
+                        .macros_state
+                        .as_ref()
+                        .and_then(|state| state.as_ref().ok())
+                        .map_or(0, |state| state.macros.len()),
+                )
+            })
+        };
+        // A name and preset draft standing,
+        // then back to the list section with
+        // the hidden field forced active:
+        // dispatch gates on the visible
+        // section besides the parking.
+        click(cx, "macros-section-create");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.macro_name = TextField::new("Draft".into());
+            panel.macro_draft = vec![MacroPreset::Bold];
+            panel.field = LinksField::MacroName;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "macros-section-list");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().field = LinksField::MacroName;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for keys in ["enter", "tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            draft(cx),
+            (0, LinksField::MacroName, "Draft".into(), 1, 2),
+            "Enter/Tab/typing in the list left the draft alone and defined nothing"
+        );
+        // Back in Record & create, Enter
+        // defines the standing draft
+        // deliberately.
+        click(cx, "macros-section-create");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(draft(cx).4, 3, "deliberate Enter defines the macro");
     }
 }

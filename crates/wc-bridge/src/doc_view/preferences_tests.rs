@@ -898,3 +898,159 @@ fn unreadable_subrecords_refuse_and_stand() {
     assert_eq!(std::fs::read_to_string(&path).unwrap(), damaged);
     assert_no_tmp_beside(&path);
 }
+
+#[test]
+fn legacy_units_migrate_into_the_session_and_stand_until_superseded() {
+    // Batch 43 (Dot PR #59 P3): retention
+    // alone left a standing legacy choice
+    // honoured nowhere — the file kept
+    // `units` while the session followed
+    // the region. The engine states the
+    // migration: an older value other than
+    // inches, the old default, carries
+    // over on load.
+    let dir = TempDir::new("legacy-units");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"units": "centimeters"}"#).unwrap();
+    let PreferencesLoad::Loaded(mut prefs) = load_preferences(&path) else {
+        panic!("a legacy units record loads");
+    };
+    assert_eq!(
+        serde_json::to_value(&prefs).unwrap()["measurementUnits"],
+        serde_json::json!("centimeters"),
+        "the legacy choice stands in the session, not only in the file"
+    );
+
+    // A save that does not move measurement
+    // units retains the legacy key exactly
+    // and writes no new key: migration is
+    // a load-time carry-over, not a rewrite
+    // of a record the session did not move.
+    prefs.autocorrect.smart_quotes = false;
+    save_preferences(&path, &prefs).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(standing["units"], serde_json::json!("centimeters"));
+    assert!(
+        !standing.contains_key("measurementUnits"),
+        "an unmoved session writes no measurementUnits: {standing:?}"
+    );
+    let PreferencesLoad::Loaded(reloaded) = load_preferences(&path) else {
+        panic!("the retained legacy record loads back");
+    };
+    assert_eq!(reloaded, prefs, "and migrates the same way again");
+
+    // Setting measurement units supersedes
+    // the legacy key: the new key stands,
+    // the old one goes.
+    let mut moved = prefs.clone();
+    moved.units =
+        serde_json::from_value::<Preferences>(serde_json::json!({ "measurementUnits": "points" }))
+            .unwrap()
+            .units;
+    save_preferences(&path, &moved).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(standing["measurementUnits"], serde_json::json!("points"));
+    assert!(
+        !standing.contains_key("units"),
+        "the superseded legacy key goes: {standing:?}"
+    );
+
+    // Choosing follow-the-region supersedes
+    // it too: null in the new key, no
+    // legacy key left to migrate back.
+    std::fs::write(&path, r#"{"units": "centimeters"}"#).unwrap();
+    let PreferencesLoad::Loaded(mut auto) = load_preferences(&path) else {
+        panic!("the legacy record loads again");
+    };
+    auto.units = None;
+    save_preferences(&path, &auto).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(standing["measurementUnits"], serde_json::Value::Null);
+    assert!(!standing.contains_key("units"), "{standing:?}");
+    let PreferencesLoad::Loaded(reloaded) = load_preferences(&path) else {
+        panic!("the superseding record loads back");
+    };
+    assert_eq!(reloaded.units, None, "nothing migrates back");
+    assert_no_tmp_beside(&path);
+}
+
+#[test]
+fn legacy_inches_and_unreadable_units_migrate_nothing() {
+    let dir = TempDir::new("legacy-units-inches");
+    let path = dir.preferences();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+
+    // Inches was the old default, not a
+    // choice: it projects as follow the
+    // region, exactly as the engine's
+    // record states, and stands retained
+    // until measurement units are set.
+    std::fs::write(&path, r#"{"units": "inches"}"#).unwrap();
+    let PreferencesLoad::Loaded(mut prefs) = load_preferences(&path) else {
+        panic!("a legacy inches record loads");
+    };
+    assert_eq!(prefs.units, None, "the old default is no choice");
+    prefs.autocorrect.smart_quotes = false;
+    save_preferences(&path, &prefs).unwrap();
+    assert_eq!(standing_object(&path)["units"], serde_json::json!("inches"));
+
+    // A legacy value this version cannot
+    // read migrates nothing, refuses
+    // nothing, and stands retained the
+    // same way — until measurement units
+    // are set, which supersede it.
+    std::fs::write(&path, r#"{"units": "furlongs"}"#).unwrap();
+    let PreferencesLoad::Loaded(mut prefs) = load_preferences(&path) else {
+        panic!("an unreadable legacy value still loads the record");
+    };
+    assert_eq!(prefs.units, None);
+    prefs.autocorrect.smart_quotes = false;
+    save_preferences(&path, &prefs).unwrap();
+    assert_eq!(
+        standing_object(&path)["units"],
+        serde_json::json!("furlongs"),
+        "the unreadable legacy value stands retained"
+    );
+    prefs.units = serde_json::from_value::<Preferences>(
+        serde_json::json!({ "measurementUnits": "millimeters" }),
+    )
+    .unwrap()
+    .units;
+    save_preferences(&path, &prefs).unwrap();
+    let standing = standing_object(&path);
+    assert_eq!(
+        standing["measurementUnits"],
+        serde_json::json!("millimeters")
+    );
+    assert!(!standing.contains_key("units"), "{standing:?}");
+
+    // A record carrying the new key is the
+    // newer record: the legacy key beside
+    // it migrates nothing, null included.
+    std::fs::write(
+        &path,
+        r#"{"units": "centimeters", "measurementUnits": null}"#,
+    )
+    .unwrap();
+    let PreferencesLoad::Loaded(prefs) = load_preferences(&path) else {
+        panic!("a newer record with a legacy key loads");
+    };
+    assert_eq!(
+        prefs.units, None,
+        "the new key's follow-the-region stands over the legacy key"
+    );
+    std::fs::write(
+        &path,
+        r#"{"units": "centimeters", "measurementUnits": "picas"}"#,
+    )
+    .unwrap();
+    let PreferencesLoad::Loaded(prefs) = load_preferences(&path) else {
+        panic!("a newer record with a legacy key loads");
+    };
+    assert_eq!(
+        serde_json::to_value(&prefs).unwrap()["measurementUnits"],
+        serde_json::json!("picas")
+    );
+    assert_no_tmp_beside(&path);
+}

@@ -94,8 +94,26 @@ persistence yet.
   object is pure defaults, a sparse record
   defaults the rest and only gains keys the
   session actually moves, and the legacy
-  `units` key stands until measurement units
-  are set. "Saved" in the heading means the
+  `units` key migrates as the engine states
+  it (batch 43): an older value other than
+  inches — the old default, not a choice —
+  carries over into the session as
+  `measurementUnits` on load when the record
+  carries no `measurementUnits` of its own,
+  so the standing choice is honoured rather
+  than merely retained in the file while the
+  session follows the region. Inches itself
+  projects as follow the region, a legacy
+  value this version cannot read migrates
+  nothing, and a record carrying
+  `measurementUnits` (null included) is the
+  newer record the legacy key beside it
+  cannot override. The raw legacy key stands
+  in the file — a save that does not move
+  measurement units retains it and writes no
+  new key — until measurement units are
+  actually set (a unit, or follow the
+  region), which supersede and remove it. "Saved" in the heading means the
   known preferences stand in the file as
   verified — preserved unknown content
   beside them does not change that claim,
