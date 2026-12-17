@@ -1243,12 +1243,15 @@ fn mixed_lists_recompute_when_a_corrected_entry_wraps() {
     // to a second.
     let mut name = String::new();
     for pad in 0..90 {
-        let candidate = format!("Authority{}vCase", "A".repeat(pad));
+        let candidate = format!("Authority v. Case{}", "x".repeat(pad));
         let mut standing = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1")));
         let one_line = block_y(&mut standing, 2) - block_y(&mut standing, 1);
+        // The figure entry below is one line; its height
+        // is the single-line baseline for this layout.
+        let baseline = block_y(&mut standing, 4) - block_y(&mut standing, 3);
         let mut wrapped = build(&candidate, 1, 0.0, Some(format!("{candidate}\t1, 2")));
         let two_lines = block_y(&mut wrapped, 2) - block_y(&mut wrapped, 1);
-        if one_line < 30.0 && two_lines > one_line + 8.0 {
+        if one_line <= baseline + 2.0 && two_lines > one_line + 8.0 {
             name = candidate;
             break;
         }
