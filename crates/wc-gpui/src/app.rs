@@ -34222,7 +34222,7 @@ mod tests {
         let heading = links_heading(&panel, false, &awaiting);
         assert!(heading.contains("nothing saved yet"), "{heading}");
         assert!(
-            heading.contains("will save to preferences when changed"),
+            heading.contains("will save to preferences on the next preference or panel change"),
             "{heading}"
         );
         assert!(!heading.contains("options saved"), "{heading}");
