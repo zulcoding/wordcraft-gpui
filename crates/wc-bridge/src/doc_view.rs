@@ -5619,7 +5619,7 @@ impl DocumentView {
                         .and_then(|end| {
                             paths[end + 1..]
                                 .iter()
-                                .find(|path| !inside_entries(*path, 0))
+                                .find(|path| !inside_entries(path, 0))
                         });
                     return match after {
                         Some(path) => Ok(Pos {
