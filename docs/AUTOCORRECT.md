@@ -136,16 +136,23 @@ and exceptions survive a restart.
   changes the options saves the whole
   preferences record atomically, and the
   status states whether it actually
-  persisted. A damaged or non-regular
-  preferences file — at startup or appearing
-  after launch — is named and never
-  overwritten, the save refusing at commit
-  time with the standing bytes preserved; a
-  failed save leaves the change standing in
-  the session, stated as not saved, and
-  fixing or removing the file and changing
-  an option again recovers without a
-  restart. See `docs/PREFERENCES.md`.
+  persisted. A damaged, unrecognized, or
+  non-regular preferences file — at startup
+  or appearing after launch — is named and
+  never overwritten, the save refusing at
+  commit time with the standing bytes
+  preserved; unknown or newer content in a
+  recognized record (a preference this
+  version does not know, a damaged field the
+  act did not touch) is preserved by the
+  save instead of being projected away, and
+  a change that would replace an unreadable
+  value refuses by field name. A failed save
+  leaves the change standing in the session,
+  stated as not saved, and fixing or
+  removing the file and changing an option
+  again recovers without a restart. See
+  `docs/PREFERENCES.md`.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH41=1` scripts a custom entry
   (`wc` → `WordCraft`) and exception

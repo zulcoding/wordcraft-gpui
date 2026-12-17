@@ -51,10 +51,68 @@ persistence yet.
   after an AutoCorrect change drops no other
   preference standing in the session. The
   AutoCorrect lists pass the engine's own
-  `cleaned()` validation on load, restore,
-  and save, so duplicate, overlong, or
+  `cleaned()` validation on load and
+  restore, so duplicate, overlong, or
   unbounded saved entries cannot enter the
-  session.
+  session; a list an act changes is written
+  cleaned, while a list the session did not
+  touch stands in the file as it was (next
+  bullet) and cleans again on the next load.
+- **Unknown, newer, and damaged content is
+  preserved, never projected away.** The
+  engine's reader is lenient — it defaults
+  what it cannot represent — so the frontend
+  keeps the raw JSON object beside the
+  preferences it projects from it, and a
+  save merges the session record over that
+  raw object node by node. A preference a
+  newer version added (top-level, or nested
+  inside AutoCorrect, markup, or marks), a
+  newer value of a known field, and a
+  damaged sub-value all survive an
+  AutoCorrect toggle untouched, as long as
+  the session did not change that very node;
+  the known preferences the session did
+  change save. A damaged AutoCorrect field
+  defaults for the session alone — the
+  recoverable options, entries, and
+  exceptions beside it still load — and its
+  raw value stands preserved in the file.
+  The one refusal: a change that would
+  replace a value this version cannot read
+  at all (adding an entry while the saved
+  entries stand damaged, toggling while the
+  whole AutoCorrect sub-record stands
+  unreadable) refuses the save, names the
+  field, and preserves the file; fix or
+  remove it and change an option to save
+  again. A record whose known fields cannot
+  be parsed at all (a newer markup value, a
+  wrong-typed option) likewise refuses whole
+  rather than partially projecting over it.
+  Legacy records keep working: an empty
+  object is pure defaults, a sparse record
+  defaults the rest and only gains keys the
+  session actually moves, and the legacy
+  `units` key stands until measurement units
+  are set. "Saved" in the heading means the
+  known preferences stand in the file as
+  verified — preserved unknown content
+  beside them does not change that claim,
+  and the read-back after a save verifies
+  the merged record, unknown content
+  included.
+- **An unrecognized object is refused.** A
+  non-empty JSON object holding no
+  recognized preference at all does not look
+  like a preferences record: it is named
+  unusable at startup and refused at save
+  time, bytes preserved, so a misconfigured
+  `WC_PREFERENCES` path cannot have another
+  program's JSON accepted as defaults and
+  then replaced. A record with at least one
+  recognized preference plus unknown content
+  is the opposite case and merges as above.
 - **Atomic save after each AutoCorrect act
   that changes preferences** — an option
   toggle, an entry add/delete, an exception
@@ -125,17 +183,21 @@ persistence yet.
   modification time) confirmed unchanged
   right before renaming, re-checking a
   bounded few times if it keeps changing.
-  An unusable target refuses the save, the
-  act stands in the session, the status says
-  not saved with the reason, and the standing
-  bytes are preserved for repair; fixing or
-  removing the file and changing an option
-  again is the explicit recovery. A usable
-  record another writer saved meanwhile is
-  replaced: concurrent valid saves resolve
-  last-writer-wins by atomic rename, never
-  torn and never merged. The one window no
-  portable rename can close — a swap between
+  An unusable or unrecognized target refuses
+  the save, the act stands in the session,
+  the status says not saved with the reason,
+  and the standing bytes are preserved for
+  repair; fixing or removing the file and
+  changing an option again is the explicit
+  recovery. A usable record another writer
+  saved meanwhile is read as the merge
+  baseline at commit time, so its unknown or
+  damaged content is preserved exactly as if
+  it had stood since startup, while the
+  known preferences resolve last-writer-wins
+  by atomic rename, never torn. The one
+  window no portable rename can close — a
+  swap between
   the final identity confirmation and the
   rename itself — is that same last-writer
   race narrowed to an instant; it cannot
@@ -181,7 +243,10 @@ persistence yet.
   AutoCorrect, no per-document preferences,
   and no sync between machines or running
   instances: two instances saving at once
-  resolve last-writer-wins by atomic rename,
-  never a torn file, but also never a merge.
+  resolve last-writer-wins for the known
+  preferences by atomic rename, never a torn
+  file; the merge over the standing record
+  preserves unknown content, it does not
+  reconcile two sessions' known changes.
 - Alpha HOLD #6 (real display/GPU) and #11
   (IME) unchanged.
