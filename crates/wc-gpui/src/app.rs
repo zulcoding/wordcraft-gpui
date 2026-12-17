@@ -25724,7 +25724,7 @@ mod tests {
         // document, until Apply.
         let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
         click(cx, "props-title-field");
-        cx.simulate_keystrokes(" X");
+        cx.simulate_keystrokes("X");
         cx.run_until_parked();
         assert_eq!(
             view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
@@ -25753,7 +25753,7 @@ mod tests {
                 .borrow()
                 .document_properties()
                 .title),
-            "Properties panel fixture X"
+            "Properties panel fixtureX"
         );
 
         // Edit the first custom row and set it.
@@ -25803,7 +25803,7 @@ mod tests {
         // Apply refuses and changes nothing; Reload
         // recovers and discards the typed edit.
         click(cx, "props-title-field");
-        cx.simulate_keystrokes(" Y");
+        cx.simulate_keystrokes("Y");
         cx.run_until_parked();
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
@@ -25823,7 +25823,7 @@ mod tests {
                 .borrow()
                 .document_properties()
                 .title),
-            "Properties panel fixture X",
+            "Properties panel fixtureX",
             "stale apply changes nothing"
         );
         click(cx, "props-reload");
@@ -25835,7 +25835,7 @@ mod tests {
         );
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.as_ref().is_some_and(
-                |panel| panel.prop_title.text == "Properties panel fixture X"
+                |panel| panel.prop_title.text == "Properties panel fixtureX"
             )),
             "reload discards the typed edit"
         );
