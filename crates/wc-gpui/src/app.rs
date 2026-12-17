@@ -17755,16 +17755,18 @@ mod tests {
         assert_eq!(
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
-            false),
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
+            ),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
         assert_eq!(
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false, false, false
-            false),
+                false, false, false, false, false, false, false, false, false, false, false, false,
+                false
+            ),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
@@ -17772,8 +17774,8 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            false),
+                false, false
+            ),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
@@ -17781,8 +17783,8 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            false),
+                false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
@@ -17814,8 +17816,8 @@ mod tests {
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            false),
+                false, false
+            ),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
@@ -17847,8 +17849,8 @@ mod tests {
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            false),
+                false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -17880,8 +17882,8 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            false),
+                false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -17913,8 +17915,8 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            false),
+                false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -18036,7 +18038,6 @@ mod tests {
                 batch31: false,
                 batch32: false,
             },
-            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -18079,7 +18080,6 @@ mod tests {
                 batch31: false,
                 batch32: false,
             },
-            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -18160,7 +18160,6 @@ mod tests {
                 batch31: false,
                 batch32: false,
             },
-            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -18565,7 +18564,6 @@ mod tests {
                 batch31: false,
                 batch32: false,
             },
-            false,
         );
         assert_eq!(
             doc.table_state(),
@@ -19499,8 +19497,8 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false
-            false),
+                false, false
+            ),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
