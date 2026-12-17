@@ -67,8 +67,10 @@ states exactly where each result stands.
   comments, headers and footers, text boxes, and
   fields are not compared by the engine yet, so
   the panel names them in its note instead of
-  offering checkboxes that change nothing.
-  Character level falls back to word level in
+  offering checkboxes that change nothing. The
+  footnotes toggle governs the note text; a note
+  marker present on one side only still differs in
+  the body. Character level falls back to word level in
   paragraphs over 2000 characters; when it does —
   or when a table cannot be compared cell by
   cell — the status states what was not compared.
