@@ -486,6 +486,13 @@ fn design_choices_the_panel_does_not_offer_are_refused() {
         let err = v.apply_page_color(Some(rgb)).unwrap_err();
         assert!(err.contains("nothing changed"), "{rgb:06X}: {err}");
     }
+    // A watermark text outside the gallery
+    // refuses (batch 52), case variant and
+    // free text alike.
+    for text in ["Draft", "SECRET", "", " DRAFT"] {
+        let err = v.apply_watermark(Some(text)).unwrap_err();
+        assert!(err.contains("nothing changed"), "{text:?}: {err}");
+    }
     assert_eq!(v.content_revision(), revision);
     assert!(!v.dirty());
     assert!(!v.can_undo());
@@ -506,6 +513,8 @@ fn protected_document_refuses_design_acts() {
         v.apply_page_color(None).unwrap_err(),
         v.apply_page_borders(true).unwrap_err(),
         v.apply_page_borders(false).unwrap_err(),
+        v.apply_watermark(Some("DRAFT")).unwrap_err(),
+        v.apply_watermark(None).unwrap_err(),
     ] {
         assert!(err.contains("protected"), "{err}");
     }
@@ -966,28 +975,53 @@ fn page_borders_box_draws_on_every_section_and_mixed_stands_honest() {
             .all(|(_, s)| s.page_borders.is_some()),
         "box on every section, not the caret's alone"
     );
-    // The scene draws the box: a vertical line
-    // at x=24 spanning the page height less
-    // the 24 pt inset, and its top edge.
-    let (page_w, page_h) = v.page_size(0);
-    let scene = v.scene(0).expect("first page scene");
-    assert!(
-        scene.lines().any(|line| {
-            (line.x0 - 24.0).abs() < 1.0
-                && (line.x1 - 24.0).abs() < 1.0
-                && (line.y0.min(line.y1) - 24.0).abs() < 1.0
-                && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 1.0
-        }),
-        "left page border line draws"
+    // The scene draws the box on every
+    // section's page (Dot PR #68 P3: the
+    // second section's page too, all four
+    // sides localized at the 24 pt inset —
+    // a box standing in the section record
+    // but painting only on page 0 would pass
+    // a first-page oracle alone).
+    assert!(v.page_count() >= 2, "the break made a second page");
+    let border_sides = |v: &mut DocumentView, page: usize| {
+        let (page_w, page_h) = v.page_size(page);
+        let scene = v.scene(page).expect("page scene");
+        // Tolerance 2 pt: a wider border's line
+        // centre sits half its width off the
+        // 24 pt inset (the mixed 3 pt box), and
+        // its ends overshoot by the same.
+        let vertical = |x: f32| {
+            scene.lines().any(|line| {
+                (line.x0 - x).abs() < 2.0
+                    && (line.x1 - x).abs() < 2.0
+                    && (line.y0.min(line.y1) - 24.0).abs() < 2.0
+                    && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 2.0
+            })
+        };
+        let horizontal = |y: f32| {
+            scene.lines().any(|line| {
+                (line.y0 - y).abs() < 2.0
+                    && (line.y1 - y).abs() < 2.0
+                    && (line.x0.min(line.x1) - 24.0).abs() < 2.0
+                    && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 2.0
+            })
+        };
+        (
+            vertical(24.0),
+            vertical(page_w - 24.0),
+            horizontal(24.0),
+            horizontal(page_h - 24.0),
+        )
+    };
+    assert_eq!(
+        border_sides(&mut v, 0),
+        (true, true, true, true),
+        "box lines draw on the first section's page"
     );
-    assert!(
-        scene.lines().any(|line| {
-            (line.y0 - 24.0).abs() < 1.0
-                && (line.y1 - 24.0).abs() < 1.0
-                && (line.x0.min(line.x1) - 24.0).abs() < 1.0
-                && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 1.0
-        }),
-        "top page border line draws"
+    assert_eq!(
+        border_sides(&mut v, 1),
+        (true, true, true, true),
+        "box lines draw on the second section's page"
     );
     // Standing box whole: no-op keeping redo.
     v.undo().unwrap();
@@ -1018,15 +1052,45 @@ fn page_borders_box_draws_on_every_section_and_mixed_stands_honest() {
     // undo restores it as it stood.
     assert!(v.apply_page_borders(false).unwrap());
     assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
-    let scene = v.scene(0).expect("first page scene");
-    assert!(
-        !scene
-            .lines()
-            .any(|line| (line.x0 - 24.0).abs() < 1.0 && (line.x1 - 24.0).abs() < 1.0),
-        "no page border line after None"
+    // None clears the lines on both sections'
+    // pages, not the first alone (P3).
+    assert_eq!(
+        border_sides(&mut v, 0),
+        (false, false, false, false),
+        "no page border line on page 0 after None"
     );
+    assert_eq!(
+        border_sides(&mut v, 1),
+        (false, false, false, false),
+        "no page border line on the second section's page after None"
+    );
+    // Undo restores the mixed border whole:
+    // the lines paint again on both pages,
+    // the second section's at the standard
+    // width it kept.
     v.undo().unwrap();
     assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::Mixed);
+    assert_eq!(
+        border_sides(&mut v, 0),
+        (true, true, true, true),
+        "undo restores the border lines on page 0"
+    );
+    assert_eq!(
+        border_sides(&mut v, 1),
+        (true, true, true, true),
+        "undo restores the border lines on the second section's page"
+    );
+    let scene = v.scene(1).expect("second page scene");
+    assert!(
+        scene
+            .lines()
+            .any(|line| (line.x0 - 24.0).abs() < 2.0 && (line.width - 1.0).abs() < 0.01),
+        "the second section kept its 1 pt border through None and Undo"
+    );
+    // Redo removes them again, both pages.
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
+    assert_eq!(border_sides(&mut v, 1), (false, false, false, false));
 }
 
 #[test]
@@ -1042,6 +1106,7 @@ fn design_page_choices_survive_save_and_reopen() {
     assert!(v.apply_paragraph_spacing("relaxed").unwrap());
     assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
     assert!(v.apply_page_borders(true).unwrap());
+    assert!(v.apply_watermark(Some("DRAFT")).unwrap());
     v.save_to(&path).unwrap();
 
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -1049,6 +1114,256 @@ fn design_page_choices_survive_save_and_reopen() {
     assert_eq!(state.spacing_standing.as_deref(), Some("relaxed"));
     assert_eq!(state.page_color, Some(0xDE_EAF6));
     assert_eq!(state.page_borders, PageBordersStanding::Box);
+    assert_eq!(
+        state.watermark.as_ref().map(|wm| wm.text.as_str()),
+        Some("DRAFT"),
+        "the watermark stands whole on reopen"
+    );
     assert_eq!(reopened.paper_rgb(), 0xDE_EAF6);
+    let scene = reopened.scene(0).expect("reopened scene");
+    assert!(
+        matches!(
+            scene.ops.first().map(|op| &op.kind),
+            Some(crate::page_scene::OpKind::RasterSlot(slot))
+                if slot.kind == crate::page_scene::SlotKind::Watermark
+        ),
+        "the reopened watermark paints under the body"
+    );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn watermark_paints_under_the_body_and_stands_honest() {
+    // Batch 52 (engine `design.watermark`):
+    // the gallery texts stand checked where
+    // they stand, a custom text stands
+    // unmatched with its whole record, and
+    // the consumer is the page — a watermark
+    // slot under every other scene op whose
+    // raster is the engine's ink alone,
+    // transparent elsewhere, never the body
+    // text doubled or an opaque rectangle.
+    use crate::page_scene::{OpKind, SlotKind};
+    let mut v = view("Body text\nMore body");
+    let state = v.themes().unwrap();
+    assert_eq!(state.watermark, None);
+    assert_eq!(
+        state.watermarks,
+        [
+            "DRAFT",
+            "CONFIDENTIAL",
+            "DO NOT COPY",
+            "SAMPLE",
+            "ASAP",
+            "URGENT"
+        ]
+    );
+    let watermark_slot = |v: &mut DocumentView, page: usize| {
+        let scene = v.scene(page).expect("page scene");
+        match scene.ops.first().map(|op| &op.kind) {
+            Some(OpKind::RasterSlot(slot)) if slot.kind == SlotKind::Watermark => {
+                Some(slot.clone())
+            }
+            _ => None,
+        }
+    };
+    assert!(watermark_slot(&mut v, 0).is_none(), "no watermark, no slot");
+    // Remove with none standing: honest no-op.
+    let revision = v.content_revision();
+    assert!(!v.apply_watermark(None).unwrap());
+    assert_eq!(v.content_revision(), revision);
+
+    assert!(v.apply_watermark(Some("DRAFT")).unwrap());
+    let state = v.themes().unwrap();
+    let standing = state.watermark.expect("watermark stands");
+    assert_eq!(standing.text, "DRAFT");
+    assert!(
+        standing.diagonal,
+        "first watermark takes the diagonal default"
+    );
+    assert_eq!(standing.color, 0xC0_C0C0);
+    assert!(standing.semitransparent);
+    // The slot stands under everything, its
+    // rect on the page around the centre.
+    let slot = watermark_slot(&mut v, 0).expect("watermark slot at z-index 0");
+    let rect = slot.rect.expect("watermark rect");
+    let (page_w, page_h) = v.page_size(0);
+    assert!(rect.x >= 0.0 && rect.y >= 0.0);
+    assert!(rect.x + rect.w <= page_w + 0.01 && rect.y + rect.h <= page_h + 0.01);
+    assert!(
+        rect.x < page_w / 2.0
+            && rect.x + rect.w > page_w / 2.0
+            && rect.y < page_h / 2.0
+            && rect.y + rect.h > page_h / 2.0,
+        "the diagonal frame covers the page centre: {rect:?}"
+    );
+    // The slot raster is ink alone: some
+    // pixels carry the semitransparent grey,
+    // none is opaque, most are transparent,
+    // and no body-black rides along.
+    let (w, h, px) = v.slot_raster(0, &slot, 1.0).expect("watermark raster");
+    assert_eq!(px.len(), (w * h * 4) as usize);
+    let pixels: Vec<&[u8]> = px.as_chunks::<4>().0.iter().map(|p| &p[..]).collect();
+    let ink: Vec<&&[u8]> = pixels.iter().filter(|p| p[3] > 0).collect();
+    assert!(!ink.is_empty(), "watermark ink paints");
+    assert!(
+        ink.len() * 2 < pixels.len(),
+        "most of the slot is transparent: {} of {}",
+        ink.len(),
+        pixels.len()
+    );
+    let max_alpha = ink.iter().map(|p| p[3]).max().unwrap();
+    assert!(
+        max_alpha <= 90,
+        "semitransparent ink never opaque: alpha {max_alpha}"
+    );
+    assert!(
+        ink.iter()
+            .all(|p| p[0] == p[1] && p[1] == p[2] && p[0] <= p[3]),
+        "premultiplied grey ink, no body text doubled"
+    );
+    // Composited over white paper the
+    // strongest ink stands at the engine's
+    // 0.35 of #C0C0C0: about 233, never the
+    // paper and never solid grey.
+    let strongest = ink.iter().max_by_key(|p| p[3]).unwrap();
+    let over_white = f32::from(strongest[0]) + (255.0 - f32::from(strongest[3]));
+    assert!(
+        (225.0..=240.0).contains(&over_white),
+        "ink over paper: {over_white}"
+    );
+    // Fully painted hybrid: the unsupported
+    // banner never counts the watermark.
+    let scan = v.unsupported_elements();
+    assert!(scan.complete && scan.counts.is_empty(), "{scan:?}");
+
+    // Standing text whole: no-op keeping redo.
+    v.undo().unwrap();
+    assert_eq!(v.themes().unwrap().watermark, None);
+    assert!(
+        watermark_slot(&mut v, 0).is_none(),
+        "undo removes the paint"
+    );
+    assert!(!v.apply_watermark(None).unwrap());
+    assert!(v.can_redo(), "no-op Remove keeps redo");
+    v.redo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().watermark.map(|wm| wm.text),
+        Some("DRAFT".into())
+    );
+    let revision = v.content_revision();
+    assert!(!v.apply_watermark(Some("DRAFT")).unwrap());
+    assert_eq!(v.content_revision(), revision);
+
+    // An imported custom watermark stands
+    // whole and unmatched — horizontal, red,
+    // opaque — and paints as it stands.
+    v.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "Custom".into(),
+        font: "Georgia".into(),
+        color: wordcraft_engine::doc::props::Rgb(0xFF, 0x00, 0x00),
+        diagonal: false,
+        semitransparent: false,
+        size: None,
+    });
+    let state = v.themes().unwrap();
+    let standing = state.watermark.clone().expect("custom stands");
+    assert_eq!(standing.text, "Custom");
+    assert!(!standing.diagonal && !standing.semitransparent);
+    assert_eq!(standing.color, 0xFF_0000);
+    assert_eq!(standing.font, "Georgia");
+    assert!(
+        !state.watermarks.contains(&standing.text),
+        "custom text matches no button"
+    );
+    let slot = watermark_slot(&mut v, 0).expect("custom slot");
+    let rect = slot.rect.expect("custom rect");
+    assert!(
+        rect.w > rect.h * 2.0,
+        "horizontal frame stands wide, not diagonal: {rect:?}"
+    );
+    let (_, _, px) = v.slot_raster(0, &slot, 1.0).expect("custom raster");
+    assert!(
+        px.as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] > 150 && p[2] > p[1] + 50),
+        "opaque red ink paints (BGRA red channel)"
+    );
+
+    // A gallery text over it sets the text
+    // alone: horizontal, red, Georgia, and
+    // opaque all stand.
+    assert!(v.apply_watermark(Some("CONFIDENTIAL")).unwrap());
+    let standing = v.themes().unwrap().watermark.expect("stands");
+    assert_eq!(standing.text, "CONFIDENTIAL");
+    assert!(!standing.diagonal && !standing.semitransparent);
+    assert_eq!(standing.color, 0xFF_0000);
+    assert_eq!(standing.font, "Georgia");
+    // Remove, then Undo restores it whole.
+    assert!(v.apply_watermark(None).unwrap());
+    assert_eq!(v.themes().unwrap().watermark, None);
+    assert!(watermark_slot(&mut v, 0).is_none());
+    v.undo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().watermark.map(|wm| wm.text),
+        Some("CONFIDENTIAL".into())
+    );
+    assert!(watermark_slot(&mut v, 0).is_some(), "undo repaints");
+
+    // A blank text stands as stored and
+    // paints nothing, as the engine raster
+    // paints nothing for it. A fresh view:
+    // hand-mutating the standing document
+    // would not bump the paint generation,
+    // so its cached scene would answer.
+    let mut blank = view("Body text");
+    blank.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "  ".into(),
+        ..Default::default()
+    });
+    assert_eq!(
+        blank.themes().unwrap().watermark.map(|wm| wm.text),
+        Some("  ".into())
+    );
+    assert!(
+        watermark_slot(&mut blank, 0).is_none(),
+        "blank paints nothing"
+    );
+
+    // A near-tone imported watermark paints
+    // too (Dot PR #69 P2): opaque #FBFBFB on
+    // white paper differs from what stands
+    // under it by 4 per channel, and the
+    // extraction must recover that ink, not
+    // erase the mark the engine raster
+    // paints while the row shows it checked.
+    let mut near = view("Body text");
+    near.session.doc.settings.watermark = Some(wordcraft_engine::doc::Watermark {
+        text: "CONFIDENTIAL".into(),
+        font: "Georgia".into(),
+        color: wordcraft_engine::doc::props::Rgb(0xFB, 0xFB, 0xFB),
+        diagonal: false,
+        semitransparent: false,
+        size: None,
+    });
+    let slot = watermark_slot(&mut near, 0).expect("near-tone slot");
+    let (_, _, px) = near.slot_raster(0, &slot, 1.0).expect("near-tone raster");
+    let ink: Vec<&[u8; 4]> = px.as_chunks::<4>().0.iter().filter(|p| p[3] > 0).collect();
+    assert!(
+        ink.len() > 100,
+        "near-tone ink recovered, not erased: {} pixels",
+        ink.len()
+    );
+    assert!(
+        ink.iter().any(|p| p[3] > 100),
+        "opaque near-tone ink at strength"
+    );
+    // Composited over white paper the ink
+    // stands off-white, as the engine
+    // raster's 0.8 of #FBFBFB over white
+    // does — never back at paper white.
+    let strongest = ink.iter().max_by_key(|p| p[3]).unwrap();
+    let over_white = f32::from(strongest[0]) + (255.0 - f32::from(strongest[3]));
+    assert!(over_white < 254.0, "near-tone ink over paper: {over_white}");
 }

@@ -1,13 +1,14 @@
-# Themes (batches 38, 50, and 51)
+# Themes (batches 38, 50, 51, and 52)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
-Paragraph Spacing, Page Color, and Page Borders
+Paragraph Spacing, Page Color, Page Borders,
+and Watermark
 over the engine's own `design.themes` /
 `design.theme` / `design.themeColors` /
 `design.themeFonts` / `design.styleSet` /
 `design.paragraphSpacing` / `design.pageColor` /
-`design.pageBorders`. No
+`design.pageBorders` / `design.watermark`. No
 theme table is reimplemented in the bridge or
 shell — the bridge runs the pure list command,
 parses its answer strictly (a list that is not a
@@ -171,6 +172,43 @@ stands at the click.
   or imported borders check neither and say so,
   and either act replaces them whole in one undo
   step. Standing whole is a no-op keeping redo.
+- **Watermark** (batch 52): the engine
+  gallery's six texts (DRAFT, CONFIDENTIAL,
+  DO NOT COPY, SAMPLE, ASAP, URGENT) and
+  Remove, checked where that text stands (or
+  none). The row states the whole standing
+  record — text, diagonal or horizontal,
+  colour, font, semitransparent — because
+  applying a text sets the text alone: a
+  standing watermark's diagonal, colour,
+  font, and transparency stand, as the
+  engine command leaves them, and a first
+  watermark takes the engine defaults
+  (diagonal, `#C0C0C0`, semitransparent). A
+  custom or imported text stands in the row's
+  own words and matches no button; a blank
+  text stands as stored and paints nothing.
+  The standing text, and Remove with none
+  standing, are no-ops keeping redo; a real
+  act is one undo step. The consumer is the
+  page: the engine's `page_display` never
+  carries the watermark (only its raster/PDF
+  paint it), so the bridge puts one hybrid
+  raster slot under every other scene op on
+  every page — over the paper, under the
+  header and body, the engine raster's own
+  order — and the slot raster extracts the
+  watermark ink alone from the engine raster
+  (rendered with and without it, alpha solved
+  per pixel), transparent elsewhere. The
+  shape, stretch, turn, colour, and
+  transparency are exactly the engine
+  raster's; the body text is never doubled
+  and no opaque rectangle covers the paper.
+  It survives save to `.docx` and reopen,
+  pinned by test, and the unsupported-element
+  banner never counts it: it is fully painted
+  hybrid by design.
 - **Reload** (Enter) re-reads the theme state as
   it now stands. Like Recount / Look again it is
   deliberately not pin-gated — it is how a stale
@@ -188,21 +226,32 @@ stands at the click.
   Relaxed paragraph spacing, a pale yellow page
   colour painting the page, and the standard page
   border box, themes panel open with those rows
-  checked (fixture-only harness, same guards as
+  checked; `WC_DEMO_BATCH52=1` scripts the
+  DRAFT watermark painting under the body,
+  themes panel open with DRAFT checked
+  (fixture-only harness, same guards as
   every demo flag).
 
 ## Honest limits
 
 - Built-in themes only: there is no custom-theme
-  creation or import, and no watermark, effects,
+  creation or import, and no effects,
   scale-font-sizes, or set-as-default controls in
   this panel yet, even though the engine carries
   them — those are later batches, not buttons
   that pretend. Page colour offers the six tints
-  above, not a custom colour picker, and page
+  above, not a custom colour picker, page
   borders the standard box or none for the whole
   document, not per-side styles or a single
-  section. Templates and the
+  section, and the watermark the gallery texts
+  or Remove, not a custom text, orientation,
+  colour, or font picker — a custom watermark
+  an imported document carries paints as it
+  stands and keeps its record beside a gallery
+  text. Where native body glyphs antialias
+  over the watermark, their fringe blends over
+  the paper rather than the ink, a shade
+  lighter than the engine raster's. Templates and the
   styles Organizer (`tools.templates`,
   `styles.organizer`) are likewise not in this
   batch: they need a file picker and read another

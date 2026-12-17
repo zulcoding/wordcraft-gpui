@@ -779,7 +779,7 @@ mod tests {
     #[test]
     fn warm_slot_reproduces_after_paper_marks_and_squiggle_change() {
         use wc_bridge::doc_view::{DocumentView, MarkToggle, PaperChoice};
-        use wc_bridge::page_scene::Rect;
+        use wc_bridge::page_scene::{RasterSlot, Rect, SlotKind};
 
         let mut doc = DocumentView::from_document(
             wordcraft_engine::doc::Document::from_text("Teh quik brown fox jumps over"),
@@ -787,11 +787,15 @@ mod tests {
         );
         // Margin corner + first line: the corner pixel is
         // paper, the line carries spaces and squiggles.
-        let rect = Rect {
-            x: 60.0,
-            y: 60.0,
-            w: 320.0,
-            h: 40.0,
+        let rect = RasterSlot {
+            kind: SlotKind::FallbackRun,
+            rect: Some(Rect {
+                x: 60.0,
+                y: 60.0,
+                w: 320.0,
+                h: 40.0,
+            }),
+            reasons: vec![],
         };
         let mut painter = Painter::new();
         let rasterized = std::cell::Cell::new(0usize);
@@ -800,7 +804,7 @@ mod tests {
             painter
                 .slot_image(key, || {
                     rasterized.set(rasterized.get() + 1);
-                    doc.slot_raster(0, rect, 1.0)
+                    doc.slot_raster(0, &rect, 1.0)
                         .map(|(width, height, bgra)| SlotRaster {
                             width,
                             height,
