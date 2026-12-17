@@ -41,8 +41,18 @@ states exactly where each result stands.
   document as it stood, and the snapshot list
   itself stands unchanged. The row clicked is
   verified against the list as it now stands
-  before anything runs, so a stale index can never
-  restore a different version than the one shown.
+  before anything runs — by a stable snapshot id
+  and list generation the bridge stamps on each
+  row, not by index, label, and date alone: the
+  engine stamps whole seconds, so two snapshots
+  under one label in one second are twins on
+  those fields, and the fifty-cap eviction shifts
+  every index. A stale row therefore refuses
+  (Reload shows the list as it is) instead of
+  restoring the twin that slid into its place,
+  and a list changed outside the panel — cleared
+  by a new-document compare, say — stales every
+  row shown before it.
   A protected document refuses through the engine
   (restoring must not go around its protection);
   saving a snapshot only reads, so protection does

@@ -1857,8 +1857,27 @@ pub struct DocumentStatistics {
 /// session only — they are not written into the
 /// document file, and the engine keeps at most
 /// fifty, dropping the oldest past that.
+///
+/// `index` + `label` + `date` do not identify a
+/// snapshot: the engine stamps whole seconds, so
+/// two snapshots saved under one label in one
+/// second are twins on those fields, and the
+/// fifty-cap eviction shifts every index — a
+/// stale row could then match a different
+/// snapshot standing at its old index. So the
+/// bridge stamps each snapshot it watches being
+/// saved with a stable `id` (kept across reads
+/// and across the index shift an eviction makes)
+/// and the `generation` of the list it was read
+/// from (bumped whenever the list changes in a
+/// way the bridge did not itself perform, so
+/// every earlier row stands stale). Restore
+/// verifies the whole row, id and generation
+/// included, against the list as it now stands.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DocumentVersion {
+    pub id: u64,
+    pub generation: u64,
     pub index: usize,
     pub label: String,
     pub date: String,
@@ -2765,6 +2784,25 @@ pub struct DocumentView {
     /// across a reload knows its shown results came
     /// from a list that no longer stands.
     merge_recipients_generation: u64,
+    /// Version-snapshot identity (batch 36, Dot PR
+    /// #53 P2): the rows (label, date) and stable
+    /// ids of the snapshot list as last reconciled
+    /// by the bridge, in engine order. `None`
+    /// until first read, and after any change the
+    /// bridge did not itself perform (a raw
+    /// `file.versions` save/restore through `run`,
+    /// a compare that clears the list, or a read
+    /// whose rows no longer match): the next read
+    /// then re-identifies every row under a bumped
+    /// generation, so no earlier row can restore.
+    version_rows: Option<Vec<(String, String)>>,
+    version_ids: Vec<u64>,
+    next_version_id: u64,
+    versions_generation: u64,
+    /// True only while the bridge's own typed
+    /// save/restore is inside `run`, so `run` does
+    /// not treat it as an outside change above.
+    version_op_internal: bool,
 }
 
 /// What [`DocumentView::generated_scan`] found: the
@@ -2853,6 +2891,11 @@ impl DocumentView {
             change_target: None,
             merge_preview_history: HashMap::new(),
             merge_recipients_generation: 0,
+            version_rows: None,
+            version_ids: Vec::new(),
+            next_version_id: 1,
+            versions_generation: 1,
+            version_op_internal: false,
         }
     }
 
@@ -3011,13 +3054,25 @@ impl DocumentView {
     /// strictly — a missing or mistyped field, or
     /// an index out of sequence, is an error the
     /// panel shows, never a row it invents.
-    /// Reading mutates nothing.
+    /// Reading mutates nothing. Each row carries
+    /// the stable id the bridge gave that snapshot
+    /// (see [`DocumentVersion`]): ids stand across
+    /// reads while the list stands, and a list
+    /// that changed behind the bridge's back is
+    /// re-identified whole under a new generation,
+    /// so rows shown before it can no longer
+    /// restore — reload shows the list as it is.
     pub fn document_versions(&mut self) -> Result<Vec<DocumentVersion>, String> {
         let value = self.run("file.versions", serde_json::json!({}))?;
-        Self::parse_versions(&value)
+        let rows = Self::parse_version_rows(&value)?;
+        Ok(self.reconcile_versions(rows))
     }
 
-    fn parse_versions(value: &serde_json::Value) -> Result<Vec<DocumentVersion>, String> {
+    /// The engine's rows as (label, date) pairs,
+    /// strictly: the engine's own index must run
+    /// in sequence, so a row's position is its
+    /// index and nothing is taken on trust.
+    fn parse_version_rows(value: &serde_json::Value) -> Result<Vec<(String, String)>, String> {
         let rows = value
             .as_array()
             .ok_or_else(|| "engine versions answer was not a list".to_string())?;
@@ -3040,11 +3095,58 @@ impl DocumentView {
                         .map(str::to_string)
                         .ok_or_else(|| format!("engine version omitted {field}"))
                 };
-                Ok(DocumentVersion {
-                    index,
-                    label: text("label")?,
-                    date: text("date")?,
-                })
+                Ok((text("label")?, text("date")?))
+            })
+            .collect()
+    }
+
+    /// Stamp `rows` with snapshot ids. The list as
+    /// last reconciled standing unchanged keeps
+    /// its ids; anything else — first read, a
+    /// clear, a change made outside the typed
+    /// save/restore — is a new generation of rows
+    /// with fresh ids, because label+date twins
+    /// cannot prove which snapshot is which after
+    /// an unobserved shift.
+    fn reconcile_versions(&mut self, rows: Vec<(String, String)>) -> Vec<DocumentVersion> {
+        if self.version_rows.as_ref() != Some(&rows) {
+            if self.version_rows.is_some() {
+                self.versions_generation += 1;
+            }
+            self.version_ids = rows.iter().map(|_| self.fresh_version_id()).collect();
+            self.version_rows = Some(rows);
+        }
+        self.version_list()
+    }
+
+    /// Forget snapshot identity after a change the
+    /// bridge did not itself reconcile (see
+    /// `version_rows`): the next read re-identifies
+    /// every row under a bumped generation.
+    fn invalidate_versions_identity(&mut self) {
+        if self.version_rows.take().is_some() {
+            self.versions_generation += 1;
+        }
+        self.version_ids.clear();
+    }
+
+    fn fresh_version_id(&mut self) -> u64 {
+        let id = self.next_version_id;
+        self.next_version_id += 1;
+        id
+    }
+
+    /// The reconciled list as shown rows.
+    fn version_list(&self) -> Vec<DocumentVersion> {
+        let rows = self.version_rows.as_deref().unwrap_or(&[]);
+        rows.iter()
+            .enumerate()
+            .map(|(index, (label, date))| DocumentVersion {
+                id: self.version_ids[index],
+                generation: self.versions_generation,
+                index,
+                label: label.clone(),
+                date: date.clone(),
             })
             .collect()
     }
@@ -3056,17 +3158,47 @@ impl DocumentView {
     /// revision bump — and it is not written into
     /// the document file. Past fifty snapshots the
     /// engine drops the oldest; the outcome says
-    /// when it did.
+    /// when it did. The bridge watches this save
+    /// happen, so surviving snapshots keep their
+    /// ids across the eviction's index shift and
+    /// the new snapshot takes a fresh one — a row
+    /// shown before the eviction can never alias
+    /// the twin that slid into its index.
     pub fn save_document_version(&mut self, label: &str) -> Result<VersionSaveOutcome, String> {
         let label = label.trim();
         if label.is_empty() {
             return Err("type a version label first".into());
         }
-        let before = self.document_versions()?.len();
-        let value = self.run("file.versions", serde_json::json!({ "save": label }))?;
+        let before = self.document_versions()?;
+        let evicted_oldest = before.len() >= 50;
+        self.version_op_internal = true;
+        let value = self.run("file.versions", serde_json::json!({ "save": label }));
+        self.version_op_internal = false;
+        let rows = Self::parse_version_rows(&value?)?;
+        // The save the bridge just performed appends
+        // one row and, at the cap, drops the oldest:
+        // the survivors must stand exactly so, or
+        // identity cannot be carried over and the
+        // list is re-identified whole instead.
+        let kept = if evicted_oldest { 1 } else { 0 };
+        let carried = rows.len() == before.len() + 1 - kept
+            && before[kept..]
+                .iter()
+                .zip(&rows)
+                .all(|(old, (label, date))| &old.label == label && &old.date == date);
+        let versions = if carried {
+            let mut ids: Vec<u64> = before[kept..].iter().map(|row| row.id).collect();
+            ids.push(self.fresh_version_id());
+            self.version_ids = ids;
+            self.version_rows = Some(rows);
+            self.version_list()
+        } else {
+            self.invalidate_versions_identity();
+            self.reconcile_versions(rows)
+        };
         Ok(VersionSaveOutcome {
-            versions: Self::parse_versions(&value)?,
-            evicted_oldest: before >= 50,
+            versions,
+            evicted_oldest,
         })
     }
 
@@ -3075,12 +3207,15 @@ impl DocumentView {
     /// undoable, dirty-making edit — Undo returns
     /// to the document as it stood, and the
     /// snapshot list itself stands unchanged. The
-    /// row the panel showed is verified against
+    /// row the panel showed is verified whole —
+    /// stable id and generation included — against
     /// the list as it now stands first, so a stale
-    /// index can never restore a different version
-    /// than the one clicked. A protected document
-    /// refuses through the engine: restoring must
-    /// not go around its protection.
+    /// row can never restore a different version
+    /// than the one clicked, not even a same-label,
+    /// same-second twin that eviction slid into
+    /// its index. A protected document refuses
+    /// through the engine: restoring must not go
+    /// around its protection.
     pub fn restore_document_version(
         &mut self,
         expected: &DocumentVersion,
@@ -3094,11 +3229,13 @@ impl DocumentView {
                 );
             }
         }
+        self.version_op_internal = true;
         let value = self.run(
             "file.versions",
             serde_json::json!({ "restore": expected.index }),
-        )?;
-        let versions = Self::parse_versions(&value)?;
+        );
+        self.version_op_internal = false;
+        let versions = self.reconcile_versions(Self::parse_version_rows(&value?)?);
         // `file.versions` is a pure command, so `run`
         // did no mutation bookkeeping — but the
         // document was replaced whole: layout, scene
@@ -3677,6 +3814,34 @@ impl DocumentView {
                 return Err(e.to_string());
             }
         };
+        // Version-snapshot identity (batch 36, Dot PR
+        // #53 P2): a save/restore driven through this
+        // raw route, or a compare whose result clears
+        // the snapshots, changes the list where the
+        // typed save/restore cannot watch it happen —
+        // label+date twins make the shift unprovable
+        // after the fact, so identity is forgotten
+        // and the next read re-identifies every row
+        // under a new generation. The typed operations
+        // set `version_op_internal` and reconcile
+        // themselves; a plain list read changes
+        // nothing.
+        let versions_changed_outside = match id {
+            "file.versions" => {
+                !self.version_op_internal
+                    && ["save", "restore"]
+                        .iter()
+                        .any(|key| params.get(key).is_some_and(|v| !v.is_null()))
+            }
+            "review.compare" => {
+                params.get("showIn").and_then(serde_json::Value::as_str) != Some("original")
+                    || params.get("original").is_some_and(|v| !v.is_null())
+            }
+            _ => false,
+        };
+        if versions_changed_outside {
+            self.invalidate_versions_identity();
+        }
         // The navigated tracked change (batch 22) is for
         // the Accept/Reject that follows it: any other
         // command that edits or moves the selection

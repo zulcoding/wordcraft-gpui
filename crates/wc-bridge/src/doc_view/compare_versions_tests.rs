@@ -104,12 +104,22 @@ fn fifty_first_version_drops_the_oldest_and_says_so() {
         let outcome = v.save_document_version(&format!("v{n}")).unwrap();
         assert!(!outcome.evicted_oldest, "v{n} fits");
     }
+    let before = v.document_versions().unwrap();
     let outcome = v.save_document_version("v51").unwrap();
     assert!(outcome.evicted_oldest);
     assert_eq!(outcome.versions.len(), 50);
     assert_eq!(outcome.versions[0].label, "v2", "v1 was dropped");
     assert_eq!(outcome.versions[49].label, "v51");
     assert_eq!(outcome.versions[49].index, 49);
+    // Survivors keep their stable ids across the
+    // eviction's index shift; the new snapshot's
+    // id is fresh, never the evicted one's.
+    for (shifted, old) in outcome.versions[..49].iter().zip(&before[1..]) {
+        assert_eq!(shifted.id, old.id, "{}", old.label);
+        assert_eq!(shifted.index + 1, old.index);
+        assert_eq!(shifted.generation, old.generation);
+    }
+    assert_ne!(outcome.versions[49].id, before[0].id);
 }
 
 #[test]
@@ -335,4 +345,126 @@ fn footnotes_setting_decides_note_differences() {
     };
     let outcome = v.compare_with_path(&revised, &settings).unwrap();
     assert_eq!(outcome.changes, 0, "note text ignored when off");
+}
+
+/// Stamp every snapshot with one date, as the
+/// engine's whole-second clock does for snapshots
+/// saved under one label inside one second: the
+/// rows become twins on index-shifting fields,
+/// and only the bridge's stable id tells them
+/// apart. Re-reading after the stamp re-syncs
+/// the bridge, so the rows a test then captures
+/// are the shown list.
+fn stamp_one_second(v: &mut DocumentView) -> Vec<DocumentVersion> {
+    for row in &mut v.session.versions {
+        row.1 = "2026-12-17T10:00:00Z".into();
+    }
+    v.document_versions().unwrap()
+}
+
+fn set_body(v: &mut DocumentView, text: &str) {
+    v.session.doc = wordcraft_engine::doc::Document::from_text(text);
+}
+
+#[test]
+fn duplicate_label_same_second_snapshots_restore_by_id() {
+    let mut v = view("snap-1");
+    v.save_document_version("dup").unwrap();
+    set_body(&mut v, "snap-2");
+    v.save_document_version("dup").unwrap();
+    let rows = stamp_one_second(&mut v);
+    assert_eq!(rows[0].label, rows[1].label);
+    assert_eq!(rows[0].date, rows[1].date);
+    assert_ne!(rows[0].id, rows[1].id, "twins still carry distinct ids");
+    assert_eq!(rows[0].generation, rows[1].generation);
+    // Each twin restores its own snapshot, not the
+    // first row that matches on label and date.
+    v.restore_document_version(&rows[1]).unwrap();
+    assert_eq!(body_text(&v).trim(), "snap-2");
+    v.restore_document_version(&rows[0]).unwrap();
+    assert_eq!(body_text(&v).trim(), "snap-1");
+}
+
+#[test]
+fn eviction_twin_at_stale_index_refuses_restore() {
+    let mut v = view("snap-0");
+    for n in 1..=50 {
+        set_body(&mut v, &format!("snap-{n}"));
+        v.save_document_version("dup").unwrap();
+    }
+    let shown = stamp_one_second(&mut v);
+    let stale = shown[0].clone();
+    let second = shown[1].clone();
+    // The fifty-first save evicts the shown first
+    // row; its same-label, same-second twin slides
+    // into index 0.
+    set_body(&mut v, "snap-51");
+    let current = v.save_document_version("dup").unwrap().versions;
+    assert_eq!(current.len(), 50);
+    assert_eq!(current[0].index, stale.index);
+    assert_eq!(current[0].label, stale.label);
+    assert_eq!(current[0].date, stale.date);
+    assert_eq!(current[0].id, second.id, "the twin kept its own id");
+    assert_ne!(current[0].id, stale.id);
+    // Restoring the stale row refuses and mutates
+    // nothing — under index+label+date alone it
+    // would have restored snap-2 while claiming
+    // the clicked snap-1.
+    let revision = v.content_revision();
+    let err = v.restore_document_version(&stale).unwrap_err();
+    assert!(err.contains("reload"), "{err}");
+    assert_eq!(body_text(&v).trim(), "snap-51");
+    assert_eq!(v.content_revision(), revision);
+    // The row as now shown restores the snapshot
+    // it actually names.
+    v.restore_document_version(&current[0]).unwrap();
+    assert_eq!(body_text(&v).trim(), "snap-2");
+}
+
+#[test]
+fn cleared_list_generation_refuses_the_old_row() {
+    let mut v = view("snap-1");
+    v.save_document_version("dup").unwrap();
+    let old = stamp_one_second(&mut v)[0].clone();
+    // A new-document compare clears the snapshots;
+    // a fresh snapshot under the same label and
+    // second then stands at the old row's index.
+    v.compare_with_text("Other words entirely.", &CompareSettings::default()).unwrap();
+    assert!(v.document_versions().unwrap().is_empty());
+    set_body(&mut v, "snap-2");
+    v.save_document_version("dup").unwrap();
+    let rows = stamp_one_second(&mut v);
+    assert_eq!(rows[0].index, old.index);
+    assert_eq!(rows[0].label, old.label);
+    assert_eq!(rows[0].date, old.date);
+    assert_ne!(rows[0].id, old.id);
+    assert_ne!(rows[0].generation, old.generation);
+    let err = v.restore_document_version(&old).unwrap_err();
+    assert!(err.contains("reload"), "{err}");
+    assert_eq!(body_text(&v).trim(), "snap-2", "refusal mutates nothing");
+    v.restore_document_version(&rows[0]).unwrap();
+    assert_eq!(body_text(&v).trim(), "snap-2");
+}
+
+#[test]
+fn raw_versions_save_outside_the_typed_api_stales_shown_rows() {
+    let mut v = view("snap-1");
+    v.save_document_version("dup").unwrap();
+    set_body(&mut v, "snap-2");
+    v.save_document_version("dup").unwrap();
+    let shown = stamp_one_second(&mut v);
+    // A save the bridge did not watch (the raw
+    // command route) shifts nothing here, but the
+    // bridge cannot prove that from label+date
+    // twins after the fact, so shown rows stand
+    // stale until reloaded — never a guess.
+    set_body(&mut v, "snap-3");
+    v.run("file.versions", serde_json::json!({ "save": "dup" })).unwrap();
+    let err = v.restore_document_version(&shown[0]).unwrap_err();
+    assert!(err.contains("reload"), "{err}");
+    assert_eq!(body_text(&v).trim(), "snap-3");
+    let reloaded = v.document_versions().unwrap();
+    assert_ne!(reloaded[0].generation, shown[0].generation);
+    v.restore_document_version(&reloaded[0]).unwrap();
+    assert_eq!(body_text(&v).trim(), "snap-1");
 }
