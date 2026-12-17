@@ -109,9 +109,12 @@ stands, recording included.
   test.
 - **Run** replays the steps in order at
   the selection. Each step is its own
-  engine command and its own undo step — a
-  macro is not one undo step, and the
-  status says so, pinned by test. The
+  engine command: an edit a step lands
+  undoes as that command normally undoes
+  — a macro is not one undo step — and a
+  navigation or no-op step books no undo
+  entry at all, as it would run by hand.
+  The status says so, pinned by test. The
   audit stands before any step runs, so a
   refused macro lands nothing: an unknown
   command, a dangerous command family —
@@ -123,15 +126,18 @@ stands, recording included.
   `defaults.*` and `*.setDefault`,
   undo / redo / repeat, and
   `review.restrict` — a password parameter
-  anywhere inside a step, more than 10,000
+  anywhere inside a step, a path-backed
+  step (below), more than 10,000
   steps (the engine's own run cap), or
   more than 1,000,000 parameter bytes.
   A step that fails for a reason the audit
   cannot see — a table command with the
   caret outside a table, say — stops the
   macro there with the earlier steps
-  standing, each its own undo step, named
-  in the error; the mutation the landed
+  standing, named in the error with any
+  recorded parameter value stripped out
+  of the engine's message (and out of the
+  status the run left); the mutation the landed
   steps made is booked (layout, revision,
   dirty) even on that error, because the
   engine classifies `tools.macros` pure
@@ -139,6 +145,65 @@ stands, recording included.
   actually did from the undo mark they
   moved, as the header/footer commands
   book theirs.
+- **Path-backed steps never run** (Dot
+  PR #60 P2). Recording captures the
+  commands run, and some carry a file by
+  path — inserting a picture or text
+  from a file above all. Replaying one
+  would reread whatever the file holds
+  then, and a failure could print the
+  path, so the audit refuses the macro
+  whole, before any step lands, and the
+  refusal names the step and the
+  parameter key, never the path; the
+  macro still lists and deletes. Judged
+  by effect and parameters, not command
+  prefix, the audit enumerates every
+  registered command whose spec or
+  handler takes a path:
+  `insert.picture` and `picture.change`
+  (a `data` step beside the path still
+  refuses — the path stands recorded),
+  `insert.textFromFile`, `insert.object`,
+  `styles.copyFrom`, `styles.organizer`,
+  `mailings.recipients`,
+  `mailings.finish` (it saves the merged
+  document to the path),
+  `review.compare` / `review.combine`
+  (`path` and `original`),
+  `references.sources` (`import`),
+  `font.add`, `tools.attachTemplate`,
+  `tools.updateStyles`,
+  `file.listTemplates` (`dir`), and the
+  `file.*` path commands — plus the
+  whole-effect commands whose file or
+  preference effect needs no path
+  parameter (`review.addToDictionary`
+  writes the custom dictionary,
+  `proof.installPack` / `proof.removePack`
+  download and install or remove a
+  language pack, `proof.packs` with
+  `refresh`, `font.remove` /
+  `font.loadSystem`, and
+  `review.language.preferred` saving a
+  default), and a generic rule for a
+  command added later: a string
+  parameter at any depth under a `path`,
+  `file`, `folder`, `directory`,
+  `filename`, `dictionary`,
+  `customDictionary`, `templatePath`, or
+  `templatesFolder` key. The value's
+  shape keeps structural parameters
+  standing — a shape or equation `path`
+  is an array of node indices, and `dir`
+  / `template` enums are not folders. A
+  hyperlink is document content, not a
+  file read: a web, `mailto:`, or
+  in-document address stands, while a
+  `file:` address or a bare local path
+  refuses. Embedded content stands too:
+  a picture carried as `data` with no
+  path beside it replays its own bytes.
 - **Delete** takes the whole row as shown
   and re-verifies it; there is no undo for
   it — the macro lived in this session

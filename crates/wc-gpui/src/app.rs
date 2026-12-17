@@ -11235,15 +11235,18 @@ impl Shell {
     /// audits the steps, and refuses a
     /// protected document whole. The status
     /// states the undo semantics exactly:
-    /// each step is its own undo step.
+    /// landed edits undo as the commands
+    /// they were, and navigation or no-op
+    /// steps book no undo entry.
     fn macro_run_click(&mut self, row: MacroRow) {
         if !self.links_pin_current() {
             return;
         }
         let result = self.doc.borrow_mut().run_macro(&row).map(|report| {
             format!(
-                "Ran macro “{}” — {} step{} at the selection; each step \
-                 is its own undo step",
+                "Ran macro “{}” — {} step{} at the selection; edits \
+                 landed undo as their commands, navigation and no-op \
+                 steps book no undo entry",
                 report.name,
                 report.steps,
                 if report.steps == 1 { "" } else { "s" }
@@ -22320,7 +22323,7 @@ LinksMode::AutoCorrect => {
                                                             .to_string()
                                                     }
                                                     None => format!(
-                                                        "Run “{}” at the selection — each step is its own undo step",
+                                                        "Run “{}” at the selection — landed edits undo as their commands; navigation and no-op steps book no undo entry",
                                                         row.name
                                                     ),
                                                 },
@@ -22552,11 +22555,15 @@ LinksMode::AutoCorrect => {
                          toggle buttons themselves, so running a macro \
                          twice toggles back; there is no arbitrary \
                          command or JSON to paste. Run replays the steps \
-                         in order at the selection, each step its own \
-                         undo step, and refuses whole — before any step \
-                         — a macro carrying an unknown or dangerous \
-                         command (file, tools, undo, protection, macro \
-                         commands themselves), a password parameter, or \
+                         in order at the selection — edits landed undo \
+                         as the commands they were, navigation and \
+                         no-op steps book no undo entry — and refuses \
+                         whole, before any step, a macro carrying an \
+                         unknown or dangerous command (file, tools, \
+                         undo, protection, macro commands themselves), \
+                         a password or path-backed parameter (a step \
+                         that reads or writes a file by a recorded \
+                         path, so a changed file is never reread), or \
                          more steps or parameters than the panel runs; \
                          a protected document refuses a macro with an \
                          editing step whole. Saving over a name replaces \
@@ -34832,12 +34839,12 @@ mod tests {
         assert_eq!(state(cx).macros[0].name, "Emphasis");
 
         // Run the preset macro; the status
-        // states the per-step undo semantics.
+        // states the undo semantics exactly.
         click(cx, "macros-0-run");
         let status = view.read_with(cx, |shell, _| shell.status.clone());
         assert!(status.contains("Ran macro “Emphasis”"), "{status}");
         assert!(
-            status.contains("each step is its own undo step"),
+            status.contains("navigation and no-op steps book no undo entry"),
             "{status}"
         );
 

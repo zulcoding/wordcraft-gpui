@@ -13,8 +13,13 @@
 //! honesty (whole-row re-verification,
 //! the dangerous / unknown / password /
 //! over-cap audit refusing before any
-//! step, protected refusal whole, each
-//! step its own undo step, a partway
+//! step, the path-backed audit refusing
+//! a recorded file step whole with no
+//! path printed, protected refusal
+//! whole, landed edits undoing as their
+//! commands with navigation and no-op
+//! steps booking no undo entry, a
+//! partway
 //! failure named with the earlier steps
 //! standing, the pure outer command's
 //! mutation booked), delete honesty, and
@@ -192,7 +197,7 @@ fn preset_macro_runs_toggles_and_books_the_mutation() {
 }
 
 #[test]
-fn each_step_is_its_own_undo_step() {
+fn landed_edits_undo_as_their_commands() {
     let mut v = view("Body");
     foreign(
         &mut v,
@@ -207,8 +212,10 @@ fn each_step_is_its_own_undo_step() {
     assert_eq!(body_text(&v).trim(), "ABody");
     assert_eq!(v.alignment(), Alignment::Center);
     // A macro is not one undo step: the
-    // first undo takes the last step
-    // alone, the inserted text stands.
+    // first undo takes the last landed
+    // edit alone, as that command undoes
+    // by hand, and the inserted text
+    // stands.
     v.undo().unwrap();
     assert_eq!(v.alignment(), Alignment::Left);
     assert_eq!(body_text(&v).trim(), "ABody");
@@ -504,6 +511,15 @@ fn partway_failure_names_the_steps_that_stand() {
     let err = v.run_macro(&fragile).unwrap_err();
     assert!(err.contains("stopped"), "{err}");
     assert!(err.contains("steps before the failure stand"), "{err}");
+    assert!(
+        !err.contains("sideways"),
+        "the engine error never quotes a recorded parameter: {err}"
+    );
+    assert!(
+        !v.session.status.contains("sideways"),
+        "nor does the status the run left: {}",
+        v.session.status
+    );
     // The first step stands, the third
     // never ran, and the mutation the
     // landed step made is booked despite
@@ -629,4 +645,380 @@ fn a_failed_command_is_captured_as_the_engine_records_it() {
     let err = v.run_macro(&fragile).unwrap_err();
     assert!(err.contains("stopped"), "{err}");
     assert_eq!(body_text(&v).trim(), "Body");
+}
+
+#[test]
+fn path_backed_steps_block_the_run_without_printing_the_path() {
+    // The audit enumeration (Dot PR #60
+    // P2): every registered command whose
+    // spec or handler reads or writes a
+    // file by a recorded path, judged by
+    // effect and parameters, not prefix —
+    // plus the generic path-shaped key a
+    // later command might carry, nested
+    // included. A safe edit stands before
+    // each: the refusal is whole, so it
+    // lands nothing.
+    let secret = "/home/someone/private/secret-file.docx";
+    let mut v = view("Body text");
+    type Case = (&'static str, &'static str, serde_json::Value);
+    let cases: Vec<Case> = vec![
+        (
+            "Picture",
+            "insert.picture",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "PictureWithData",
+            "insert.picture",
+            serde_json::json!({ "path": secret, "data": "aGVsbG8=" }),
+        ),
+        (
+            "ChangePicture",
+            "picture.change",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "TextFromFile",
+            "insert.textFromFile",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "Object",
+            "insert.object",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "CopyStyles",
+            "styles.copyFrom",
+            serde_json::json!({ "path": secret, "styles": ["Normal"] }),
+        ),
+        (
+            "Organizer",
+            "styles.organizer",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "Recipients",
+            "mailings.recipients",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "FinishMerge",
+            "mailings.finish",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "Compare",
+            "review.compare",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "CompareOriginal",
+            "review.combine",
+            serde_json::json!({ "text": "x", "original": secret }),
+        ),
+        (
+            "ImportSources",
+            "references.sources",
+            serde_json::json!({ "import": secret }),
+        ),
+        ("AddFont", "font.add", serde_json::json!({ "path": secret })),
+        (
+            "AttachTemplate",
+            "tools.attachTemplate",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "UpdateStyles",
+            "tools.updateStyles",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "ListTemplates",
+            "file.listTemplates",
+            serde_json::json!({ "dir": secret }),
+        ),
+        (
+            "OpenFile",
+            "file.open",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "SaveAs",
+            "file.saveAs",
+            serde_json::json!({ "path": secret }),
+        ),
+        (
+            "DictionaryOption",
+            "file.options",
+            serde_json::json!({ "customDictionary": secret }),
+        ),
+        // Whole-effect commands: no path
+        // parameter, a file or preference
+        // effect all the same.
+        (
+            "AddWord",
+            "review.addToDictionary",
+            serde_json::json!({ "word": "zebra" }),
+        ),
+        (
+            "InstallPack",
+            "proof.installPack",
+            serde_json::json!({ "locale": "nl" }),
+        ),
+        (
+            "RemovePack",
+            "proof.removePack",
+            serde_json::json!({ "locale": "nl" }),
+        ),
+        (
+            "RefreshPacks",
+            "proof.packs",
+            serde_json::json!({ "refresh": true }),
+        ),
+        (
+            "RemoveFont",
+            "font.remove",
+            serde_json::json!({ "family": "Zebra" }),
+        ),
+        (
+            "PreferredLanguage",
+            "review.language.preferred",
+            serde_json::json!({ "lang": "nl-NL" }),
+        ),
+        // A hyperlink to a local file is a
+        // path, however it is spelled.
+        (
+            "FileLink",
+            "insert.link",
+            serde_json::json!({ "url": format!("file://{secret}") }),
+        ),
+        (
+            "BarePathLink",
+            "insert.link",
+            serde_json::json!({ "url": secret }),
+        ),
+        (
+            "DriveLink",
+            "insert.link",
+            serde_json::json!({ "url": "C:\\private\\secret-file.docx" }),
+        ),
+        // The generic rule: a path-shaped
+        // string key on a command the
+        // enumeration does not name, nested.
+        (
+            "NestedPath",
+            "text.insert",
+            serde_json::json!({ "text": "x", "nested": { "path": secret } }),
+        ),
+        (
+            "FolderKey",
+            "text.insert",
+            serde_json::json!({ "text": "x", "folder": secret }),
+        ),
+    ];
+    for (name, command, params) in &cases {
+        foreign(
+            &mut v,
+            name,
+            vec![
+                ("text.insert", serde_json::json!({ "text": "A" })),
+                (command, params.clone()),
+            ],
+        );
+    }
+    let state = v.macros_state().unwrap();
+    for (name, command, _) in &cases {
+        let macro_row = row(&state, name);
+        let blocked = macro_row
+            .blocked
+            .clone()
+            .unwrap_or_else(|| panic!("{name} ({command}) stands blocked"));
+        assert!(blocked.contains("step 2"), "{name}: {blocked}");
+        assert!(
+            !blocked.contains(secret) && !blocked.contains("secret-file"),
+            "a refusal never prints the path: {blocked}"
+        );
+        let err = v.run_macro(&macro_row).unwrap_err();
+        assert!(err.contains("nothing ran"), "{name}: {err}");
+        assert!(
+            !err.contains(secret) && !err.contains("secret-file"),
+            "nor does the run error: {err}"
+        );
+        // A blocked macro still deletes,
+        // and deleting prints no path.
+        v.delete_macro(&macro_row).unwrap();
+    }
+    assert_eq!(body_text(&v).trim(), "Body text", "nothing landed");
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert!(
+        !v.session.status.contains("secret-file"),
+        "nor does the status: {}",
+        v.session.status
+    );
+}
+
+#[test]
+fn content_steps_that_name_no_file_still_run() {
+    // The other side of the audit: a web
+    // hyperlink is document content, an
+    // embedded picture carries its bytes,
+    // and a structural path is an array —
+    // none reads a file on replay.
+    let mut v = view("Body");
+    foreign(
+        &mut v,
+        "WebLink",
+        vec![(
+            "insert.link",
+            serde_json::json!({ "url": "https://example.com/page", "text": "link " }),
+        )],
+    );
+    foreign(
+        &mut v,
+        "MailLink",
+        vec![(
+            "insert.link",
+            serde_json::json!({ "url": "mailto:someone@example.com", "text": "mail " }),
+        )],
+    );
+    foreign(
+        &mut v,
+        "Direction",
+        vec![("equation.move", serde_json::json!({ "dir": "right" }))],
+    );
+    let state = v.macros_state().unwrap();
+    for name in ["WebLink", "MailLink", "Direction"] {
+        assert_eq!(row(&state, name).blocked, None, "{name} stands runnable");
+    }
+    let web = row(&state, "WebLink");
+    v.run_macro(&web).unwrap();
+    assert!(body_text(&v).contains("link"), "{}", body_text(&v));
+}
+
+#[test]
+fn a_recorded_picture_refuses_whole_and_never_rereads_the_file() {
+    // Dot PR #60 P2 exactly: record an
+    // edit, then a picture inserted from
+    // a file. The recording captures the
+    // path; replay must refuse before the
+    // edit lands, however the file has
+    // changed since, and no surface may
+    // print the path.
+    const PNG_1X1: [u8; 68] = [
+        137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 4,
+        0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 252, 95, 15, 0, 3, 3,
+        2, 0, 239, 162, 167, 91, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+    ];
+    let dir = std::env::temp_dir().join(format!("wc-macro-picture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("private-pixel.png");
+    std::fs::write(&png, PNG_1X1).unwrap();
+    let path = png.to_str().unwrap().to_string();
+
+    let mut v = view("Body");
+    v.start_recording_macro("WithPicture").unwrap();
+    v.insert_text("A").unwrap();
+    v.insert_image(&png).unwrap();
+    let report = v.stop_recording_macro().unwrap();
+    assert_eq!(report.steps, 2);
+    let blocked = report
+        .blocked
+        .clone()
+        .expect("the saved macro names its run refusal");
+    assert!(blocked.contains("insert.picture"), "{blocked}");
+    assert!(!blocked.contains(&path), "no path in the report: {blocked}");
+    assert!(
+        !blocked.contains("private-pixel"),
+        "not even the file name: {blocked}"
+    );
+
+    // The file changes — then goes away
+    // entirely. Neither matters: the run
+    // refuses before any step, so the
+    // recorded edit lands nothing and no
+    // undo entry stands for it.
+    std::fs::write(&png, b"changed since recording").unwrap();
+    let recorded = row(&v.macros_state().unwrap(), "WithPicture");
+    let revision = v.content_revision();
+    let err = v.run_macro(&recorded).unwrap_err();
+    assert!(err.contains("nothing ran"), "{err}");
+    assert!(!err.contains(&path), "no path in the error: {err}");
+    assert_eq!(
+        body_text(&v).trim(),
+        "ABody",
+        "the recorded edit did not land again"
+    );
+    assert_eq!(v.content_revision(), revision);
+    std::fs::remove_file(&png).unwrap();
+    let recorded = row(&v.macros_state().unwrap(), "WithPicture");
+    let err = v.run_macro(&recorded).unwrap_err();
+    assert!(err.contains("nothing ran"), "{err}");
+    assert!(!err.contains("private-pixel"), "{err}");
+    assert_eq!(body_text(&v).trim(), "ABody");
+    assert!(
+        !v.session.status.contains("private-pixel"),
+        "no path in the status: {}",
+        v.session.status
+    );
+    // One undo takes the picture the
+    // recording itself inserted, the next
+    // the typed edit — the refused runs
+    // booked nothing between them.
+    v.undo().unwrap();
+    v.undo().unwrap();
+    assert_eq!(body_text(&v).trim(), "Body");
+    assert!(!v.can_undo());
+    // And it still deletes.
+    let recorded = row(&v.macros_state().unwrap(), "WithPicture");
+    v.delete_macro(&recorded).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn navigation_and_no_op_steps_book_no_undo_entry() {
+    // The undo wording, pinned (Dot PR #60
+    // P3): a caret step and a step that
+    // changes nothing book no undo entry;
+    // the edit between them undoes as the
+    // command it was, and then no undo
+    // stands.
+    let mut v = view("Body");
+    foreign(
+        &mut v,
+        "MoveDeleteType",
+        vec![
+            ("caret.docStart", serde_json::json!({})),
+            // Backspace at the document start
+            // deletes nothing: a mutating
+            // command that changes nothing.
+            ("text.backspace", serde_json::json!({})),
+            ("caret.docEnd", serde_json::json!({})),
+            ("text.insert", serde_json::json!({ "text": "!" })),
+            ("caret.docStart", serde_json::json!({})),
+        ],
+    );
+    let macro_row = row(&v.macros_state().unwrap(), "MoveDeleteType");
+    v.run_macro(&macro_row).unwrap();
+    assert_eq!(body_text(&v).trim(), "Body!");
+    v.undo().unwrap();
+    assert_eq!(body_text(&v).trim(), "Body");
+    assert!(
+        !v.can_undo(),
+        "navigation and the no-op backspace booked no entry"
+    );
+    // A navigation-only macro books
+    // nothing at all.
+    let mut v = view("Body text");
+    foreign(
+        &mut v,
+        "ToEnd",
+        vec![("caret.docEnd", serde_json::json!({}))],
+    );
+    let to_end = row(&v.macros_state().unwrap(), "ToEnd");
+    v.run_macro(&to_end).unwrap();
+    assert!(!v.can_undo());
+    assert!(!v.dirty());
 }

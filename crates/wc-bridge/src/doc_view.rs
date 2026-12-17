@@ -789,8 +789,9 @@ impl std::fmt::Debug for MacroStep {
 /// steps whole, and why running it from
 /// the panel stands refused (`blocked`) —
 /// an unknown or dangerous step, a
-/// password parameter, or a step /
-/// parameter count past the panel's caps —
+/// password or path-backed parameter, or
+/// a step / parameter count past the
+/// panel's caps —
 /// or `None` when it may run. A blocked
 /// macro still deletes. Rows carry the
 /// whole record, never an index, so a Run
@@ -16029,9 +16030,14 @@ impl DocumentView {
     /// parameter bytes than the panel
     /// allows, a step carrying a password
     /// parameter (recording strips one, so
-    /// it arrived by another route), an
-    /// unknown command (the engine would
-    /// fail on it partway), and a dangerous
+    /// it arrived by another route), a
+    /// path-backed step (one that reads or
+    /// writes a file by a recorded path:
+    /// replay would reread whatever the
+    /// file holds then, and a failure
+    /// could print the path), an unknown
+    /// command (the engine would fail on
+    /// it partway), and a dangerous
     /// command — macro and recording
     /// commands themselves (recursion and
     /// the recording toggle), undo / redo /
@@ -16066,6 +16072,15 @@ impl DocumentView {
                     index + 1
                 ));
             }
+            if let Some(key) = Self::macro_step_path_backed(&step.command, &step.params) {
+                return Some(format!(
+                    "step {} ({id}) carries a `{key}` parameter — the \
+                     panel will not run a step that reads or writes a \
+                     file by a recorded path, so a changed file is \
+                     never reread on replay",
+                    index + 1
+                ));
+            }
             if Self::macro_step_dangerous(&step.command) {
                 return Some(format!(
                     "step {} ({id}) is a command the panel will not run \
@@ -16097,6 +16112,241 @@ impl DocumentView {
             serde_json::Value::Array(items) => items.iter().any(Self::macro_params_carry_password),
             _ => false,
         }
+    }
+
+    /// The parameter key that makes a step
+    /// path-backed (batch 43, Dot PR #60
+    /// P2), or `None` when the step carries
+    /// no file by path. Judged by effect
+    /// and parameters, not by command
+    /// prefix: the audit enumerates every
+    /// registered command whose spec or
+    /// handler takes a path — recorded
+    /// `insert.picture` / `picture.change`
+    /// (a `data` step beside the path still
+    /// refuses: the path stands recorded),
+    /// `insert.textFromFile`,
+    /// `insert.object`, `styles.copyFrom`,
+    /// `styles.organizer`,
+    /// `mailings.recipients`,
+    /// `mailings.finish` (saves the merged
+    /// document to the path),
+    /// `review.compare` / `review.combine`
+    /// (`path` and `original`),
+    /// `references.sources` (`import`),
+    /// `font.add`, `tools.attachTemplate`,
+    /// `tools.updateStyles`,
+    /// `file.listTemplates` (`dir`), and
+    /// the `file.*` path commands — plus a
+    /// generic rule for a command added
+    /// later: a string parameter, at any
+    /// depth, under a path / file / folder
+    /// / dictionary / template key. The
+    /// value's shape keeps structural
+    /// parameters standing: a shape or
+    /// equation `path` is an array of node
+    /// indices, and `dir` / `template`
+    /// enums (`equation.move`,
+    /// `shape.textDirection`) are not
+    /// folders, so those keys refuse only
+    /// on the commands enumerated above.
+    /// A hyperlink is document content, not
+    /// a file read: an `insert.link` web
+    /// address stands, a `file:` address or
+    /// a bare local path refuses. The key
+    /// name is all a refusal ever prints —
+    /// never the path itself.
+    fn macro_step_path_backed(command: &str, params: &serde_json::Value) -> Option<&'static str> {
+        // Commands whose whole effect is a
+        // file, a download, or a preference
+        // outside the document, whatever
+        // parameters they carry: adding a
+        // word writes the custom dictionary,
+        // a language pack downloads and
+        // installs (or is removed), a font
+        // installs into the user font folder
+        // (or is removed), and the preferred
+        // proofing language saves a default.
+        // None is recordable — each is pure
+        // and not caret / selection — so one
+        // standing here arrived by another
+        // route and never runs.
+        if matches!(
+            command,
+            "review.addToDictionary"
+                | "review.language.preferred"
+                | "proof.installPack"
+                | "proof.removePack"
+                | "font.add"
+                | "font.remove"
+                | "font.loadSystem"
+        ) {
+            return Some("file");
+        }
+        // Enumerated command + key pairs
+        // whose key is not path-shaped on
+        // its own (`import`, `original`,
+        // `dir`), or whose command must
+        // refuse even beside embedded data.
+        const ENUMERATED: &[(&str, &str)] = &[
+            ("insert.picture", "path"),
+            ("picture.change", "path"),
+            ("insert.textFromFile", "path"),
+            ("insert.object", "path"),
+            ("styles.copyFrom", "path"),
+            ("styles.organizer", "path"),
+            ("mailings.recipients", "path"),
+            ("mailings.finish", "path"),
+            ("review.compare", "path"),
+            ("review.compare", "original"),
+            ("review.combine", "path"),
+            ("review.combine", "original"),
+            ("references.sources", "import"),
+            ("font.add", "path"),
+            ("tools.attachTemplate", "path"),
+            ("tools.updateStyles", "path"),
+            ("file.listTemplates", "dir"),
+        ];
+        if let Some(map) = params.as_object() {
+            for (listed, key) in ENUMERATED {
+                if command == *listed && map.get(*key).is_some_and(serde_json::Value::is_string) {
+                    return Some(key);
+                }
+            }
+            if command == "insert.link"
+                && map
+                    .get("url")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(Self::macro_url_is_local_path)
+            {
+                return Some("url");
+            }
+            if command == "proof.packs"
+                && map.get("refresh").and_then(serde_json::Value::as_bool) == Some(true)
+            {
+                return Some("file");
+            }
+        }
+        Self::macro_params_carry_path(params)
+    }
+
+    /// Whether a hyperlink address names a
+    /// local file rather than a place on
+    /// the web or in the document (batch
+    /// 43): a `file:` scheme, an absolute
+    /// or home-relative path, a drive or
+    /// UNC path, or a `./` / `../`
+    /// relative path. A web address, a
+    /// `mailto:` / `tel:` address, and an
+    /// in-document `#anchor` stand — the
+    /// engine stores the address as
+    /// document content and reads no file
+    /// for it.
+    fn macro_url_is_local_path(url: &str) -> bool {
+        let url = url.trim();
+        let lower = url.to_ascii_lowercase();
+        lower.starts_with("file:")
+            || url.starts_with('/')
+            || url.starts_with("~/")
+            || url.starts_with("./")
+            || url.starts_with("../")
+            || url.starts_with("\\\\")
+            || (url.len() > 2
+                && url.as_bytes()[1] == b':'
+                && matches!(url.as_bytes()[2], b'/' | b'\\')
+                && url.as_bytes()[0].is_ascii_alphabetic())
+    }
+
+    /// The path-shaped parameter key a
+    /// step's parameters carry a string
+    /// under, at any depth (batch 43), or
+    /// `None`. The generic half of the
+    /// path audit: a command added to the
+    /// engine later that takes a `path`,
+    /// `file`, `folder`, `directory`,
+    /// `filename`, `dictionary`,
+    /// `customDictionary`, `templatePath`,
+    /// or `templatesFolder` string stands
+    /// refused until it is judged, exactly
+    /// as a new command in a dangerous
+    /// family does. Only a string value
+    /// counts — a structural `path` array
+    /// of node indices is not a file.
+    fn macro_params_carry_path(value: &serde_json::Value) -> Option<&'static str> {
+        const KEYS: &[&str] = &[
+            "path",
+            "file",
+            "folder",
+            "directory",
+            "filename",
+            "dictionary",
+            "customDictionary",
+            "templatePath",
+            "templatesFolder",
+        ];
+        match value {
+            serde_json::Value::Object(map) => {
+                for (key, value) in map {
+                    if value.is_string() {
+                        if let Some(listed) =
+                            KEYS.iter().find(|listed| key.eq_ignore_ascii_case(listed))
+                        {
+                            return Some(listed);
+                        }
+                    }
+                    if let Some(found) = Self::macro_params_carry_path(value) {
+                        return Some(found);
+                    }
+                }
+                None
+            }
+            serde_json::Value::Array(items) => items.iter().find_map(Self::macro_params_carry_path),
+            _ => None,
+        }
+    }
+
+    /// An engine message with every
+    /// recorded parameter value stripped
+    /// out of it (batch 43, Dot PR #60
+    /// P2): a step that fails partway can
+    /// quote what it was given — a typed
+    /// value, a name, an address — and the
+    /// panel never prints a recorded
+    /// parameter, in a row, a status, or an
+    /// error. Each string value of three
+    /// characters or more standing in the
+    /// steps' parameters, at any depth, is
+    /// replaced where the message quotes
+    /// it; the rest of the engine's reason
+    /// stands.
+    fn macro_sanitized(message: &str, steps: &[MacroStep]) -> String {
+        fn collect(value: &serde_json::Value, out: &mut Vec<String>) {
+            match value {
+                serde_json::Value::String(text) => {
+                    if text.chars().count() >= 3 {
+                        out.push(text.clone());
+                    }
+                }
+                serde_json::Value::Object(map) => {
+                    map.values().for_each(|value| collect(value, out));
+                }
+                serde_json::Value::Array(items) => {
+                    items.iter().for_each(|value| collect(value, out));
+                }
+                _ => {}
+            }
+        }
+        let mut values = Vec::new();
+        for step in steps {
+            collect(&step.params, &mut values);
+        }
+        values.sort_by_key(|value| std::cmp::Reverse(value.len()));
+        values.dedup();
+        let mut cleaned = message.to_string();
+        for value in values {
+            cleaned = cleaned.replace(&value, "[recorded value]");
+        }
+        cleaned
     }
 
     /// Whether a command may never run from
@@ -16343,8 +16593,9 @@ impl DocumentView {
     /// still stand exactly, or nothing
     /// runs. The audit stands first: a
     /// blocked macro (unknown or dangerous
-    /// step, password parameter, past the
-    /// caps) refuses before any step runs,
+    /// step, password or path-backed
+    /// parameter, past the caps) refuses
+    /// before any step runs,
     /// and so does a macro with a mutating
     /// step on a protected document —
     /// the engine guard would refuse that
@@ -16357,9 +16608,13 @@ impl DocumentView {
     /// capture the macro's own steps into
     /// the recording. The steps then run
     /// in order, each its own engine
-    /// command and its own undo step — a
-    /// macro is not one undo step, and the
-    /// status says so — and a step that
+    /// command: an edit a step lands
+    /// undoes as that command normally
+    /// undoes — a macro is not one undo
+    /// step — and a navigation or no-op
+    /// step books no undo entry at all, as
+    /// it would run by hand; the status
+    /// says so. A step that
     /// fails for a reason the audit cannot
     /// see (a table command with the caret
     /// outside a table, say) stops the
@@ -16414,6 +16669,13 @@ impl DocumentView {
         }
         let undo_mark_before = self.session.undo_mark();
         let result = self.run("tools.macros", serde_json::json!({ "run": row.name }));
+        // A step's own message can quote a
+        // recorded parameter — the engine
+        // keeps it as its status — and the
+        // panel never prints one: strip the
+        // recorded values from the status
+        // the run left, landed or failed.
+        self.session.status = Self::macro_sanitized(&self.session.status, &row.steps);
         if self.session.undo_mark() != undo_mark_before {
             // The pure outer command did not
             // clear the navigated-change target
@@ -16424,9 +16686,11 @@ impl DocumentView {
         }
         let value = result.map_err(|e| {
             format!(
-                "macro {:?} stopped: {e} — any steps before the failure \
-                 stand, each its own undo step; reload the panel",
-                row.name
+                "macro {:?} stopped: {} — any steps before the failure \
+                 stand, and the edits they landed undo as the commands \
+                 they were; reload the panel",
+                row.name,
+                Self::macro_sanitized(&e, &row.steps)
             )
         })?;
         let answered = value.as_object().filter(|answer| answer.len() == 2);
