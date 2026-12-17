@@ -1471,6 +1471,11 @@ fn save_folder_home_prefix_expands_as_the_engine_stores_it() {
 
 #[test]
 fn dictionary_add_remove_live_and_move_alone() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
     // Batch 49: the custom dictionary
     // editor's acts — a typed word joins
     // the list as stored (trimmed,
@@ -1555,6 +1560,11 @@ fn dictionary_add_remove_live_and_move_alone() {
 
 #[test]
 fn dictionary_refusals_change_nothing() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
     // Batch 49: a word the engine's rule
     // refuses — empty, two words,
     // overlong, control-carrying —
@@ -1591,6 +1601,11 @@ fn dictionary_refusals_change_nothing() {
 
 #[test]
 fn dictionary_word_stores_composed() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
     // Batch 49: a decomposed typed word
     // stands composed, as the engine
     // keys it, so the list, the answer,
@@ -1645,6 +1660,11 @@ fn dictionary_answer_oracle_refuses_a_lying_answer() {
 
 #[test]
 fn protected_document_dictionary_still_changes() {
+    // The dictionary is process-global
+    // and wiring clears it whole, so
+    // every dictionary test serializes
+    // on the shared wire lock.
+    let _guard = dictionary_wire_guard();
     // Batch 49: the dictionary is the
     // user's, not the document's — the
     // command is pure and protection

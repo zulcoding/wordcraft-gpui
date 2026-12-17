@@ -27484,6 +27484,20 @@ pub fn run(path: Option<PathBuf>) {
 mod tests {
     use super::*;
 
+    /// The custom dictionary is process-
+    /// global and wiring a dictionary file
+    /// clears it whole, so shell tests
+    /// that wire one (batch 18) or edit
+    /// the list (batch 49) serialize on
+    /// this lock.
+    static DICTIONARY_WIRE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn dictionary_wire_guard() -> std::sync::MutexGuard<'static, ()> {
+        DICTIONARY_WIRE_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     #[test]
     fn visible_pages_expands_one_each_side() {
         let offsets = vec![0.0, 800.0, 1600.0, 2400.0];
@@ -31535,6 +31549,7 @@ mod tests {
     /// process-global in the engine.
     #[gpui::test]
     fn gpui_dispatch_suggestions_apply_ignore_add(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
         let dir = std::env::temp_dir().join(format!("wc-shell-sugg-{}", std::process::id()));
         let dict = dir.join("custom-dictionary.txt");
         let (view, cx) = cx.add_window_view(|_, cx| {
@@ -39246,6 +39261,7 @@ mod tests {
 
     #[test]
     fn batch49_fixture_arms_dictionary_panel() {
+        let _guard = dictionary_wire_guard();
         let fixture = DemoFixture {
             batch49: true,
             ..DemoFixture::default()
@@ -39282,6 +39298,7 @@ mod tests {
     /// states session-only.
     #[gpui::test]
     fn gpui_dispatch_options_dictionary(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
         let fixture = DemoFixture {
             batch49: true,
             ..DemoFixture::default()
