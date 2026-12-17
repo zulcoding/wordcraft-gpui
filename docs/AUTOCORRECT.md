@@ -1,4 +1,4 @@
-# AutoCorrect options (batch 41)
+# AutoCorrect options (batches 41–42)
 
 An AutoCorrect options panel in the GPUI
 frontend: Word's AutoCorrect and AutoFormat
@@ -13,7 +13,12 @@ directly, because reading must mutate
 nothing and a protected document must still
 list. Every button captures the whole row it
 shows and is re-verified against the lists
-as they stand when it lands.
+as they stand when it lands. Since batch 42
+the options persist: the whole preferences
+record loads once at startup and saves
+atomically after each act that changes it
+(`docs/PREFERENCES.md`), so toggles, entries,
+and exceptions survive a restart.
 
 ## What shipped
 
@@ -27,9 +32,12 @@ as they stand when it lands.
   only for this mode. The heading names the
   master switch, how many replacement
   entries stand and how many are the user's
-  own, and both exception counts — with the
-  session-only limit stated in the heading
-  itself.
+  own, and both exception counts — with
+  persistence stated in the heading itself:
+  saved to preferences when saving stands
+  active, session-only when there is no
+  preferences file to save to or the last
+  save failed.
 - **Sections**: Options, Entries, or
   Exceptions paint one at a time (Show
   switch), so every control stays inside
@@ -115,6 +123,15 @@ as they stand when it lands.
   deliberately not pin-gated — it is how a
   stale panel recovers without closing —
   and it edits nothing.
+- **Persistence** (batch 42): each act that
+  changes the options saves the whole
+  preferences record atomically, and the
+  status states whether it actually
+  persisted. A damaged preferences file is
+  named at startup and never overwritten; a
+  failed save leaves the change standing in
+  the session, stated as not saved. See
+  `docs/PREFERENCES.md`.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH41=1` scripts a custom entry
   (`wc` → `WordCraft`) and exception
@@ -124,22 +141,24 @@ as they stand when it lands.
   section on the entries' last page, where
   the custom entry stands
   (fixture-only harness, same guards as
-  every demo flag).
+  every demo flag; the fixture reads and
+  writes no real preferences and its panel
+  states session-only).
 
 ## Honest limits
 
-- **Options live in this session only.**
-  The engine keeps them per user in the
-  session and expects the frontend to save
-  them with its preferences; this frontend
-  does not persist preferences yet (the
-  custom dictionary is the only persisted
-  per-user list), so toggles, entries, and
-  exceptions are gone when the session ends
-  — in no file and not in the document.
-  The heading, the panel note, and every
-  status say so rather than implying they
-  are saved.
+- **Persistence has edges, stated where
+  they stand.** With no config folder known,
+  a damaged preferences file, or a failed
+  save, options live in that session only —
+  the heading, the panel note, and every
+  status say so with the reason rather than
+  implying they are saved, and a damaged
+  file is never overwritten. An exception
+  the engine auto-adds while typing persists
+  only when a later AutoCorrect panel change
+  saves. The options stand in no document,
+  either way. See `docs/PREFERENCES.md`.
 - **Protection does not bar this panel**,
   pinned by test as the engine classifies
   it: `tools.autocorrect` is a pure command
