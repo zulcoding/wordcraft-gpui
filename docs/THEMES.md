@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, and 55)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, and 56)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -276,14 +276,26 @@ stands at the click.
   from the page edge. Thick paints at
   1.5 pt however thin it stands recorded,
   so laying Thick over a thinner width
-  lays it at 1.5 pt, a width under 1.5 pt
-  under Thick refuses rather than record
-  a width no page shows, and an imported
+  lays it at 1.5 pt, and an imported
   line under its painted floor (Thick
   1.5 pt, any line 0.25 pt) stands with
   the painted width beside the stored
   one, checking no width button it does
-  not paint at. With no border, a
+  not paint at. While a uniform Thick box
+  stands, the widths under 1.5 pt stand
+  disabled in the row, with the floor
+  stated beside them — pick 1.5 pt or
+  wider, or another style first (batch 56,
+  Dot PR #72 P3) — rather than offered and
+  then refused for recording a width no
+  page shows; the bridge act refuses one
+  all the same, so a click that somehow
+  lands changes nothing. Every other
+  standing — no border, a mixed or
+  per-side one, any other uniform style —
+  leaves every width enabled, because
+  there the act paints the thinner width
+  it records. With no border, a
   mixed or per-side one, or the other field
   unoffered standing, the act applies the
   box whole at the standard other field
@@ -338,8 +350,13 @@ stands at the click.
   and Blue checked; `WC_DEMO_BATCH55=1`
   scripts the page border box dashed at
   3 pt, themes panel open with Dashed and
-  3 pt checked (fixture-only harness, same
-  guards as every demo flag).
+  3 pt checked; `WC_DEMO_BATCH56=1`
+  scripts the page border box Thick at
+  its 1.5 pt floor, themes panel open
+  with Thick and 1.5 pt checked, the
+  thinner widths disabled, and the floor
+  stated in the row (fixture-only harness,
+  same guards as every demo flag).
 
 ## Honest limits
 
