@@ -303,25 +303,36 @@ fn formatting_setting_decides_formatting_only_differences() {
 
 #[test]
 fn footnotes_setting_decides_note_differences() {
-    let make = || {
+    // Same body and footnote marker on both sides;
+    // only the note text differs, so the toggle is
+    // the whole difference. (A revised side with no
+    // marker at all still differs in the body.)
+    let make = |note: &str| {
         let mut v = view("Body text.");
         v.nav("caret.docEnd", false).unwrap();
         v.insert_note(NoteKind::Footnote).unwrap();
-        v.insert_text("note words").unwrap();
+        v.insert_text(note).unwrap();
         assert!(v.return_to_body());
         v
     };
-    let mut v = make();
-    let outcome = v
-        .compare_with_text("Body text.", &CompareSettings::default())
-        .unwrap();
-    assert!(outcome.changes > 0, "the missing note counts: {outcome:?}");
+    let dir = temp_dir("footnotes");
+    let revised = dir.join("revised.docx");
+    make("revised note words").save_to(&revised).unwrap();
 
-    let mut v = make();
+    let mut v = make("original note words");
+    let outcome = v
+        .compare_with_path(&revised, &CompareSettings::default())
+        .unwrap();
+    assert!(
+        outcome.changes > 0,
+        "the note difference counts: {outcome:?}"
+    );
+
+    let mut v = make("original note words");
     let settings = CompareSettings {
         footnotes: false,
         ..CompareSettings::default()
     };
-    let outcome = v.compare_with_text("Body text.", &settings).unwrap();
-    assert_eq!(outcome.changes, 0, "notes ignored when off");
+    let outcome = v.compare_with_path(&revised, &settings).unwrap();
+    assert_eq!(outcome.changes, 0, "note text ignored when off");
 }
