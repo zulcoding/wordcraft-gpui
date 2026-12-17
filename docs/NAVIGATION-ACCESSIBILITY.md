@@ -50,8 +50,13 @@ screen-reader session claim.
   refuses instead of landing on whatever moved
   there. Visible bookmarks list below and jump
   selecting their text, as the Bookmark panel's
-  Go does. Both lists show the first 20 and count
-  the rest. Headings inside tables are not in
+  Go does. Both lists page 20 at a time with
+  Previous / Next (the pager states the range,
+  e.g. 21–25 of 25), so headings and bookmarks
+  past the first page stay reachable; a heading
+  row jumps only while that exact heading (block,
+  level, and text) still stands. Headings inside
+  tables are not in
   the outline — the engine's target list is
   body-block anchored — and the panel says so.
 - **Findings**: errors first, as the engine
@@ -59,9 +64,16 @@ screen-reader session claim.
   engine's issue wording, and its fix wording
   where the engine gives one (the one
   command-shaped fix, for a missing document
-  title, is said in words). The first 30 show;
-  the rest are counted, and fixing or rechecking
-  reveals the next. Clicking a finding selects
+  title, is said in words). Findings page 30 at a
+  time (Previous / Next, or PageUp / PageDown), so
+  finding 31 and past are reached directly instead
+  of fixing the first page away; rows keep their
+  absolute index, so a later-page jump or fix is
+  verified against exactly the row shown and a
+  stale one refuses. Paging a stale panel refuses
+  too — Recheck first, then page the fresh list;
+  a jump, fix, or recheck keeps the page, clamped
+  to the refreshed list. Clicking a finding selects
   the object or link text it is about, or lands
   the caret at its paragraph. A document-wide
   finding (no title, no default language) has
@@ -106,8 +118,8 @@ screen-reader session claim.
   promote/demote/move (Word's Navigation Pane
   pages and Outline view) — the outline jumps,
   it does not restructure. No search box over
-  headings or findings; long lists are capped
-  with the remainder counted, not scrolled.
+  headings or findings; long lists page a screen
+  at a time rather than scrolling or filtering.
 - Findings without an engine action are fixed
   where they stand (the Picture panel's alt
   text, the heading style buttons, the link

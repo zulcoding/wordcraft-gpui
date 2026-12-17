@@ -14016,26 +14016,22 @@ impl DocumentView {
         Ok((label, self.accessibility_state().total()))
     }
 
-    /// Jump to the heading at body `block` (batch
-    /// 33, the navigation outline): the block must
-    /// still be a heading the engine lists, so a
-    /// stale row refuses instead of landing on
-    /// whatever paragraph moved there. Returns
-    /// whether the selection moved. Pure
+    /// Jump to the heading the outline showed
+    /// (batch 33): that exact heading — block, level,
+    /// and text — must still stand in the engine's
+    /// list, so a stale row refuses instead of
+    /// landing on whatever heading (or paragraph)
+    /// moved into its block under the old label.
+    /// Returns whether the selection moved. Pure
     /// navigation: no dirty flag, no revision bump,
     /// redo kept.
-    pub fn goto_heading(&mut self, block: usize) -> Result<bool, String> {
-        if !self
-            .link_targets()
-            .headings
-            .iter()
-            .any(|heading| heading.block == block)
-        {
-            return Err("that heading is no longer there — close and reopen the panel".into());
+    pub fn goto_heading(&mut self, shown: &HeadingTarget) -> Result<bool, String> {
+        if !self.link_targets().headings.contains(shown) {
+            return Err("that heading is no longer there — recheck and pick it again".into());
         }
         let pos = Pos {
             story: StoryRef::Body,
-            path: wordcraft_engine::doc::Path(vec![block as u32]),
+            path: wordcraft_engine::doc::Path(vec![shown.block as u32]),
             off: 0,
         };
         let before = self.session.sel.clone();

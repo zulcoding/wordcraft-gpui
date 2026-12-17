@@ -24,13 +24,13 @@ use wc_bridge::doc_view::{
     CaptionOptions, CitationStyle, CommentEntry, CrossRefKind, CrossRefShow, DocFormat,
     DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind,
     FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState,
-    FormControlKind, FormProperties, FormsState, HeaderFooterKind, IndexEntryOptions, IndexOptions,
-    IndexState, IndexType, LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader,
-    MailMergeKind, MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind,
-    PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState,
-    PrintParity, PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind,
-    ProofingState, SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange,
-    TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
+    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
+    LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
+    MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
+    PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
+    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -1249,6 +1249,42 @@ fn heading_target_label(level: u8, text: &str) -> String {
     let text: String = text.chars().take(80).collect();
     let text = text.replace('\n', " ");
     format!("H{level} {text}")
+}
+
+/// Navigate-panel page sizes (batch 33, Dot PR #50):
+/// findings past the first page (31+) and outline
+/// rows past the first page must stay reachable by
+/// paging, not counted-and-cut. One page of rows
+/// paints at a time; row clicks keep their absolute
+/// index in the full list, so the bridge's
+/// stale-row verification sees the row shown.
+const NAV_PAGE_ROWS: usize = 20;
+const A11Y_PAGE_ROWS: usize = 30;
+
+/// Pages in a list of `total` rows at `size` a page
+/// (an empty list still has its one empty page).
+fn nav_page_count(total: usize, size: usize) -> usize {
+    total.div_ceil(size).max(1)
+}
+
+/// `page` clamped to the last page that still
+/// stands for `total` rows: after a fix or a
+/// recheck shrinks a list, the panel stays on the
+/// nearest page with rows instead of painting an
+/// empty page past the end (or silently resetting
+/// to the first page and losing the user's place).
+fn nav_clamped_page(page: usize, total: usize, size: usize) -> usize {
+    page.min(nav_page_count(total, size) - 1)
+}
+
+/// The 1-based "first–last of total" a pager states
+/// for `page` (already clamped by the caller).
+fn nav_page_range(page: usize, total: usize, size: usize) -> (usize, usize) {
+    if total == 0 {
+        return (0, 0);
+    }
+    let first = page * size + 1;
+    (first, (first + size - 1).min(total))
 }
 
 /// Where "Add to Dictionary" persists (batch 18):
@@ -3562,6 +3598,14 @@ struct LinksPanel {
     /// run for the other fourteen panels.
     a11y_state: AccessibilityState,
     nav_current: Option<usize>,
+    /// Which page of each navigate list paints
+    /// (batch 33 paging): headings and bookmarks at
+    /// [`NAV_PAGE_ROWS`], findings at
+    /// [`A11Y_PAGE_ROWS`]. Preserved (clamped) across
+    /// a jump, fix, or recheck refresh.
+    nav_heading_page: usize,
+    nav_bookmark_page: usize,
+    a11y_page: usize,
 }
 
 impl LinksPanel {
@@ -3743,6 +3787,9 @@ impl LinksPanel {
             form_multi_line,
             a11y_state,
             nav_current,
+            nav_heading_page: 0,
+            nav_bookmark_page: 0,
+            a11y_page: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3832,7 +3879,24 @@ impl LinksPanel {
         let form_lock_edit = self.form_lock_edit;
         let form_temporary = self.form_temporary;
         let form_multi_line = self.form_multi_line;
+        // Navigate pages survive a jump / fix /
+        // recheck, clamped to the refreshed lists: a
+        // fix on page 2 stays on page 2 while it
+        // stands, and a list that shrank past the
+        // page lands on its last page, never an
+        // empty one.
+        let nav_heading_page = self.nav_heading_page;
+        let nav_bookmark_page = self.nav_bookmark_page;
+        let a11y_page = self.a11y_page;
         *self = Self::capture(doc, mode);
+        self.nav_heading_page =
+            nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
+        self.nav_bookmark_page = nav_clamped_page(
+            nav_bookmark_page,
+            self.targets.bookmarks.len(),
+            NAV_PAGE_ROWS,
+        );
+        self.a11y_page = nav_clamped_page(a11y_page, self.a11y_state.total(), A11Y_PAGE_ROWS);
         self.levels = levels;
         self.field = field;
         self.caption_label = caption_label;
@@ -7770,12 +7834,13 @@ impl Shell {
     /// Jump to an outline heading (batch 33): pure
     /// navigation, the panel re-pins on the heading
     /// landed on so the next row click works too.
-    fn nav_heading_click(&mut self, block: usize, label: &str) {
+    fn nav_heading_click(&mut self, heading: &HeadingTarget, label: &str) {
         if !self.links_pin_current() {
             return;
         }
         let label = label.to_string();
-        let result = self.doc.borrow_mut().goto_heading(block).map(|moved| {
+        let heading = heading.clone();
+        let result = self.doc.borrow_mut().goto_heading(&heading).map(|moved| {
             if moved {
                 format!("Jumped to {label}")
             } else {
@@ -7843,6 +7908,54 @@ impl Shell {
         self.apply_links(result, true, true, true);
     }
 
+    /// Page one navigate list (batch 33): findings
+    /// past the first 30 (and outline rows past the
+    /// first 20) are reached with Previous / Next,
+    /// rows keeping their absolute index so a jump
+    /// or fix on a later page acts on the row shown.
+    /// Pin-gated like every row click: a stale panel
+    /// refuses and the page does not move — Recheck
+    /// first, then page the fresh list. Paging edits
+    /// nothing and does not re-pin: the snapshot the
+    /// rows came from still stands.
+    fn nav_page_click(&mut self, list: &str, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let (page, total, size, noun) = match list {
+            "headings" => (
+                &mut panel.nav_heading_page,
+                panel.targets.headings.len(),
+                NAV_PAGE_ROWS,
+                "Headings",
+            ),
+            "bookmarks" => (
+                &mut panel.nav_bookmark_page,
+                panel.targets.bookmarks.len(),
+                NAV_PAGE_ROWS,
+                "Bookmarks",
+            ),
+            _ => (
+                &mut panel.a11y_page,
+                panel.a11y_state.total(),
+                A11Y_PAGE_ROWS,
+                "Findings",
+            ),
+        };
+        let wanted = (*page as isize + delta).max(0) as usize;
+        *page = nav_clamped_page(wanted, total, size);
+        let (first, last) = nav_page_range(*page, total, size);
+        self.status = format!(
+            "{noun} {first}–{last} of {total} (page {} of {})",
+            *page + 1,
+            nav_page_count(total, size)
+        );
+        self.caret_on.set(true);
+    }
+
     /// Recheck (batch 33; Enter in the navigate
     /// panel): re-snapshot the outline and findings
     /// as they now stand. Deliberately not pin-gated
@@ -7855,8 +7968,24 @@ impl Shell {
             self.status = if state.total() == 0 {
                 "Rechecked — no accessibility findings".into()
             } else {
+                // An unknown engine kind counts in the
+                // total but in no named severity: say
+                // so (as the heading does) instead of
+                // letting the parts claim the whole,
+                // and state the engine cap the same way.
+                let named = state.errors + state.warnings + state.tips;
+                let other = if state.total() > named {
+                    format!(", {} other", state.total() - named)
+                } else {
+                    String::new()
+                };
+                let capped = if state.capped {
+                    "; first 500 shown, more may stand"
+                } else {
+                    ""
+                };
                 format!(
-                    "Rechecked — {} finding{} ({} errors, {} warnings, {} tips)",
+                    "Rechecked — {} finding{} ({} errors, {} warnings, {} tips{other}{capped})",
                     state.total(),
                     if state.total() == 1 { "" } else { "s" },
                     state.errors,
@@ -8331,6 +8460,21 @@ impl Shell {
                     };
                     panel.active_field().select_all();
                 }
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::Navigate) =>
+            {
+                // Page the findings list (batch 33):
+                // PageDown reaches finding 31 and past
+                // without leaving the keyboard; the
+                // pin gate inside refuses a stale
+                // panel exactly like the Next button.
+                self.nav_page_click("findings", if ks.key == "pagedown" { 1 } else { -1 });
                 cx.notify();
                 return;
             }
@@ -12135,7 +12279,11 @@ impl Render for Shell {
                          aria: String,
                          enabled: bool|
              -> gpui::Stateful<gpui::Div> {
-                let enabled = enabled && !stale;
+                // Recheck is the stale panel's recovery
+                // (batch 33): it stays enabled and is
+                // never announced unavailable while it
+                // is the one control that still works.
+                let enabled = enabled && (!stale || selector == "a11y-recheck");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -15338,8 +15486,11 @@ impl Render for Shell {
                     // runs. Lists are capped and the
                     // remainder counted, never silently
                     // cut; Recheck re-snapshots (Enter).
-                    const MAX_NAV_ROWS: usize = 20;
-                    const MAX_ISSUE_ROWS: usize = 30;
+                    // One page of each list paints;
+                    // Previous / Next reach the rest
+                    // (findings 31+, headings and
+                    // bookmarks 21+) with absolute row
+                    // indices, never counted-and-cut.
                     let mut outline = div().flex().flex_col().gap_1().child(
                         div()
                             .text_color(rgb(palette::TEXT_HEADING))
@@ -15352,8 +15503,20 @@ impl Render for Shell {
                             ),
                         );
                     }
-                    for heading in panel.targets.headings.iter().take(MAX_NAV_ROWS) {
+                    let heading_page = nav_clamped_page(
+                        panel.nav_heading_page,
+                        panel.targets.headings.len(),
+                        NAV_PAGE_ROWS,
+                    );
+                    for heading in panel
+                        .targets
+                        .headings
+                        .iter()
+                        .skip(heading_page * NAV_PAGE_ROWS)
+                        .take(NAV_PAGE_ROWS)
+                    {
                         let block = heading.block;
+                        let heading = heading.clone();
                         let text = if heading.text.trim().is_empty() {
                             "(empty heading)".to_string()
                         } else {
@@ -15391,7 +15554,7 @@ impl Render for Shell {
                                     )
                                     .on_click(cx.listener(
                                         move |s, _, window, cx| {
-                                            s.nav_heading_click(block, &label);
+                                            s.nav_heading_click(&heading, &label);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
                                         },
@@ -15399,12 +15562,49 @@ impl Render for Shell {
                                 ),
                         );
                     }
-                    if panel.targets.headings.len() > MAX_NAV_ROWS {
+                    if panel.targets.headings.len() > NAV_PAGE_ROWS {
+                        let page = nav_clamped_page(panel.nav_heading_page, panel.targets.headings.len(), NAV_PAGE_ROWS);
+                        let (first, last) = nav_page_range(page, panel.targets.headings.len(), NAV_PAGE_ROWS);
                         outline = outline.child(
-                            div().text_color(rgb(palette::TEXT_DIM)).child(format!(
-                                "… and {} more headings (first {MAX_NAV_ROWS} shown)",
-                                panel.targets.headings.len() - MAX_NAV_ROWS
-                            )),
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    entry(
+                                        "nav-headings-prev".to_string(),
+                                        "Previous".to_string(),
+                                        "Previous page of headings".to_string(),
+                                        page > 0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("headings", -1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                    format!(
+                                        "{first}–{last} of {} (page {} of {})",
+                                        panel.targets.headings.len(),
+                                        page + 1,
+                                        nav_page_count(panel.targets.headings.len(), NAV_PAGE_ROWS)
+                                    ),
+                                ))
+                                .child(
+                                    entry(
+                                        "nav-headings-next".to_string(),
+                                        "Next".to_string(),
+                                        "Next page of headings".to_string(),
+                                        page + 1 < nav_page_count(panel.targets.headings.len(), NAV_PAGE_ROWS),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("headings", 1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
                         );
                     }
                     if !panel.targets.bookmarks.is_empty() {
@@ -15413,7 +15613,18 @@ impl Render for Shell {
                                 .text_color(rgb(palette::TEXT_HEADING))
                                 .child("Bookmarks:"),
                         );
-                        for name in panel.targets.bookmarks.iter().take(MAX_NAV_ROWS) {
+                        let bookmark_page = nav_clamped_page(
+                            panel.nav_bookmark_page,
+                            panel.targets.bookmarks.len(),
+                            NAV_PAGE_ROWS,
+                        );
+                        for name in panel
+                            .targets
+                            .bookmarks
+                            .iter()
+                            .skip(bookmark_page * NAV_PAGE_ROWS)
+                            .take(NAV_PAGE_ROWS)
+                        {
                             let target = name.clone();
                             outline = outline.child(
                                 div().flex().flex_row().items_center().gap_2().child(
@@ -15433,14 +15644,51 @@ impl Render for Shell {
                                 ),
                             );
                         }
-                        if panel.targets.bookmarks.len() > MAX_NAV_ROWS {
-                            outline = outline.child(
-                                div().text_color(rgb(palette::TEXT_DIM)).child(format!(
-                                    "… and {} more bookmarks (first {MAX_NAV_ROWS} shown)",
-                                    panel.targets.bookmarks.len() - MAX_NAV_ROWS
-                                )),
-                            );
-                        }
+                    if panel.targets.bookmarks.len() > NAV_PAGE_ROWS {
+                        let page = nav_clamped_page(panel.nav_bookmark_page, panel.targets.bookmarks.len(), NAV_PAGE_ROWS);
+                        let (first, last) = nav_page_range(page, panel.targets.bookmarks.len(), NAV_PAGE_ROWS);
+                        outline = outline.child(
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    entry(
+                                        "nav-bookmarks-prev".to_string(),
+                                        "Previous".to_string(),
+                                        "Previous page of bookmarks".to_string(),
+                                        page > 0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("bookmarks", -1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                    format!(
+                                        "{first}–{last} of {} (page {} of {})",
+                                        panel.targets.bookmarks.len(),
+                                        page + 1,
+                                        nav_page_count(panel.targets.bookmarks.len(), NAV_PAGE_ROWS)
+                                    ),
+                                ))
+                                .child(
+                                    entry(
+                                        "nav-bookmarks-next".to_string(),
+                                        "Next".to_string(),
+                                        "Next page of bookmarks".to_string(),
+                                        page + 1 < nav_page_count(panel.targets.bookmarks.len(), NAV_PAGE_ROWS),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("bookmarks", 1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
+                        );
+                    }
                     }
                     let state = &panel.a11y_state;
                     let mut findings = div()
@@ -15480,8 +15728,14 @@ impl Render for Shell {
                             ),
                         );
                     }
-                    for (index, issue) in
-                        state.issues.iter().take(MAX_ISSUE_ROWS).enumerate()
+                    let issue_page =
+                        nav_clamped_page(panel.a11y_page, state.total(), A11Y_PAGE_ROWS);
+                    for (index, issue) in state
+                        .issues
+                        .iter()
+                        .enumerate()
+                        .skip(issue_page * A11Y_PAGE_ROWS)
+                        .take(A11Y_PAGE_ROWS)
                     {
                         let label = format!(
                             "{}: {}",
@@ -15545,12 +15799,49 @@ impl Render for Shell {
                         }
                         findings = findings.child(row);
                     }
-                    if state.total() > MAX_ISSUE_ROWS {
+                    if state.total() > A11Y_PAGE_ROWS {
+                        let page = nav_clamped_page(panel.a11y_page, state.total(), A11Y_PAGE_ROWS);
+                        let (first, last) = nav_page_range(page, state.total(), A11Y_PAGE_ROWS);
                         findings = findings.child(
-                            div().text_color(rgb(palette::TEXT_DIM)).child(format!(
-                                "… and {} more findings (first {MAX_ISSUE_ROWS} shown, errors first; fix or recheck to reveal the next)",
-                                state.total() - MAX_ISSUE_ROWS
-                            )),
+                            div()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    entry(
+                                        "a11y-prev".to_string(),
+                                        "Previous".to_string(),
+                                        "Previous page of findings (PageUp / PageDown)".to_string(),
+                                        page > 0,
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("findings", -1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                    format!(
+                                        "{first}–{last} of {} (page {} of {})",
+                                        state.total(),
+                                        page + 1,
+                                        nav_page_count(state.total(), A11Y_PAGE_ROWS)
+                                    ),
+                                ))
+                                .child(
+                                    entry(
+                                        "a11y-next".to_string(),
+                                        "Next".to_string(),
+                                        "Next page of findings (PageUp / PageDown)".to_string(),
+                                        page + 1 < nav_page_count(state.total(), A11Y_PAGE_ROWS),
+                                    )
+                                    .on_click(cx.listener(|s, _, window, cx| {
+                                        s.nav_page_click("findings", 1);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                ),
                         );
                     }
                     div()
@@ -15560,7 +15851,7 @@ impl Render for Shell {
                         .child(outline)
                         .child(findings)
                         .child(div().text_color(rgb(palette::TEXT_DIM)).child(
-                            "Headings inside tables are not in the outline. The                              checker is the engine's: alt text, heading order,                              contrast, table headers, link text, document title                              and language. A finding without a fix button is                              fixed where it stands — click it to jump there.                              Recheck (Enter) re-reads the document as it now is.",
+                            "Headings inside tables are not in the outline. The                              checker is the engine's: alt text, heading order,                              contrast, table headers, link text, document title                              and language. A finding without a fix button is                              fixed where it stands — click it to jump there.                              Long lists page with Previous / Next (findings                              also PageUp / PageDown). Recheck (Enter) re-reads                              the document as it now is.",
                         ))
                 }
                 LinksMode::Sources => {
@@ -24442,6 +24733,161 @@ mod tests {
         assert!(
             cx.debug_bounds("a11y-recheck").is_some(),
             "toolbar reopens the navigate panel"
+        );
+    }
+
+    #[test]
+    fn nav_paging_math_reaches_past_the_first_page() {
+        // Findings: 30 a page, so 31 is page 2's
+        // first row and 500 is 17 pages.
+        assert_eq!(nav_page_count(0, A11Y_PAGE_ROWS), 1);
+        assert_eq!(nav_page_count(30, A11Y_PAGE_ROWS), 1);
+        assert_eq!(nav_page_count(31, A11Y_PAGE_ROWS), 2);
+        assert_eq!(nav_page_count(500, A11Y_PAGE_ROWS), 17);
+        assert_eq!(nav_page_range(1, 31, A11Y_PAGE_ROWS), (31, 31));
+        assert_eq!(nav_page_range(1, 65, A11Y_PAGE_ROWS), (31, 60));
+        assert_eq!(nav_page_range(0, 0, A11Y_PAGE_ROWS), (0, 0));
+        // A list that shrank clamps to its last page
+        // with rows, never an empty page past the end.
+        assert_eq!(nav_clamped_page(9, 31, A11Y_PAGE_ROWS), 1);
+        assert_eq!(nav_clamped_page(9, 0, A11Y_PAGE_ROWS), 0);
+        assert_eq!(nav_clamped_page(1, 21, NAV_PAGE_ROWS), 1);
+        assert_eq!(nav_page_range(1, 21, NAV_PAGE_ROWS), (21, 21));
+    }
+
+    /// Batch 33 paging through GPUI dispatch (Dot
+    /// PR #50): findings 31+ and headings 21+ are
+    /// reached by paging with absolute row indices,
+    /// a later-page row the document no longer
+    /// stands behind refuses, and paging a stale
+    /// panel refuses without moving the page. The
+    /// panel lists are inflated with clones of the
+    /// fixture's own rows (the bridge test covers a
+    /// real 31st finding's jump); what is pinned
+    /// here is the shell's paging and refusal.
+    #[gpui::test]
+    fn gpui_dispatch_navigate_paging(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch33: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("navigate panel");
+            let issue = panel.a11y_state.issues[0].clone();
+            panel.a11y_state.issues = vec![issue; 35];
+            let heading = panel.targets.headings[0].clone();
+            panel.targets.headings = (0..25)
+                .map(|i| HeadingTarget {
+                    block: heading.block + i,
+                    level: 1,
+                    text: format!("Heading {}", i + 1),
+                })
+                .collect();
+            panel.targets.bookmarks = (0..21).map(|i| format!("mark{i}")).collect();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("a11y-next").is_some(),
+            "findings pager paints past 30 findings"
+        );
+        assert!(
+            cx.debug_bounds("a11y-issue-29").is_some(),
+            "first page ends at finding 30"
+        );
+        assert!(
+            cx.debug_bounds("a11y-issue-30").is_none(),
+            "finding 31 is not on the first page"
+        );
+
+        // Page to findings 31–35 and headings 21–25.
+        view.update(cx, |shell, cx| {
+            shell.nav_page_click("findings", 1);
+            assert_eq!(
+                shell.status, "Findings 31–35 of 35 (page 2 of 2)",
+                "pager status states the range reached"
+            );
+            shell.nav_page_click("headings", 1);
+            shell.nav_page_click("bookmarks", 1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("a11y-issue-30").is_some(),
+            "finding 31 paints on page 2 with its absolute index"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().expect("panel");
+                (
+                    panel.a11y_page,
+                    panel.nav_heading_page,
+                    panel.nav_bookmark_page,
+                )
+            }) == (1, 1, 1),
+            "all three lists paged"
+        );
+        // Next past the end clamps, never an empty page.
+        view.update(cx, |shell, _| shell.nav_page_click("findings", 1));
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Findings 31–35 of 35 (page 2 of 2)"
+        );
+
+        // The cloned 31st row is not a finding the
+        // document stands behind: its jump refuses
+        // through the bridge verification and the
+        // selection does not move.
+        let before = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        view.update(cx, |shell, _| shell.a11y_goto_click(30));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("findings changed since the panel snapshot"),
+            "later-page stale row refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            before,
+            "refused jump moves nothing"
+        );
+
+        // Stale panel: paging refuses and the page
+        // stands; Recheck recovers and clamps the
+        // page to the real (short) findings list.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.nav_page_click("findings", -1));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale paging refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().expect("panel").a11y_page
+            }),
+            1,
+            "stale paging does not move the page"
+        );
+        view.update(cx, |shell, cx| {
+            shell.a11y_recheck_click();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.links_panel.as_ref().expect("panel").a11y_page
+            }),
+            0,
+            "recheck clamps the page to the refreshed list"
         );
     }
 }

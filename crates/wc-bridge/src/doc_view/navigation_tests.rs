@@ -235,14 +235,27 @@ fn heading_outline_jump_and_current_heading() {
     assert_eq!(v.current_heading_block(), Some(targets.headings[0].block));
     // Jump to the second heading; the outline's
     // current marker follows.
-    assert!(v.goto_heading(targets.headings[1].block).unwrap());
+    assert!(v.goto_heading(&targets.headings[1]).unwrap());
     assert_eq!(v.paragraph_text(), "Deep section");
     assert_eq!(v.current_heading_block(), Some(targets.headings[1].block));
     // Jumping again moves nothing; a block that is
     // not a heading refuses instead of landing there.
-    assert!(!v.goto_heading(targets.headings[1].block).unwrap());
-    assert!(v.goto_heading(targets.headings[1].block + 1).is_err());
-    assert!(v.goto_heading(999).is_err());
+    assert!(!v.goto_heading(&targets.headings[1]).unwrap());
+    // A stale row refuses: same block, but the
+    // heading standing there is no longer the one
+    // shown (level or text changed), and a block
+    // that is no heading at all refuses too.
+    let mut stale = targets.headings[1].clone();
+    stale.text = "Renamed section".into();
+    assert!(v.goto_heading(&stale).is_err());
+    stale = targets.headings[1].clone();
+    stale.level = 2;
+    assert!(v.goto_heading(&stale).is_err());
+    stale = targets.headings[1].clone();
+    stale.block += 1;
+    assert!(v.goto_heading(&stale).is_err());
+    stale.block = 999;
+    assert!(v.goto_heading(&stale).is_err());
     assert_eq!(v.content_revision(), content, "outline jumps are pure");
 
     // Before the first heading there is no current
@@ -305,4 +318,74 @@ fn capped_report_says_counts_are_shown_only() {
     let state = DocumentView::accessibility_parse(&serde_json::json!({ "issues": [] }));
     assert_eq!(state.total(), 0);
     assert!(!state.capped);
+}
+
+#[test]
+fn finding_past_the_first_page_jumps_and_stale_refuses() {
+    // Dot PR #50: findings 31+ were counted but
+    // unreachable. The bridge already verifies by
+    // absolute index; pin that a finding past the
+    // panel's first page (30) jumps to its own
+    // place, and that the same row refuses once it
+    // no longer stands exactly there.
+    let mut text = String::from("click here");
+    for _ in 0..34 {
+        text.push_str("\nclick here");
+    }
+    let mut v = view(&text);
+    v.session.doc.core.title = "Report".into();
+    for i in 0..35 {
+        v.nav("caret.docStart", false).unwrap();
+        for _ in 0..i {
+            v.nav("caret.paraDown", false).unwrap();
+        }
+        v.set_paragraph_selection_bytes(0, 10);
+        v.insert_link(&LinkDestination::Url("https://example.com".into()), None)
+            .unwrap();
+    }
+    let state = v.accessibility_state();
+    let link_text: Vec<usize> = state
+        .issues
+        .iter()
+        .enumerate()
+        .filter(|(_, issue)| issue.rule == "linkText")
+        .map(|(index, _)| index)
+        .collect();
+    assert!(
+        link_text.len() >= 35,
+        "35 linkText findings: {:?}",
+        rules(&state)
+    );
+    // The 31st finding overall (index 30, first row
+    // of the panel's second page) and the last one
+    // both jump and select their own link text.
+    for index in [30, state.total() - 1] {
+        let shown = state.issues[index].clone();
+        assert!(shown.navigable, "finding {index} navigable: {shown:?}");
+        v.nav("caret.docStart", false).unwrap();
+        assert!(
+            v.goto_accessibility_issue(index, &shown).unwrap(),
+            "finding {index} jumps"
+        );
+        assert_eq!(v.selected_text(), "click here", "finding {index} lands");
+    }
+    // Stale: fix the document out from under the
+    // shown row (retitle is not enough — change a
+    // link's text so the findings shift), then the
+    // same index + snapshot refuses and edits
+    // nothing.
+    let index = 30;
+    let shown = state.issues[index].clone();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(0, 10);
+    v.insert_text("the full report").unwrap();
+    let content = v.content_revision();
+    let body = body_text(&v);
+    assert!(
+        v.goto_accessibility_issue(index, &shown).is_err(),
+        "stale 31st finding refuses"
+    );
+    assert!(v.fix_accessibility_issue(index, &shown).is_err());
+    assert_eq!(v.content_revision(), content, "stale row bumps nothing");
+    assert_eq!(body_text(&v), body, "stale row edits nothing");
 }
