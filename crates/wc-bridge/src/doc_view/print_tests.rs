@@ -185,7 +185,7 @@ fn refusals_write_nothing() {
     // A protected recovery copy is never a target.
     let recovery = dir.join("offer.pdf");
     std::fs::write(&recovery, b"%PDF-offer").unwrap();
-    v.protect_recovery(&[recovery.clone()]);
+    v.protect_recovery(std::slice::from_ref(&recovery));
     assert!(
         v.print_to_pdf(&settings(PrintRange::All), &recovery)
             .is_err()
