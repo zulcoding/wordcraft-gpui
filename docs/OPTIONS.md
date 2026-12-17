@@ -135,8 +135,10 @@ persists the record between runs (batch
   own, never recreating the old words
   from stale memory; a file that
   stands but cannot be decoded is a
-  different state and reports not
-  saved. The suggestions panel's *Add to
+  different state: the act is strictly
+  memory-only with no disk change
+  until a reconciliation read
+  succeeds, and reports not saved. The suggestions panel's *Add to
   Dictionary* shares the lock, the
   merge, and the three persistence
   states. An invalid draft refuses

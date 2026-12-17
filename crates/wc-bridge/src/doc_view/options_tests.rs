@@ -2392,3 +2392,72 @@ fn dictionary_unreadable_file_is_unknown_not_external_reset() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn dictionary_unknown_disk_state_act_writes_nothing() {
+    // Batch 49 (Dot PR #66 P2): editor A
+    // removed alpha and saved; editor B
+    // still holds alpha and its
+    // reconciliation read fails. B's act
+    // is strictly memory-only — no
+    // persistence command runs — so even
+    // if a later engine read would
+    // succeed, alpha is not written back.
+    // Once reads recover, the next act
+    // reconciles and saves without alpha.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqunknownwritealphazz";
+    let beta = "zxqunknownwritebetazz";
+    let gamma = "zxqunknownwritegammazz";
+    let delta = "zxqunknownwritedeltazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-unknownwr-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
+    let mut v = view("Body text");
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    // A removes alpha and saves; B's
+    // read then fails.
+    std::fs::write(&dict, format!("{beta}\n")).unwrap();
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == gamma),
+        "gamma stands for this session"
+    );
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&dict).unwrap(),
+        format!("{beta}\n"),
+        "the unknown-state act wrote nothing"
+    );
+
+    // Reads recovered: reconcile and save.
+    let report = v.add_custom_dictionary_word(delta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    let saved = std::fs::read_to_string(&dict).unwrap();
+    assert!(
+        !saved.lines().any(|line| line == alpha),
+        "alpha stays removed: {saved:?}"
+    );
+    for word in [beta, gamma, delta] {
+        assert!(
+            saved.lines().any(|line| line == word),
+            "{word} saved: {saved:?}"
+        );
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -14998,7 +14998,15 @@ impl DocumentView {
             return Ok((issue.text, DictionaryPersistence::NotSaved));
         }
         let pending = self.pending_dictionary_removals();
-        self.sync_dictionary_to_disk()?;
+        if !self.sync_dictionary_to_disk()? {
+            // Unknown disk state: strictly
+            // memory-only, no persistence
+            // until a reconciliation read
+            // succeeds (Dot PR #66 P2).
+            wordcraft_engine::proof::add_word(&issue.text);
+            self.refresh_proofing_paint();
+            return Ok((issue.text, DictionaryPersistence::NotSaved));
+        }
         self.run(
             "review.addToDictionary",
             serde_json::json!({ "word": issue.text }),
@@ -17855,21 +17863,29 @@ impl DocumentView {
     /// by a stale cleanup. A file that no
     /// longer decodes syncs nothing: the
     /// act then reports not saved.
-    fn sync_dictionary_to_disk(&mut self) -> Result<(), String> {
+    /// Returns whether the disk state
+    /// was reconciled: `false` is
+    /// Unknown — the caller must act
+    /// strictly memory-only, invoking no
+    /// persistence, because a later
+    /// engine read succeeding would merge
+    /// stale memory over a disk state
+    /// never established (Dot PR #66 P2).
+    fn sync_dictionary_to_disk(&mut self) -> Result<bool, String> {
         let Some(path) = self.custom_dictionary.clone() else {
-            return Ok(());
+            return Ok(true);
         };
         let Some(disk) = Self::dictionary_disk_state(&path) else {
-            return Ok(());
+            return Ok(false);
         };
         let Some(last) = self.dictionary_disk_words.clone() else {
             self.dictionary_disk_words = Some(disk);
-            return Ok(());
+            return Ok(true);
         };
         let memory: HashSet<String> = self.custom_dictionary_words().into_iter().collect();
         let pending_removals: HashSet<String> = last.difference(&memory).cloned().collect();
         if disk == last && pending_removals.is_empty() {
-            return Ok(());
+            return Ok(true);
         }
         let mut target: HashSet<String> = disk.clone();
         for word in memory.difference(&last) {
@@ -17893,7 +17909,7 @@ impl DocumentView {
         let add: Vec<String> = target.difference(&memory).cloned().collect();
         if remove.is_empty() && add.is_empty() {
             self.dictionary_disk_words = Some(disk);
-            return Ok(());
+            return Ok(true);
         }
         let before = self.options_state()?;
         for chunk in remove.chunks(1000) {
@@ -17923,7 +17939,7 @@ impl DocumentView {
         }
         self.refresh_proofing_paint();
         self.note_dictionary_disk_words();
-        Ok(())
+        Ok(true)
     }
 
     /// Run one custom-dictionary act
@@ -17994,7 +18010,34 @@ impl DocumentView {
             });
         }
         let pending = self.pending_dictionary_removals();
-        self.sync_dictionary_to_disk()?;
+        if !self.sync_dictionary_to_disk()? {
+            // Unknown disk state: strictly
+            // memory-only, no persistence
+            // until a reconciliation read
+            // succeeds (Dot PR #66 P2). The
+            // cap stands as on every path.
+            let words_before = self.custom_dictionary_words();
+            let standing_before = words_before.contains(&word);
+            if add && !standing_before && words_before.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
+                return Err(format!(
+                    "the custom dictionary already carries {} words, the most \
+                     the engine keeps — remove one before adding a new word; \
+                     nothing changed",
+                    MAX_CUSTOM_DICTIONARY_WORDS
+                ));
+            }
+            if add {
+                wordcraft_engine::proof::add_word(&word);
+            } else {
+                wordcraft_engine::proof::remove_word(&word);
+            }
+            self.refresh_proofing_paint();
+            return Ok(DictionaryWordReport {
+                changed: standing_before != add,
+                word,
+                persistence: DictionaryPersistence::NotSaved,
+            });
+        }
         let before_words = self.custom_dictionary_words();
         let standing_before = before_words.iter().any(|standing| standing == &word);
         if add && !standing_before && before_words.len() >= MAX_CUSTOM_DICTIONARY_WORDS {
