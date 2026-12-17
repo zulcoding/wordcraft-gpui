@@ -13547,7 +13547,8 @@ impl Shell {
             && doc_focused
             && self.links_panel.is_none()
         {
-            match self.doc.borrow_mut().toggle_overtype_insert_key() {
+            let outcome = self.doc.borrow_mut().toggle_overtype_insert_key();
+            match outcome {
                 Ok(Some(on)) => {
                     let saved = self.persist_preferences("options");
                     self.status = format!("Overtype mode {}{saved}", if on { "on" } else { "off" });
