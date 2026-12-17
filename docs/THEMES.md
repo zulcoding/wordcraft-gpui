@@ -1,13 +1,14 @@
-# Themes (batches 38, 50, 51, and 52)
+# Themes (batches 38, 50, 51, 52, and 53)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
-Paragraph Spacing, Page Color, Page Borders,
-and Watermark
+Paragraph Spacing, Scale Font Sizes, Page
+Color, Page Borders, and Watermark
 over the engine's own `design.themes` /
 `design.theme` / `design.themeColors` /
 `design.themeFonts` / `design.styleSet` /
-`design.paragraphSpacing` / `design.pageColor` /
+`design.paragraphSpacing` /
+`design.scaleFontSizes` / `design.pageColor` /
 `design.pageBorders` / `design.watermark`. No
 theme table is reimplemented in the bridge or
 shell — the bridge runs the pure list command,
@@ -209,6 +210,25 @@ stands at the click.
   pinned by test, and the unsupported-element
   banner never counts it: it is fully painted
   hybrid by design.
+- **Scale font sizes** (batch 53): -2, -1, +1,
+  and +2 pt steps, stated with the sizes as
+  they now stand (Normal and Heading 1,
+  resolved through the style chain). A step
+  moves the document default and every
+  explicit style size at once — custom,
+  character, and table styles and
+  complex-script sizes included — clamped to
+  1–1638 pt and rounded to the half point, as
+  the engine command does; a style that
+  inherits its size follows, and direct run
+  formatting stands, so the page glyphs move
+  exactly where styles govern (pinned by a
+  scene glyph-size test). An act, never a
+  checked state — the document records no
+  standing scale — and a step that can move
+  nothing at the clamp is a no-op keeping
+  redo. The stepped sizes survive save to
+  `.docx` and reopen, pinned by test.
 - **Reload** (Enter) re-reads the theme state as
   it now stands. Like Recount / Look again it is
   deliberately not pin-gated — it is how a stale
@@ -235,11 +255,16 @@ stands at the click.
 ## Honest limits
 
 - Built-in themes only: there is no custom-theme
-  creation or import, and no effects,
-  scale-font-sizes, or set-as-default controls in
-  this panel yet, even though the engine carries
-  them — those are later batches, not buttons
-  that pretend. Page colour offers the six tints
+  creation or import, and no effects or
+  set-as-default controls in this panel yet.
+  The engine's effects command only suffixes
+  the theme name — it paints nothing — and
+  set-as-default writes a Normal template this
+  frontend does not wire a store for, so
+  either button today would pretend; those
+  are later batches. Scale font sizes offers
+  the four steps above, not the engine's
+  percent form or a free delta. Page colour offers the six tints
   above, not a custom colour picker, page
   borders the standard box or none for the whole
   document, not per-side styles or a single
