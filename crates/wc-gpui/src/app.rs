@@ -23,13 +23,14 @@ use wc_bridge::doc_view::{
     Alignment, AuthoritiesState, BibliographyState, CaptionFormat, CaptionOptions, CitationStyle,
     CommentEntry, CrossRefKind, CrossRefShow, DocFormat, DocumentView, EQUATION_BUILTINS,
     EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState, FiguresOptions,
-    FiguresState, FindStatus, FontColor, FontFamilies, FontState, HeaderFooterKind,
-    IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
-    LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
-    MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS, PROOFING_LANGUAGES, PageSetupState,
-    PagesPerSheet, ParaStyle, PictureState, PrintParity, PrintRange, PrintSettings, PrintState,
-    ProofingIssue, ProofingIssueKind, ProofingState, SavedSelection, SourceKind, SourceOptions,
-    TableState, TrackedChange, TrackedResolve, UNSUPPORTED_SCAN_BUDGET, autosave_due,
+    FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind, FormProperties,
+    FormsState, HeaderFooterKind, IndexEntryOptions, IndexOptions, IndexState, IndexType,
+    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MailMergeKind,
+    MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, NoteKind, PRINT_PAPERS,
+    PROOFING_LANGUAGES, PageSetupState, PagesPerSheet, ParaStyle, PictureState, PrintParity,
+    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
+    SavedSelection, SourceKind, SourceOptions, TableState, TrackedChange, TrackedResolve,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -327,6 +328,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
             "Fields panel",
             "Insert a field, update fields, show field codes, lock or unlink the selected field",
             Some("Ctrl+F9"),
+        ),
+        "Forms" => (
+            "Forms panel",
+            "Insert a form content control, set its properties, tick, choose, set a date, Design Mode",
+            None,
         ),
         "Print" => (
             "Print panel",
@@ -765,14 +771,14 @@ fn change_entry_label(entry: &TrackedChange) -> String {
 /// index batch 25, sources and bibliography batch 26,
 /// table of authorities batch 27, equations batch
 /// 28, mail merge batch 29, print batch 30, fields
-/// batch 31): the hyperlink dialog,
+/// batch 31, forms batch 32): the hyperlink dialog,
 /// the bookmark dialog, the table of contents
 /// controls, the caption dialog, the cross-reference
 /// dialog, the table of figures controls, the index
 /// dialog, the source manager, the authorities
 /// dialog, the equations dialog, the mail merge
-/// dialog, the print dialog, or the fields dialog —
-/// one panel, thirteen
+/// dialog, the print dialog, the fields dialog, or
+/// the forms dialog — one panel, fourteen
 /// toolbar buttons, like
 /// Word's Insert Link / Bookmark / Caption /
 /// Cross-reference / Equation dialogs, References
@@ -792,6 +798,7 @@ enum LinksMode {
     MailMerge,
     Print,
     Fields,
+    Forms,
 }
 
 /// Links panel heading (batch 23): what the snapshot
@@ -1118,6 +1125,59 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
             };
             format!("Fields — {count}; {selected}{codes}{stale_note}")
         }
+        LinksMode::Forms => {
+            let state = &panel.forms_state;
+            let count = match state.body_controls {
+                0 => "no content controls in the body yet".to_string(),
+                1 => "1 content control in the body".to_string(),
+                n => format!("{n} content controls in the body"),
+            };
+            let at = match &state.at_caret {
+                None => "none at the caret".to_string(),
+                Some(control) => {
+                    let name = if !control.title.is_empty() {
+                        format!(" “{}”", control.title.chars().take(40).collect::<String>())
+                    } else if !control.tag.is_empty() {
+                        format!(" [{}]", control.tag.chars().take(40).collect::<String>())
+                    } else {
+                        String::new()
+                    };
+                    let detail = match control.kind {
+                        FormControlKind::CheckBox => {
+                            if control.checked == Some(true) {
+                                ", ticked".to_string()
+                            } else {
+                                ", unticked".to_string()
+                            }
+                        }
+                        FormControlKind::ComboBox | FormControlKind::DropDown => {
+                            format!(", {} entries", control.items.len())
+                        }
+                        FormControlKind::DatePicker if !control.date.is_empty() => {
+                            format!(", {}", control.date)
+                        }
+                        _ if control.showing_placeholder => ", placeholder".to_string(),
+                        _ => String::new(),
+                    };
+                    let locks = match (control.lock_delete, control.lock_edit) {
+                        (true, true) => ", locked against editing and deletion",
+                        (true, false) => ", locked against deletion",
+                        (false, true) => ", locked against editing",
+                        (false, false) => "",
+                    };
+                    format!(
+                        "at the caret: {}{name}{detail}{locks}",
+                        control.kind.label().to_lowercase()
+                    )
+                }
+            };
+            let design = if state.design_mode {
+                "; Design Mode on"
+            } else {
+                ""
+            };
+            format!("Forms — {count}; {at}{design}{stale_note}")
+        }
     }
 }
 
@@ -1381,6 +1441,7 @@ struct DemoFixture {
     batch29: bool,
     batch30: bool,
     batch31: bool,
+    batch32: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -1416,6 +1477,7 @@ fn demo_fixture(
     demo_batch29: bool,
     demo_batch30: bool,
     demo_batch31: bool,
+    demo_batch32: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -1441,7 +1503,8 @@ fn demo_fixture(
             || demo_batch28
             || demo_batch29
             || demo_batch30
-            || demo_batch31)
+            || demo_batch31
+            || demo_batch32)
     {
         return None;
     }
@@ -1469,6 +1532,7 @@ fn demo_fixture(
         batch29: demo_batch29,
         batch30: demo_batch30,
         batch31: demo_batch31,
+        batch32: demo_batch32,
     })
 }
 
@@ -1894,6 +1958,29 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.insert_text(".");
         let _ = doc.nav("caret.docStart", false);
         let _ = doc.go_to_field(true);
+    }
+    if fixture.batch32 {
+        // Scripted evidence (screenshot): a small form
+        // — name filled, agree ticked, size chosen —
+        // Design Mode on, the caret in the drop-down;
+        // the forms panel opens over it in `Shell::new`
+        // with the count, the control at the caret, and
+        // its entries ready to choose.
+        let _ = doc.nav("caret.docStart", false);
+        let _ = doc.insert_text("Forms panel fixture. Name: ");
+        let _ = doc.insert_form_control(FormControlKind::PlainText, "Full name", "name", &[], None);
+        let _ = doc.insert_text("Ada");
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.insert_text(" Agree: ");
+        let _ = doc.insert_form_control(FormControlKind::CheckBox, "Agree", "agree", &[], None);
+        let _ = doc.toggle_form_check_box();
+        let _ = doc.nav("caret.docEnd", false);
+        let _ = doc.insert_text(" Size: ");
+        let entries = vec!["Small".to_string(), "Large".to_string()];
+        let _ = doc.insert_form_control(FormControlKind::DropDown, "Size", "size", &entries, None);
+        let _ = doc.choose_form_item(1);
+        let _ = doc.nav("caret.left", false);
+        let _ = doc.set_design_mode(true);
     }
     if fixture.batch12 {
         // Scripted evidence (screenshot): the intro paragraph
@@ -3196,6 +3283,14 @@ enum LinksField {
     SrcUrl,
     CitePages,
     BibTitle,
+    // Forms mode (batch 32): title, tag, list
+    // entries, date, new placeholder, date format.
+    FormTitle,
+    FormTag,
+    FormItems,
+    FormDate,
+    FormPlaceholder,
+    FormFormat,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -3337,6 +3432,28 @@ struct LinksPanel {
     /// a selection's text is not a field code, and
     /// prefill would claim it is.
     fields_state: FieldsState,
+    /// Forms mode (batch 32): the controls that stand
+    /// and the one at the caret, and the form fields —
+    /// title, tag, list entries (`|`-separated), date,
+    /// new placeholder, date format — prefilled from
+    /// the control at the caret on open (the placeholder
+    /// starts empty: empty keeps the one that stands,
+    /// and a shown default is not claimed as set). The
+    /// lock / temporary / multi-line choices likewise
+    /// start from that control; they are choices until
+    /// Apply properties runs, never a claim about the
+    /// document.
+    forms_state: FormsState,
+    form_title: TextField,
+    form_tag: TextField,
+    form_items: TextField,
+    form_date: TextField,
+    form_placeholder: TextField,
+    form_format: TextField,
+    form_lock_delete: bool,
+    form_lock_edit: bool,
+    form_temporary: bool,
+    form_multi_line: bool,
 }
 
 impl LinksPanel {
@@ -3375,6 +3492,7 @@ impl LinksPanel {
             LinksMode::MailMerge => LinksField::Text,
             LinksMode::Print => LinksField::Text,
             LinksMode::Fields => LinksField::Text,
+            LinksMode::Forms => LinksField::FormTitle,
         };
         let text = if matches!(
             mode,
@@ -3384,6 +3502,7 @@ impl LinksPanel {
                 | LinksMode::MailMerge
                 | LinksMode::Print
                 | LinksMode::Fields
+                | LinksMode::Forms
         ) {
             String::new()
         } else {
@@ -3409,6 +3528,33 @@ impl LinksPanel {
         } else {
             text
         };
+        let forms_state = doc.forms_state();
+        let (form_title, form_tag, form_items, form_date, form_format) = match &forms_state.at_caret
+        {
+            Some(control) => (
+                control.title.clone(),
+                control.tag.clone(),
+                control
+                    .items
+                    .iter()
+                    .map(|item| item.display.clone())
+                    .collect::<Vec<_>>()
+                    .join(" | "),
+                control.date.clone(),
+                control.format.clone(),
+            ),
+            None => Default::default(),
+        };
+        let (form_lock_delete, form_lock_edit, form_temporary, form_multi_line) =
+            match &forms_state.at_caret {
+                Some(control) => (
+                    control.lock_delete,
+                    control.lock_edit,
+                    control.temporary,
+                    control.multi_line.unwrap_or(false),
+                ),
+                None => (false, false, false, false),
+            };
         let print_state = doc.print_state();
         let caption_labels = doc.caption_labels();
         let xref_kind = CrossRefKind::Heading;
@@ -3466,6 +3612,17 @@ impl LinksPanel {
                 ..PrintSettings::default()
             },
             fields_state,
+            forms_state,
+            form_title: TextField::new(form_title),
+            form_tag: TextField::new(form_tag),
+            form_items: TextField::new(form_items),
+            form_date: TextField::new(form_date),
+            form_placeholder: TextField::new(String::new()),
+            form_format: TextField::new(form_format),
+            form_lock_delete,
+            form_lock_edit,
+            form_temporary,
+            form_multi_line,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -3540,6 +3697,21 @@ impl LinksPanel {
         let merge_pending = self.merge_pending.clone();
         let merge_sheets = self.merge_sheets.clone();
         let print_settings = self.print_settings.clone();
+        // Form fields and choices survive an apply
+        // like the other modes' choices: what was typed
+        // for the next control, or chosen for the next
+        // Apply properties, is never silently reset to
+        // the control the apply landed on.
+        let form_title = self.form_title.clone();
+        let form_tag = self.form_tag.clone();
+        let form_items = self.form_items.clone();
+        let form_date = self.form_date.clone();
+        let form_placeholder = self.form_placeholder.clone();
+        let form_format = self.form_format.clone();
+        let form_lock_delete = self.form_lock_delete;
+        let form_lock_edit = self.form_lock_edit;
+        let form_temporary = self.form_temporary;
+        let form_multi_line = self.form_multi_line;
         *self = Self::capture(doc, mode);
         self.levels = levels;
         self.field = field;
@@ -3591,6 +3763,16 @@ impl LinksPanel {
         // toggle, a print) like the other modes'
         // choices; the state snapshot re-reads.
         self.print_settings = print_settings;
+        self.form_title = form_title;
+        self.form_tag = form_tag;
+        self.form_items = form_items;
+        self.form_date = form_date;
+        self.form_placeholder = form_placeholder;
+        self.form_format = form_format;
+        self.form_lock_delete = form_lock_delete;
+        self.form_lock_edit = form_lock_edit;
+        self.form_temporary = form_temporary;
+        self.form_multi_line = form_multi_line;
         if let Some(text) = text {
             self.text = text;
         }
@@ -3619,6 +3801,12 @@ impl LinksPanel {
             LinksField::SrcUrl => &mut self.src_url,
             LinksField::CitePages => &mut self.cite_pages,
             LinksField::BibTitle => &mut self.bib_title,
+            LinksField::FormTitle => &mut self.form_title,
+            LinksField::FormTag => &mut self.form_tag,
+            LinksField::FormItems => &mut self.form_items,
+            LinksField::FormDate => &mut self.form_date,
+            LinksField::FormPlaceholder => &mut self.form_placeholder,
+            LinksField::FormFormat => &mut self.form_format,
         }
     }
 
@@ -3921,6 +4109,8 @@ impl Shell {
             Some(panel)
         } else if fixture.is_some_and(|f| f.batch31) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Fields))
+        } else if fixture.is_some_and(|f| f.batch32) {
+            Some(LinksPanel::capture(&mut doc, LinksMode::Forms))
         } else {
             None
         };
@@ -7233,6 +7423,228 @@ impl Shell {
         self.apply_links(result, false, true, true);
     }
 
+    /// List entries from the forms entries field
+    /// (batch 32): `|`-separated, each trimmed; an
+    /// empty field is no entries, and an empty entry
+    /// between separators stands so the bridge refuses
+    /// it by name instead of the panel dropping it.
+    fn form_entries(panel: &LinksPanel) -> Vec<String> {
+        if panel.form_items.text.trim().is_empty() {
+            Vec::new()
+        } else {
+            panel
+                .form_items
+                .text
+                .split('|')
+                .map(|entry| entry.trim().to_string())
+                .collect()
+        }
+    }
+
+    /// Insert a content control (batch 32): the title
+    /// and tag fields ride along, the entries field
+    /// only for a combo box / drop-down and the date
+    /// field only for a date picker — the fields are
+    /// labelled so, and a field another kind does not
+    /// hold is never silently claimed as stored.
+    fn form_insert_click(&mut self, kind: FormControlKind) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let (title, tag) = (panel.form_title.text.clone(), panel.form_tag.text.clone());
+        let entries = if kind.is_list() {
+            Self::form_entries(panel)
+        } else {
+            Vec::new()
+        };
+        let date = if kind == FormControlKind::DatePicker && !panel.form_date.text.trim().is_empty()
+        {
+            Some(panel.form_date.text.trim().to_string())
+        } else {
+            None
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .insert_form_control(kind, &title, &tag, &entries, date.as_deref())
+            .map(|control| {
+                format!(
+                    "Inserted {} content control{}",
+                    control.kind.label().to_lowercase(),
+                    if control.title.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" “{}”", control.title)
+                    }
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Apply the properties choices to the control at
+    /// the caret (batch 32; Enter in the forms panel
+    /// when a control stands there). The placeholder
+    /// field empty keeps the placeholder that stands;
+    /// the format and multi-line choices ride only for
+    /// the kinds that have them.
+    fn form_properties_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let at = panel
+            .forms_state
+            .at_caret
+            .as_ref()
+            .map(|control| control.kind);
+        let properties = FormProperties {
+            title: panel.form_title.text.clone(),
+            tag: panel.form_tag.text.clone(),
+            lock_delete: panel.form_lock_delete,
+            lock_edit: panel.form_lock_edit,
+            temporary: panel.form_temporary,
+            placeholder: (!panel.form_placeholder.text.trim().is_empty())
+                .then(|| panel.form_placeholder.text.clone()),
+            multi_line: (at == Some(FormControlKind::PlainText)).then_some(panel.form_multi_line),
+            format: (at == Some(FormControlKind::DatePicker)
+                && !panel.form_format.text.trim().is_empty())
+            .then(|| panel.form_format.text.trim().to_string()),
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .apply_form_properties(&properties)
+            .map(|control| {
+                format!(
+                    "Properties applied to the {} content control",
+                    control.kind.label().to_lowercase()
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Replace the list entries of the combo box /
+    /// drop-down at the caret (batch 32): its own
+    /// button, because each entry's value becomes its
+    /// display text — the status says so, and Apply
+    /// properties never rewrites entries on the way.
+    fn form_items_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let entries = Self::form_entries(panel);
+        let count = entries.len();
+        let result = self.doc.borrow_mut().set_form_items(&entries).map(|_| {
+            format!("List entries set ({count}) — each entry's value is its display text")
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Tick or untick the check box at the caret
+    /// (batch 32).
+    fn form_toggle_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .toggle_form_check_box()
+            .map(|checked| {
+                if checked {
+                    "Check box ticked".to_string()
+                } else {
+                    "Check box unticked".to_string()
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Choose the clicked entry in the list at the
+    /// caret (batch 32), by position.
+    fn form_choose_click(&mut self, index: usize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .choose_form_item(index)
+            .map(|item| format!("Chose “{}”", item.display));
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Set the date picker's date from the date field
+    /// (batch 32).
+    fn form_date_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let date = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.form_date.text.trim().to_string())
+            .unwrap_or_default();
+        if date.is_empty() {
+            self.status = "Type a date first — YYYY-MM-DD".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_form_date(&date)
+            .map(|shown| format!("Date set — the control shows {shown}"));
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Remove the content control at the caret (batch
+    /// 32): real content stays as ordinary text, a
+    /// placeholder goes with the control, and the
+    /// status says which.
+    fn form_remove_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self.doc.borrow_mut().remove_form_control().map(|control| {
+            format!(
+                "Removed the {} content control — {} (Undo restores it)",
+                control.kind.label().to_lowercase(),
+                if control.showing_placeholder {
+                    "its placeholder went with it"
+                } else {
+                    "its content stays as ordinary text"
+                }
+            )
+        });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Design Mode (batch 32): frames around the
+    /// body's content controls, a view preference —
+    /// the status never claims the document changed.
+    fn form_design_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let want = !self.doc.borrow_mut().forms_state().design_mode;
+        let result = self.doc.borrow_mut().set_design_mode(want).map(|now| {
+            if now {
+                "Design Mode on — frames show the body's content controls".to_string()
+            } else {
+                "Design Mode off".to_string()
+            }
+        });
+        self.apply_links(result, true, true, true);
+    }
+
     /// Save the source form (batch 26): a new source,
     /// or the source being edited — built on its
     /// snapshot entry, so fields the form does not show
@@ -7636,6 +8048,17 @@ impl Shell {
                             self.field_insert_click(None);
                         }
                     }
+                    Some(LinksMode::Forms) => {
+                        if self
+                            .links_panel
+                            .as_ref()
+                            .is_some_and(|panel| panel.forms_state.at_caret.is_some())
+                        {
+                            self.form_properties_click();
+                        } else {
+                            self.status = "Pick a content control kind above to insert it".into();
+                        }
+                    }
                     None => {}
                 }
                 cx.notify();
@@ -7674,6 +8097,12 @@ impl Shell {
                         (LinksMode::MailMerge, _) => LinksField::Text,
                         (LinksMode::Print, _) => LinksField::Text,
                         (LinksMode::Fields, _) => LinksField::Text,
+                        (LinksMode::Forms, LinksField::FormTitle) => LinksField::FormTag,
+                        (LinksMode::Forms, LinksField::FormTag) => LinksField::FormItems,
+                        (LinksMode::Forms, LinksField::FormItems) => LinksField::FormDate,
+                        (LinksMode::Forms, LinksField::FormDate) => LinksField::FormPlaceholder,
+                        (LinksMode::Forms, LinksField::FormPlaceholder) => LinksField::FormFormat,
+                        (LinksMode::Forms, _) => LinksField::FormTitle,
                     };
                     panel.active_field().select_all();
                 }
@@ -9518,6 +9947,9 @@ impl Render for Shell {
             }
         }
         let selection_rects = self.doc.borrow().selection_rects();
+        // Design Mode frames (batch 32): empty unless
+        // the view preference stands.
+        let control_frames = self.doc.borrow().control_frame_rects();
         let find_rects = if self.find_bar.is_some() {
             self.doc.borrow().find_match_rects()
         } else {
@@ -14272,7 +14704,398 @@ impl Render for Shell {
                              bibliography, and authorities are fields with their \
                              own panels — this panel walks to and locks them, but \
                              will not re-code or unlink them. Form content \
-                             controls (check boxes, drop-downs) are not wired yet.",
+                             controls have their own Forms panel.",
+                        ))
+                }
+                LinksMode::Forms => {
+                    // Forms (batch 32): one-click kinds,
+                    // title/tag/entries/date fields,
+                    // properties choices, and the
+                    // at-caret actions (tick, choose,
+                    // set date, remove, Design Mode).
+                    // Legacy form fields are not wired —
+                    // the note says so.
+                    let state = &panel.forms_state;
+                    let at = state.at_caret.as_ref();
+                    let at_kind = at.map(|control| control.kind);
+                    let mut insert_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Insert:"));
+                    for kind in FormControlKind::ALL {
+                        insert_row = insert_row.child(
+                            entry(
+                                format!("forms-insert-{}", kind.name()),
+                                kind.label().to_string(),
+                                format!(
+                                    "Insert a {} content control at the caret",
+                                    kind.label().to_lowercase()
+                                ),
+                                true,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.form_insert_click(kind);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    let field_row = |fields: Vec<gpui::AnyElement>| {
+                        let mut row = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2();
+                        for field in fields {
+                            row = row.child(field);
+                        }
+                        row
+                    };
+                    let title_tag_row = field_row(vec![
+                        field_el(
+                            &panel.form_title,
+                            "Title",
+                            panel.field == LinksField::FormTitle,
+                            "forms-title",
+                            220.0,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.field = LinksField::FormTitle;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                        field_el(
+                            &panel.form_tag,
+                            "Tag",
+                            panel.field == LinksField::FormTag,
+                            "forms-tag",
+                            180.0,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.field = LinksField::FormTag;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    ]);
+                    let entries_date_row = field_row(vec![
+                        field_el(
+                            &panel.form_items,
+                            "Entries for combo/drop-down (S | M | L)",
+                            panel.field == LinksField::FormItems,
+                            "forms-items",
+                            320.0,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.field = LinksField::FormItems;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                        field_el(
+                            &panel.form_date,
+                            "Date for date picker (YYYY-MM-DD)",
+                            panel.field == LinksField::FormDate,
+                            "forms-date",
+                            220.0,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.field = LinksField::FormDate;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    ]);
+                    let placeholder_format_row = field_row(vec![
+                        field_el(
+                            &panel.form_placeholder,
+                            "New placeholder (empty keeps current)",
+                            panel.field == LinksField::FormPlaceholder,
+                            "forms-placeholder",
+                            300.0,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.field = LinksField::FormPlaceholder;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                        field_el(
+                            &panel.form_format,
+                            "Date format (M/d/yyyy)",
+                            panel.field == LinksField::FormFormat,
+                            "forms-format",
+                            200.0,
+                        )
+                        .on_click(cx.listener(|s, _, window, cx| {
+                            if let Some(panel) = &mut s.links_panel {
+                                panel.field = LinksField::FormFormat;
+                            }
+                            window.focus(&s.links_focus, cx);
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                    ]);
+                    let choice = |id: &str, label: &str, on: bool, tip: &str, enabled: bool| {
+                        entry(
+                            id.to_string(),
+                            if on {
+                                format!("✓ {label}")
+                            } else {
+                                label.to_string()
+                            },
+                            tip.to_string(),
+                            enabled,
+                        )
+                    };
+                    let properties_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "forms-properties".to_string(),
+                                "Apply properties".to_string(),
+                                "Apply title, tag, locks, and the choices beside it to the \
+                                 control at the caret (Enter)"
+                                    .to_string(),
+                                at.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.form_properties_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            choice(
+                                "forms-lock-delete",
+                                "Lock deletion",
+                                panel.form_lock_delete,
+                                "Choice: the control cannot be deleted (Apply properties runs it)",
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.form_lock_delete = !panel.form_lock_delete;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            choice(
+                                "forms-lock-edit",
+                                "Lock editing",
+                                panel.form_lock_edit,
+                                "Choice: the contents cannot be edited (Apply properties runs it)",
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.form_lock_edit = !panel.form_lock_edit;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            choice(
+                                "forms-temporary",
+                                "Temporary",
+                                panel.form_temporary,
+                                "Choice: Word removes the control when its content is edited \
+                                 (Apply properties runs it)",
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.form_temporary = !panel.form_temporary;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            choice(
+                                "forms-multi-line",
+                                "Multi-line",
+                                panel.form_multi_line,
+                                "Choice: plain text may hold several lines (Apply properties runs it)",
+                                at_kind == Some(FormControlKind::PlainText),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                if let Some(panel) = &mut s.links_panel {
+                                    panel.form_multi_line = !panel.form_multi_line;
+                                }
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "forms-set-items".to_string(),
+                                "Set entries".to_string(),
+                                "Replace the list entries at the caret; each entry's value \
+                                 becomes its display text"
+                                    .to_string(),
+                                at_kind.is_some_and(|kind| kind.is_list()),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.form_items_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    let action_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            entry(
+                                "forms-toggle".to_string(),
+                                if at.and_then(|control| control.checked) == Some(true) {
+                                    "Untick".to_string()
+                                } else {
+                                    "Tick".to_string()
+                                },
+                                "Tick or untick the check box at the caret".to_string(),
+                                at_kind == Some(FormControlKind::CheckBox),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.form_toggle_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "forms-set-date".to_string(),
+                                "Set date".to_string(),
+                                "Set the date picker at the caret from the date field"
+                                    .to_string(),
+                                at_kind == Some(FormControlKind::DatePicker),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.form_date_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            entry(
+                                "forms-remove".to_string(),
+                                "Remove control".to_string(),
+                                "Remove the control at the caret; its content stays \
+                                 (Undo restores)"
+                                    .to_string(),
+                                at.is_some(),
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.form_remove_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        )
+                        .child(
+                            choice(
+                                "forms-design-mode",
+                                "Design Mode",
+                                state.design_mode,
+                                "Frame the body's content controls (view only)",
+                                true,
+                            )
+                            .on_click(cx.listener(|s, _, window, cx| {
+                                s.form_design_click();
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    // Choose buttons for the list at the
+                    // caret: the first twenty entries,
+                    // and the rest named as not shown
+                    // rather than silently cut.
+                    const MAX_CHOOSE: usize = 20;
+                    let mut choose_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2();
+                    if let Some(control) = at.filter(|control| control.kind.is_list()) {
+                        choose_row = choose_row.child(div().child("Choose:"));
+                        if control.items.is_empty() {
+                            choose_row = choose_row.child(
+                                div()
+                                    .text_color(rgb(palette::TEXT_DIM))
+                                    .child("no entries yet — type them above and Set entries"),
+                            );
+                        }
+                        for (index, item) in
+                            control.items.iter().take(MAX_CHOOSE).enumerate()
+                        {
+                            let label: String = item.display.chars().take(32).collect();
+                            choose_row = choose_row.child(
+                                entry(
+                                    format!("forms-choose-{index}"),
+                                    label,
+                                    format!("Choose “{}”", item.display),
+                                    true,
+                                )
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    s.form_choose_click(index);
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            );
+                        }
+                        if control.items.len() > MAX_CHOOSE {
+                            choose_row = choose_row.child(div().child(format!(
+                                "… {} more entries not shown",
+                                control.items.len() - MAX_CHOOSE
+                            )));
+                        }
+                    }
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(insert_row)
+                        .child(title_tag_row)
+                        .child(entries_date_row)
+                        .child(placeholder_format_row)
+                        .child(properties_row)
+                        .child(action_row)
+                        .child(choose_row)
+                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                            "Rich text, plain text, and picture wrap a one-paragraph \
+                             selection; the other kinds replace it. Typing replaces a \
+                             placeholder. Entries are |-separated and ride only with a \
+                             combo box or drop-down, the date only with a date picker. \
+                             The lock, temporary, and multi-line buttons are choices \
+                             until Apply properties (Enter) runs them on the control at \
+                             the caret. Design Mode frames the body's controls (first \
+                             400). Legacy form fields and check box symbols are not \
+                             wired yet.",
                         ))
                 }
                 LinksMode::Sources => {
@@ -15084,6 +15907,9 @@ impl Render for Shell {
                     .child(toggle("Fields", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Fields), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Fields, window, cx);
                     })))
+                    .child(toggle("Forms", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Forms), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::Forms, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -15428,6 +16254,31 @@ impl Render for Shell {
                                         },
                                         &mut slot_source,
                                     );
+                                    // Design Mode frames (batch 32)
+                                    // over the glyphs: an outline per
+                                    // control content rect.
+                                    for (frame_page, r) in &control_frames {
+                                        if frame_page == page {
+                                            let (fx, fy) =
+                                                (x + px(r.x * zoom), y + px(r.y * zoom));
+                                            let (fw, fh) = (r.w * zoom, r.h * zoom);
+                                            let edge = px(1.5);
+                                            for (ex, ey, ew, eh) in [
+                                                (fx, fy, px(fw), edge),
+                                                (fx, fy + px(fh) - edge, px(fw), edge),
+                                                (fx, fy, edge, px(fh)),
+                                                (fx + px(fw) - edge, fy, edge, px(fh)),
+                                            ] {
+                                                window.paint_quad(fill(
+                                                    Bounds {
+                                                        origin: point(ex, ey),
+                                                        size: size(ew, eh),
+                                                    },
+                                                    rgb(0x0e7c86),
+                                                ));
+                                            }
+                                        }
+                                    }
                                     if caret_visible
                                         && let Some((caret_page, r)) = &caret_rect
                                         && caret_page == page
@@ -15636,6 +16487,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH29"),
         env_flag_named("WC_DEMO_BATCH30"),
         env_flag_named("WC_DEMO_BATCH31"),
+        env_flag_named("WC_DEMO_BATCH32"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -15660,7 +16512,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH28")
             || env_flag_named("WC_DEMO_BATCH29")
             || env_flag_named("WC_DEMO_BATCH30")
-            || env_flag_named("WC_DEMO_BATCH31"))
+            || env_flag_named("WC_DEMO_BATCH31")
+            || env_flag_named("WC_DEMO_BATCH32"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -16903,7 +17756,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false
-            ),
+            false),
             None
         );
         // No screenshot mode: demo flags alone do nothing.
@@ -16911,7 +17764,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false
-            ),
+            false),
             None
         );
         // Screenshot mode without a demo flag: no scripted edit.
@@ -16920,7 +17773,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false
-            ),
+            false),
             None
         );
         // Fixture + WC_SHOT + demo flag: harness armed.
@@ -16929,7 +17782,7 @@ mod tests {
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false
-            ),
+            false),
             Some(DemoFixture {
                 edit: false,
                 batch9: true,
@@ -16954,6 +17807,7 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             })
         );
         assert_eq!(
@@ -16961,7 +17815,7 @@ mod tests {
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false
-            ),
+            false),
             Some(DemoFixture {
                 edit: true,
                 batch9: false,
@@ -16986,6 +17840,7 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             })
         );
         assert_eq!(
@@ -16993,7 +17848,7 @@ mod tests {
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false
-            ),
+            false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -17018,6 +17873,7 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             })
         );
         assert_eq!(
@@ -17025,7 +17881,7 @@ mod tests {
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false
-            ),
+            false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -17050,6 +17906,7 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             })
         );
         assert_eq!(
@@ -17057,7 +17914,7 @@ mod tests {
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false
-            ),
+            false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -17082,6 +17939,7 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             })
         );
     }
@@ -17176,7 +18034,9 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             },
+            false,
         );
         assert_eq!(doc.alignment(), Alignment::Center);
         assert!(doc.has_selection(), "word selection for screenshot");
@@ -17217,7 +18077,9 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             },
+            false,
         );
         // Caret left in the indented numbered item: toolbar
         // Numbered active, no style button active.
@@ -17296,7 +18158,9 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             },
+            false,
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
         assert_eq!(
@@ -17699,7 +18563,9 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             },
+            false,
         );
         assert_eq!(
             doc.table_state(),
@@ -18634,7 +19500,7 @@ mod tests {
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
                 false
-            ),
+            false),
             Some(DemoFixture {
                 edit: false,
                 batch9: false,
@@ -18659,6 +19525,7 @@ mod tests {
                 batch29: false,
                 batch30: false,
                 batch31: false,
+                batch32: false,
             })
         );
     }
@@ -19110,7 +19977,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -19146,7 +20013,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -19524,7 +20391,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -19957,7 +20824,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -20257,7 +21124,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -20411,7 +21278,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -20629,7 +21496,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -21111,7 +21978,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -21347,7 +22214,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -21577,7 +22444,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -21742,7 +22609,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -21919,7 +22786,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false,
+            false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -22097,7 +22964,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false,
+            false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -22262,7 +23129,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false,
+            false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -22489,7 +23356,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false,
+            false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -22624,7 +23491,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true,
+            true, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -22757,6 +23624,151 @@ mod tests {
         assert!(
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the fields panel closed"
+        );
+    }
+    #[test]
+    fn batch32_fixture_arms_forms_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, true,
+        )
+        .expect("batch32 fixture");
+        assert!(fixture.batch32);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.forms_state();
+        assert_eq!(state.body_controls, 3, "fixture controls: {state:?}");
+        assert!(state.design_mode, "Design Mode frames the fixture");
+        assert!(!doc.control_frame_rects().is_empty(), "frames stand");
+        let at = state.at_caret.expect("caret in the drop-down");
+        assert_eq!(at.kind, FormControlKind::DropDown);
+        assert_eq!(at.text, "Large");
+        assert_eq!(control_spec("Forms").0, "Forms panel");
+        assert_eq!(control_spec("Forms").2, None);
+    }
+
+    /// Batch 32 forms through real GPUI dispatch:
+    /// toolbar opens it, insert/tick/choose/design
+    /// clicks land, typing stays in the title field,
+    /// Enter applies properties, and a stale-pin
+    /// click refuses.
+    #[gpui::test]
+    fn gpui_dispatch_forms_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Agree:  Size: ").unwrap();
+            doc.set_paragraph_selection_bytes(7, 7);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Forms");
+        assert!(
+            cx.debug_bounds("forms-insert-checkBox").is_some(),
+            "toolbar opens the forms panel"
+        );
+        click(cx, "forms-insert-checkBox");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Inserted check box content control"),
+            "insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "forms-toggle");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Check box ticked"),
+            "tick status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // Typing edits the title field, never the
+        // document; Enter applies it as properties.
+        let para_before = view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text());
+        click(cx, "forms-title");
+        cx.simulate_keystrokes("A g r e e");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_text()),
+            para_before,
+            "panel typing never leaks into the document"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Properties applied"),
+            "properties status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .forms_state()
+                    .at_caret
+                    .map(|control| control.title)
+                    .unwrap_or_default()
+            }),
+            "Agree"
+        );
+
+        click(cx, "forms-design-mode");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Design Mode on"),
+            "design status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| !shell
+                .doc
+                .borrow()
+                .control_frame_rects()
+                .is_empty()),
+            "frames stand in Design Mode"
+        );
+        click(cx, "forms-design-mode");
+
+        // Stale pin: caret moves while the panel is
+        // open, an insert click refuses and changes
+        // nothing.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "forms-insert-plainText");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            content,
+            "stale panel insert changes nothing: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale refusal is the status"
+        );
+        click(cx, "toolbar-Forms");
+        assert!(
+            view.read_with(cx, |shell, _| shell.links_panel.is_none()),
+            "toolbar toggles the forms panel closed"
         );
     }
 }
