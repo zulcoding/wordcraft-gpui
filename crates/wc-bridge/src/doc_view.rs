@@ -317,11 +317,12 @@ pub struct ThemeState {
     /// box stands there — none, per-side,
     /// or inner borders on that section,
     /// whatever the other sections carry.
-    /// The section style/width row states
-    /// it whole, because a style or width
-    /// act there keeps the other field
-    /// where it stands offered and the
-    /// recorded colour beside it, and lays
+    /// The section style/width/colour row
+    /// states it whole, because a style,
+    /// width, or colour act there (colour
+    /// batch 62) keeps the other fields
+    /// where they stand offered or
+    /// recorded, and lays
     /// that section's box 24 pt from the
     /// page edge; every other section's
     /// record stands exactly as it stood.
@@ -17394,6 +17395,27 @@ impl DocumentView {
                  nothing changed"
             ));
         }
+        // A checked colour re-clicked
+        // preserves the standing box whole
+        // (batch 62, as the checked style
+        // and width do since Dot PR #78
+        // P2): an imported box in that
+        // colour at an unoffered style,
+        // width, or inset stands checked
+        // for its colour, and clicking the
+        // checked chip must not silently
+        // canonicalize the fields beside
+        // it. A protected document still
+        // dispatches, so its refusal stands
+        // as the engine guard gives it.
+        if self.session.doc.settings.protection.is_none()
+            && self
+                .themes()?
+                .border_standing
+                .is_some_and(|border| border.visible && border.color == color)
+        {
+            return Ok(false);
+        }
         self.apply_page_border_format(None, None, Some(color))
     }
 
@@ -17858,10 +17880,11 @@ impl DocumentView {
     /// styled line on that section's
     /// pages alone, so the scene lines
     /// stand where the act put them —
-    /// and nowhere else. Colour remains
-    /// a whole-document act, as its row
-    /// states; a recorded colour on that
-    /// section stands beside the style.
+    /// and nowhere else. A recorded
+    /// colour on that section stands
+    /// beside the style; colour on that
+    /// section alone followed in
+    /// batch 62.
     pub fn apply_page_border_style_section(&mut self, style: &str) -> Result<bool, String> {
         if !BORDER_STYLES.iter().any(|(id, _)| *id == style) {
             return Err(format!(
@@ -17891,7 +17914,7 @@ impl DocumentView {
         {
             return Ok(false);
         }
-        self.apply_page_border_format_section(Some(style), None)
+        self.apply_page_border_format_section(Some(style), None, None)
     }
 
     /// Set the caret section's page border
@@ -17970,28 +17993,114 @@ impl DocumentView {
         {
             return Ok(false);
         }
-        self.apply_page_border_format_section(None, Some(eighths))
+        self.apply_page_border_format_section(None, Some(eighths), None)
     }
 
-    /// One page border style/width act on
-    /// the caret's section alone
-    /// (batch 61): the moved field at
-    /// its offered value, the other field
-    /// and the recorded colour kept where
-    /// a uniform box stands on that
-    /// section with them offered or
-    /// recorded, the standard field where
-    /// it does not — and after the act
-    /// that section's box stands exactly
-    /// as left and every other section
-    /// stands bit for bit as it stood, or
-    /// the act reports instead of
-    /// claiming a line the page does not
-    /// draw.
+    /// Colour the caret section's page
+    /// border box one offered colour, or
+    /// automatic (batch 62, engine
+    /// `design.pageBorders` colour form
+    /// with `applyTo: "section"`): the
+    /// colour alone moves where a uniform
+    /// box stands on that section in an
+    /// offered style at an offered width
+    /// — that style and width stand beside
+    /// it (a Thick box under its painted
+    /// floor laid at 1.5 pt), the box laid
+    /// 24 pt from the page edge. Automatic
+    /// records no colour on that section,
+    /// distinct from the recorded black
+    /// beside it. With no border, a
+    /// per-side or inner record standing
+    /// on that section, the act applies
+    /// that section's box whole in Single
+    /// at 1 pt in the picked colour; a
+    /// standing style or width there the
+    /// panel does not offer falls back to
+    /// Single or 1 pt alone, the offered
+    /// field beside it kept, as the row
+    /// states; an imported colour outside
+    /// the palette there matches no
+    /// button until one is picked. Every
+    /// other section's record stands
+    /// exactly as it stood, bit for bit —
+    /// a differing, inner, or imported
+    /// record beside the caret section
+    /// never refuses a colour act that
+    /// does not move it. A colour the
+    /// panel does not offer refuses with
+    /// nothing changed. The standing
+    /// whole on that section is an honest
+    /// no-op keeping redo, and a checked
+    /// colour re-clicked preserves an
+    /// imported box there whole; one undo
+    /// step, held after the act as the
+    /// section style act is; a protected
+    /// document refuses through the
+    /// engine guard; the selection does
+    /// not move. The layout draws the box
+    /// in the colour on that section's
+    /// pages alone, so the scene lines
+    /// stand in it — and nowhere else.
+    pub fn apply_page_border_color_section(&mut self, color: Option<u32>) -> Result<bool, String> {
+        if let Some(rgb) = color
+            && !BORDER_COLORS.iter().any(|(_, offered)| *offered == rgb)
+        {
+            return Err(format!(
+                "#{rgb:06X} is not a page border colour the panel offers — \
+                 nothing changed"
+            ));
+        }
+        // A checked colour re-clicked
+        // preserves this section's box
+        // whole, as the checked style and
+        // width do (Dot PR #78 P2): an
+        // imported box there in that colour
+        // at an unoffered style, width, or
+        // inset stands checked for its
+        // colour, and clicking the checked
+        // chip must not silently replace
+        // the fields beside it. A protected
+        // document still dispatches, so its
+        // refusal stands as the engine
+        // guard gives it.
+        if self.session.doc.settings.protection.is_none()
+            && self
+                .themes()?
+                .section_border_standing
+                .is_some_and(|border| border.visible && border.color == color)
+        {
+            return Ok(false);
+        }
+        self.apply_page_border_format_section(None, None, Some(color))
+    }
+
+    /// One page border style/width/colour
+    /// act on the caret's section alone
+    /// (batches 61 and 62): the moved
+    /// field at its offered value, the
+    /// other fields and the recorded
+    /// colour kept where a uniform box
+    /// stands on that section with them
+    /// offered or recorded, the standard
+    /// field where it does not — and after
+    /// the act that section's box stands
+    /// exactly as left and every other
+    /// section stands bit for bit as it
+    /// stood, or the act reports instead
+    /// of claiming a line the page does
+    /// not draw.
     fn apply_page_border_format_section(
         &mut self,
         style: Option<&str>,
         eighths: Option<u32>,
+        // The picked colour, where the act
+        // is a colour act (batch 62):
+        // `Some(None)` is automatic, no
+        // recorded colour; `None` keeps the
+        // recorded colour beside a style or
+        // width act.
+        color: Option<Option<u32>>,
     ) -> Result<bool, String> {
         use wordcraft_engine::doc::props::{Border, BorderStyle, Borders, Rgb};
         let state = self.themes()?;
@@ -18035,7 +18144,10 @@ impl DocumentView {
         } else {
             eighths
         };
-        let color = standing.as_ref().and_then(|b| b.color);
+        let color = match color {
+            Some(picked) => picked,
+            None => standing.as_ref().and_then(|b| b.color),
+        };
         let expected = Some(Borders::box_(Border {
             style: BorderStyle::from_ooxml(&style),
             width: eighths as f32 / 8.0,
@@ -18104,8 +18216,8 @@ impl DocumentView {
             || now.body_font != state.body_font
             || now.accent != state.accent
         {
-            return Err("the engine applied the page border style or width \
-                 to the caret's section but it does not stand there as \
+            return Err("the engine applied the page border style, width, or \
+                 colour to the caret's section but it does not stand there as \
                  the act left it, another section moved beside it, or \
                  the theme moved — reload the panel"
                 .into());
