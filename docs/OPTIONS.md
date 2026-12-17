@@ -1,11 +1,12 @@
-# Options (batches 44–45)
+# Options (batches 44–46)
 
 An Options panel in the GPUI frontend: the
-proofing, editing, view, and regional
-preferences of Word's File › Options over
-the engine's own `file.options`,
-`view.paperColor`, and
-`view.textSmoothing`. No preference logic
+proofing, editing, view, regional, and
+tracking preferences of Word's File ›
+Options over the engine's own
+`file.options`, `view.paperColor`,
+`view.textSmoothing`, and
+`review.trackingOptions`. No preference logic
 is reimplemented in the bridge or shell —
 the settings are the engine's session
 preferences, the bridge reads them directly
@@ -35,9 +36,10 @@ persists the record between runs (batch
   the pin, keeping the section, and stays
   available on a stale panel like the other
   Reloads).
-  Four sections, one at a time like
+  Five sections, one at a time like
   AutoCorrect: **Proofing**, **Editing**,
-  **View**, and **Regional** (batch 45).
+  **View**, **Regional** (batch 45), and
+  **Tracking** (batch 46).
   None paints a text field, so typing, Tab,
   and Backspace submit nothing; Enter
   reloads, like Themes.
@@ -146,6 +148,49 @@ persists the record between runs (batch
   their own page setup; the region decides
   how lengths are written, not what a
   document holds.
+- **Tracking choices** (batch 46), each
+  with a live consumer in the painter,
+  layout, or recording path: *Show
+  markup* — Comments (their background
+  marks paint or clear; the comments
+  themselves stand, and Print Markup
+  balloons follow the same choice),
+  Insertions and deletions (the marks
+  paint or clear, deleted text leaving
+  the layout while they stand hidden),
+  Formatting (a formatting revision's
+  changed line) — and, in its own
+  Recording row, Record formatting
+  changes (whether formatting edits
+  enter the history while tracking;
+  not a display choice, Dot PR #63) — *Insertions* and
+  *Deletions* marks (every engine mark:
+  underline, double underline, bold,
+  italic, strikethrough, colour only,
+  none, and for deletions also double
+  strikethrough, hidden — which takes
+  the deleted text out of the layout —
+  caret, and hash), and *Changed lines*
+  (outside, left, or right border, or
+  none). The page scene and the raster
+  slots paint through display options
+  carrying the user's whole markup
+  record — before batch 46 they painted
+  the display defaults, so a restored
+  record's marks never showed — and the
+  screen layout leaves hidden deletions
+  out under the same record, so scene
+  and layout agree. The document's own
+  track-moves setting is never sent:
+  it is the document's, an undo step
+  under protection, and this panel sets
+  the user's options only, so a
+  protected document is no bar. Every
+  act's answer is held to the whole
+  markup record as it then stands,
+  unexposed fields included, so a side
+  change refuses as a report instead of
+  persisting unclaimed.
 - **Persistence, stated where it stands.**
   The heading, the line above the sections,
   the panel note (which names the file when
@@ -160,7 +205,7 @@ persists the record between runs (batch
   named and never dressed as saved.
 - **The save trigger covers every
   preference act this frontend offers**
-  (batches 44–45): Options toggles and
+  (batches 44–46): Options toggles and
   choices, the Insert key switch, the
   toolbar Spellcheck toggle, Print Markup
   in the Print panel, and the word-count
@@ -186,9 +231,14 @@ persists the record between runs (batch
   colour (no Read Mode paints here; the
   saved value still rides the record whole,
   restores, and syncs the session's live
-  value), the Track Changes markup options
-  (the painter still uses the display
-  defaults for revisions), and the
+  value), the Track Changes ink,
+  balloons, and comment-display options
+  and the revision colours and move
+  marks (no balloons area or colour
+  field paints here yet; a restored
+  record's values still ride the record
+  whole and its move marks and colours
+  paint as they stand), and the
   dictionaries / custom-dictionary /
   user-templates / default-file-location
   folders. There are no language or
@@ -212,10 +262,14 @@ persists the record between runs (batch
   its preservation rules, and its limits.
 - Alpha HOLD #6 (real display/GPU) and #11
   (IME) unchanged. The screenshot fixtures
-  (`WC_DEMO_BATCH44`, `WC_DEMO_BATCH45`)
-  open the panel on Proofing over a scripted
-  misspelling, and on View over warm-cream
-  paper with spaces and paragraph marks
-  shown and lengths in centimetres for the
-  Indonesian region, session-only: they read
-  and write no real preferences.
+  (`WC_DEMO_BATCH44`, `WC_DEMO_BATCH45`,
+  `WC_DEMO_BATCH46`) open the panel on
+  Proofing over a scripted misspelling, on
+  View over warm-cream paper with spaces
+  and paragraph marks shown and lengths in
+  centimetres for the Indonesian region,
+  and on Tracking over a tracked insertion
+  and deletion under bold / caret marks
+  with the changed-lines bar on the left,
+  session-only: they read and write no
+  real preferences.

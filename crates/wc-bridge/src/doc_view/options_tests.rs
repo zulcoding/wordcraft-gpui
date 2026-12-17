@@ -459,3 +459,296 @@ fn restored_record_stands_in_view_and_regional_state() {
     );
     assert!(!v.dirty());
 }
+
+// --- Batch 46: Track Changes Options ---
+
+/// Fills, lines, and glyphs painted on
+/// page 0 — what the tracking options
+/// add to and clear from.
+fn tracking_painted(v: &mut DocumentView) -> (usize, usize, usize) {
+    let scene = v.scene(0).expect("scene");
+    let fills = scene
+        .ops
+        .iter()
+        .filter(|op| matches!(op.kind, crate::page_scene::OpKind::Fill(_)))
+        .count();
+    let lines = scene.lines().count();
+    let glyphs = scene.glyph_runs().map(|run| run.glyphs.len()).sum();
+    (fills, lines, glyphs)
+}
+
+/// A document carrying one tracked
+/// insertion and one tracked deletion.
+fn tracked_view() -> DocumentView {
+    let mut v = view("Alpha beta gamma.");
+    v.set_track_changes(true).unwrap();
+    v.set_paragraph_selection_bytes(6, 6);
+    v.insert_text("new ").unwrap();
+    v.set_paragraph_selection_bytes(10, 14);
+    v.delete_forward().unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v
+}
+
+#[test]
+fn tracking_state_reads_defaults_without_mutating() {
+    let v = view("Body text");
+    let revision = v.content_revision();
+    let state = v.options_state().unwrap();
+    assert_eq!(state.tracking.len(), 4);
+    for toggle in TrackingToggle::ALL {
+        assert!(state.tracking_on(toggle), "{toggle:?} on by default");
+    }
+    assert_eq!(state.insert_mark, InsertMarkChoice::Underline);
+    assert_eq!(state.delete_mark, DeleteMarkChoice::Strikethrough);
+    assert_eq!(state.changed_lines, ChangedLinesChoice::Outside);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+}
+
+#[test]
+fn each_tracking_choice_moves_alone_and_edits_no_document() {
+    let mut v = view("Body text");
+    let revision = v.content_revision();
+    let record_before = v.preferences_snapshot();
+    for toggle in TrackingToggle::ALL {
+        let paint = v.paint_generation();
+        assert!(!v.set_tracking_toggle(toggle, false).unwrap());
+        assert!(v.paint_generation() > paint, "{toggle:?} bumps paint");
+        let state = v.options_state().unwrap();
+        for standing in TrackingToggle::ALL {
+            assert_eq!(
+                state.tracking_on(standing),
+                standing != toggle,
+                "{toggle:?} moved {standing:?} beside it"
+            );
+        }
+        assert!(v.set_tracking_toggle(toggle, true).unwrap());
+        assert_eq!(v.preferences_snapshot(), record_before);
+    }
+    for choice in InsertMarkChoice::ALL {
+        assert_eq!(v.set_insert_mark(choice).unwrap(), choice);
+        assert_eq!(v.options_state().unwrap().insert_mark, choice);
+    }
+    v.set_insert_mark(InsertMarkChoice::Underline).unwrap();
+    for choice in DeleteMarkChoice::ALL {
+        assert_eq!(v.set_delete_mark(choice).unwrap(), choice);
+        assert_eq!(v.options_state().unwrap().delete_mark, choice);
+    }
+    v.set_delete_mark(DeleteMarkChoice::Strikethrough).unwrap();
+    for choice in ChangedLinesChoice::ALL {
+        assert_eq!(v.set_changed_lines(choice).unwrap(), choice);
+        assert_eq!(v.options_state().unwrap().changed_lines, choice);
+    }
+    v.set_changed_lines(ChangedLinesChoice::Outside).unwrap();
+    // Every choice returned: the record
+    // stands exactly as it did, and no
+    // document edit, undo step, or dirty
+    // flag stands beside the acts.
+    assert_eq!(v.preferences_snapshot(), record_before);
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), "Body text");
+}
+
+#[test]
+fn protected_document_lists_and_tracking_choices_still_change() {
+    // Pinned as the engine classifies it:
+    // the command is pure and the options
+    // are the user's — the document's own
+    // track-moves setting is never sent,
+    // so protection bars none of this and
+    // the document stands untouched.
+    let mut v = view("Body text");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let revision = v.content_revision();
+    assert!(
+        !v.set_tracking_toggle(TrackingToggle::Comments, false)
+            .unwrap()
+    );
+    assert_eq!(
+        v.set_insert_mark(InsertMarkChoice::Bold).unwrap(),
+        InsertMarkChoice::Bold
+    );
+    assert_eq!(
+        v.set_delete_mark(DeleteMarkChoice::Hidden).unwrap(),
+        DeleteMarkChoice::Hidden
+    );
+    assert_eq!(
+        v.set_changed_lines(ChangedLinesChoice::None).unwrap(),
+        ChangedLinesChoice::None
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(!v.dirty());
+    assert!(!v.can_undo());
+    assert_eq!(body_text(&v).trim(), "Body text");
+}
+
+#[test]
+fn tracking_marks_paint_and_clear_live() {
+    // Insertions underline and deletions
+    // strike through while insertions and
+    // deletions stand shown; off, the
+    // marks clear and the deleted text
+    // leaves the layout with them.
+    let mut v = tracked_view();
+    let (fills, lines, glyphs) = tracking_painted(&mut v);
+    assert!(lines >= 2, "insert underline + delete strike: {lines}");
+    v.set_tracking_toggle(TrackingToggle::InsertionsDeletions, false)
+        .unwrap();
+    let (fills_off, lines_off, glyphs_off) = tracking_painted(&mut v);
+    assert!(lines_off < lines, "marks cleared while off");
+    assert!(glyphs_off < glyphs, "deleted text left the layout");
+    assert!(fills_off <= fills, "changed bar cleared with them");
+    v.set_tracking_toggle(TrackingToggle::InsertionsDeletions, true)
+        .unwrap();
+    assert_eq!(tracking_painted(&mut v), (fills, lines, glyphs));
+
+    // The insert mark itself: None draws
+    // no underline, Underline restores it.
+    v.set_insert_mark(InsertMarkChoice::None).unwrap();
+    assert!(
+        tracking_painted(&mut v).1 < lines,
+        "no insert underline while the mark is None"
+    );
+    v.set_insert_mark(InsertMarkChoice::Underline).unwrap();
+    assert_eq!(tracking_painted(&mut v).1, lines);
+
+    // The delete mark Hidden takes the
+    // deleted text out of the layout;
+    // Strikethrough brings it back marked.
+    v.set_delete_mark(DeleteMarkChoice::Hidden).unwrap();
+    assert!(
+        tracking_painted(&mut v).2 < glyphs,
+        "hidden deletions leave the layout"
+    );
+    v.set_delete_mark(DeleteMarkChoice::Strikethrough).unwrap();
+    assert_eq!(tracking_painted(&mut v), (fills, lines, glyphs));
+
+    // The changed-lines bar: None clears
+    // the bar line, Outside restores it.
+    v.set_changed_lines(ChangedLinesChoice::None).unwrap();
+    assert!(
+        tracking_painted(&mut v).1 < lines,
+        "no changed-lines bar while None"
+    );
+    v.set_changed_lines(ChangedLinesChoice::Outside).unwrap();
+    assert_eq!(tracking_painted(&mut v), (fills, lines, glyphs));
+}
+
+#[test]
+fn comments_and_formatting_toggles_paint_live() {
+    // A comment's background fill stands
+    // while Comments stands on and clears
+    // while off; the comment itself stays.
+    let mut v = view("Alpha beta gamma.");
+    v.set_paragraph_selection_bytes(6, 10);
+    v.add_comment("A note").unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    let fills = tracking_painted(&mut v).0;
+    v.set_tracking_toggle(TrackingToggle::Comments, false)
+        .unwrap();
+    assert!(
+        tracking_painted(&mut v).0 < fills,
+        "comment background cleared while off"
+    );
+    assert_eq!(v.comments().len(), 1, "the comment itself stands");
+    v.set_tracking_toggle(TrackingToggle::Comments, true)
+        .unwrap();
+    assert_eq!(tracking_painted(&mut v).0, fills);
+
+    // A formatting revision alone draws
+    // its changed line while Formatting
+    // stands on and none while off.
+    let mut v = view("Alpha beta gamma.");
+    v.set_track_changes(true).unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    v.toggle_bold().unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    let lines = tracking_painted(&mut v).1;
+    v.set_tracking_toggle(TrackingToggle::Formatting, false)
+        .unwrap();
+    assert!(
+        tracking_painted(&mut v).1 < lines,
+        "formatting changed line cleared while off"
+    );
+    v.set_tracking_toggle(TrackingToggle::Formatting, true)
+        .unwrap();
+    assert_eq!(tracking_painted(&mut v).1, lines);
+}
+
+#[test]
+fn track_formatting_decides_whether_formatting_records() {
+    // Off: a formatting edit while
+    // tracking applies unrecorded.
+    let mut v = view("Alpha beta gamma.");
+    v.set_tracking_toggle(TrackingToggle::TrackFormatting, false)
+        .unwrap();
+    v.set_track_changes(true).unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    v.toggle_bold().unwrap();
+    assert!(
+        v.tracked_changes()
+            .iter()
+            .all(|c| c.kind != TrackedChangeKind::Format),
+        "no formatting revision recorded while off: {:?}",
+        v.tracked_changes()
+    );
+    // On (the default): the same edit
+    // records a formatting revision.
+    let mut v = view("Alpha beta gamma.");
+    v.set_track_changes(true).unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    v.toggle_bold().unwrap();
+    assert!(
+        v.tracked_changes()
+            .iter()
+            .any(|c| c.kind == TrackedChangeKind::Format),
+        "formatting revision recorded while on"
+    );
+}
+
+#[test]
+fn restored_record_stands_in_tracking_state_and_paints() {
+    // A saved record restored whole (batch
+    // 42) stands in the state the panel
+    // reads and paints as it stands — the
+    // unexposed move marks and colours
+    // ride the record with it, verified
+    // beside every act.
+    let mut source = view("Body text");
+    source
+        .set_tracking_toggle(TrackingToggle::Comments, false)
+        .unwrap();
+    source.set_insert_mark(InsertMarkChoice::Bold).unwrap();
+    source.set_delete_mark(DeleteMarkChoice::Caret).unwrap();
+    source.set_changed_lines(ChangedLinesChoice::Left).unwrap();
+    let mut record = source.preferences_snapshot();
+    record.markup.move_to_mark = wordcraft_engine::layout::display::InsertMark::Italic;
+
+    let mut v = tracked_view();
+    let glyphs = tracking_painted(&mut v).2;
+    v.restore_preferences(record);
+    let state = v.options_state().unwrap();
+    assert!(!state.tracking_on(TrackingToggle::Comments));
+    assert_eq!(state.insert_mark, InsertMarkChoice::Bold);
+    assert_eq!(state.delete_mark, DeleteMarkChoice::Caret);
+    assert_eq!(state.changed_lines, ChangedLinesChoice::Left);
+    // The caret mark stands where the
+    // deleted text was instead of the
+    // text, so its glyphs leave the page.
+    assert!(
+        tracking_painted(&mut v).2 < glyphs,
+        "restored marks paint as they stand, not as the defaults"
+    );
+    // An act beside the restored
+    // unexposed values verifies them
+    // standing, never resetting them.
+    v.set_changed_lines(ChangedLinesChoice::Right).unwrap();
+    assert_eq!(
+        v.preferences_snapshot().markup.move_to_mark,
+        wordcraft_engine::layout::display::InsertMark::Italic
+    );
+}

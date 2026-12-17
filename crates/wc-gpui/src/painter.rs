@@ -128,6 +128,31 @@ pub fn quantize_scale(scale: f32) -> i32 {
     (scale * 20.0).round() as i32
 }
 
+/// The slot cache key production paint
+/// uses (batch 46, Dot PR #62 P3): one
+/// helper builds it for `paint_scene`
+/// and for the warm-slot oracle alike,
+/// so the test can never pass against a
+/// key shape production no longer uses —
+/// document id and paint generation
+/// first, then page, op z-index, and the
+/// quantized scale.
+pub fn slot_key(
+    doc_id: u64,
+    paint_generation: u64,
+    page: usize,
+    z_index: usize,
+    scale: f32,
+) -> SlotKey {
+    (
+        doc_id,
+        paint_generation,
+        page,
+        z_index,
+        quantize_scale(scale),
+    )
+}
+
 /// Raw slot raster from the shell: premultiplied BGRA8 (GPUI
 /// RenderImage order), row-major.
 pub struct SlotRaster {
@@ -342,13 +367,7 @@ impl Painter {
                         return;
                     };
                     let bounds = rect_bounds(origin, scale, rect);
-                    let key = (
-                        doc_id,
-                        paint_generation,
-                        page,
-                        op.z_index,
-                        quantize_scale(scale),
-                    );
+                    let key = slot_key(doc_id, paint_generation, page, op.z_index, scale);
                     let image = self.slot_image(key, || slot_source(slot, scale));
                     match image {
                         Some(img) => {
@@ -777,13 +796,7 @@ mod tests {
         let mut painter = Painter::new();
         let rasterized = std::cell::Cell::new(0usize);
         let slot = |painter: &mut Painter, doc: &DocumentView| {
-            let key = (
-                doc.id(),
-                doc.paint_generation(),
-                0usize,
-                7usize,
-                quantize_scale(1.0),
-            );
+            let key = slot_key(doc.id(), doc.paint_generation(), 0, 7, 1.0);
             painter
                 .slot_image(key, || {
                     rasterized.set(rasterized.get() + 1);
