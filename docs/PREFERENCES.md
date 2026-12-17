@@ -5,11 +5,16 @@ engine's whole per-user preferences record
 (`session.prefs`, the engine's own serde
 record) between runs, as the engine expects
 the frontend to. The AutoCorrect panel
-(batch 41, `docs/AUTOCORRECT.md`) is the
-first panel whose changes persist: its
-options, replacement entries, and exceptions
-survive a restart. No other panel claims
-persistence yet.
+(batch 41, `docs/AUTOCORRECT.md`) was the
+first panel whose changes persist; since
+batch 44 (`docs/OPTIONS.md`) the Options
+panel's proofing and editing toggles
+persist the same way, and every preference
+act this frontend offers — AutoCorrect,
+Options, the Insert key switch, the toolbar
+Spellcheck toggle, Print Markup, and the
+Statistics word-count scope — saves the
+record after its act.
 
 ## Where the file stands
 
@@ -131,11 +136,16 @@ persistence yet.
   then replaced. A record with at least one
   recognized preference plus unknown content
   is the opposite case and merges as above.
-- **Atomic save after each AutoCorrect act
-  that changes preferences** — an option
-  toggle, an entry add/delete, an exception
-  add/delete (an already-standing exception
-  changes nothing and saves nothing). The
+- **Atomic save after each preference act
+  that changes preferences** — an
+  AutoCorrect option toggle, entry
+  add/delete, or exception add/delete (an
+  already-standing exception changes
+  nothing and saves nothing), an Options
+  toggle, the Insert key switch, the
+  toolbar Spellcheck toggle, Print Markup,
+  or the Statistics word-count scope
+  (batch 44). The
   record is written to a fresh temporary file
   beside the target (created exclusively,
   0600 on Unix, so a planted name or link
@@ -147,15 +157,15 @@ persistence yet.
   held against the record saved before
   success is claimed.
 - **Missing file** is the ordinary first run:
-  defaults stand, and the first AutoCorrect
+  defaults stand, and the first preference
   change creates the file (launching alone
   creates no config files). An empty file
   counts as missing. Until that first save
   actually lands, nothing is claimed saved:
   the heading, panel line and note, and
-  Reload state that options *will* save when
-  changed in the panel, with nothing saved
-  yet.
+  Reload state that options *will* save on
+  the next preference or panel change, with
+  nothing saved yet.
 - **"Saved" means the disk holds it.** The
   shell keeps the last record verified in
   the file — loaded at startup, or read back
@@ -166,9 +176,9 @@ persistence yet.
   (an exception the engine auto-adds while
   typing, another preference changed outside
   the panel) stands as **unsaved changes**
-  that will save on the next AutoCorrect
+  that will save on the next preference or
   panel change, and closing before then
-  loses them; the next panel change saves
+  loses them; that change saves
   the whole record, auto-added exception
   included, and only then is "saved" claimed
   again. External changes to the file after
@@ -188,9 +198,9 @@ persistence yet.
   non-blocking open whose opened object is
   verified a regular file before any read,
   so startup never hangs on it. Fix or
-  remove the file and change an option in
-  the panel to save again; no restart is
-  owed. Loading never creates, truncates, or
+  remove the file and change a preference
+  to save again; no restart is owed.
+  Loading never creates, truncates, or
   rewrites the file, and never crashes.
 - **The standing target is protected at
   commit time, not only at startup.** A file
@@ -236,29 +246,26 @@ persistence yet.
 - The panel heading, the line above the
   sections, the panel note (which names the
   file when saving stands active), the toggle
-  labels, and every AutoCorrect status state
+  labels, and every preference status state
   the same standing: saved to preferences,
   will-save with nothing saved yet, unsaved
   changes, or session-only with the reason.
 
 ## Honest limits
 
-- Only AutoCorrect acts trigger a save. Other
-  preference changes standing in the session
-  (for example Print Markup or check-spelling)
-  ride along whole in the file when an
-  AutoCorrect change next saves, and restore
-  with the record at startup, but their own
-  panels do not claim to save and do not save
-  on their own yet; until that save they
-  stand as unsaved changes in the AutoCorrect
-  panel's wording. The same holds for an
-  exception the engine auto-adds while typing:
-  it persists when a later AutoCorrect panel
-  change saves, not before, and is stated
-  unsaved until then.
-- There is no preferences panel beyond
-  AutoCorrect, no per-document preferences,
+- Every preference act this frontend
+  offers triggers a save (batch 44). A
+  change no act saved — an exception the
+  engine auto-adds while typing — rides
+  along whole in the file when the next
+  preference or panel change saves, and
+  stands as unsaved changes in the panels'
+  wording until
+  then; it is never claimed saved before
+  that save lands.
+- Beyond AutoCorrect and Options there is
+  no preferences panel, no per-document
+  preferences,
   and no sync between machines or running
   instances: two instances saving at once
   resolve last-writer-wins for the known

@@ -235,7 +235,17 @@ stands, recording included.
   every other scheme (`tel:`, `data:`,
   `javascript:`, …); no form carries a
   space, a control character, a
-  backslash, or a quote. Embedded
+  backslash, or a quote. The relative
+  target is judged decoded as well as
+  spelled (batch 44): every percent escape
+  must be well-formed hex — a bare `%`,
+  `%2`, or `%zz` refuses — and a decoded
+  separator (`%2F`, `%5C`), drive colon
+  (`%3A`), control, or dot segment
+  (`a%2e%2e`, `notes%2e`) refuses like the
+  spelled-out path, while a valid encoded
+  filename (`quarterly%20notes.docx`)
+  stands stored as recorded. Embedded
   content stands too:
   a picture carried as `data` with no
   path beside it replays its own bytes.

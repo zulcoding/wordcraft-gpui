@@ -614,6 +614,120 @@ impl AutoCorrectState {
     }
 }
 
+/// One proofing / editing option the
+/// Options panel toggles (batch 44, engine
+/// `file.options`): exactly the boolean
+/// preferences with a live consumer in this
+/// frontend — check spelling and grammar
+/// marking and the spelling skips feed the
+/// layout's proofing, typing-replaces and
+/// overtype feed the engine's typing path,
+/// and the Insert key switch is honoured by
+/// the shell's key handling. Preferences
+/// with no live consumer here (detect
+/// language, measurement units, region,
+/// paper colour, text smoothing, formatting
+/// marks) stand unexposed rather than as
+/// dead toggles; see `docs/OPTIONS.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OptionsToggle {
+    CheckSpelling,
+    MarkGrammar,
+    IgnoreUppercase,
+    IgnoreNumbers,
+    IgnoreInternet,
+    TypingReplacesSelection,
+    Overtype,
+    InsertKeyOvertype,
+}
+
+impl OptionsToggle {
+    /// Every toggle, proofing first, then
+    /// editing — the panel's section order.
+    pub const ALL: [OptionsToggle; 8] = [
+        OptionsToggle::CheckSpelling,
+        OptionsToggle::MarkGrammar,
+        OptionsToggle::IgnoreUppercase,
+        OptionsToggle::IgnoreNumbers,
+        OptionsToggle::IgnoreInternet,
+        OptionsToggle::TypingReplacesSelection,
+        OptionsToggle::Overtype,
+        OptionsToggle::InsertKeyOvertype,
+    ];
+
+    /// The proofing section's toggles.
+    pub const PROOFING: [OptionsToggle; 5] = [
+        OptionsToggle::CheckSpelling,
+        OptionsToggle::MarkGrammar,
+        OptionsToggle::IgnoreUppercase,
+        OptionsToggle::IgnoreNumbers,
+        OptionsToggle::IgnoreInternet,
+    ];
+
+    /// The editing section's toggles.
+    pub const EDITING: [OptionsToggle; 3] = [
+        OptionsToggle::TypingReplacesSelection,
+        OptionsToggle::Overtype,
+        OptionsToggle::InsertKeyOvertype,
+    ];
+
+    /// The toggle's name as the panel shows
+    /// it, in Word's words where Word has
+    /// them.
+    pub fn label(self) -> &'static str {
+        match self {
+            OptionsToggle::CheckSpelling => "Check spelling as you type",
+            OptionsToggle::MarkGrammar => "Mark grammar errors as you type",
+            OptionsToggle::IgnoreUppercase => "Ignore words in UPPERCASE",
+            OptionsToggle::IgnoreNumbers => "Ignore words that contain numbers",
+            OptionsToggle::IgnoreInternet => "Ignore Internet and file addresses",
+            OptionsToggle::TypingReplacesSelection => "Typing replaces selected text",
+            OptionsToggle::Overtype => "Overtype mode",
+            OptionsToggle::InsertKeyOvertype => "Use the Insert key to switch overtype on and off",
+        }
+    }
+
+    /// The engine command's parameter key.
+    pub fn key(self) -> &'static str {
+        match self {
+            OptionsToggle::CheckSpelling => "checkSpelling",
+            OptionsToggle::MarkGrammar => "markGrammar",
+            OptionsToggle::IgnoreUppercase => "ignoreUppercase",
+            OptionsToggle::IgnoreNumbers => "ignoreNumbers",
+            OptionsToggle::IgnoreInternet => "ignoreInternet",
+            OptionsToggle::TypingReplacesSelection => "typingReplacesSelection",
+            OptionsToggle::Overtype => "overtype",
+            OptionsToggle::InsertKeyOvertype => "insertKeyOvertype",
+        }
+    }
+}
+
+/// Proofing / editing options for the
+/// panel (batch 44): every toggle's state
+/// as it stands in the session. Check
+/// spelling reads the live view flag, as
+/// the engine's own `file.options` answer
+/// does; the saved copy in the preferences
+/// record follows it. Reading mutates
+/// nothing: no revision bump, no dirty
+/// flag, no undo step, and a protected
+/// document still lists — the options are
+/// the user's, not the document's.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OptionsState {
+    pub options: Vec<(OptionsToggle, bool)>,
+}
+
+impl OptionsState {
+    /// Whether `toggle` stands on.
+    pub fn is_on(&self, toggle: OptionsToggle) -> bool {
+        self.options
+            .iter()
+            .find(|(standing, _)| *standing == toggle)
+            .is_some_and(|(_, on)| *on)
+    }
+}
+
 /// What an AutoCorrect entry add did (batch
 /// 41): the entry as stored (trimmed), and
 /// what it replaced — nothing, a built-in
@@ -15686,6 +15800,163 @@ impl DocumentView {
         Ok(after.is_on(option))
     }
 
+    /// One toggle's state as it stands
+    /// (batch 44): check spelling from the
+    /// live view flag the layout proofs
+    /// from, the rest from the preferences
+    /// record their consumers read.
+    fn options_toggle_value(&self, toggle: OptionsToggle) -> bool {
+        let prefs = &self.session.prefs;
+        match toggle {
+            OptionsToggle::CheckSpelling => self.session.view.proofing,
+            OptionsToggle::MarkGrammar => prefs.mark_grammar,
+            OptionsToggle::IgnoreUppercase => prefs.ignore_uppercase,
+            OptionsToggle::IgnoreNumbers => prefs.ignore_numbers,
+            OptionsToggle::IgnoreInternet => prefs.ignore_internet,
+            OptionsToggle::TypingReplacesSelection => prefs.typing_replaces_selection,
+            OptionsToggle::Overtype => prefs.overtype,
+            OptionsToggle::InsertKeyOvertype => prefs.insert_key_overtype,
+        }
+    }
+
+    /// Proofing / editing options for the
+    /// panel (batch 44): read from the
+    /// session, where the engine keeps them
+    /// per user. The host persists the whole
+    /// preferences record between runs
+    /// (batch 42) and the panel states
+    /// whether saving stands active, rather
+    /// than implying it. Reading mutates
+    /// nothing and a protected document
+    /// still lists.
+    pub fn options_state(&self) -> Result<OptionsState, String> {
+        Ok(OptionsState {
+            options: OptionsToggle::ALL
+                .into_iter()
+                .map(|toggle| (toggle, self.options_toggle_value(toggle)))
+                .collect(),
+        })
+    }
+
+    /// Set one proofing / editing option
+    /// (batch 44, engine `file.options`):
+    /// exactly that toggle moves and
+    /// nothing else — the command carries
+    /// the one intent, its answer is parsed
+    /// strictly (`opened` false, every
+    /// toggle a boolean describing the
+    /// state re-read after the act), and
+    /// the whole preferences record beside
+    /// the intended field stands as it
+    /// stood, so a change beside the intent
+    /// refuses as a report instead of
+    /// claiming the intent alone landed.
+    /// No document edit and no undo step:
+    /// the engine classifies the command
+    /// pure, the protection guard — which
+    /// guards document edits — does not
+    /// refuse it, and the options are the
+    /// user's session preferences, not the
+    /// document's. The layout refreshes and
+    /// the paint generation bumps, because
+    /// proofing toggles change the
+    /// squiggles painted; the content
+    /// revision deliberately does not move,
+    /// as for the toolbar spellcheck
+    /// toggle. Setting the value already
+    /// standing still runs the command and
+    /// verifies, so the answer is never
+    /// assumed. The host saves the record
+    /// after the act (batch 42).
+    pub fn set_options_toggle(&mut self, toggle: OptionsToggle, on: bool) -> Result<bool, String> {
+        let before = self.options_state()?;
+        let record_before = self.preferences_snapshot();
+        let mut params = serde_json::Map::new();
+        params.insert(toggle.key().to_string(), serde_json::json!(on));
+        let value = self.run("file.options", serde_json::Value::Object(params))?;
+        let bad = |what: &str| {
+            format!(
+                "the engine's Options answer {what} — the act may \
+                 have landed; reload the panel"
+            )
+        };
+        if value.get("opened").and_then(serde_json::Value::as_bool) != Some(false) {
+            return Err(bad("did not stand as a setting change"));
+        }
+        let after = self.options_state()?;
+        for standing in OptionsToggle::ALL {
+            let answered = value
+                .get(standing.key())
+                .and_then(serde_json::Value::as_bool)
+                .ok_or_else(|| bad(&format!("named no {:?} option", standing.key())))?;
+            if answered != after.is_on(standing) {
+                return Err(bad(&format!(
+                    "does not describe {:?} as it now stands",
+                    standing.key()
+                )));
+            }
+        }
+        let mut expected = before;
+        for (standing, value) in &mut expected.options {
+            if *standing == toggle {
+                *value = on;
+            }
+        }
+        if after != expected {
+            return Err(format!(
+                "the engine set {:?} but the options do not stand as \
+                 the act left them — reload the panel",
+                toggle.key()
+            ));
+        }
+        // The whole record beside the intended
+        // field stands as it stood: a save
+        // after this act writes this record,
+        // so a side change would persist
+        // unclaimed.
+        let mut record_expected = record_before;
+        match toggle {
+            OptionsToggle::CheckSpelling => record_expected.check_spelling = on,
+            OptionsToggle::MarkGrammar => record_expected.mark_grammar = on,
+            OptionsToggle::IgnoreUppercase => record_expected.ignore_uppercase = on,
+            OptionsToggle::IgnoreNumbers => record_expected.ignore_numbers = on,
+            OptionsToggle::IgnoreInternet => record_expected.ignore_internet = on,
+            OptionsToggle::TypingReplacesSelection => {
+                record_expected.typing_replaces_selection = on
+            }
+            OptionsToggle::Overtype => record_expected.overtype = on,
+            OptionsToggle::InsertKeyOvertype => record_expected.insert_key_overtype = on,
+        }
+        if self.preferences_snapshot() != record_expected {
+            return Err(format!(
+                "the engine set {:?} but another preference moved \
+                 beside it — reload the panel",
+                toggle.key()
+            ));
+        }
+        self.layout = self.session.layout();
+        self.paint_generation += 1;
+        Ok(after.is_on(toggle))
+    }
+
+    /// The Insert key (batch 44): switch
+    /// overtype on or off, but only while
+    /// the Insert-key preference stands on
+    /// — off, the key does nothing and
+    /// `None` says so, as in Word. The
+    /// switch runs the same verified act
+    /// as the panel's overtype toggle, so
+    /// the host saves the record after it
+    /// the same way.
+    pub fn toggle_overtype_insert_key(&mut self) -> Result<Option<bool>, String> {
+        if !self.session.prefs.insert_key_overtype {
+            return Ok(None);
+        }
+        let on = !self.session.prefs.overtype;
+        self.set_options_toggle(OptionsToggle::Overtype, on)
+            .map(Some)
+    }
+
     /// Add or replace an AutoCorrect entry
     /// (batch 41, engine `tools.autocorrect`
     /// `add`): the trimmed `from` becomes the
@@ -16274,7 +16545,21 @@ impl DocumentView {
     /// address, and every other scheme
     /// (`tel:`, `data:`, `javascript:`, …).
     /// No form carries a space, a control
-    /// character, a backslash, or a quote.
+    /// character, a backslash, or a quote. The
+    /// relative target is judged decoded as well
+    /// as spelled (batch 44, Dot PR #60 P3):
+    /// every percent escape must be well-formed
+    /// hex, and what it decodes to must not be a
+    /// separator (`%2F`, `%5C`), a drive colon
+    /// (`%3A`), or a control — `a%2Fb.docx` is a
+    /// directory wearing one filename's spelling
+    /// and refuses like `a/b.docx`, while a valid
+    /// encoded filename (`my%20notes.docx`)
+    /// stands. The decoded name must not be a
+    /// dot segment (`%2e%2e`) or end in a dot
+    /// either. The query / fragment suffix keeps
+    /// its escapes well-formed; a decoded
+    /// separator there names no path.
     fn macro_link_url_allowed(url: &str) -> bool {
         let url = url.trim();
         if url.is_empty()
@@ -16323,10 +16608,21 @@ impl DocumentView {
             Some(at) => (&url[..at], Some(&url[at + 1..])),
             None => (url, None),
         };
+        // The name decoded: `None` on a malformed
+        // escape or a decoded separator, colon,
+        // or control (batch 44). A decoded space
+        // stands — `my%20notes.docx` is one
+        // filename, encoded.
+        let Some(decoded) = Self::macro_link_name_decoded(name) else {
+            return false;
+        };
         !name.is_empty()
             && name.chars().next().is_some_and(char::is_alphanumeric)
             && !name.contains("..")
             && !name.ends_with('.')
+            && decoded != "."
+            && decoded != ".."
+            && !decoded.ends_with('.')
             && name.chars().all(|c| {
                 c.is_alphanumeric()
                     || matches!(
@@ -16348,11 +16644,78 @@ impl DocumentView {
             })
             && suffix.is_none_or(|suffix| {
                 !suffix.is_empty()
+                    && Self::macro_link_escapes_well_formed(suffix)
                     && suffix.chars().all(|c| {
                         c.is_alphanumeric()
                             || matches!(c, '.' | '_' | '~' | '%' | '+' | '-' | '=' | '&' | ';')
                     })
             })
+    }
+
+    /// Whether every percent escape in `text`
+    /// is well-formed hex (batch 44): a bare
+    /// `%`, a short escape (`%2`), or a non-hex
+    /// escape (`%zz`) is malformed and refuses,
+    /// so a target no decoder could read the
+    /// same way twice never stands.
+    fn macro_link_escapes_well_formed(text: &str) -> bool {
+        let bytes = text.as_bytes();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at] == b'%' {
+                if at + 2 >= bytes.len()
+                    || !bytes[at + 1].is_ascii_hexdigit()
+                    || !bytes[at + 2].is_ascii_hexdigit()
+                {
+                    return false;
+                }
+                at += 3;
+            } else {
+                at += 1;
+            }
+        }
+        true
+    }
+
+    /// A relative target's filename segment
+    /// percent-decoded (batch 44), or `None`
+    /// when an escape is malformed or decodes
+    /// to a separator (`/`, `\`), a drive /
+    /// scheme colon, or a control character —
+    /// the decoded form is what a file system
+    /// or another reader would open, so it is
+    /// judged, not only the spelling. Bytes
+    /// past ASCII decode as their Latin-1
+    /// character for the dot-segment check;
+    /// the name's own charset already bounds
+    /// what stands unencoded.
+    fn macro_link_name_decoded(name: &str) -> Option<String> {
+        if !Self::macro_link_escapes_well_formed(name) {
+            return None;
+        }
+        let bytes = name.as_bytes();
+        let mut decoded = String::new();
+        let mut at = 0;
+        while at < bytes.len() {
+            if bytes[at] == b'%' {
+                let hex = std::str::from_utf8(&bytes[at + 1..at + 3]).ok()?;
+                let byte = u8::from_str_radix(hex, 16).ok()?;
+                if matches!(byte, b'/' | b'\\' | b':') || byte.is_ascii_control() {
+                    return None;
+                }
+                decoded.push(byte as char);
+                at += 3;
+            } else {
+                // The segment's charset is ASCII
+                // by the caller's check; copy the
+                // whole character regardless.
+                let rest = &name[at..];
+                let c = rest.chars().next()?;
+                decoded.push(c);
+                at += c.len_utf8();
+            }
+        }
+        Some(decoded)
     }
 
     /// The path-shaped parameter key a
@@ -20763,6 +21126,17 @@ mod autocorrect_tests;
 /// recording gated by intent.
 #[cfg(test)]
 mod macros_tests;
+
+/// Batch 44 options tests: the proofing /
+/// editing toggles read without mutating
+/// (a protected document still listing),
+/// each flipping alone with the record
+/// beside it standing and no document
+/// edit, and each taking effect live —
+/// squiggles for the proofing toggles,
+/// typing for the editing ones.
+#[cfg(test)]
+mod options_tests;
 
 #[cfg(test)]
 mod preferences_tests;

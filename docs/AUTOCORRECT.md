@@ -180,7 +180,7 @@ and exceptions survive a restart.
   wording is will-save, not saved. An
   exception the engine auto-adds while
   typing persists only when a later
-  AutoCorrect panel change saves, and stands
+  preference or panel change saves, and stands
   stated as unsaved changes — in the
   heading, note, and Reload status — until
   then. The options stand in no document,

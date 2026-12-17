@@ -1047,6 +1047,59 @@ fn path_backed_steps_block_the_run_without_printing_the_path() {
             "insert.link",
             serde_json::json!({ "url": "data:text/plain,secret-file" }),
         ),
+        // A percent-encoded separator or dot
+        // segment is a directory wearing one
+        // filename's spelling (batch 44, Dot
+        // PR #60 P3): judged decoded, it
+        // refuses like the spelled-out path.
+        // A malformed escape refuses too —
+        // no decoder could read it the same
+        // way twice.
+        (
+            "EncodedSlashLink",
+            "insert.link",
+            serde_json::json!({ "url": "folder%2Fsecret-file.docx" }),
+        ),
+        (
+            "EncodedBackslashLink",
+            "insert.link",
+            serde_json::json!({ "url": "folder%5Csecret-file.docx" }),
+        ),
+        (
+            "EncodedParentLink",
+            "insert.link",
+            serde_json::json!({ "url": "a%2e%2e%2Fsecret-file.docx" }),
+        ),
+        (
+            "EncodedDotsLink",
+            "insert.link",
+            serde_json::json!({ "url": "a%2e%2e" }),
+        ),
+        (
+            "EncodedDotSegmentLink",
+            "insert.link",
+            serde_json::json!({ "url": "notes%2e" }),
+        ),
+        (
+            "MalformedEscapeLink",
+            "insert.link",
+            serde_json::json!({ "url": "notes%.docx" }),
+        ),
+        (
+            "ShortEscapeLink",
+            "insert.link",
+            serde_json::json!({ "url": "notes%2.docx" }),
+        ),
+        (
+            "NonHexEscapeLink",
+            "insert.link",
+            serde_json::json!({ "url": "notes%zz.docx" }),
+        ),
+        (
+            "MalformedSuffixLink",
+            "insert.link",
+            serde_json::json!({ "url": "notes.docx#part%" }),
+        ),
         // The generic rule: a path-shaped
         // string key on a command the
         // enumeration does not name, nested.
@@ -1163,6 +1216,19 @@ fn content_steps_that_name_no_file_still_run() {
             serde_json::json!({ "url": "quarterly-notes.docx#summary", "text": "summary " }),
         )],
     );
+    // A valid encoded filename stands
+    // (batch 44): `%20` is one filename
+    // with a space, encoded — only a
+    // decoded separator, colon, control,
+    // or dot segment refuses.
+    foreign(
+        &mut v,
+        "EncodedSpaceLink",
+        vec![(
+            "insert.link",
+            serde_json::json!({ "url": "quarterly%20notes.docx", "text": "encoded " }),
+        )],
+    );
     let state = v.macros_state().unwrap();
     for name in [
         "WebLink",
@@ -1171,6 +1237,7 @@ fn content_steps_that_name_no_file_still_run() {
         "AnchorLink",
         "PlainRelativeLink",
         "PlainRelativeFragment",
+        "EncodedSpaceLink",
     ] {
         assert_eq!(row(&state, name).blocked, None, "{name} stands runnable");
     }
@@ -1192,6 +1259,16 @@ fn content_steps_that_name_no_file_still_run() {
     let anchor = row(&v.macros_state().unwrap(), "AnchorLink");
     v.run_macro(&anchor).unwrap();
     assert_eq!(v.link_state(), LinkState::One("#_top".into()));
+    // The encoded filename replays as the
+    // stored hyperlink it names, escape
+    // and all — nothing is decoded into a
+    // path or read from disk.
+    let encoded = row(&v.macros_state().unwrap(), "EncodedSpaceLink");
+    v.run_macro(&encoded).unwrap();
+    assert_eq!(
+        v.link_state(),
+        LinkState::One("quarterly%20notes.docx".into())
+    );
 }
 
 #[test]
