@@ -547,7 +547,7 @@ fn page_numbers_follow_repagnation_on_insert_and_update() {
     // again, and the entry follows. A second table
     // inserted above the mark is corrected too —
     // neither table's pass may undo the other's.
-    for i in 0..30 {
+    for i in 0..filler {
         let block = block_of(&v, &format!("Filler {i:02}"));
         append_object(
             &mut v,
@@ -718,16 +718,17 @@ fn selection_survives_grow_shrink_and_insert_rebuilds() {
         off: v.session.doc.body[tail].as_para().unwrap().text.len(),
     });
     v.mark_authority_citation("Zebra v. Yak").unwrap();
+    let tail_text = v.session.doc.body[tail].as_para().unwrap().text.clone();
     v.session.sel = Selection {
         anchor: Pos {
             story: StoryRef::Body,
             path: Path::top(tail),
-            off: 4,
+            off: tail_text.find(" REPLACED").unwrap(),
         },
         focus: Pos {
             story: StoryRef::Body,
             path: Path::top(tail),
-            off: 0,
+            off: tail_text.find("Tail").unwrap(),
         },
     };
     assert_eq!(v.insert_authorities().unwrap(), 1);
