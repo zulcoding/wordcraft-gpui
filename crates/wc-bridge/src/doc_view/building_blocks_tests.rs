@@ -364,7 +364,7 @@ fn session_block_shadows_document_row_until_deleted() {
 fn delete_document_entry_is_undoable_and_counts_duplicates() {
     let mut v = view("Body text");
     glossary_entry(&mut v, "Closing", "docParts", "General", "", "First.");
-    glossary_entry(&mut v, "Closing", "docParts", "General", "", "Second.");
+    glossary_entry(&mut v, "Closing", "docParts", "Legal", "", "Second.");
     glossary_entry(&mut v, "Closing", "autoTxt", "General", "", "AutoText one.");
     let state = v
         .building_blocks_state(BuildingBlockGallery::QuickParts)
@@ -684,7 +684,9 @@ fn save_at_the_list_limit_refuses_new_names_before_mutating() {
     );
     // Replacing at the limit stands allowed, and
     // one undo takes only that replace back: the
-    // refused save booked nothing.
+    // refused save booked nothing. (Different
+    // content, so the replace is a real edit.)
+    select(&mut v, "Kind regards");
     let report = v
         .save_building_block("Last", BuildingBlockGallery::QuickParts, true)
         .unwrap();
