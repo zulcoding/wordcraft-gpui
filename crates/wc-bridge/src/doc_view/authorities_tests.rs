@@ -497,7 +497,7 @@ fn page_numbers_follow_repagnation_on_insert_and_update() {
         });
         let (page, rect) = probe.caret_rect().expect("caret rect");
         let (_, page_height) = probe.page_size(page);
-        if page == 0 && rect.y > page_height * 0.72 {
+        if page == 0 && rect.y > page_height * 0.86 {
             break;
         }
         filler += 1;
@@ -607,7 +607,12 @@ fn selection_survives_grow_shrink_and_insert_rebuilds() {
     v.nav("caret.paraDown", false).unwrap();
     v.mark_authority_citation("Adams v. Bell").unwrap();
     let tail = block_of(&v, "Tail target");
-    let target = para_text(&v, tail).find("target").unwrap();
+    let target = v.session.doc.body[tail]
+        .as_para()
+        .unwrap()
+        .text
+        .find("target")
+        .unwrap();
     v.session.sel = Selection {
         anchor: Pos {
             story: StoryRef::Body,
@@ -667,7 +672,12 @@ fn selection_survives_grow_shrink_and_insert_rebuilds() {
         }
     }
     let tail = block_of(&v, "Tail REPLACED");
-    let words = para_text(&v, tail).find("words").unwrap();
+    let words = v.session.doc.body[tail]
+        .as_para()
+        .unwrap()
+        .text
+        .find("words")
+        .unwrap();
     v.session.sel = Selection {
         anchor: Pos {
             story: StoryRef::Body,
@@ -705,7 +715,7 @@ fn selection_survives_grow_shrink_and_insert_rebuilds() {
     v.session.sel = Selection::caret(Pos {
         story: StoryRef::Body,
         path: Path::top(tail),
-        off: para_text(&v, tail).len(),
+        off: v.session.doc.body[tail].as_para().unwrap().text.len(),
     });
     v.mark_authority_citation("Zebra v. Yak").unwrap();
     v.session.sel = Selection {
