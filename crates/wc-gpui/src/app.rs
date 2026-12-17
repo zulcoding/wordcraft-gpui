@@ -20,13 +20,14 @@ use gpui::{
 };
 use gpui_platform::application;
 use wc_bridge::doc_view::{
-    AccessibilityState, Alignment, AuthoritiesState, BibliographyState, BuildingBlockGallery,
-    BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat, CaptionOptions,
-    CitationStyle, CommentEntry, CompareSettings, CompareShowIn, CrossRefKind, CrossRefShow,
-    DocFormat, DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion,
-    DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind,
-    FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState,
-    FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
+    AccessibilityState, Alignment, AuthoritiesState, AutoCorrectEntryRow, AutoCorrectExceptionKind,
+    AutoCorrectExceptionRow, AutoCorrectOption, AutoCorrectState, BibliographyState,
+    BuildingBlockGallery, BuildingBlockRow, BuildingBlockWhere, BuildingBlocksState, CaptionFormat,
+    CaptionOptions, CitationStyle, CommentEntry, CompareSettings, CompareShowIn, CrossRefKind,
+    CrossRefShow, DocFormat, DocumentProperties, DocumentPropertyEdit, DocumentStatistics,
+    DocumentVersion, DocumentView, EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES,
+    FieldKind, FieldsState, FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies,
+    FontState, FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
     IndexEntryOptions, IndexOptions, IndexState, IndexType, LinkDestination, LinkState,
     LinkTargets, ListKind, ListTabLeader, MailMergeKind, MailMergeRecipients, MailMergeRule,
     MailMergeState, MarginPreset, NoteKind, OrganizerFile, OrganizerStyle, PRINT_PAPERS,
@@ -376,6 +377,11 @@ fn control_spec(label: &str) -> (String, String, Option<&'static str>) {
         "Blocks" => (
             "Building blocks panel",
             "Save the selection as a Quick Part or AutoText entry, in this session or in this document; insert or delete entries",
+            None,
+        ),
+        "AutoCorrect" => (
+            "AutoCorrect options panel",
+            "AutoCorrect and AutoFormat-as-you-type options, replacement entries, and exceptions for this session",
             None,
         ),
         "Print" => (
@@ -863,6 +869,7 @@ enum LinksMode {
     Themes,
     Templates,
     Blocks,
+    AutoCorrect,
 }
 
 /// Statistics heading (batch 35): the word count and
@@ -1102,6 +1109,75 @@ fn block_row_label(row: &BuildingBlockRow) -> String {
         label = format!("{label} — {description}");
     }
     label
+}
+
+/// AutoCorrect heading (batch 41): whether
+/// the master switch stands on, how many
+/// replacement entries stand and how many are
+/// the user's own, and both exception counts
+/// — with the session-only limit stated in
+/// the heading itself, because this frontend
+/// does not persist preferences yet. A failed
+/// read stands as its reason, never as
+/// "none".
+fn autocorrect_heading(panel: &LinksPanel, stale_note: &str) -> String {
+    match &panel.autocorrect_state {
+        Some(Ok(state)) => format!(
+            "AutoCorrect — {}; {} entr{} ({} yours), {} first-letter \
+             exception{}, {} INitial CAps exception{}; options live \
+             in this session only, not saved{stale_note}",
+            if state.is_on(AutoCorrectOption::Enabled) {
+                "on"
+            } else {
+                "off (master switch)"
+            },
+            state.entries.len(),
+            if state.entries.len() == 1 { "y" } else { "ies" },
+            state.user_entries(),
+            state.exceptions.len(),
+            if state.exceptions.len() == 1 { "" } else { "s" },
+            state.initial_caps_exceptions.len(),
+            if state.initial_caps_exceptions.len() == 1 {
+                ""
+            } else {
+                "s"
+            },
+        ),
+        Some(Err(e)) => {
+            format!("AutoCorrect — options unavailable: {e}{stale_note}")
+        }
+        None => format!("AutoCorrect{stale_note}"),
+    }
+}
+
+/// One AutoCorrect entry row's label (batch
+/// 41): what is replaced, what it becomes —
+/// an empty replacement says it deletes the
+/// word — and whether the entry is built in
+/// or the user's own.
+fn autocorrect_entry_label(row: &AutoCorrectEntryRow) -> String {
+    let from: String = row.from.chars().take(32).collect();
+    let to: String = row.to.chars().take(48).collect();
+    let to = if to.is_empty() {
+        "(deletes the word)".to_string()
+    } else {
+        to
+    };
+    format!(
+        "{from} → {to} · {}",
+        if row.built_in { "built-in" } else { "yours" }
+    )
+}
+
+/// One AutoCorrect exception row's label
+/// (batch 41): the word as stored and
+/// whether it is built in or the user's own.
+fn autocorrect_exception_label(row: &AutoCorrectExceptionRow) -> String {
+    let word: String = row.word.chars().take(48).collect();
+    format!(
+        "{word} · {}",
+        if row.built_in { "built-in" } else { "yours" }
+    )
 }
 
 /// One Organizer row's label (batch 39): the
@@ -1633,6 +1709,7 @@ fn links_heading(panel: &LinksPanel, stale: bool) -> String {
         LinksMode::Themes => themes_heading(panel, stale_note),
         LinksMode::Templates => templates_heading(panel, stale_note),
         LinksMode::Blocks => blocks_heading(panel, stale_note),
+        LinksMode::AutoCorrect => autocorrect_heading(panel, stale_note),
     }
 }
 
@@ -1672,6 +1749,12 @@ const ORGANIZER_PAGE_ROWS: usize = 6;
 /// lists: each store's rows stay reachable with
 /// their absolute index.
 const BLOCKS_PAGE_ROWS: usize = 6;
+/// AutoCorrect rows a page in the AutoCorrect
+/// panel (batch 41), paged like the building
+/// blocks: the built-in list and both
+/// exception lists stay reachable with their
+/// absolute index.
+const AUTOCORRECT_PAGE_ROWS: usize = 6;
 
 /// Pages in a list of `total` rows at `size` a page
 /// (an empty list still has its one empty page).
@@ -1960,6 +2043,7 @@ struct DemoFixture {
     batch38: bool,
     batch39: bool,
     batch40: bool,
+    batch41: bool,
 }
 
 /// Decide whether the scripted-edit harness may run. All of:
@@ -2004,6 +2088,7 @@ fn demo_fixture(
     demo_batch38: bool,
     demo_batch39: bool,
     demo_batch40: bool,
+    demo_batch41: bool,
 ) -> Option<DemoFixture> {
     if supplied_document
         || !shot
@@ -2038,7 +2123,8 @@ fn demo_fixture(
             || demo_batch37
             || demo_batch38
             || demo_batch39
-            || demo_batch40)
+            || demo_batch40
+            || demo_batch41)
     {
         return None;
     }
@@ -2075,6 +2161,7 @@ fn demo_fixture(
         batch38: demo_batch38,
         batch39: demo_batch39,
         batch40: demo_batch40,
+        batch41: demo_batch41,
     })
 }
 
@@ -2651,6 +2738,19 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.insert_text("Kind regards, Ann");
         let _ = doc.select_paragraph();
         let _ = doc.save_building_block("Closing", BuildingBlockGallery::QuickParts, false);
+        let _ = doc.nav("caret.docStart", false);
+    }
+    if fixture.batch41 {
+        // Scripted evidence (screenshot): a
+        // custom entry and exception standing
+        // beside the built-ins, *Bold* and
+        // _italic_ formatting switched on — the
+        // AutoCorrect panel opens over them in
+        // `Shell::new` on the entries' last
+        // page, where the custom entry stands.
+        let _ = doc.add_autocorrect_entry("wc", "WordCraft");
+        let _ = doc.add_autocorrect_exception(AutoCorrectExceptionKind::FirstLetter, "dept.");
+        let _ = doc.set_autocorrect_option(AutoCorrectOption::BoldItalic, true);
         let _ = doc.nav("caret.docStart", false);
     }
     if fixture.batch12 {
@@ -3985,6 +4085,11 @@ enum LinksField {
     // Building blocks mode (batch 40): the name
     // a save stores the selection under.
     BlockName,
+    // AutoCorrect mode (batch 41): the entry
+    // being added and the exception word.
+    AcFrom,
+    AcTo,
+    AcException,
 }
 
 /// Links panel state (batch 23): the mode, the place
@@ -4261,6 +4366,28 @@ struct LinksPanel {
     block_name: TextField,
     blocks_session_page: usize,
     blocks_doc_page: usize,
+    /// AutoCorrect mode (batch 41): the
+    /// options, entries, and exceptions as
+    /// captured, or the read's refusal. `None`
+    /// in every other mode. The typed entry /
+    /// exception fields and the pages survive
+    /// a refresh like the other modes'
+    /// choices; the fields start empty — a
+    /// selection is not an entry, and prefill
+    /// would claim it is.
+    autocorrect_state: Option<Result<AutoCorrectState, String>>,
+    ac_from: TextField,
+    ac_to: TextField,
+    ac_exception: TextField,
+    autocorrect_entries_page: usize,
+    autocorrect_exceptions_page: usize,
+    autocorrect_initial_page: usize,
+    /// Which AutoCorrect section paints
+    /// (batch 41): 0 options, 1 entries, 2
+    /// exceptions — one at a time, so every
+    /// control stays inside the window instead
+    /// of below its bottom edge.
+    autocorrect_section: u8,
 }
 
 impl LinksPanel {
@@ -4308,6 +4435,7 @@ impl LinksPanel {
             LinksMode::Themes => LinksField::Text,
             LinksMode::Templates => LinksField::TemplatePath,
             LinksMode::Blocks => LinksField::BlockName,
+            LinksMode::AutoCorrect => LinksField::AcFrom,
         };
         let text = if matches!(
             mode,
@@ -4326,6 +4454,7 @@ impl LinksPanel {
                 | LinksMode::Themes
                 | LinksMode::Templates
                 | LinksMode::Blocks
+                | LinksMode::AutoCorrect
         ) {
             String::new()
         } else {
@@ -4432,6 +4561,14 @@ impl LinksPanel {
         // state.
         let blocks_state = if mode == LinksMode::Blocks {
             Some(doc.building_blocks_state(BuildingBlockGallery::QuickParts))
+        } else {
+            None
+        };
+        // The options read only for their own
+        // panel (batch 41), like the block
+        // lists.
+        let autocorrect_state = if mode == LinksMode::AutoCorrect {
+            Some(doc.autocorrect_state())
         } else {
             None
         };
@@ -4550,6 +4687,14 @@ impl LinksPanel {
             block_name: TextField::new(String::new()),
             blocks_session_page: 0,
             blocks_doc_page: 0,
+            autocorrect_state,
+            ac_from: TextField::new(String::new()),
+            ac_to: TextField::new(String::new()),
+            ac_exception: TextField::new(String::new()),
+            autocorrect_entries_page: 0,
+            autocorrect_exceptions_page: 0,
+            autocorrect_initial_page: 0,
+            autocorrect_section: 0,
             src_editing: None,
             src_kind: Some(SourceKind::Book),
             src_author: TextField::new(String::new()),
@@ -4696,6 +4841,17 @@ impl LinksPanel {
         let block_name = self.block_name.clone();
         let blocks_session_page = self.blocks_session_page;
         let blocks_doc_page = self.blocks_doc_page;
+        // AutoCorrect fields and pages survive
+        // a refresh like the blocks choices:
+        // toggling an option must not erase a
+        // typed entry.
+        let ac_from = self.ac_from.clone();
+        let ac_to = self.ac_to.clone();
+        let ac_exception = self.ac_exception.clone();
+        let autocorrect_entries_page = self.autocorrect_entries_page;
+        let autocorrect_exceptions_page = self.autocorrect_exceptions_page;
+        let autocorrect_initial_page = self.autocorrect_initial_page;
+        let autocorrect_section = self.autocorrect_section;
         *self = Self::capture(doc, mode);
         self.nav_heading_page =
             nav_clamped_page(nav_heading_page, self.targets.headings.len(), NAV_PAGE_ROWS);
@@ -4770,6 +4926,36 @@ impl LinksPanel {
                 .and_then(|state| state.as_ref().ok())
                 .map_or(0, |state| state.document.len()),
             BLOCKS_PAGE_ROWS,
+        );
+        self.ac_from = ac_from;
+        self.ac_to = ac_to;
+        self.ac_exception = ac_exception;
+        let autocorrect_counts = self
+            .autocorrect_state
+            .as_ref()
+            .and_then(|state| state.as_ref().ok())
+            .map_or((0, 0, 0), |state| {
+                (
+                    state.entries.len(),
+                    state.exceptions.len(),
+                    state.initial_caps_exceptions.len(),
+                )
+            });
+        self.autocorrect_entries_page = nav_clamped_page(
+            autocorrect_entries_page,
+            autocorrect_counts.0,
+            AUTOCORRECT_PAGE_ROWS,
+        );
+        self.autocorrect_exceptions_page = nav_clamped_page(
+            autocorrect_exceptions_page,
+            autocorrect_counts.1,
+            AUTOCORRECT_PAGE_ROWS,
+        );
+        self.autocorrect_section = autocorrect_section;
+        self.autocorrect_initial_page = nav_clamped_page(
+            autocorrect_initial_page,
+            autocorrect_counts.2,
+            AUTOCORRECT_PAGE_ROWS,
         );
         self.templates_file_page = nav_clamped_page(
             templates_file_page,
@@ -4904,6 +5090,29 @@ impl LinksPanel {
             LinksField::TemplatePath => &mut self.template_path,
             LinksField::StyleName => &mut self.style_name,
             LinksField::BlockName => &mut self.block_name,
+            LinksField::AcFrom => &mut self.ac_from,
+            LinksField::AcTo => &mut self.ac_to,
+            LinksField::AcException => &mut self.ac_exception,
+        }
+    }
+
+    /// Whether the active field paints in the
+    /// section now shown (batch 41, Dot PR #58
+    /// P2). AutoCorrect is the one mode with
+    /// sections — Options paints no field,
+    /// Entries paints Replace/With, Exceptions
+    /// paints the exception word — so a field
+    /// from a hidden section must never take
+    /// typing, Tab, or Enter. Every other mode
+    /// paints its fields whole.
+    fn active_field_visible(&self) -> bool {
+        if self.mode != LinksMode::AutoCorrect {
+            return true;
+        }
+        match self.autocorrect_section {
+            1 => matches!(self.field, LinksField::AcFrom | LinksField::AcTo),
+            2 => self.field == LinksField::AcException,
+            _ => false,
         }
     }
 
@@ -5224,6 +5433,19 @@ impl Shell {
             Some(LinksPanel::capture(&mut doc, LinksMode::Templates))
         } else if fixture.is_some_and(|f| f.batch40) {
             Some(LinksPanel::capture(&mut doc, LinksMode::Blocks))
+        } else if fixture.is_some_and(|f| f.batch41) {
+            let mut panel = LinksPanel::capture(&mut doc, LinksMode::AutoCorrect);
+            // The custom entry sorts last; open
+            // on its page so the screenshot shows
+            // it standing beside the built-ins.
+            let entries = panel
+                .autocorrect_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+                .map_or(0, |state| state.entries.len());
+            panel.autocorrect_entries_page = nav_page_count(entries, AUTOCORRECT_PAGE_ROWS) - 1;
+            panel.autocorrect_section = 1;
+            Some(panel)
         } else {
             None
         };
@@ -9886,6 +10108,345 @@ impl Shell {
         self.caret_on.set(true);
     }
 
+    /// Reload (batch 41): re-snapshot the
+    /// AutoCorrect options as they now stand,
+    /// keeping typed fields and pages.
+    /// Deliberately not pin-gated — it is how a
+    /// stale panel recovers without closing,
+    /// like Reload in the blocks panel — and
+    /// it edits nothing.
+    fn autocorrect_reload_click(&mut self) {
+        if let Some(panel) = &mut self.links_panel {
+            panel.refresh(&mut self.doc.borrow_mut(), true, true, true);
+            self.status = match panel
+                .autocorrect_state
+                .as_ref()
+                .and_then(|state| state.as_ref().ok())
+            {
+                Some(state) => format!(
+                    "AutoCorrect {}: {} entries ({} yours) — options \
+                     live in this session only, not saved",
+                    if state.is_on(AutoCorrectOption::Enabled) {
+                        "on"
+                    } else {
+                        "off"
+                    },
+                    state.entries.len(),
+                    state.user_entries()
+                ),
+                None => "AutoCorrect options unavailable — see the panel heading".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Toggle one AutoCorrect option (batch
+    /// 41): pin-gated like every panel act, and
+    /// the bridge verifies exactly that option
+    /// flipped. No document edit and no undo
+    /// step — the status states the
+    /// session-only limit every time, because
+    /// this frontend does not persist
+    /// preferences yet.
+    fn autocorrect_option_click(&mut self, option: AutoCorrectOption) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(on) = self
+            .links_panel
+            .as_ref()
+            .and_then(|panel| panel.autocorrect_state.as_ref())
+            .and_then(|state| state.as_ref().ok())
+            .map(|state| state.is_on(option))
+        else {
+            self.status = "AutoCorrect options unavailable — see the panel heading".into();
+            return;
+        };
+        let result = self
+            .doc
+            .borrow_mut()
+            .set_autocorrect_option(option, !on)
+            .map(|on| {
+                format!(
+                    "{} {} — AutoCorrect options live in this session \
+                     only, not saved",
+                    option.label(),
+                    if on { "on" } else { "off" }
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Add the typed AutoCorrect entry (batch
+    /// 41; Enter in either entry field adds):
+    /// pin-gated, and the bridge refuses an
+    /// unusable entry before anything runs.
+    /// The status says what was replaced; the
+    /// fields clear on success, ready for the
+    /// next entry.
+    fn autocorrect_entry_add_click(&mut self) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &self.links_panel else {
+            return;
+        };
+        let from = panel.ac_from.text.clone();
+        let to = panel.ac_to.text.clone();
+        if from.trim().is_empty() {
+            self.status = "Type the one word to replace first — for example wc".into();
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .add_autocorrect_entry(&from, &to)
+            .map(|report| {
+                let replaced = if report.replaced_built_in {
+                    " — replaced the built-in entry, which now stands shadowed"
+                } else if report.replaced_user {
+                    " — replaced your earlier entry"
+                } else {
+                    ""
+                };
+                format!(
+                    "Added “{}” → “{}”{replaced} — entries live in this \
+                     session only, not saved",
+                    report.from,
+                    if report.to.is_empty() {
+                        "(deletes the word)"
+                    } else {
+                        &report.to
+                    }
+                )
+            });
+        let added = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if added && let Some(panel) = &mut self.links_panel {
+            panel.ac_from = TextField::new(String::new());
+            panel.ac_to = TextField::new(String::new());
+            panel.field = LinksField::AcFrom;
+        }
+    }
+
+    /// Delete the clicked AutoCorrect entry
+    /// (batch 41): the button captures the
+    /// whole row it shows and the bridge
+    /// re-verifies it as it stands now. The
+    /// status names a built-in taken with the
+    /// user's entry, and how a deleted
+    /// built-in comes back.
+    fn autocorrect_entry_delete_click(&mut self, row: AutoCorrectEntryRow) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .delete_autocorrect_entry(&row)
+            .map(|report| {
+                if report.built_in {
+                    format!(
+                        "Deleted built-in “{}” → “{}” — add it again \
+                         below to restore it; entries live in this \
+                         session only, not saved",
+                        report.from, row.to
+                    )
+                } else if report.shadowed_built_in {
+                    format!(
+                        "Deleted “{}” — the built-in entry it replaced \
+                         is deleted too; add it again below to restore \
+                         it; entries live in this session only, not saved",
+                        report.from
+                    )
+                } else {
+                    format!(
+                        "Deleted “{}” — entries live in this session \
+                         only, not saved",
+                        report.from
+                    )
+                }
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Add the typed exception word to one
+    /// list (batch 41; Enter in the exception
+    /// field adds a first-letter exception):
+    /// pin-gated, one word checked by the
+    /// bridge before anything runs. The status
+    /// says when the word already stood or a
+    /// deleted built-in was restored; the field
+    /// clears on success.
+    fn autocorrect_exception_add_click(&mut self, kind: AutoCorrectExceptionKind) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let word = self
+            .links_panel
+            .as_ref()
+            .map(|panel| panel.ac_exception.text.clone())
+            .unwrap_or_default();
+        if word.trim().is_empty() {
+            self.status = match kind {
+                AutoCorrectExceptionKind::FirstLetter => {
+                    "Type an abbreviation first — for example approx.".into()
+                }
+                AutoCorrectExceptionKind::InitialCaps => {
+                    "Type a word first — for example IDs".into()
+                }
+            };
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .add_autocorrect_exception(kind, &word)
+            .map(|report| {
+                if report.already_standing {
+                    format!(
+                        "“{}” already stands in the {}{} — nothing changed",
+                        report.word,
+                        kind.label(),
+                        if report.built_in { " (built-in)" } else { "" }
+                    )
+                } else if report.restored_built_in {
+                    format!(
+                        "Restored built-in “{}” in the {} — exceptions \
+                         live in this session only, not saved",
+                        report.word,
+                        kind.label()
+                    )
+                } else {
+                    format!(
+                        "Added “{}” to the {} — exceptions live in this \
+                         session only, not saved",
+                        report.word,
+                        kind.label()
+                    )
+                }
+            });
+        let added = result.is_ok();
+        self.apply_links(result, true, true, true);
+        if added && let Some(panel) = &mut self.links_panel {
+            panel.ac_exception = TextField::new(String::new());
+        }
+    }
+
+    /// Delete the clicked exception (batch
+    /// 41): the captured row is re-verified by
+    /// the bridge; a built-in INitial CAps
+    /// exception has no Delete button and
+    /// refuses there besides.
+    fn autocorrect_exception_delete_click(&mut self, row: AutoCorrectExceptionRow) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let result = self
+            .doc
+            .borrow_mut()
+            .delete_autocorrect_exception(&row)
+            .map(|()| {
+                format!(
+                    "Deleted “{}” from the {}{} — exceptions live in \
+                     this session only, not saved",
+                    row.word,
+                    row.kind.label(),
+                    if row.built_in {
+                        "; add it again below to restore it"
+                    } else {
+                        ""
+                    }
+                )
+            });
+        self.apply_links(result, true, true, true);
+    }
+
+    /// Switch the AutoCorrect section shown
+    /// (batch 41): panel state only — options,
+    /// entries, or exceptions, one at a time
+    /// so every control stays reachable inside
+    /// the window. Pin-gated like the gallery
+    /// switch. The active field moves to the
+    /// section now shown — Replace in Entries,
+    /// the exception word in Exceptions, and
+    /// parked (with every selection cleared)
+    /// in Options, which paints no field — so
+    /// a draft typed in one section can never
+    /// submit from another (Dot PR #58 P2).
+    /// The drafts themselves stand untouched;
+    /// keyboard dispatch gates on the visible
+    /// section besides, in case the field and
+    /// section ever disagree.
+    fn autocorrect_section_click(&mut self, section: u8) {
+        if !self.links_pin_current() {
+            return;
+        }
+        if let Some(panel) = &mut self.links_panel {
+            panel.autocorrect_section = section;
+            panel.field = match section {
+                2 => LinksField::AcException,
+                _ => LinksField::AcFrom,
+            };
+            for draft in [
+                &mut panel.ac_from,
+                &mut panel.ac_to,
+                &mut panel.ac_exception,
+            ] {
+                draft.anchor = None;
+            }
+            self.status = match section {
+                1 => "AutoCorrect replacement entries".into(),
+                2 => "AutoCorrect exceptions".into(),
+                _ => "AutoCorrect options".into(),
+            };
+        }
+        self.caret_on.set(true);
+    }
+
+    /// Page one AutoCorrect list (batch 41),
+    /// pin-gated like the blocks pager.
+    /// `list` is "entries", "exceptions", or
+    /// "initial".
+    fn autocorrect_page_click(&mut self, list: &'static str, delta: isize) {
+        if !self.links_pin_current() {
+            return;
+        }
+        let Some(panel) = &mut self.links_panel else {
+            return;
+        };
+        let state = panel
+            .autocorrect_state
+            .as_ref()
+            .and_then(|state| state.as_ref().ok());
+        let (total, page, what) = match list {
+            "exceptions" => (
+                state.map_or(0, |state| state.exceptions.len()),
+                &mut panel.autocorrect_exceptions_page,
+                "First-letter exceptions",
+            ),
+            "initial" => (
+                state.map_or(0, |state| state.initial_caps_exceptions.len()),
+                &mut panel.autocorrect_initial_page,
+                "INitial CAps exceptions",
+            ),
+            _ => (
+                state.map_or(0, |state| state.entries.len()),
+                &mut panel.autocorrect_entries_page,
+                "AutoCorrect entries",
+            ),
+        };
+        let wanted = (*page as isize + delta).max(0) as usize;
+        *page = nav_clamped_page(wanted, total, AUTOCORRECT_PAGE_ROWS);
+        let (first, last) = nav_page_range(*page, total, AUTOCORRECT_PAGE_ROWS);
+        self.status = format!(
+            "{what} {first}–{last} of {total} (page {} of {})",
+            *page + 1,
+            nav_page_count(total, AUTOCORRECT_PAGE_ROWS)
+        );
+        self.caret_on.set(true);
+    }
+
     /// Save a version snapshot (batch 36; Enter in
     /// the label field): the document as it stands,
     /// under the typed label. Session-only and not
@@ -10534,7 +11095,9 @@ impl Shell {
                     self.scroll_to_caret();
                 }
                 "a" => {
-                    if let Some(panel) = &mut self.links_panel {
+                    if let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
+                    {
                         panel.active_field().select_all();
                     }
                 }
@@ -10542,6 +11105,7 @@ impl Shell {
                     let text = self
                         .links_panel
                         .as_mut()
+                        .filter(|panel| panel.active_field_visible())
                         .map(|panel| panel.active_field().selected_text())
                         .unwrap_or_default();
                     if !text.is_empty() {
@@ -10549,6 +11113,7 @@ impl Shell {
                     }
                     if ks.key == "x"
                         && let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
                     {
                         panel.active_field().backspace();
                     }
@@ -10558,6 +11123,7 @@ impl Shell {
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
                         && let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
                     {
                         // Fields are one line: a pasted
                         // address/name keeps its first line
@@ -10649,6 +11215,37 @@ impl Shell {
                         // save is its button.
                         self.block_save_click(true);
                     }
+                    Some(LinksMode::AutoCorrect) => {
+                        // Enter adds only from a field
+                        // the section shown paints
+                        // (Dot PR #58 P2): in Entries
+                        // it adds the entry, in
+                        // Exceptions a first-letter
+                        // exception — the INitial CAps
+                        // add is its button. In
+                        // Options, or with a hidden
+                        // section's field somehow
+                        // active, Enter submits
+                        // nothing; the draft stands.
+                        let shown = self.links_panel.as_ref().map(|panel| {
+                            (
+                                panel.autocorrect_section,
+                                panel.field,
+                                panel.active_field_visible(),
+                            )
+                        });
+                        match shown {
+                            Some((1, LinksField::AcFrom | LinksField::AcTo, true)) => {
+                                self.autocorrect_entry_add_click();
+                            }
+                            Some((2, LinksField::AcException, true)) => {
+                                self.autocorrect_exception_add_click(
+                                    AutoCorrectExceptionKind::FirstLetter,
+                                );
+                            }
+                            _ => {}
+                        }
+                    }
                     Some(LinksMode::Templates) => {
                         // Enter in the name field
                         // renames the selected style;
@@ -10699,6 +11296,31 @@ impl Shell {
                 return;
             }
             "tab" => {
+                // AutoCorrect Tab cycles only the
+                // fields the section shown paints
+                // (Dot PR #58 P2): Replace/With in
+                // Entries, the exception word
+                // alone in Exceptions, and nothing
+                // in Options — never into a hidden
+                // section's field.
+                if self
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.mode == LinksMode::AutoCorrect)
+                {
+                    if let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
+                    {
+                        panel.field = match (panel.autocorrect_section, panel.field) {
+                            (1, LinksField::AcFrom) => LinksField::AcTo,
+                            (1, _) => LinksField::AcFrom,
+                            _ => LinksField::AcException,
+                        };
+                        panel.active_field().select_all();
+                    }
+                    cx.notify();
+                    return;
+                }
                 if let Some(panel) = &mut self.links_panel {
                     panel.field = match (panel.mode, panel.field) {
                         (LinksMode::Link, LinksField::Text) => LinksField::Address,
@@ -10744,6 +11366,9 @@ impl Shell {
                         (LinksMode::Templates, LinksField::TemplatePath) => LinksField::StyleName,
                         (LinksMode::Templates, _) => LinksField::TemplatePath,
                         (LinksMode::Blocks, _) => LinksField::BlockName,
+                        // AutoCorrect Tab is handled
+                        // above, by visible section.
+                        (LinksMode::AutoCorrect, _) => LinksField::AcFrom,
                         (LinksMode::Compare, LinksField::VersionLabel) => LinksField::ComparePath,
                         (LinksMode::Compare, LinksField::ComparePath) => LinksField::CompareAuthor,
                         (LinksMode::Compare, _) => LinksField::VersionLabel,
@@ -10813,6 +11438,22 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
+                if self.links_panel.as_ref().is_some_and(|panel| {
+                    panel.mode == LinksMode::AutoCorrect && panel.autocorrect_section == 1
+                }) =>
+            {
+                // Page the entry list (batch 41),
+                // in the Entries section that
+                // paints it:
+                // PageDown reaches entry 7 and past
+                // without leaving the keyboard; the
+                // exception lists page by their
+                // buttons.
+                self.autocorrect_page_click("entries", if ks.key == "pagedown" { 1 } else { -1 });
+                cx.notify();
+                return;
+            }
+            "pageup" | "pagedown"
                 if self
                     .links_panel
                     .as_ref()
@@ -10841,7 +11482,9 @@ impl Shell {
                 return;
             }
             "backspace" | "delete" | "left" | "right" | "home" | "end" => {
-                if let Some(panel) = &mut self.links_panel {
+                if let Some(panel) = &mut self.links_panel
+                    && panel.active_field_visible()
+                {
                     let field = panel.active_field();
                     match ks.key.as_str() {
                         "backspace" => field.backspace(),
@@ -10869,6 +11512,7 @@ impl Shell {
             ks.modifiers.alt,
             ev.prefer_character_input,
         ) && let Some(panel) = &mut self.links_panel
+            && panel.active_field_visible()
             && !matches!(
                 panel.mode,
                 LinksMode::Toc | LinksMode::Xref | LinksMode::Navigate
@@ -14634,7 +15278,7 @@ impl Render for Shell {
         });
 
         // Links panel row (batch 23), built only when
-        // open: one panel, twenty-one modes. Link: display
+        // open: one panel, twenty-three modes. Link: display
         // text + address fields, Apply / Remove, and
         // place-in-document targets (top, headings,
         // bookmarks — capped, remainder counted).
@@ -14667,7 +15311,9 @@ impl Render for Shell {
                             || selector == "compare-reload"
                             || selector == "thesaurus-recheck"
                             || selector == "themes-reload"
-                            || selector == "templates-reload");
+                            || selector == "templates-reload"
+                            || selector == "blocks-reload"
+                            || selector == "autocorrect-reload");
                 div()
                     .id(selector.clone())
                     .debug_selector(move || selector.clone())
@@ -19816,6 +20462,588 @@ impl Render for Shell {
                          document list.",
                     ))
                 }
+LinksMode::AutoCorrect => {
+                    // AutoCorrect options (batch
+                    // 41): every engine option as a
+                    // toggle, grouped as Word groups
+                    // them, the replacement list
+                    // paged with Delete beside each
+                    // row, and both exception lists
+                    // paged the same way. Every
+                    // button captures the whole row
+                    // it shows, never an index into
+                    // a refreshed list. The options
+                    // are this session's preferences
+                    // only — this frontend does not
+                    // persist them yet — and the
+                    // note says so.
+                    let mut body = div().flex().flex_col().gap_2();
+                    let state = panel
+                        .autocorrect_state
+                        .as_ref()
+                        .and_then(|state| state.as_ref().ok());
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child(
+                                "Options for this session only — not saved, \
+                                 not in the document:",
+                            ))
+                            .child(
+                                entry(
+                                    "autocorrect-reload".to_string(),
+                                    "Reload".to_string(),
+                                    "Re-read the AutoCorrect options as they now stand, keeping typed fields"
+                                        .to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.autocorrect_reload_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    );
+                    if let Some(Err(e)) = &panel.autocorrect_state {
+                        body = body.child(div().child(e.clone()));
+                    }
+                    // Section switch: options,
+                    // entries, or exceptions, one
+                    // at a time inside the window.
+                    let section = panel.autocorrect_section;
+                    let mut section_row = div()
+                        .flex()
+                        .flex_row()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(div().child("Show:"));
+                    for (value, name, selector) in [
+                        (0u8, "Options", "autocorrect-section-options"),
+                        (1, "Entries", "autocorrect-section-entries"),
+                        (2, "Exceptions", "autocorrect-section-exceptions"),
+                    ] {
+                        section_row = section_row.child(
+                            entry(
+                                selector.to_string(),
+                                format!(
+                                    "{} {name}",
+                                    if section == value { "✓" } else { "○" }
+                                ),
+                                format!("Show the AutoCorrect {name} section"),
+                                true,
+                            )
+                            .on_click(cx.listener(move |s, _, window, cx| {
+                                s.autocorrect_section_click(value);
+                                window.focus(&s.links_focus, cx);
+                                cx.notify();
+                            })),
+                        );
+                    }
+                    body = body.child(section_row);
+
+                    if section == 0 {
+                    // The option toggles, grouped:
+                    // correcting, AutoFormat as you
+                    // type, and auto-adding
+                    // exceptions. Every boolean the
+                    // engine takes stands here; none
+                    // is dressed up as saved.
+                    for (group, options) in [
+                        (
+                            "Correct:",
+                            &[
+                                AutoCorrectOption::Enabled,
+                                AutoCorrectOption::ReplaceText,
+                                AutoCorrectOption::TwoInitialCaps,
+                                AutoCorrectOption::CapSentences,
+                                AutoCorrectOption::CapCells,
+                                AutoCorrectOption::CapDays,
+                                AutoCorrectOption::CapsLock,
+                            ][..],
+                        ),
+                        (
+                            "AutoFormat as you type:",
+                            &[
+                                AutoCorrectOption::SmartQuotes,
+                                AutoCorrectOption::Fractions,
+                                AutoCorrectOption::Ordinals,
+                                AutoCorrectOption::BoldItalic,
+                                AutoCorrectOption::Dashes,
+                                AutoCorrectOption::Links,
+                                AutoCorrectOption::Bullets,
+                                AutoCorrectOption::Numbering,
+                                AutoCorrectOption::BorderLines,
+                                AutoCorrectOption::TabIndent,
+                                AutoCorrectOption::HeadingStyles,
+                                AutoCorrectOption::DoubleSpacePeriod,
+                            ][..],
+                        ),
+                        (
+                            "When an automatic capital is undone:",
+                            &[
+                                AutoCorrectOption::AutoAddFirstLetter,
+                                AutoCorrectOption::AutoAddInitialCaps,
+                            ][..],
+                        ),
+                    ] {
+                        let mut row = div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child(group));
+                        for option in options {
+                            let option = *option;
+                            let on = state.is_some_and(|state| state.is_on(option));
+                            row = row.child(
+                                entry(
+                                    format!("autocorrect-opt-{}", option.key()),
+                                    format!("{} {}", if on { "✓" } else { "○" }, option.label()),
+                                    format!(
+                                        "Turn {} {} — AutoCorrect options live in this session only, not saved",
+                                        option.label(),
+                                        if on { "off" } else { "on" }
+                                    ),
+                                    state.is_some(),
+                                )
+                                .on_click(cx.listener(move |s, _, window, cx| {
+                                    s.autocorrect_option_click(option);
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            );
+                        }
+                        body = body.child(row);
+                    }
+                    }
+                    if section == 1 {
+                    // Add an entry: Replace / With
+                    // fields and the Add button.
+                    // Enter in either field adds.
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child("Replace:"))
+                            .child(
+                                field_el(
+                                    &panel.ac_from,
+                                    "One word to replace (e.g. wc)",
+                                    panel.field == LinksField::AcFrom,
+                                    "autocorrect-from-field",
+                                    180.0,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::AcFrom;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(div().child("With:"))
+                            .child(
+                                field_el(
+                                    &panel.ac_to,
+                                    "Replacement (empty deletes the word)",
+                                    panel.field == LinksField::AcTo,
+                                    "autocorrect-to-field",
+                                    240.0,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::AcTo;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                entry(
+                                    "autocorrect-entry-add".to_string(),
+                                    "Add entry".to_string(),
+                                    "Add or replace the entry — Replace is one word, With may be a phrase; replacing a built-in shadows it (Enter in either field)"
+                                        .to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.autocorrect_entry_add_click();
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    );
+                    // The replacement list, paged,
+                    // Delete beside each row.
+                    if let Some(state) = state {
+                        let rows = &state.entries;
+                        let page = nav_clamped_page(
+                            panel.autocorrect_entries_page,
+                            rows.len(),
+                            AUTOCORRECT_PAGE_ROWS,
+                        );
+                        let mut list = div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().child(format!(
+                                "Replacement entries ({}):",
+                                rows.len()
+                            )));
+                        if rows.is_empty() {
+                            list = list.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                "No entries stand — add one above.",
+                            ));
+                        }
+                        for (offset, row) in rows
+                            .iter()
+                            .skip(page * AUTOCORRECT_PAGE_ROWS)
+                            .take(AUTOCORRECT_PAGE_ROWS)
+                            .enumerate()
+                        {
+                            let index = page * AUTOCORRECT_PAGE_ROWS + offset;
+                            let delete_row = row.clone();
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().child(autocorrect_entry_label(row)))
+                                    .child(
+                                        entry(
+                                            format!("autocorrect-entry-{index}-delete"),
+                                            "Delete".to_string(),
+                                            format!(
+                                                "Delete the {} entry “{}” → “{}”{}",
+                                                if row.built_in {
+                                                    "built-in"
+                                                } else {
+                                                    "user"
+                                                },
+                                                row.from,
+                                                row.to,
+                                                if row.built_in {
+                                                    " — add it again below to restore it"
+                                                } else {
+                                                    ""
+                                                }
+                                            ),
+                                            true,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.autocorrect_entry_delete_click(
+                                                    delete_row.clone(),
+                                                );
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                    ),
+                            );
+                        }
+                        if rows.len() > AUTOCORRECT_PAGE_ROWS {
+                            let (first, last) =
+                                nav_page_range(page, rows.len(), AUTOCORRECT_PAGE_ROWS);
+                            list = list.child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        entry(
+                                            "autocorrect-entries-prev".to_string(),
+                                            "Previous".to_string(),
+                                            "Previous page of entries (PageUp / PageDown)"
+                                                .to_string(),
+                                            page > 0,
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            s.autocorrect_page_click("entries", -1);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                        format!(
+                                            "{first}–{last} of {} (page {} of {})",
+                                            rows.len(),
+                                            page + 1,
+                                            nav_page_count(rows.len(), AUTOCORRECT_PAGE_ROWS)
+                                        ),
+                                    ))
+                                    .child(
+                                        entry(
+                                            "autocorrect-entries-next".to_string(),
+                                            "Next".to_string(),
+                                            "Next page of entries (PageUp / PageDown)"
+                                                .to_string(),
+                                            page + 1
+                                                < nav_page_count(
+                                                    rows.len(),
+                                                    AUTOCORRECT_PAGE_ROWS,
+                                                ),
+                                        )
+                                        .on_click(cx.listener(|s, _, window, cx| {
+                                            s.autocorrect_page_click("entries", 1);
+                                            window.focus(&s.links_focus, cx);
+                                            cx.notify();
+                                        })),
+                                    ),
+                            );
+                        }
+                        body = body.child(list);
+                    }
+                    }
+                    if section == 2 {
+                    // Add an exception word to
+                    // either list. Enter adds a
+                    // first-letter exception.
+                    body = body.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(div().child("Exception:"))
+                            .child(
+                                field_el(
+                                    &panel.ac_exception,
+                                    "One word (e.g. approx. or IDs)",
+                                    panel.field == LinksField::AcException,
+                                    "autocorrect-exception-field",
+                                    220.0,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    if let Some(panel) = &mut s.links_panel {
+                                        panel.field = LinksField::AcException;
+                                    }
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                entry(
+                                    "autocorrect-exception-add-first".to_string(),
+                                    "Add first-letter".to_string(),
+                                    "Add to the first-letter exceptions — abbreviations after which a sentence does not end (Enter in the field)"
+                                        .to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.autocorrect_exception_add_click(
+                                        AutoCorrectExceptionKind::FirstLetter,
+                                    );
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                entry(
+                                    "autocorrect-exception-add-initial".to_string(),
+                                    "Add INitial CAps".to_string(),
+                                    "Add to the INitial CAps exceptions — words that keep two initial capitals, like IDs"
+                                        .to_string(),
+                                    true,
+                                )
+                                .on_click(cx.listener(|s, _, window, cx| {
+                                    s.autocorrect_exception_add_click(
+                                        AutoCorrectExceptionKind::InitialCaps,
+                                    );
+                                    window.focus(&s.links_focus, cx);
+                                    cx.notify();
+                                })),
+                            ),
+                    );
+                    // Both exception lists, paged,
+                    // Delete beside each row the
+                    // engine can delete: a built-in
+                    // INitial CAps exception stands
+                    // without one, stated.
+                    if let Some(state) = state {
+                        for (list_name, title, rows, page_at) in [
+                            (
+                                "exceptions",
+                                "First-letter exceptions",
+                                &state.exceptions,
+                                panel.autocorrect_exceptions_page,
+                            ),
+                            (
+                                "initial",
+                                "INitial CAps exceptions",
+                                &state.initial_caps_exceptions,
+                                panel.autocorrect_initial_page,
+                            ),
+                        ] {
+                            let page = nav_clamped_page(
+                                page_at,
+                                rows.len(),
+                                AUTOCORRECT_PAGE_ROWS,
+                            );
+                            let mut list = div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().child(format!("{title} ({}):", rows.len())));
+                            if rows.is_empty() {
+                                list = list.child(
+                                    div().text_color(rgb(palette::TEXT_DIM)).child(
+                                        "None stand — add one above.",
+                                    ),
+                                );
+                            }
+                            for (offset, row) in rows
+                                .iter()
+                                .skip(page * AUTOCORRECT_PAGE_ROWS)
+                                .take(AUTOCORRECT_PAGE_ROWS)
+                                .enumerate()
+                            {
+                                let index = page * AUTOCORRECT_PAGE_ROWS + offset;
+                                let delete_row = row.clone();
+                                let mut line = div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().child(autocorrect_exception_label(row)));
+                                if row.kind == AutoCorrectExceptionKind::InitialCaps
+                                    && row.built_in
+                                {
+                                    line = line.child(
+                                        div().text_color(rgb(palette::TEXT_DIM)).child(
+                                            "(built-in — cannot delete)",
+                                        ),
+                                    );
+                                } else {
+                                    line = line.child(
+                                        entry(
+                                            format!(
+                                                "autocorrect-{list_name}-{index}-delete"
+                                            ),
+                                            "Delete".to_string(),
+                                            format!(
+                                                "Delete “{}” from the {}{}",
+                                                row.word,
+                                                row.kind.label(),
+                                                if row.built_in {
+                                                    " — add it again above to restore it"
+                                                } else {
+                                                    ""
+                                                }
+                                            ),
+                                            true,
+                                        )
+                                        .on_click(cx.listener(
+                                            move |s, _, window, cx| {
+                                                s.autocorrect_exception_delete_click(
+                                                    delete_row.clone(),
+                                                );
+                                                window.focus(&s.links_focus, cx);
+                                                cx.notify();
+                                            },
+                                        )),
+                                    );
+                                }
+                                list = list.child(line);
+                            }
+                            if rows.len() > AUTOCORRECT_PAGE_ROWS {
+                                let (first, last) =
+                                    nav_page_range(page, rows.len(), AUTOCORRECT_PAGE_ROWS);
+                                list = list.child(
+                                    div()
+                                        .flex()
+                                        .flex_row()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            entry(
+                                                format!("autocorrect-{list_name}-prev"),
+                                                "Previous".to_string(),
+                                                format!("Previous page of {title}"),
+                                                page > 0,
+                                            )
+                                            .on_click(cx.listener(
+                                                move |s, _, window, cx| {
+                                                    s.autocorrect_page_click(list_name, -1);
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        )
+                                        .child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                                            format!(
+                                                "{first}–{last} of {} (page {} of {})",
+                                                rows.len(),
+                                                page + 1,
+                                                nav_page_count(
+                                                    rows.len(),
+                                                    AUTOCORRECT_PAGE_ROWS
+                                                )
+                                            ),
+                                        ))
+                                        .child(
+                                            entry(
+                                                format!("autocorrect-{list_name}-next"),
+                                                "Next".to_string(),
+                                                format!("Next page of {title}"),
+                                                page + 1
+                                                    < nav_page_count(
+                                                        rows.len(),
+                                                        AUTOCORRECT_PAGE_ROWS,
+                                                    ),
+                                            )
+                                            .on_click(cx.listener(
+                                                move |s, _, window, cx| {
+                                                    s.autocorrect_page_click(list_name, 1);
+                                                    window.focus(&s.links_focus, cx);
+                                                    cx.notify();
+                                                },
+                                            )),
+                                        ),
+                                );
+                            }
+                            body = body.child(list);
+                        }
+                    }
+                    }
+                    body.child(div().text_color(rgb(palette::TEXT_DIM)).child(
+                        "AutoCorrect options are this session's \
+                         preferences: this frontend does not save \
+                         them yet, so they are gone when the session \
+                         ends and stand in no file and not in the \
+                         document — changing them edits no document \
+                         and books no undo step, and a protected \
+                         document does not bar them. Adding an entry \
+                         over a built-in shadows it; deleting that \
+                         entry deletes the built-in too, until it is \
+                         re-added. A deleted built-in first-letter \
+                         exception restores by re-adding it; built-in \
+                         INitial CAps exceptions cannot be deleted. \
+                         There are no per-language entry lists here. \
+                         Replace is one word — a phrase would never \
+                         match as you type — while With may hold \
+                         spaces. Tab cycles the fields the section \
+                         shown paints; Enter adds the entry in \
+                         Entries, or a first-letter exception in \
+                         Exceptions, and submits nothing from \
+                         Options; PageUp / PageDown page the \
+                         entries in Entries.",
+                    ))
+                }
                 LinksMode::Compare => {
                     // Compare & versions (batch 36):
                     // session version snapshots with
@@ -21036,6 +22264,9 @@ impl Render for Shell {
                     .child(toggle("Blocks", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Blocks), true).on_click(cx.listener(|s, _, window, cx| {
                         s.toggle_links_panel(LinksMode::Blocks, window, cx);
                     })))
+                    .child(toggle("AutoCorrect", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::AutoCorrect), true).on_click(cx.listener(|s, _, window, cx| {
+                        s.toggle_links_panel(LinksMode::AutoCorrect, window, cx);
+                    })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
@@ -21622,6 +22853,7 @@ pub fn run(path: Option<PathBuf>) {
         env_flag_named("WC_DEMO_BATCH38"),
         env_flag_named("WC_DEMO_BATCH39"),
         env_flag_named("WC_DEMO_BATCH40"),
+        env_flag_named("WC_DEMO_BATCH41"),
     );
     if fixture.is_none()
         && (env_flag_named("WC_DEMO_EDIT")
@@ -21655,7 +22887,8 @@ pub fn run(path: Option<PathBuf>) {
             || env_flag_named("WC_DEMO_BATCH37")
             || env_flag_named("WC_DEMO_BATCH38")
             || env_flag_named("WC_DEMO_BATCH39")
-            || env_flag_named("WC_DEMO_BATCH40"))
+            || env_flag_named("WC_DEMO_BATCH40")
+            || env_flag_named("WC_DEMO_BATCH41"))
     {
         eprintln!(
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
@@ -22898,7 +24131,7 @@ mod tests {
             demo_fixture(
                 true, true, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -22907,7 +24140,7 @@ mod tests {
             demo_fixture(
                 false, false, true, true, true, true, true, true, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -22916,7 +24149,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             None
         );
@@ -22925,7 +24158,7 @@ mod tests {
             demo_fixture(
                 false, true, false, true, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -22960,13 +24193,14 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, true, false, false, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: true,
@@ -23001,13 +24235,14 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, true, false, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -23042,13 +24277,14 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, true, false, false, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -23083,13 +24319,14 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             })
         );
         assert_eq!(
             demo_fixture(
                 false, true, false, false, false, false, false, true, false, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -23124,6 +24361,7 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             })
         );
     }
@@ -23227,6 +24465,7 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             },
         );
         assert_eq!(doc.alignment(), Alignment::Center);
@@ -23277,6 +24516,7 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             },
         );
         // Caret left in the indented numbered item: toolbar
@@ -23365,6 +24605,7 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             },
         );
         assert!(doc.has_selection(), "intro selected for screenshot");
@@ -23777,6 +25018,7 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             },
         );
         assert_eq!(
@@ -24711,7 +25953,7 @@ mod tests {
             demo_fixture(
                 false, true, false, false, false, false, false, false, true, false, false, false,
                 false, false, false, false, false, false, false, false, false, false, false, false,
-                false, false, false, false, false, false, false, false, false, false,
+                false, false, false, false, false, false, false, false, false, false, false,
             ),
             Some(DemoFixture {
                 edit: false,
@@ -24746,6 +25988,7 @@ mod tests {
                 batch38: false,
                 batch39: false,
                 batch40: false,
+                batch41: false,
             })
         );
     }
@@ -25197,7 +26440,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, true, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch15 fixture");
         assert!(fixture.batch15);
@@ -25233,7 +26476,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, true, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch17 fixture");
         assert!(fixture.batch17);
@@ -25611,7 +26854,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, true,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch18 fixture");
         assert!(fixture.batch18);
@@ -26044,7 +27287,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             true, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch19 fixture");
         assert!(fixture.batch19);
@@ -26344,7 +27587,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, true, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch20 fixture");
         assert!(fixture.batch20);
@@ -26498,7 +27741,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, true, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch21 fixture");
         assert!(fixture.batch21);
@@ -26716,7 +27959,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, true, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch22 fixture");
         assert!(fixture.batch22);
@@ -27198,7 +28441,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, true, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch23 fixture");
         assert!(fixture.batch23);
@@ -27434,7 +28677,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, true, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch24 fixture");
         assert!(fixture.batch24);
@@ -27664,7 +28907,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, true, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch25 fixture");
         assert!(fixture.batch25);
@@ -27829,7 +29072,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, true, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch26 fixture");
         assert!(fixture.batch26);
@@ -28006,7 +29249,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, true, false, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch27 fixture");
         assert!(fixture.batch27);
@@ -28184,7 +29427,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, true, false, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch28 fixture");
         assert!(fixture.batch28);
@@ -28349,7 +29592,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, true, false,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch29 fixture");
         assert!(fixture.batch29);
@@ -28576,7 +29819,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, true,
-            false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch30 fixture");
         assert!(fixture.batch30);
@@ -28711,7 +29954,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            true, false, false, false, false, false, false, false, false, false,
+            true, false, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch31 fixture");
         assert!(fixture.batch31);
@@ -28851,7 +30094,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, true, false, false, false, false, false, false, false, false,
+            false, true, false, false, false, false, false, false, false, false, false,
         )
         .expect("batch32 fixture");
         assert!(fixture.batch32);
@@ -28997,7 +30240,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, true, false, false, false, false, false, false, false,
+            false, false, true, false, false, false, false, false, false, false, false,
         )
         .expect("batch33 fixture");
         assert!(fixture.batch33);
@@ -29347,7 +30590,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, true, false, false, false, false, false, false,
+            false, false, false, true, false, false, false, false, false, false, false,
         )
         .expect("batch34 fixture");
         assert!(fixture.batch34);
@@ -29698,7 +30941,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, true, false, false, false, false, false,
+            false, false, false, false, true, false, false, false, false, false, false,
         )
         .expect("batch35 fixture");
         assert!(fixture.batch35);
@@ -29873,7 +31116,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, true, false, false, false, false,
+            false, false, false, false, false, true, false, false, false, false, false,
         )
         .expect("batch36 fixture");
         assert!(fixture.batch36);
@@ -30121,7 +31364,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, true, false, false, false,
+            false, false, false, false, false, false, true, false, false, false, false,
         )
         .expect("batch37 fixture");
         assert!(fixture.batch37);
@@ -30276,7 +31519,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, true, false, false,
+            false, false, false, false, false, false, false, true, false, false, false,
         )
         .expect("batch38 fixture");
         assert!(fixture.batch38);
@@ -30451,7 +31694,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, true, false,
+            false, false, false, false, false, false, false, false, true, false, false,
         )
         .expect("batch39 fixture");
         assert!(fixture.batch39);
@@ -30630,7 +31873,7 @@ mod tests {
         let fixture = demo_fixture(
             false, true, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false, false, false, false, false, false,
-            false, false, false, false, false, false, false, false, false, true,
+            false, false, false, false, false, false, false, false, false, true, false,
         )
         .expect("batch40 fixture");
         assert!(fixture.batch40);
@@ -30745,6 +31988,445 @@ mod tests {
         assert!(
             cx.debug_bounds("blocks-reload").is_some(),
             "toolbar toggle reopens the blocks panel"
+        );
+    }
+
+    #[test]
+    fn batch41_autocorrect_heading_states() {
+        let mut doc = DocumentView::sample();
+        let mut panel = LinksPanel::capture(&mut doc, LinksMode::AutoCorrect);
+        let heading = links_heading(&panel, false);
+        assert!(
+            heading.starts_with("AutoCorrect — on; 42 entries (0 yours), "),
+            "{heading}"
+        );
+        assert!(
+            heading.contains("options live in this session only, not saved"),
+            "{heading}"
+        );
+        // A custom entry and the master switch
+        // off stand in the heading as they are.
+        doc.add_autocorrect_entry("wc", "WordCraft").unwrap();
+        doc.set_autocorrect_option(AutoCorrectOption::Enabled, false)
+            .unwrap();
+        panel = LinksPanel::capture(&mut doc, LinksMode::AutoCorrect);
+        let heading = links_heading(&panel, false);
+        assert!(
+            heading.starts_with("AutoCorrect — off (master switch); 43 entries (1 yours), "),
+            "{heading}"
+        );
+        assert_eq!(
+            autocorrect_entry_label(&AutoCorrectEntryRow {
+                from: "wc".into(),
+                to: "WordCraft".into(),
+                built_in: false,
+            }),
+            "wc → WordCraft · yours"
+        );
+        assert_eq!(
+            autocorrect_entry_label(&AutoCorrectEntryRow {
+                from: "gone".into(),
+                to: String::new(),
+                built_in: false,
+            }),
+            "gone → (deletes the word) · yours"
+        );
+        assert_eq!(
+            autocorrect_exception_label(&AutoCorrectExceptionRow {
+                kind: AutoCorrectExceptionKind::InitialCaps,
+                word: "IDs".into(),
+                built_in: true,
+            }),
+            "IDs · built-in"
+        );
+        panel.autocorrect_state = Some(Err("options refused".into()));
+        assert_eq!(
+            links_heading(&panel, false),
+            "AutoCorrect — options unavailable: options refused"
+        );
+        assert_eq!(control_spec("AutoCorrect").0, "AutoCorrect options panel");
+        assert_eq!(control_spec("AutoCorrect").2, None);
+    }
+
+    #[test]
+    fn batch41_fixture_arms_autocorrect_panel() {
+        let fixture = demo_fixture(
+            false, true, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, true,
+        )
+        .expect("batch41 fixture");
+        assert!(fixture.batch41);
+        let mut doc = DocumentView::sample();
+        apply_demo_fixture(&mut doc, fixture);
+        let state = doc.autocorrect_state().unwrap();
+        assert!(state.is_on(AutoCorrectOption::BoldItalic));
+        assert_eq!(state.user_entries(), 1);
+        assert!(
+            state
+                .entries
+                .iter()
+                .any(|row| row.from == "wc" && row.to == "WordCraft" && !row.built_in)
+        );
+        assert!(
+            state
+                .exceptions
+                .iter()
+                .any(|row| row.word == "dept." && !row.built_in)
+        );
+    }
+
+    /// Batch 41 AutoCorrect through real GPUI
+    /// dispatch: the fixture panel toggles an
+    /// option, adds and deletes an entry and an
+    /// exception, a stale act refuses, Reload
+    /// recovers, and the toolbar toggle closes
+    /// and reopens it.
+    #[gpui::test]
+    fn gpui_dispatch_autocorrect_panel(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch41: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert!(
+            cx.debug_bounds("autocorrect-reload").is_some(),
+            "fixture opens the AutoCorrect panel"
+        );
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.autocorrect_state.clone())
+                    .expect("autocorrect captured")
+                    .expect("options stand")
+            })
+        };
+        assert_eq!(state(cx).user_entries(), 1);
+        assert!(state(cx).is_on(AutoCorrectOption::SmartQuotes));
+
+        // Toggle smart quotes off and back on
+        // in the options section; the status
+        // states the session-only limit.
+        click(cx, "autocorrect-section-options");
+        click(cx, "autocorrect-opt-smartQuotes");
+        assert!(!state(cx).is_on(AutoCorrectOption::SmartQuotes));
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("live in this session only, not saved"),
+            "toggle status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "autocorrect-opt-smartQuotes");
+        assert!(state(cx).is_on(AutoCorrectOption::SmartQuotes));
+
+        // Add an entry through the fields, in
+        // the entries section the fixture opens
+        // on.
+        click(cx, "autocorrect-section-entries");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.ac_from = TextField::new("btw".into());
+            panel.ac_to = TextField::new("by the way".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-entry-add");
+        assert!(
+            state(cx)
+                .entries
+                .iter()
+                .any(|row| row.from == "btw" && row.to == "by the way" && !row.built_in),
+            "added entry stands"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .unwrap()
+                .ac_from
+                .text
+                .clone())
+                .is_empty(),
+            "entry fields clear on success"
+        );
+
+        // Delete it from its row (page to it
+        // first, as a user would).
+        let index = state(cx)
+            .entries
+            .iter()
+            .position(|row| row.from == "btw")
+            .unwrap();
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().autocorrect_entries_page =
+                index / AUTOCORRECT_PAGE_ROWS;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, &format!("autocorrect-entry-{index}-delete"));
+        assert!(
+            !state(cx).entries.iter().any(|row| row.from == "btw"),
+            "deleted entry gone"
+        );
+
+        // Add a first-letter exception in the
+        // exceptions section, then delete it
+        // from its row.
+        click(cx, "autocorrect-section-exceptions");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().ac_exception = TextField::new("xyz.".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-exception-add-first");
+        assert!(
+            state(cx)
+                .exceptions
+                .iter()
+                .any(|row| row.word == "xyz." && !row.built_in),
+            "added exception stands"
+        );
+        let index = state(cx)
+            .exceptions
+            .iter()
+            .position(|row| row.word == "xyz.")
+            .unwrap();
+        view.update(cx, |shell, cx| {
+            shell
+                .links_panel
+                .as_mut()
+                .unwrap()
+                .autocorrect_exceptions_page = index / AUTOCORRECT_PAGE_ROWS;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, &format!("autocorrect-exceptions-{index}-delete"));
+        assert!(
+            !state(cx).exceptions.iter().any(|row| row.word == "xyz."),
+            "deleted exception gone"
+        );
+
+        // Stale panel: an act refuses and
+        // changes nothing; Reload recovers.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            shell.autocorrect_option_click(AutoCorrectOption::SmartQuotes)
+        });
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("changed since the panel opened"),
+            "stale toggle refuses: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(state(cx).is_on(AutoCorrectOption::SmartQuotes));
+        click(cx, "autocorrect-reload");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("options live in this session only"),
+            "reload status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+
+        // The toolbar toggle closes and reopens
+        // it.
+        click(cx, "toolbar-AutoCorrect");
+        assert!(
+            cx.debug_bounds("autocorrect-reload").is_none(),
+            "toolbar toggle closes the panel"
+        );
+        click(cx, "toolbar-AutoCorrect");
+        assert!(
+            cx.debug_bounds("autocorrect-reload").is_some(),
+            "toolbar toggle reopens the AutoCorrect panel"
+        );
+    }
+
+    /// Dot PR #58 P2: a draft typed in one
+    /// AutoCorrect section must not submit,
+    /// take typing, or Tab-cycle while another
+    /// section paints. Enter, Tab, and typing
+    /// in Options leave the preferences and
+    /// both drafts exactly as they stood —
+    /// even with a hidden field forced active
+    /// — and returning to the section submits
+    /// deliberately.
+    #[gpui::test]
+    fn gpui_dispatch_autocorrect_hidden_section_fields_stay_inert(cx: &mut gpui::TestAppContext) {
+        let fixture = DemoFixture {
+            batch41: true,
+            ..DemoFixture::default()
+        };
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), Some(fixture), cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .and_then(|panel| panel.autocorrect_state.clone())
+                    .expect("autocorrect captured")
+                    .expect("options stand")
+            })
+        };
+        // (section, field, Replace, With, Exception)
+        let drafts = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().unwrap();
+                (
+                    panel.autocorrect_section,
+                    panel.field,
+                    panel.ac_from.text.clone(),
+                    panel.ac_to.text.clone(),
+                    panel.ac_exception.text.clone(),
+                )
+            })
+        };
+        let before = state(cx);
+
+        // A nonempty entry draft in Entries,
+        // then switch to Options: the active
+        // field parks on Replace and Enter,
+        // Tab, typing, and Backspace change
+        // neither the preferences nor the draft.
+        click(cx, "autocorrect-section-entries");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.ac_from = TextField::new("btw".into());
+            panel.ac_to = TextField::new("by the way".into());
+            panel.field = LinksField::AcTo;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-section-options");
+        assert_eq!(
+            drafts(cx),
+            (
+                0,
+                LinksField::AcFrom,
+                "btw".into(),
+                "by the way".into(),
+                String::new()
+            ),
+            "switching to Options parks the field, draft standing"
+        );
+        for keys in ["enter", "tab", "x", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(state(cx), before, "hidden entry draft submitted nothing");
+        assert_eq!(
+            drafts(cx),
+            (
+                0,
+                LinksField::AcFrom,
+                "btw".into(),
+                "by the way".into(),
+                String::new()
+            ),
+            "Enter/Tab/typing in Options left the entry draft alone"
+        );
+
+        // The exception draft the same way, with
+        // the hidden field forced active after
+        // the switch: dispatch gates on the
+        // visible section besides the parking.
+        click(cx, "autocorrect-section-exceptions");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.ac_exception = TextField::new("xyz.".into());
+            panel.field = LinksField::AcException;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-section-options");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().field = LinksField::AcException;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for keys in ["enter", "tab", "q", "backspace"] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            state(cx),
+            before,
+            "hidden exception draft submitted nothing"
+        );
+        assert_eq!(
+            drafts(cx),
+            (
+                0,
+                LinksField::AcException,
+                "btw".into(),
+                "by the way".into(),
+                "xyz.".into()
+            ),
+            "Enter/Tab/typing in Options left both drafts alone"
+        );
+
+        // Back in Entries, Tab cycles Replace
+        // and With only, and Enter submits the
+        // standing draft deliberately.
+        click(cx, "autocorrect-section-entries");
+        assert_eq!(drafts(cx).1, LinksField::AcFrom);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(drafts(cx).1, LinksField::AcTo, "Tab stays in Entries");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(
+            drafts(cx).1,
+            LinksField::AcFrom,
+            "Tab never reaches the hidden Exception field"
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            state(cx)
+                .entries
+                .iter()
+                .any(|row| row.from == "btw" && row.to == "by the way" && !row.built_in),
+            "deliberate Enter in Entries adds the entry"
+        );
+
+        // Back in Exceptions, Enter submits the
+        // standing exception draft.
+        click(cx, "autocorrect-section-exceptions");
+        assert_eq!(drafts(cx).1, LinksField::AcException);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            state(cx)
+                .exceptions
+                .iter()
+                .any(|row| row.word == "xyz." && !row.built_in),
+            "deliberate Enter in Exceptions adds the exception"
         );
     }
 }
