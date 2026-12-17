@@ -17820,8 +17820,17 @@ impl DocumentView {
     fn dictionary_disk_state(path: &Path) -> Option<HashSet<String>> {
         match wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path) {
             Ok(words) => Some(words.into_iter().collect()),
-            Err(_) if !path.exists() => Some(HashSet::new()),
-            Err(_) => None,
+            // Only a positively identified
+            // NotFound is an external reset
+            // (Dot PR #66 P2): a metadata or
+            // read failure that cannot
+            // establish absence is unknown,
+            // and unknown never synthesizes
+            // deletion intent.
+            Err(_) => match std::fs::metadata(path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(HashSet::new()),
+                _ => None,
+            },
         }
     }
 

@@ -2324,3 +2324,71 @@ fn dictionary_deleted_file_is_external_reset_not_stale_resurrection() {
     fresh.remove_custom_dictionary_word(gamma).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[cfg(unix)]
+#[test]
+fn dictionary_unreadable_file_is_unknown_not_external_reset() {
+    // Batch 49 (Dot PR #66 P2): only a
+    // positively identified NotFound is
+    // an external reset. A standing file
+    // that cannot be read is unknown:
+    // sync applies no reset cleanup, the
+    // verified words and baseline stand,
+    // and a later valid read sees the
+    // same words.
+    use std::os::unix::fs::PermissionsExt;
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqunknownalphazz";
+    let gamma = "zxqunknowngammazz";
+    let dir = std::env::temp_dir().join(format!("wc-batch49-unknown-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    let mut lock_path = dict.clone().into_os_string();
+    lock_path.push(".lock");
+    std::fs::write(&lock_path, "").unwrap();
+    let mut v = view(&format!("A {alpha} here."));
+    v.wire_custom_dictionary(&dict).unwrap();
+    assert_eq!(
+        v.dictionary_disk_words,
+        Some([alpha.to_string()].into_iter().collect())
+    );
+    assert_eq!(
+        DocumentView::dictionary_disk_state(&dir.join("absent.txt")),
+        Some(std::collections::HashSet::new()),
+        "positively absent is empty"
+    );
+
+    // Standing but unreadable: metadata
+    // answers, the read cannot.
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(
+        DocumentView::dictionary_disk_state(&dict),
+        None,
+        "unreadable is unknown, never empty"
+    );
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert!(
+        v.custom_dictionary_words().iter().any(|w| w == alpha),
+        "verified word not cleared by a failed probe"
+    );
+    assert!(
+        v.dictionary_disk_words
+            .as_ref()
+            .is_some_and(|words| words.contains(alpha)),
+        "baseline not cleared by a failed probe"
+    );
+    let _ = report;
+
+    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(
+        DocumentView::dictionary_disk_state(&dict).map(|words| words.contains(alpha)),
+        Some(true),
+        "valid read sees the same words"
+    );
+    for word in [alpha, gamma] {
+        let _ = v.remove_custom_dictionary_word(word);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
