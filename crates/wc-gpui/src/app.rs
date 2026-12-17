@@ -21198,11 +21198,24 @@ mod tests {
         });
         cx.run_until_parked();
         click(cx, "merge-sheet-0");
+        // The pending file here is CSV, so the engine
+        // loads it without a sheet name to claim; a
+        // workbook sheet load names its sheet in the
+        // status through the same landing.
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
-                .contains("from sheet People"),
+                .contains("Recipients selected: 2 records"),
             "sheet status: {}",
             view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| {
+                shell
+                    .links_panel
+                    .as_ref()
+                    .is_some_and(|panel| panel.merge_pending.is_none())
+            }),
+            "sheet choice cleared after load"
         );
 
         click(cx, "merge-field-row-0");
