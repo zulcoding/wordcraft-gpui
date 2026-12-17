@@ -685,9 +685,11 @@ pub const MAX_PREFERENCES_BYTES: u64 = 16 * 1024 * 1024;
 /// leave the caller on the engine defaults:
 /// a missing file is the ordinary first run
 /// (the first save creates it), while an
-/// unusable one — corrupt, oversized, or
-/// unreadable — is named with its reason and
-/// must not be silently overwritten, because
+/// unusable one — corrupt, oversized,
+/// unreadable, or non-regular — is named
+/// with its reason and must not be silently
+/// overwritten (at startup or at save-commit
+/// time alike), because
 /// the standing file may still hold the
 /// user's preferences in a form a person can
 /// repair. Loading never creates, truncates,
@@ -709,6 +711,144 @@ pub enum PreferencesLoad {
     Unusable(String),
 }
 
+/// What a non-regular preferences target is,
+/// named for the refusal (batch 42): a FIFO,
+/// device, socket, or directory standing
+/// where the file should be is never read
+/// and never overwritten.
+fn non_regular_kind(meta: &std::fs::Metadata) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        let kind = meta.file_type();
+        if kind.is_fifo() {
+            return "a FIFO";
+        }
+        if kind.is_char_device() || kind.is_block_device() {
+            return "a device";
+        }
+        if kind.is_socket() {
+            return "a socket";
+        }
+    }
+    if meta.is_dir() {
+        "a directory"
+    } else {
+        "not a regular file"
+    }
+}
+
+/// The refusal for a preferences target that
+/// is not a regular file (batch 42).
+fn not_regular_reason(path: &Path, meta: &std::fs::Metadata) -> String {
+    format!(
+        "preferences file {} is {} — only a regular file can \
+         hold preferences, so it was not read and will not \
+         be overwritten",
+        path.display(),
+        non_regular_kind(meta)
+    )
+}
+
+/// Open the preferences file without ever
+/// blocking on it (batch 42): the standing
+/// target is checked first, then opened
+/// non-blocking on Unix and the opened
+/// object itself verified a regular file
+/// before any read — a FIFO, device,
+/// socket, or directory standing where the
+/// file should be (or swapped in between
+/// the check and the open) refuses at once
+/// instead of hanging startup on a blocking
+/// open or read. A symbolic link to a
+/// regular file is followed and allowed —
+/// a linked config file is the user's own
+/// arrangement — while a dangling link, or
+/// a link to a non-regular target, is
+/// unusable and stands untouched. `Err`
+/// carries the whole load answer for the
+/// missing and unusable cases.
+fn open_preferences(path: &Path) -> Result<std::fs::File, PreferencesLoad> {
+    let unusable = |reason: String| PreferencesLoad::Unusable(reason);
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(PreferencesLoad::Missing(Preferences::default()));
+        }
+        Err(e) => {
+            return Err(unusable(format!(
+                "preferences file {} cannot be read: {e}",
+                path.display()
+            )));
+        }
+        Ok(meta) if meta.file_type().is_symlink() => match std::fs::metadata(path) {
+            Ok(target) if target.is_file() => {}
+            Ok(target) => return Err(unusable(not_regular_reason(path, &target))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(unusable(format!(
+                    "preferences file {} is a symbolic link whose \
+                     target does not stand — it was not used and \
+                     will not be overwritten; fix or remove the link",
+                    path.display()
+                )));
+            }
+            Err(e) => {
+                return Err(unusable(format!(
+                    "preferences file {} cannot be read: {e}",
+                    path.display()
+                )));
+            }
+        },
+        Ok(meta) if !meta.is_file() => {
+            return Err(unusable(not_regular_reason(path, &meta)));
+        }
+        Ok(_) => {}
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Never block on a FIFO or device
+        // swapped in after the check above;
+        // the opened object is verified
+        // regular below before any read, and
+        // O_NONBLOCK does not affect reads
+        // from a regular file.
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // A link whose target vanished
+            // under the open is dangling, not
+            // a first run.
+            if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
+                return Err(unusable(format!(
+                    "preferences file {} is a symbolic link whose \
+                     target does not stand — it was not used and \
+                     will not be overwritten; fix or remove the link",
+                    path.display()
+                )));
+            }
+            return Err(PreferencesLoad::Missing(Preferences::default()));
+        }
+        Err(e) => {
+            return Err(unusable(format!(
+                "preferences file {} cannot be read: {e}",
+                path.display()
+            )));
+        }
+    };
+    match file.metadata() {
+        Ok(meta) if meta.is_file() => Ok(file),
+        Ok(meta) => Err(unusable(not_regular_reason(path, &meta))),
+        Err(e) => Err(unusable(format!(
+            "preferences file {} cannot be read: {e}",
+            path.display()
+        ))),
+    }
+}
+
 /// Load preferences from `path` (batch 42):
 /// the whole engine `Prefs` record as JSON,
 /// with the AutoCorrect lists passed through
@@ -717,28 +857,23 @@ pub enum PreferencesLoad {
 /// carry duplicate, overlong, or unbounded
 /// entries into the session. A missing or
 /// empty file is `Missing` defaults; a
-/// corrupt, oversized, or unreadable file is
+/// corrupt, oversized, unreadable, or
+/// non-regular file (FIFO, device, socket,
+/// directory — see [`open_preferences`]) is
 /// `Unusable` with the reason — never a
-/// crash, never a partial record dressed as
-/// the whole, and the file itself stands
-/// untouched either way. The size cap is
-/// checked before and during the read, so a
-/// file growing under the read cannot pass
-/// it. A UTF-8 byte-order mark is tolerated,
-/// as editors add one.
+/// crash, never a hang, never a partial
+/// record dressed as the whole, and the
+/// file itself stands untouched either way.
+/// The size cap is checked before and
+/// during the read, so a file growing under
+/// the read cannot pass it. A UTF-8
+/// byte-order mark is tolerated, as editors
+/// add one.
 pub fn load_preferences(path: &Path) -> PreferencesLoad {
     let unusable = |reason: String| PreferencesLoad::Unusable(reason);
-    let mut file = match std::fs::File::open(path) {
+    let mut file = match open_preferences(path) {
         Ok(file) => file,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return PreferencesLoad::Missing(Preferences::default());
-        }
-        Err(e) => {
-            return unusable(format!(
-                "preferences file {} cannot be read: {e}",
-                path.display()
-            ));
-        }
+        Err(answer) => return answer,
     };
     if let Ok(meta) = file.metadata()
         && meta.len() > MAX_PREFERENCES_BYTES
@@ -783,24 +918,225 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
     }
 }
 
+/// The file a save must replace (batch 42):
+/// `path` itself, or — when `path` is a
+/// symbolic link to a regular file, a
+/// common config arrangement — the link's
+/// target, so the rename lands on the
+/// target and the link stands. A dangling
+/// link, a link to a non-regular target,
+/// and a non-regular target itself refuse
+/// here, before anything is written: they
+/// are never replaced. A missing target
+/// resolves to itself; the first save
+/// creates it.
+fn save_target(path: &Path) -> Result<PathBuf, String> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(path.to_path_buf()),
+        Err(e) => Err(format!(
+            "preferences file {} cannot be checked: {e} — \
+             nothing was written",
+            path.display()
+        )),
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = std::fs::canonicalize(path).map_err(|e| {
+                format!(
+                    "preferences file {} is a symbolic link whose \
+                     target cannot be used ({e}) — the link was \
+                     not overwritten; fix or remove it, then \
+                     change an option to save again",
+                    path.display()
+                )
+            })?;
+            match std::fs::metadata(&target) {
+                Ok(meta) if meta.is_file() => Ok(target),
+                Ok(meta) => Err(format!(
+                    "{} — nothing was written",
+                    not_regular_reason(path, &meta)
+                )),
+                Err(e) => Err(format!(
+                    "preferences file {} cannot be checked: {e} — \
+                     nothing was written",
+                    path.display()
+                )),
+            }
+        }
+        Ok(meta) if !meta.is_file() => Err(format!(
+            "{} — nothing was written",
+            not_regular_reason(path, &meta)
+        )),
+        Ok(_) => Ok(path.to_path_buf()),
+    }
+}
+
+/// A standing target's identity at the
+/// commit check (batch 42): device, inode,
+/// length, and modification time on Unix,
+/// length and modification time elsewhere —
+/// enough to notice the file changing
+/// between the usability check and the
+/// rename. `None` is a target that does
+/// not stand.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TargetIdentity {
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+fn target_identity(path: &Path) -> Option<TargetIdentity> {
+    let meta = std::fs::metadata(path).ok()?;
+    #[cfg(unix)]
+    let (dev, ino) = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.dev(), meta.ino())
+    };
+    Some(TargetIdentity {
+        #[cfg(unix)]
+        dev,
+        #[cfg(unix)]
+        ino,
+        len: meta.len(),
+        modified: meta.modified().ok(),
+    })
+}
+
+/// Check the standing target at commit time
+/// (batch 42, Dot PR #59 P2): whatever
+/// stands at `path` when the save is about
+/// to rename — including a file that
+/// appeared or turned unusable after
+/// startup, when the load last checked —
+/// must be missing, empty, or a usable
+/// record before it may be replaced. A
+/// corrupt, oversized, unreadable, or
+/// non-regular target, a dangling or
+/// repointed link, and a target whose kind
+/// changed under the save all refuse, and
+/// the standing bytes are preserved for
+/// repair. A target another writer
+/// replaced with a usable record stands
+/// allowed: concurrent valid saves resolve
+/// last-writer-wins by the atomic rename,
+/// never torn and never merged. Returns
+/// the checked target's identity, so the
+/// caller can confirm it still stands
+/// unchanged immediately before renaming.
+fn check_standing_target(path: &Path, target: &Path) -> Result<Option<TargetIdentity>, String> {
+    let changed = || {
+        format!(
+            "preferences file {} changed while saving — nothing \
+             was overwritten; change an option to try again",
+            path.display()
+        )
+    };
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // The link the save resolved
+            // through is gone: writing its old
+            // target would save where the
+            // preferences path no longer
+            // points.
+            if target != path {
+                return Err(changed());
+            }
+            return Ok(None);
+        }
+        Err(e) => {
+            return Err(format!(
+                "preferences file {} cannot be checked: {e} — \
+                 nothing was overwritten",
+                path.display()
+            ));
+        }
+        Ok(meta) if meta.file_type().is_symlink() => {
+            // The save must still land where
+            // the link points now.
+            match std::fs::canonicalize(path) {
+                Ok(now) if now == target => {}
+                Ok(_) => return Err(changed()),
+                Err(e) => {
+                    return Err(format!(
+                        "preferences file {} is a symbolic link whose \
+                         target cannot be used ({e}) — the link was \
+                         not overwritten; fix or remove it, then \
+                         change an option to save again",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Ok(_) if target != path => return Err(changed()),
+        Ok(_) => {}
+    }
+    // Identity first: a swap during the
+    // load below leaves the standing file
+    // with a different identity than the
+    // one returned, and the caller
+    // re-checks instead of renaming over
+    // content it never verified.
+    let identity = target_identity(target);
+    match load_preferences(target) {
+        PreferencesLoad::Loaded(_) | PreferencesLoad::Missing(_) => Ok(identity),
+        PreferencesLoad::Unusable(reason) => Err(format!(
+            "{reason} — it was not overwritten; fix or remove \
+             it, then change an option to save again"
+        )),
+    }
+}
+
 /// Save preferences to `path` (batch 42):
 /// the whole engine `Prefs` record as JSON,
 /// AutoCorrect lists cleaned first, written
 /// to a fresh temporary file beside the
-/// target and renamed over it, so a crash or
-/// a failed write never leaves a torn
-/// preferences file — the standing file is
-/// either wholly the old record or wholly
-/// the new one. Parent folders are created.
+/// target (created exclusively, 0600 on
+/// Unix, so a planted name or link beside
+/// the target is never followed) and
+/// renamed over it, so a crash or a failed
+/// write never leaves a torn preferences
+/// file — the standing file is either
+/// wholly the old record or wholly the new
+/// one. Parent folders are created. A
+/// symbolic link to a regular file saves
+/// through to its target, link standing
+/// (see [`save_target`]).
+///
+/// The standing target is protected at
+/// commit time, not only at startup (Dot
+/// PR #59 P2): immediately before the
+/// rename, whatever then stands at `path`
+/// is re-checked (see
+/// [`check_standing_target`]) and its
+/// identity confirmed unchanged right
+/// before renaming, re-checking a bounded
+/// few times if it keeps changing — a file
+/// that appeared or turned corrupt,
+/// oversized, unreadable, or non-regular
+/// after launch is refused and preserved,
+/// never silently replaced. A usable
+/// record another writer saved meanwhile
+/// is replaced: concurrent valid saves are
+/// last-writer-wins, documented, never
+/// merged. The one window no portable
+/// rename can close — a swap between the
+/// final identity confirmation and the
+/// rename itself — is the same
+/// last-writer race, narrowed to that
+/// instant; it cannot tear the file.
+///
 /// A record that would pass the read cap
 /// refuses before anything is touched. The
-/// written file is read back and held
-/// against the record saved: success is
-/// claimed only for preferences that stand
-/// in the file as saved. On any failure the
-/// temporary file is removed and the reason
-/// returned — the caller must say the change
-/// was not saved, never claim it persisted.
+/// written file is read back through
+/// `path` and held against the record
+/// saved: success is claimed only for
+/// preferences that stand in the file as
+/// saved. On any failure the temporary
+/// file is removed and the reason returned
+/// — the caller must say the change was
+/// not saved, never claim it persisted.
 pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> {
     let mut cleaned = prefs.clone();
     cleaned.autocorrect = cleaned.autocorrect.cleaned();
@@ -819,12 +1155,12 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
             text.len()
         ));
     }
-    let Some(file_name) = path.file_name() else {
+    if path.file_name().is_none() {
         return Err(format!(
             "preferences path {} names no file — nothing was written",
             path.display()
         ));
-    };
+    }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent).map_err(|e| {
             format!(
@@ -833,6 +1169,18 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
             )
         })?;
     }
+    // Resolve a link to its target before
+    // writing anything, and refuse a
+    // non-regular or dangling target as it
+    // stands now; the commit check below
+    // re-verifies whatever stands then.
+    let target = save_target(path)?;
+    let Some(file_name) = target.file_name() else {
+        return Err(format!(
+            "preferences path {} names no file — nothing was written",
+            path.display()
+        ));
+    };
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
     let mut tmp = None;
     for _ in 0..16 {
@@ -842,7 +1190,7 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
             std::process::id(),
             NEXT_TMP.fetch_add(1, Ordering::Relaxed)
         ));
-        let candidate = path.with_file_name(name);
+        let candidate = target.with_file_name(name);
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -873,32 +1221,78 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
             path.display()
         ));
     };
+    // From here, every failure removes the
+    // temporary file and leaves the standing
+    // target exactly as it stood.
+    let commit = |tmp_path: &Path| -> Result<(), String> {
+        // Protect the standing target at
+        // commit time: re-check whatever
+        // stands now, confirm its identity
+        // unchanged immediately before the
+        // rename, and re-check (bounded) if
+        // it changed under the check.
+        let mut checked = None;
+        for _ in 0..3 {
+            let identity = check_standing_target(path, &target)?;
+            if target_identity(&target) == identity
+                && (target == path || std::fs::canonicalize(path).is_ok_and(|now| now == target))
+            {
+                checked = Some(identity);
+                break;
+            }
+        }
+        if checked.is_none() {
+            return Err(format!(
+                "preferences file {} kept changing while saving — \
+                 nothing was overwritten; change an option to \
+                 try again",
+                path.display()
+            ));
+        }
+        std::fs::rename(tmp_path, &target).map_err(|e| {
+            format!(
+                "preferences file {} cannot be replaced: {e}",
+                path.display()
+            )
+        })?;
+        // Best effort: make the rename itself
+        // durable. A failure here does not
+        // unsave the record that now stands,
+        // so it is not reported as one.
+        #[cfg(unix)]
+        {
+            let parent = target
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or_else(|| Path::new("."));
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+        match load_preferences(path) {
+            PreferencesLoad::Loaded(standing) if standing == cleaned => Ok(()),
+            _ => Err(format!(
+                "preferences file {} was written but could not be read \
+                 back as saved",
+                path.display()
+            )),
+        }
+    };
     let written = tmp_file
         .write_all(text.as_bytes())
         .and_then(|()| tmp_file.sync_all());
     drop(tmp_file);
-    if let Err(e) = written {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!(
+    let outcome = match written {
+        Ok(()) => commit(&tmp_path),
+        Err(e) => Err(format!(
             "preferences file {} cannot be written: {e}",
             path.display()
-        ));
-    }
-    if let Err(e) = std::fs::rename(&tmp_path, path) {
-        let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!(
-            "preferences file {} cannot be replaced: {e}",
-            path.display()
-        ));
-    }
-    match load_preferences(path) {
-        PreferencesLoad::Loaded(standing) if standing == cleaned => Ok(()),
-        _ => Err(format!(
-            "preferences file {} was written but could not be read \
-             back as saved",
-            path.display()
         )),
+    };
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
     }
+    outcome
 }
 
 /// An AutoCorrect command's answer, parsed
@@ -14172,15 +14566,24 @@ impl DocumentView {
     }
 
     /// The session's whole preferences as they
-    /// stand (batch 42), for the host to save
-    /// with [`save_preferences`] after an act
-    /// that changed them, and to carry into the
-    /// next document the shell opens — the
-    /// options are the user's, not the
-    /// document's, so opening a document must
-    /// not reset them. Reading mutates nothing.
+    /// stand (batch 42), AutoCorrect lists
+    /// cleaned as a save would write them, for
+    /// the host to save with
+    /// [`save_preferences`] after an act that
+    /// changed them, to carry into the next
+    /// document the shell opens — the options
+    /// are the user's, not the document's, so
+    /// opening a document must not reset them
+    /// — and to hold against the last verified
+    /// saved record, so an unsaved change
+    /// (an exception auto-added while typing,
+    /// say) is stated as unsaved rather than
+    /// dressed as saved. Reading mutates
+    /// nothing.
     pub fn preferences_snapshot(&self) -> Preferences {
-        self.session.prefs.clone()
+        let mut prefs = self.session.prefs.clone();
+        prefs.autocorrect = prefs.autocorrect.cleaned();
+        prefs
     }
 
     /// Restore whole preferences into this

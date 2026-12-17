@@ -9,3 +9,9 @@ description = "Pure-Rust adapter between wordcraft-engine and the GPUI frontend 
 [dependencies]
 wordcraft-engine.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# O_NONBLOCK for the preferences open (batch 42): a FIFO or
+# device standing where the preferences file should be must
+# refuse at once, never hang startup on a blocking open.
+libc = "0.2"
