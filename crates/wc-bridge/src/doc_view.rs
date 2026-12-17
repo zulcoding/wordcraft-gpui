@@ -768,38 +768,38 @@ fn not_regular_reason(path: &Path, meta: &std::fs::Metadata) -> String {
 /// unusable and stands untouched. `Err`
 /// carries the whole load answer for the
 /// missing and unusable cases.
-fn open_preferences(path: &Path) -> Result<std::fs::File, PreferencesLoad> {
+fn open_preferences(path: &Path) -> Result<std::fs::File, Box<PreferencesLoad>> {
     let unusable = |reason: String| PreferencesLoad::Unusable(reason);
     match std::fs::symlink_metadata(path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Err(PreferencesLoad::Missing(Preferences::default()));
+            return Err(Box::new(PreferencesLoad::Missing(Preferences::default())));
         }
         Err(e) => {
-            return Err(unusable(format!(
+            return Err(Box::new(unusable(format!(
                 "preferences file {} cannot be read: {e}",
                 path.display()
-            )));
+            ))));
         }
         Ok(meta) if meta.file_type().is_symlink() => match std::fs::metadata(path) {
             Ok(target) if target.is_file() => {}
-            Ok(target) => return Err(unusable(not_regular_reason(path, &target))),
+            Ok(target) => return Err(Box::new(unusable(not_regular_reason(path, &target)))),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(unusable(format!(
+                return Err(Box::new(unusable(format!(
                     "preferences file {} is a symbolic link whose \
                      target does not stand — it was not used and \
                      will not be overwritten; fix or remove the link",
                     path.display()
-                )));
+                ))));
             }
             Err(e) => {
-                return Err(unusable(format!(
+                return Err(Box::new(unusable(format!(
                     "preferences file {} cannot be read: {e}",
                     path.display()
-                )));
+                ))));
             }
         },
         Ok(meta) if !meta.is_file() => {
-            return Err(unusable(not_regular_reason(path, &meta)));
+            return Err(Box::new(unusable(not_regular_reason(path, &meta))));
         }
         Ok(_) => {}
     }
@@ -823,29 +823,29 @@ fn open_preferences(path: &Path) -> Result<std::fs::File, PreferencesLoad> {
             // under the open is dangling, not
             // a first run.
             if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink()) {
-                return Err(unusable(format!(
+                return Err(Box::new(unusable(format!(
                     "preferences file {} is a symbolic link whose \
                      target does not stand — it was not used and \
                      will not be overwritten; fix or remove the link",
                     path.display()
-                )));
+                ))));
             }
-            return Err(PreferencesLoad::Missing(Preferences::default()));
+            return Err(Box::new(PreferencesLoad::Missing(Preferences::default())));
         }
         Err(e) => {
-            return Err(unusable(format!(
+            return Err(Box::new(unusable(format!(
                 "preferences file {} cannot be read: {e}",
                 path.display()
-            )));
+            ))));
         }
     };
     match file.metadata() {
         Ok(meta) if meta.is_file() => Ok(file),
-        Ok(meta) => Err(unusable(not_regular_reason(path, &meta))),
-        Err(e) => Err(unusable(format!(
+        Ok(meta) => Err(Box::new(unusable(not_regular_reason(path, &meta)))),
+        Err(e) => Err(Box::new(unusable(format!(
             "preferences file {} cannot be read: {e}",
             path.display()
-        ))),
+        )))),
     }
 }
 
@@ -873,7 +873,7 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
     let unusable = |reason: String| PreferencesLoad::Unusable(reason);
     let mut file = match open_preferences(path) {
         Ok(file) => file,
-        Err(answer) => return answer,
+        Err(answer) => return *answer,
     };
     if let Ok(meta) = file.metadata()
         && meta.len() > MAX_PREFERENCES_BYTES
