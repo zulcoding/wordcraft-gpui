@@ -24557,8 +24557,8 @@ impl Render for Shell {
                          checked theme is the exact name the document carries — \
                          a custom or variant name matches no button until a \
                          theme is picked — and clicking it changes nothing, so \
-                         style tweaks since it was picked are never silently \
-                         overwritten (re-applying to reset them is not offered). \
+                         style tweaks are never silently overwritten \
+                         (re-applying to reset is not offered). \
                          Paragraph spacing rewrites the document defaults and \
                          built-in paragraph styles (custom styles stand) and \
                          is checked only where a preset stands whole. Font \
@@ -24575,10 +24575,11 @@ impl Render for Shell {
                          page edge — and each side toggles alone beside \
                          the others' line, checked where it paints; \
                          box, none, and sides also apply to this \
-                         section alone; \
-                         mixed borders check neither box button and \
-                         leave the sides unavailable, per-side borders \
-                         check neither box button either, while a uniform \
+                         section alone, whose sides depend on its own \
+                         record alone; mixed borders check neither \
+                         whole-document box button and leave its sides \
+                         unavailable, per-side borders check neither \
+                         either, while a uniform \
                          imported line stands in its own words and \
                          matches no style, width, or colour it is not. A \
                          watermark text paints under the body on \
