@@ -2950,17 +2950,39 @@ fn page_border_sides_paint_on_every_section() {
             .all(|(_, _, enabled)| !enabled),
         "an imported box a toggle cannot preserve disables every side"
     );
+    // Seed a redo entry first (Dot PR #75
+    // P3): a refusal over an empty redo
+    // stack cannot prove it keeps redo, so
+    // a page colour goes on and comes back
+    // off by undo, leaving its redo
+    // standing beside the imported box.
+    assert!(imported_box.apply_page_color(Some(0xFF_F2CC)).unwrap());
+    imported_box.undo().unwrap();
+    assert!(imported_box.can_redo(), "redo seeded before the refusals");
     let revision = imported_box.content_revision();
     for side in ["bottom", "top"] {
         let err = imported_box.apply_page_border_side(side).unwrap_err();
         assert!(err.contains("cannot preserve exactly"), "{side}: {err}");
         assert!(err.contains("nothing changed"), "{side}: {err}");
+        assert!(
+            imported_box.can_redo(),
+            "the {side} refusal keeps the seeded redo"
+        );
     }
     assert_eq!(imported_box.content_revision(), revision);
     assert_eq!(
         imported_box.session.doc.sections()[0].1.page_borders,
         Some(Borders::box_(imported_line)),
         "both refused clicks leave the imported box exactly as stored"
+    );
+    // The seeded redo still reapplies
+    // whole after both refusals.
+    imported_box.redo().unwrap();
+    assert_eq!(imported_box.themes().unwrap().page_color, Some(0xFF_F2CC));
+    assert_eq!(
+        imported_box.session.doc.sections()[0].1.page_borders,
+        Some(Borders::box_(imported_line)),
+        "redo reapplies the colour beside the imported box unmoved"
     );
     assert!(imported_box.apply_page_borders(true).unwrap());
     assert!(
@@ -3191,10 +3213,25 @@ fn page_border_sides_paint_on_every_section() {
             .all(|(_, standing, enabled)| !standing && !enabled),
         "mixed borders check and enable no side"
     );
+    // Seed a redo entry first (Dot PR #75
+    // P3, as the imported box above): the
+    // mixed refusal must keep it standing,
+    // and it must still reapply after.
+    assert!(mixed.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    mixed.undo().unwrap();
+    assert!(mixed.can_redo(), "redo seeded before the mixed refusal");
     let revision = mixed.content_revision();
     let err = mixed.apply_page_border_side("top").unwrap_err();
     assert!(err.contains("nothing changed"), "{err}");
     assert_eq!(mixed.content_revision(), revision);
+    assert!(mixed.can_redo(), "the mixed refusal keeps the seeded redo");
+    mixed.redo().unwrap();
+    assert_eq!(mixed.themes().unwrap().page_color, Some(0xDE_EAF6));
+    assert_eq!(
+        mixed.themes().unwrap().page_borders,
+        PageBordersStanding::Mixed,
+        "redo reapplies the colour beside the mixed borders unmoved"
+    );
     let mut inner = view("Body text");
     let end = inner.session.doc.sections()[0].0;
     let line = Border {
@@ -3225,6 +3262,209 @@ fn page_border_sides_paint_on_every_section() {
     assert!(err.contains("protected"), "{err}");
     assert_eq!(protected.content_revision(), revision);
     assert_eq!(standing_sides(&mut protected), [true, false, false, false]);
+}
+
+#[test]
+fn page_borders_section_moves_the_caret_section_alone() {
+    // Batch 59 (engine `design.pageBorders`
+    // with `applyTo: "section"`): Box or
+    // None on the caret's section alone,
+    // every other section's record standing
+    // exactly beside it — the consumer is
+    // the page, lines on that section's
+    // pages and nowhere else.
+    use wordcraft_engine::doc::props::{Border, BorderStyle, Borders, Rgb};
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(2, 2);
+    let selection = v.paragraph_selection_bytes();
+    assert_eq!(v.session.doc.sections().len(), 2);
+    // The four sides as they paint on a
+    // page, localized at the 24 pt inset
+    // (the batch 51 oracle): presence and
+    // absence alike, bound to each side's
+    // own span.
+    let border_sides = |v: &mut DocumentView, page: usize| {
+        let (page_w, page_h) = v.page_size(page);
+        let scene = v.scene(page).expect("page scene");
+        let vertical = |x: f32| {
+            scene.lines().any(|line| {
+                (line.x0 - x).abs() < 2.0
+                    && (line.x1 - x).abs() < 2.0
+                    && (line.y0.min(line.y1) - 24.0).abs() < 2.0
+                    && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < 2.0
+            })
+        };
+        let horizontal = |y: f32| {
+            scene.lines().any(|line| {
+                (line.y0 - y).abs() < 2.0
+                    && (line.y1 - y).abs() < 2.0
+                    && (line.x0.min(line.x1) - 24.0).abs() < 2.0
+                    && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < 2.0
+            })
+        };
+        (
+            vertical(24.0),
+            vertical(page_w - 24.0),
+            horizontal(24.0),
+            horizontal(page_h - 24.0),
+        )
+    };
+    let state = v.themes().unwrap();
+    assert_eq!(state.page_borders, PageBordersStanding::None);
+    assert_eq!(state.section_borders, PageBordersStanding::None);
+    assert_eq!(
+        (state.caret_section_index, state.caret_section_count),
+        (0, 2),
+        "the row states the caret's section of the whole"
+    );
+
+    // Box on the first section alone: the
+    // document stands mixed, the second
+    // section's record untouched, lines
+    // on the first section's page only.
+    assert!(v.apply_page_borders_section(true).unwrap());
+    let state = v.themes().unwrap();
+    assert_eq!(state.section_borders, PageBordersStanding::Box);
+    assert_eq!(state.page_borders, PageBordersStanding::Mixed);
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(
+        v.session.doc.sections()[1].1.page_borders,
+        None,
+        "the other section's record stands exactly"
+    );
+    assert_eq!(
+        border_sides(&mut v, 0),
+        (true, true, true, true),
+        "the box paints on the caret section's page"
+    );
+    assert_eq!(
+        border_sides(&mut v, 1),
+        (false, false, false, false),
+        "no border line paints on the other section's page"
+    );
+
+    // Standing whole on the section is a
+    // no-op keeping redo: undo the box,
+    // None already stands there, and the
+    // redo still reapplies the box.
+    v.undo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().section_borders,
+        PageBordersStanding::None
+    );
+    assert!(!v.apply_page_borders_section(false).unwrap());
+    assert!(v.can_redo(), "no-op section borders keep redo");
+    v.redo().unwrap();
+    assert_eq!(
+        v.themes().unwrap().section_borders,
+        PageBordersStanding::Box
+    );
+
+    // The caret in the second section:
+    // the row names it, its own standing
+    // is None beside the first section's
+    // box, and Box there completes the
+    // whole document.
+    v.nav("caret.docEnd", false).unwrap();
+    let state = v.themes().unwrap();
+    assert_eq!(
+        (state.caret_section_index, state.caret_section_count),
+        (1, 2)
+    );
+    assert_eq!(state.section_borders, PageBordersStanding::None);
+    assert!(v.apply_page_borders_section(true).unwrap());
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::Box);
+    assert_eq!(border_sides(&mut v, 1), (true, true, true, true));
+    // None on the second section alone
+    // takes its lines off; the first
+    // section's box stands and paints.
+    assert!(v.apply_page_borders_section(false).unwrap());
+    assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::Mixed);
+    assert_eq!(border_sides(&mut v, 0), (true, true, true, true));
+    assert_eq!(border_sides(&mut v, 1), (false, false, false, false));
+
+    // A uniform imported record on the
+    // caret section stands Uniform there
+    // — neither button claims it — and a
+    // section Box replaces it whole, one
+    // undo restoring it exactly, the
+    // first section unmoved throughout.
+    let dashed_red = Borders::box_(Border {
+        style: BorderStyle::Dashed,
+        width: 3.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 24.0,
+    });
+    let end = v.session.doc.sections()[1].0;
+    v.session.doc.section_mut(end).page_borders = Some(dashed_red);
+    assert_eq!(
+        v.themes().unwrap().section_borders,
+        PageBordersStanding::Uniform
+    );
+    let first = v.session.doc.sections()[0].1.page_borders;
+    assert!(v.apply_page_borders_section(true).unwrap());
+    assert_eq!(
+        v.themes().unwrap().section_borders,
+        PageBordersStanding::Box
+    );
+    assert_eq!(v.session.doc.sections()[0].1.page_borders, first);
+    v.undo().unwrap();
+    assert_eq!(
+        v.session.doc.sections()[1].1.page_borders,
+        Some(dashed_red),
+        "undo restores the section's imported record whole"
+    );
+    assert_eq!(v.session.doc.sections()[0].1.page_borders, first);
+
+    // Save/reopen: the per-section
+    // records are document state, standing
+    // and painting section by section.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch59-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page-border-section.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    assert_eq!(
+        reopened.themes().unwrap().page_borders,
+        PageBordersStanding::Mixed
+    );
+    assert_eq!(border_sides(&mut reopened, 0), (true, true, true, true));
+    assert_eq!(border_sides(&mut reopened, 1), (true, true, true, true));
+    let scene = reopened.scene(1).expect("second page scene");
+    assert!(
+        scene
+            .lines()
+            .any(|line| (line.x0 - 24.0).abs() < 2.0 && (line.width - 3.0).abs() < 0.01),
+        "the second section's dashed 3 pt border paints on reopen"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A protected document refuses a
+    // section act with nothing changed —
+    // over a seeded redo entry (Dot
+    // PR #75 P3), which the refusal keeps
+    // standing and which still reapplies.
+    assert!(v.apply_page_color(Some(0xFF_F2CC)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the protected refusal");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let revision = v.content_revision();
+    let err = v.apply_page_borders_section(false).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the protected refusal keeps the seeded redo");
+    assert_eq!(
+        v.session.doc.sections()[1].1.page_borders,
+        Some(dashed_red),
+        "the refused act leaves the section's record exactly"
+    );
+    v.session.doc.settings.protection = None;
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, Some(0xFF_F2CC));
 }
 
 #[test]

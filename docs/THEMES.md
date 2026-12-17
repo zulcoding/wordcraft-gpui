@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, and 58)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, and 59)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -400,6 +400,44 @@ stands at the click.
   frame, as the engine lays them —
   the checked side is the recorded
   side.
+- **Page borders on this section**
+  (batch 59): Box or None on the
+  caret's section alone, the row
+  stating which section of how many
+  ("this section, 2 of 3") — in a
+  header or footer the caret page's
+  section, by the engine's own focus
+  rule, the very section its
+  `applyTo: "section"` act moves.
+  Checked only where that section
+  itself stands at the standard box
+  or none; a uniform, per-side, or
+  inner record there checks neither
+  and says so, and either act
+  replaces that section's record
+  whole. Every other section's
+  record stands exactly as it stood,
+  bit for bit — a box can go on one
+  section of a mixed document, or
+  one section's borders come off,
+  without the whole-document act
+  replacing every section. The
+  standing whole on that section is
+  a no-op keeping redo; each real
+  act is one undo step, and the
+  scene lines stand on that
+  section's pages alone (pinned
+  localized, presence and absence
+  on both sections' pages). A
+  refusal keeps a seeded redo entry
+  standing and reappliable (Dot
+  PR #75 P3, pinned on the imported
+  and mixed side refusals too).
+  Per-section records survive save
+  to `.docx` and reopen, pinned by
+  test. Style, width, colour, and
+  sides remain whole-document acts,
+  as their rows state.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -456,8 +494,15 @@ stands at the click.
   border with the bottom side off,
   themes panel open with Top, Left,
   and Right checked and Bottom
-  unchecked (fixture-only harness,
-  same guards as every demo flag).
+  unchecked; `WC_DEMO_BATCH59=1`
+  scripts a section break after the
+  first paragraph and the standard
+  box on the first section alone,
+  themes panel open with the whole
+  document mixed and this section
+  (1 of 2) Box checked (fixture-only
+  harness, same guards as every
+  demo flag).
 
 ## Honest limits
 
@@ -477,10 +522,12 @@ stands at the click.
   offered styles, widths, and colours (or
   automatic), with each side toggling
   beside the others' line, for the whole
-  document, not a per-side style, width,
-  or colour picker, a single section, a
-  custom colour, or a distance from the
-  edge, and the watermark the
+  document, and the standard box or none
+  for the caret's section alone, not a
+  per-side or per-section style, width,
+  or colour picker, a custom colour, or
+  a distance from the edge, and the
+  watermark the
   gallery texts
   or Remove with the layout and four colours
   above, not a custom text, font, size, or
