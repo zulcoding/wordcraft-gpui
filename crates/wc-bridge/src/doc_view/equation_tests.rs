@@ -214,6 +214,76 @@ fn selection_replacement_undo_and_refusals() {
 }
 
 #[test]
+fn insert_before_existing_equation_validates_the_inserted_node() {
+    // The caret after an insert stands between the
+    // inserted equation and a neighbour it was
+    // inserted before. At-caret targeting prefers
+    // the neighbour the caret stands on, so the
+    // insert must validate and report the node it
+    // put there — never the neighbour.
+    let mut v = view("Energy:  done.");
+    v.set_paragraph_selection_bytes(8, 8);
+    v.insert_equation("E=mc^2", EquationFormat::Linear, Some(false))
+        .unwrap();
+    v.set_paragraph_selection_bytes(8, 8);
+    let at = v
+        .insert_equation("x+1", EquationFormat::Linear, Some(false))
+        .unwrap();
+    assert!(
+        at.linear.contains("x+1") && !at.linear.contains("E=mc"),
+        "the inserted equation is reported, not its neighbour: {at:?}"
+    );
+    assert_eq!(v.equation_state().total, 2, "both equations stand");
+    assert!(
+        body_text(&v).contains("Energy: x+1E=mc^2 done."),
+        "inserted before the standing equation: {:?}",
+        body_text(&v)
+    );
+
+    // Blank-parsing input inserted before a standing
+    // equation refuses: the neighbour's non-empty
+    // text must not pass the inserted empty node.
+    // Document, caret, and revision stand exactly.
+    let mut v = view("Energy:  done.");
+    v.set_paragraph_selection_bytes(8, 8);
+    v.insert_equation("E=mc^2", EquationFormat::Linear, Some(false))
+        .unwrap();
+    v.set_paragraph_selection_bytes(8, 8);
+    let before = body_text(&v);
+    let content = v.content_revision();
+    assert!(
+        v.insert_equation("}", EquationFormat::Latex, None).is_err(),
+        "blank-parsing insert before a neighbour refused"
+    );
+    assert_eq!(v.equation_state().total, 1, "no invisible equation stands");
+    assert_eq!(body_text(&v), before, "refusal mutates nothing");
+    assert_eq!(v.session.sel.focus.off, 8, "caret stands where it was");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+
+    // The same blank parse replacing a selection
+    // that ends right before a standing equation:
+    // the selection it would have replaced is
+    // preserved exactly, not lost behind the
+    // neighbour's text.
+    let mut v = view("Keep  done");
+    v.set_paragraph_selection_bytes(5, 5);
+    v.insert_equation("E=mc^2", EquationFormat::Linear, Some(false))
+        .unwrap();
+    v.set_paragraph_selection_bytes(0, 5);
+    assert_eq!(v.selected_text(), "Keep ");
+    let before = body_text(&v);
+    let content = v.content_revision();
+    assert!(
+        v.insert_equation("}", EquationFormat::Latex, None).is_err(),
+        "blank-parsing insert replacing a selection refused"
+    );
+    assert_eq!(v.selected_text(), "Keep ", "selection preserved");
+    assert_eq!(body_text(&v), before, "refusal mutates nothing");
+    assert_eq!(v.equation_state().total, 1, "only the standing equation");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+}
+
+#[test]
 fn at_caret_replace_display_number_convert() {
     // No equation at the caret: every at-caret action
     // refuses and changes nothing.

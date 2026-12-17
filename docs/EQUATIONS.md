@@ -41,13 +41,17 @@ remains a later slice.
   selection, as Word does, and the panel note says
   so; the caret lands after the equation, where
   ordinary typing continues. The status is the
-  equation's linear text and form read back from the
-  document, so what the parser built — not what was
-  typed — is what stands claimed. Empty, over 500
+  inserted node's own linear text and form read back
+  from the document — the exact node the insert put
+  there, never a neighbouring equation the caret
+  lands beside — so what the parser built, not what
+  was typed, is what stands claimed. Empty, over 500
   characters, control characters, and input that
   parses to no equation at all (a stray LaTeX `}`,
   say) refuse before or without any change, the
-  selection it would have replaced intact. Inserting
+  selection it would have replaced intact — including
+  just before a standing equation, whose text must
+  not pass the empty node. Inserting
   inside a generated list's entries (table of
   figures, index, bibliography, table of
   authorities) refuses too — the next update would

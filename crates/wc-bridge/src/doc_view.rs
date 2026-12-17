@@ -6699,39 +6699,52 @@ impl DocumentView {
                 }
             }
         }
-        let at_caret = self.equation_at_caret_pos().and_then(|at| {
-            match self
-                .session
-                .doc
-                .para_at(&at)
-                .and_then(|para| para.object_at(at.off))
-            {
-                Some(InlineObject::Equation {
-                    linear,
-                    display,
-                    math,
-                }) => Some(EquationAtCaret {
-                    linear: linear.clone(),
-                    display: *display,
-                    linear_form: math.linear,
-                    // The engine's own numbered test
-                    // (`equation.number`): an equation
-                    // array with a number mark in a row.
-                    numbered: matches!(
-                        math.nodes.as_slice(),
-                        [wordcraft_engine::doc::math::MNode::EqArr { rows }]
-                            if rows.iter().any(|row| {
-                                wordcraft_engine::doc::math::has_number_mark(row)
-                            })
-                    ),
-                }),
-                _ => None,
-            }
-        });
+        let at_caret = self
+            .equation_at_caret_pos()
+            .and_then(|at| self.equation_at(&at));
         EquationState {
             total,
             display,
             at_caret,
+        }
+    }
+
+    /// The equation standing exactly at `at`, or
+    /// `None` when no equation stands there. This is
+    /// the read a command validates against: the
+    /// at-caret targeting prefers an equation the
+    /// caret stands on over one it stands just after,
+    /// so validating through it would judge (and
+    /// report) the neighbour after an insert instead
+    /// of the equation the insert put there.
+    fn equation_at(&self, at: &Pos) -> Option<EquationAtCaret> {
+        use wordcraft_engine::doc::InlineObject;
+        match self
+            .session
+            .doc
+            .para_at(at)
+            .and_then(|para| para.object_at(at.off))
+        {
+            Some(InlineObject::Equation {
+                linear,
+                display,
+                math,
+            }) => Some(EquationAtCaret {
+                linear: linear.clone(),
+                display: *display,
+                linear_form: math.linear,
+                // The engine's own numbered test
+                // (`equation.number`): an equation
+                // array with a number mark in a row.
+                numbered: matches!(
+                    math.nodes.as_slice(),
+                    [wordcraft_engine::doc::math::MNode::EqArr { rows }]
+                        if rows.iter().any(|row| {
+                            wordcraft_engine::doc::math::has_number_mark(row)
+                        })
+                ),
+            }),
+            _ => None,
         }
     }
 
@@ -6759,18 +6772,28 @@ impl DocumentView {
         Ok(trimmed.to_string())
     }
 
-    /// Run an equation command and read the equation
-    /// at the caret back, refusing — with the exact
-    /// document and selection restored — a result
-    /// whose linear text is empty: input the parser
-    /// reads as nothing (a stray LaTeX `}`, say) must
-    /// not stand as an invisible equation behind a
-    /// success claim, and the selection it replaced
-    /// must not be lost to it.
+    /// Run an equation command and read back the
+    /// exact equation it acted on — `acted_on`
+    /// resolves that node's position after the
+    /// command: the node just before the caret for
+    /// an insert (`edit: false` leaves the caret
+    /// right after the inserted object), the
+    /// at-caret position captured before the command
+    /// for the rest. Never the at-caret targeting
+    /// after the fact, which prefers a neighbour the
+    /// caret stands on: a blank-parsing insert just
+    /// before a standing equation would pass on the
+    /// neighbour's text and stand as an invisible
+    /// equation behind a success claim naming the
+    /// wrong equation. A result whose linear text is
+    /// empty refuses with the exact document and
+    /// selection restored, so the selection it
+    /// replaced is not lost to it.
     fn equation_command(
         &mut self,
         id: &str,
         params: serde_json::Value,
+        acted_on: impl Fn(&Self) -> Option<Pos>,
     ) -> Result<EquationAtCaret, String> {
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
@@ -6783,11 +6806,11 @@ impl DocumentView {
             self.change_target = change_target;
             return Err(e.to_string());
         }
-        match self.equation_state().at_caret {
-            Some(at_caret) if !at_caret.linear.trim().is_empty() => {
+        match acted_on(self).and_then(|at| self.equation_at(&at)) {
+            Some(acted) if !acted.linear.trim().is_empty() => {
                 self.change_target = None;
                 self.finish_mutation();
-                Ok(at_caret)
+                Ok(acted)
             }
             _ => {
                 self.session.restore(snapshot);
@@ -6795,6 +6818,22 @@ impl DocumentView {
                 Err("that input builds no equation — nothing was inserted".into())
             }
         }
+    }
+
+    /// Where the equation an insert just put stands:
+    /// immediately before the caret the insert left
+    /// (`edit: false`). `None` when the caret does
+    /// not stand right after an object position —
+    /// then there is no inserted node to validate
+    /// and the insert refuses rather than naming a
+    /// neighbour.
+    fn inserted_equation_pos(&self) -> Option<Pos> {
+        let focus = &self.session.sel.focus;
+        let obj_len = wordcraft_engine::doc::para::OBJ.len_utf8();
+        focus.off.checked_sub(obj_len).map(|off| Pos {
+            off,
+            ..focus.clone()
+        })
     }
 
     /// Insert an equation at the caret (engine
@@ -6834,7 +6873,7 @@ impl DocumentView {
         if let Some(display) = display {
             params["display"] = serde_json::json!(display);
         }
-        self.equation_command("insert.equation", params)
+        self.equation_command("insert.equation", params, |v| v.inserted_equation_pos())
     }
 
     /// Insert a built-in equation (engine
@@ -6862,7 +6901,7 @@ impl DocumentView {
         if let Some(display) = display {
             params["display"] = serde_json::json!(display);
         }
-        self.equation_command("insert.equation", params)
+        self.equation_command("insert.equation", params, |v| v.inserted_equation_pos())
     }
 
     /// Replace the equation at the caret with the
@@ -6876,14 +6915,14 @@ impl DocumentView {
         format: EquationFormat,
     ) -> Result<EquationAtCaret, String> {
         let input = Self::equation_input(input)?;
-        if self.equation_at_caret_pos().is_none() {
+        let Some(at) = self.equation_at_caret_pos() else {
             return Err("no equation at the caret to replace".into());
-        }
+        };
         let params = match format {
             EquationFormat::Linear => serde_json::json!({ "linear": input }),
             EquationFormat::Latex => serde_json::json!({ "latex": input }),
         };
-        self.equation_command("equation.set", params)
+        self.equation_command("equation.set", params, move |_| Some(at.clone()))
     }
 
     /// Change the equation at the caret to display or
@@ -6891,10 +6930,14 @@ impl DocumentView {
     /// returning the state as it stands. No equation
     /// at the caret refuses.
     pub fn set_equation_display(&mut self, display: bool) -> Result<EquationAtCaret, String> {
-        if self.equation_at_caret_pos().is_none() {
+        let Some(at) = self.equation_at_caret_pos() else {
             return Err("no equation at the caret".into());
-        }
-        self.equation_command("equation.display", serde_json::json!({ "value": display }))
+        };
+        self.equation_command(
+            "equation.display",
+            serde_json::json!({ "value": display }),
+            move |_| Some(at.clone()),
+        )
     }
 
     /// Add or remove the automatic equation number
@@ -6902,10 +6945,14 @@ impl DocumentView {
     /// forces display, as Word's does. No equation at
     /// the caret refuses.
     pub fn set_equation_numbered(&mut self, numbered: bool) -> Result<EquationAtCaret, String> {
-        if self.equation_at_caret_pos().is_none() {
+        let Some(at) = self.equation_at_caret_pos() else {
             return Err("no equation at the caret".into());
-        }
-        self.equation_command("equation.number", serde_json::json!({ "value": numbered }))
+        };
+        self.equation_command(
+            "equation.number",
+            serde_json::json!({ "value": numbered }),
+            move |_| Some(at.clone()),
+        )
     }
 
     /// Convert the equation at the caret between
@@ -6921,9 +6968,9 @@ impl DocumentView {
         linear_form: bool,
         format: EquationFormat,
     ) -> Result<EquationAtCaret, String> {
-        if self.equation_at_caret_pos().is_none() {
+        let Some(at) = self.equation_at_caret_pos() else {
             return Err("no equation at the caret".into());
-        }
+        };
         self.run(
             "equation.inputFormat",
             serde_json::json!({ "format": format.name() }),
@@ -6931,6 +6978,7 @@ impl DocumentView {
         self.equation_command(
             "equation.convert",
             serde_json::json!({ "to": if linear_form { "linear" } else { "professional" } }),
+            move |_| Some(at.clone()),
         )
     }
 
