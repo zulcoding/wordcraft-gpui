@@ -924,7 +924,7 @@ impl TrackingToggle {
             TrackingToggle::Comments => "Comments",
             TrackingToggle::InsertionsDeletions => "Insertions and deletions",
             TrackingToggle::Formatting => "Formatting",
-            TrackingToggle::TrackFormatting => "Track formatting",
+            TrackingToggle::TrackFormatting => "Record formatting changes",
         }
     }
 

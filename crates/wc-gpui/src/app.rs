@@ -23366,8 +23366,22 @@ LinksMode::AutoCorrect => {
                             // stands. Every button
                             // carries its whole
                             // choice.
+                            // Show markup holds the
+                            // display toggles only;
+                            // recording formatting
+                            // changes is not a display
+                            // choice and stands in
+                            // its own Recording row
+                            // below (Dot PR #63 P2):
+                            // hiding it there would
+                            // read as cleaning the
+                            // view while silently
+                            // stopping the history.
                             let mut tracking_row = choice_row("Show markup:");
-                            for toggle in TrackingToggle::ALL {
+                            for toggle in TrackingToggle::ALL
+                                .into_iter()
+                                .filter(|toggle| *toggle != TrackingToggle::TrackFormatting)
+                            {
                                 let on = state.is_some_and(|state| state.tracking_on(toggle));
                                 tracking_row = tracking_row.child(
                                     entry(
@@ -23393,6 +23407,35 @@ LinksMode::AutoCorrect => {
                                 );
                             }
                             body = body.child(tracking_row);
+                            let mut recording_row = choice_row("Recording:");
+                            {
+                                let toggle = TrackingToggle::TrackFormatting;
+                                let on = state.is_some_and(|state| state.tracking_on(toggle));
+                                recording_row = recording_row.child(
+                                    entry(
+                                        format!("options-tracking-{}", toggle.key()),
+                                        format!(
+                                            "{} {}",
+                                            if on { "✓" } else { "○" },
+                                            toggle.label()
+                                        ),
+                                        format!(
+                                            "Turn {} {} — formatting edits {} recorded while tracking — {}",
+                                            toggle.label().to_lowercase(),
+                                            if on { "off" } else { "on" },
+                                            if on { "stop being" } else { "are" },
+                                            preferences.heading_phrase()
+                                        ),
+                                        state.is_some(),
+                                    )
+                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                        s.options_tracking_click(toggle);
+                                        window.focus(&s.links_focus, cx);
+                                        cx.notify();
+                                    })),
+                                );
+                            }
+                            body = body.child(recording_row);
                             let mut insert_row = choice_row("Insertions:");
                             for choice in InsertMarkChoice::ALL {
                                 let standing =
@@ -23540,14 +23583,16 @@ LinksMode::AutoCorrect => {
                              deletions mark), and formatting changed lines \
                              paint or clear at once, the insert and delete \
                              marks and the changed-lines bar stand as chosen, \
-                             and track formatting decides whether formatting \
-                             edits record while tracking. There are no \
-                             detect-language, Read Mode page-colour, \
-                             dictionary-folder, ink, balloons, comment \
-                             display, or revision-colour settings here — \
-                             nothing in this \
-                             frontend would honour them yet, so no dead toggle \
-                             stands in their place; the proofing language itself \
+                             and recording formatting changes decides whether \
+                             formatting edits enter the history while \
+                             tracking. There are no detect-language, Read \
+                             Mode page-colour, dictionary-folder, ink, \
+                             balloons, or comment display settings here — \
+                             nothing in this frontend would honour them yet, \
+                             so no dead toggle stands in their place; saved \
+                             revision colours and move marks still paint as \
+                             they stand, they just cannot be edited here \
+                             yet. The proofing language itself \
                              is the toolbar Language menu, AutoCorrect has its \
                              own panel, Print Markup stands in the Print panel, \
                              and the word-count scope in Statistics. Enter \
@@ -37006,6 +37051,13 @@ mod tests {
         for toggle in TrackingToggle::ALL {
             assert!(state.tracking_on(toggle), "{toggle:?} on in the fixture");
         }
+        // The recording control names what it
+        // does — record, not show (Dot PR #63
+        // P2).
+        assert_eq!(
+            TrackingToggle::TrackFormatting.label(),
+            "Record formatting changes"
+        );
         // The fixture document carries the
         // tracked insertion and deletion the
         // marks stand over.
@@ -37076,7 +37128,7 @@ mod tests {
         click(cx, "options-tracking-trackFormatting");
         assert!(!state(cx).tracking_on(TrackingToggle::TrackFormatting));
         assert!(
-            status(cx).contains("Track formatting off"),
+            status(cx).contains("Record formatting changes off"),
             "{}",
             status(cx)
         );

@@ -159,9 +159,11 @@ persists the record between runs (batch
   paint or clear, deleted text leaving
   the layout while they stand hidden),
   Formatting (a formatting revision's
-  changed line), and Track formatting
-  (whether formatting edits record while
-  tracking) — *Insertions* and
+  changed line) — and, in its own
+  Recording row, Record formatting
+  changes (whether formatting edits
+  enter the history while tracking;
+  not a display choice, Dot PR #63) — *Insertions* and
   *Deletions* marks (every engine mark:
   underline, double underline, bold,
   italic, strikethrough, colour only,
