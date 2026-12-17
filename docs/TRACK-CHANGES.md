@@ -127,13 +127,14 @@ round-trip are the engine's.
   Previous/Next plus Accept is the honest path.
 - No Display for Review (markup on/off) or author
   settings yet. Track Changes Options shipped in
-  batch 46 as the Options panel's Tracking section
-  (show-markup toggles, insert/delete marks,
-  changed-lines bar, track formatting; see
+  batches 46–47 as the Options panel's Tracking
+  section (show-markup toggles, insert/delete
+  marks, changed-lines bar, track formatting,
+  revision and move colours, move marks; see
   `docs/OPTIONS.md`); ink, balloons, comment
-  display, revision colours, move marks, and the
-  document's track-moves toggle stand unexposed
-  there, for the reasons that document states. Compare shipped as its own
+  display, and the document's track-moves toggle
+  stand unexposed there, for the reasons that
+  document states. Compare shipped as its own
   panel in batch 36 (`docs/COMPARE-VERSIONS.md`);
   Combine is not offered there, for the reason
   stated in that document.

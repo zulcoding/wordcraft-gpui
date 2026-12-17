@@ -902,7 +902,10 @@ impl MarkToggle {
 /// unexposed rather than as dead toggles;
 /// a restored record's values for them
 /// still ride the record whole (see
-/// `docs/OPTIONS.md`).
+/// `docs/OPTIONS.md`). The colours and
+/// the move marks joined the panel in
+/// batch 47: they paint through the same
+/// display record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum TrackingToggle {
     Comments,
@@ -943,9 +946,10 @@ impl TrackingToggle {
 /// engine `review.trackingOptions`
 /// `insertMark`): painted on the page and
 /// in the raster slots through the display
-/// options, in the author's colour (the
-/// colour choice itself stands unexposed —
-/// no colour field paints here yet).
+/// options, in the insertions colour
+/// standing (batch 47; by author unless a
+/// colour is chosen). The same choices
+/// mark moved-to text (`moveToMark`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum InsertMarkChoice {
     #[default]
@@ -1025,7 +1029,11 @@ impl InsertMarkChoice {
 /// `deleteMark`): painted as the insert
 /// mark is; `Hidden` also takes the
 /// deleted text out of the layout, as
-/// insertions-and-deletions off does.
+/// insertions-and-deletions off does. The
+/// same choices mark moved-from text
+/// (`moveFromMark`, batch 47), whose
+/// `Hidden` likewise takes the
+/// moved-away text out of the layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum DeleteMarkChoice {
     #[default]
@@ -1184,6 +1192,123 @@ impl ChangedLinesChoice {
             ChangeBar::None => ChangedLinesChoice::None,
         }
     }
+}
+
+/// One markup colour the Options panel
+/// sets (batch 47, engine
+/// `review.trackingOptions` `insertColor`
+/// / `deleteColor` / `changedLinesColor`
+/// / `moveFromColor` / `moveToColor`):
+/// every colour paints on the page and in
+/// the raster slots through the display
+/// options' whole markup record (batch
+/// 46), so each has a live consumer here.
+/// `None` is the engine's automatic
+/// standing — by author for the revision
+/// colours, automatic (dark grey) for the
+/// changed-lines bar. The panel offers a
+/// curated preset row; a standing colour
+/// outside the presets paints as its own
+/// `#RRGGBB` row, never silently replaced
+/// (as the region list does, batch 45).
+/// There is no colour-picker field here
+/// yet, and the panel says so.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum MarkupColourTarget {
+    Insertions,
+    Deletions,
+    ChangedLines,
+    MoveFrom,
+    MoveTo,
+}
+
+impl MarkupColourTarget {
+    pub const ALL: [MarkupColourTarget; 5] = [
+        MarkupColourTarget::Insertions,
+        MarkupColourTarget::Deletions,
+        MarkupColourTarget::ChangedLines,
+        MarkupColourTarget::MoveFrom,
+        MarkupColourTarget::MoveTo,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MarkupColourTarget::Insertions => "Insertions colour",
+            MarkupColourTarget::Deletions => "Deletions colour",
+            MarkupColourTarget::ChangedLines => "Changed lines colour",
+            MarkupColourTarget::MoveFrom => "Moved from colour",
+            MarkupColourTarget::MoveTo => "Moved to colour",
+        }
+    }
+
+    /// The engine command's parameter key.
+    pub fn key(self) -> &'static str {
+        match self {
+            MarkupColourTarget::Insertions => "insertColor",
+            MarkupColourTarget::Deletions => "deleteColor",
+            MarkupColourTarget::ChangedLines => "changedLinesColor",
+            MarkupColourTarget::MoveFrom => "moveFromColor",
+            MarkupColourTarget::MoveTo => "moveToColor",
+        }
+    }
+
+    /// What `None` stands as, in words.
+    pub fn automatic_label(self) -> &'static str {
+        match self {
+            MarkupColourTarget::ChangedLines => "Automatic",
+            _ => "By author",
+        }
+    }
+
+    /// The engine command's value for
+    /// `None`.
+    fn automatic_key(self) -> &'static str {
+        match self {
+            MarkupColourTarget::ChangedLines => "auto",
+            _ => "byAuthor",
+        }
+    }
+
+    /// A standing colour in words: the
+    /// automatic standing, a preset's name,
+    /// or the colour itself as `#RRGGBB`.
+    pub fn colour_label(self, colour: Option<u32>) -> String {
+        match colour {
+            None => self.automatic_label().to_string(),
+            Some(rgb) => MARKUP_COLOUR_PRESETS
+                .iter()
+                .find(|(_, preset)| *preset == rgb)
+                .map_or_else(|| format!("#{rgb:06X}"), |(name, _)| name.to_string()),
+        }
+    }
+}
+
+/// The preset markup colours the panel
+/// offers (batch 47), as `0xRRGGBB`. The
+/// engine takes any `RRGGBB`; these are
+/// the choices painted, and a standing
+/// colour outside them stands as its own
+/// row (see [`MarkupColourTarget`]).
+pub const MARKUP_COLOUR_PRESETS: [(&str, u32); 6] = [
+    ("Red", 0xC0_0000),
+    ("Blue", 0x0000_FF),
+    ("Green", 0x1A_7F37),
+    ("Purple", 0x70_30A0),
+    ("Orange", 0xED_7D31),
+    ("Black", 0x0000_00),
+];
+
+/// An engine colour as `0xRRGGBB`
+/// (batch 47).
+fn rgb_u32(colour: wordcraft_engine::doc::Rgb) -> u32 {
+    (u32::from(colour.0) << 16) | (u32::from(colour.1) << 8) | u32::from(colour.2)
+}
+
+/// A `0xRRGGBB` colour as the engine's
+/// (batch 47); the caller holds it to
+/// `0xFF_FFFF` first.
+fn rgb_engine(colour: u32) -> wordcraft_engine::doc::Rgb {
+    wordcraft_engine::doc::Rgb((colour >> 16) as u8, (colour >> 8) as u8, colour as u8)
 }
 
 /// A measurement unit lengths are shown in
@@ -1363,6 +1488,18 @@ pub struct OptionsState {
     pub insert_mark: InsertMarkChoice,
     pub delete_mark: DeleteMarkChoice,
     pub changed_lines: ChangedLinesChoice,
+    /// Markup colours as `0xRRGGBB`
+    /// (batch 47); `None` is by author —
+    /// automatic for the changed-lines bar.
+    pub insert_colour: Option<u32>,
+    pub delete_colour: Option<u32>,
+    pub changed_lines_colour: Option<u32>,
+    /// How moved text is marked at each
+    /// end (batch 47), and in what colour.
+    pub move_from_mark: DeleteMarkChoice,
+    pub move_from_colour: Option<u32>,
+    pub move_to_mark: InsertMarkChoice,
+    pub move_to_colour: Option<u32>,
 }
 
 impl OptionsState {
@@ -1389,6 +1526,18 @@ impl OptionsState {
             .iter()
             .find(|(standing, _)| *standing == toggle)
             .is_some_and(|(_, on)| *on)
+    }
+
+    /// The colour standing for `target`
+    /// (batch 47), as `0xRRGGBB`.
+    pub fn markup_colour(&self, target: MarkupColourTarget) -> Option<u32> {
+        match target {
+            MarkupColourTarget::Insertions => self.insert_colour,
+            MarkupColourTarget::Deletions => self.delete_colour,
+            MarkupColourTarget::ChangedLines => self.changed_lines_colour,
+            MarkupColourTarget::MoveFrom => self.move_from_colour,
+            MarkupColourTarget::MoveTo => self.move_to_colour,
+        }
     }
 
     /// How lengths stand under this state.
@@ -6068,7 +6217,7 @@ impl DocumentView {
             .is_some_and(|object| object.is_drawing())
     }
 
-    /// How the page paints (batches 45–46):
+    /// How the page paints (batches 45–47):
     /// the formatting marks the user chose
     /// to always show stand in the draw
     /// list, and Show/Hide ¶ (the view
@@ -6076,11 +6225,12 @@ impl DocumentView {
     /// would show them all; tracked
     /// revisions and comments paint under
     /// the user's Track Changes Options
-    /// whole — the exposed toggles and
-    /// marks, and a restored record's
-    /// unexposed values (move marks,
-    /// colours) with them — never the
-    /// display defaults. The screen layout
+    /// whole — the exposed toggles, marks,
+    /// colours, and move marks, and a
+    /// restored record's unexposed values
+    /// (ink, balloons, comment display)
+    /// with them — never the display
+    /// defaults. The screen layout
     /// beside it already leaves hidden
     /// deletions out under the same record
     /// (the engine's revision layout
@@ -16591,6 +16741,13 @@ impl DocumentView {
             insert_mark: InsertMarkChoice::from_engine(prefs.markup.insert_mark),
             delete_mark: DeleteMarkChoice::from_engine(prefs.markup.delete_mark),
             changed_lines: ChangedLinesChoice::from_engine(prefs.markup.changed_lines),
+            insert_colour: prefs.markup.insert_color.map(rgb_u32),
+            delete_colour: prefs.markup.delete_color.map(rgb_u32),
+            changed_lines_colour: prefs.markup.changed_lines_color.map(rgb_u32),
+            move_from_mark: DeleteMarkChoice::from_engine(prefs.markup.move_from_mark),
+            move_from_colour: prefs.markup.move_from_color.map(rgb_u32),
+            move_to_mark: InsertMarkChoice::from_engine(prefs.markup.move_to_mark),
+            move_to_colour: prefs.markup.move_to_color.map(rgb_u32),
         })
     }
 
@@ -17070,10 +17227,11 @@ impl DocumentView {
     /// Hold a `review.trackingOptions`
     /// answer to the record as the act left
     /// it (batch 46): every field the
-    /// command names — the exposed toggles
-    /// and marks, and the unexposed ink,
-    /// balloons, comment display, colours,
-    /// and move marks beside them, plus the
+    /// command names — the exposed toggles,
+    /// marks, colours, and move marks
+    /// (batch 47), and the unexposed ink,
+    /// balloons, and comment display beside
+    /// them, plus the
     /// document's own track-moves setting
     /// the command also reports — each
     /// describing the standing record, or
@@ -17265,6 +17423,125 @@ impl DocumentView {
             record_expected,
         )?;
         Ok(after.changed_lines)
+    }
+
+    /// Set one markup colour (batch 47),
+    /// verified as
+    /// [`Self::set_tracking_option`]
+    /// states: exactly that colour moves,
+    /// the answer is held to the whole
+    /// markup record, and the record beside
+    /// it stands. `None` restores the
+    /// automatic standing (by author;
+    /// automatic for the changed-lines
+    /// bar). A colour past `0xFF_FFFF`
+    /// refuses before any command runs —
+    /// it names no `RRGGBB` the engine
+    /// could store. The revisions repaint
+    /// in the colour at once through the
+    /// display record; no document edit and
+    /// no undo step stand, and a protected
+    /// document is no bar. The host saves
+    /// the record after the act (batch 42).
+    pub fn set_markup_colour(
+        &mut self,
+        target: MarkupColourTarget,
+        colour: Option<u32>,
+    ) -> Result<Option<u32>, String> {
+        if let Some(rgb) = colour
+            && rgb > 0xFF_FFFF
+        {
+            return Err(format!(
+                "{rgb:#X} is not a colour like #C00000 — nothing changed"
+            ));
+        }
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        match target {
+            MarkupColourTarget::Insertions => {
+                expected.insert_colour = colour;
+                record_expected.markup.insert_color = colour.map(rgb_engine);
+            }
+            MarkupColourTarget::Deletions => {
+                expected.delete_colour = colour;
+                record_expected.markup.delete_color = colour.map(rgb_engine);
+            }
+            MarkupColourTarget::ChangedLines => {
+                expected.changed_lines_colour = colour;
+                record_expected.markup.changed_lines_color = colour.map(rgb_engine);
+            }
+            MarkupColourTarget::MoveFrom => {
+                expected.move_from_colour = colour;
+                record_expected.markup.move_from_color = colour.map(rgb_engine);
+            }
+            MarkupColourTarget::MoveTo => {
+                expected.move_to_colour = colour;
+                record_expected.markup.move_to_color = colour.map(rgb_engine);
+            }
+        }
+        let mut params = serde_json::Map::new();
+        params.insert(
+            target.key().to_string(),
+            serde_json::json!(colour.map_or_else(
+                || target.automatic_key().to_string(),
+                |rgb| format!("{rgb:06X}")
+            )),
+        );
+        let after = self.set_tracking_option(
+            &format!("the {}", target.label().to_lowercase()),
+            serde_json::Value::Object(params),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.markup_colour(target))
+    }
+
+    /// Set how moved-from text is marked
+    /// (batch 47), verified as
+    /// [`Self::set_tracking_option`]
+    /// states. `Hidden` takes the
+    /// moved-away text out of the layout
+    /// with it, as the deletions mark does
+    /// for ordinary deletions — and only
+    /// for moved-away text: an ordinary
+    /// deletion follows its own mark.
+    pub fn set_move_from_mark(
+        &mut self,
+        choice: DeleteMarkChoice,
+    ) -> Result<DeleteMarkChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        expected.move_from_mark = choice;
+        record_expected.markup.move_from_mark = choice.engine();
+        let after = self.set_tracking_option(
+            "the moved-from mark",
+            serde_json::json!({ "moveFromMark": choice.key() }),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.move_from_mark)
+    }
+
+    /// Set how moved-to text is marked
+    /// (batch 47), verified as
+    /// [`Self::set_tracking_option`]
+    /// states. `None` stands it plain, in
+    /// no colour, as the engine states.
+    pub fn set_move_to_mark(
+        &mut self,
+        choice: InsertMarkChoice,
+    ) -> Result<InsertMarkChoice, String> {
+        let mut expected = self.options_state()?;
+        let mut record_expected = self.preferences_snapshot();
+        expected.move_to_mark = choice;
+        record_expected.markup.move_to_mark = choice.engine();
+        let after = self.set_tracking_option(
+            "the moved-to mark",
+            serde_json::json!({ "moveToMark": choice.key() }),
+            expected,
+            record_expected,
+        )?;
+        Ok(after.move_to_mark)
     }
 
     /// The Insert key (batch 44): switch
