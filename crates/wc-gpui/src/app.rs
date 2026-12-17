@@ -23157,16 +23157,22 @@ impl Render for Shell {
                     // checked; a custom or variant name
                     // the document carries matches no
                     // button. Reload re-reads as it now
-                    // stands. The rows stand at the
-                    // tighter gap, within and between
-                    // rows: at the wider one the
-                    // section style/width row
-                    // (batch 61) pushed Reload and
-                    // the footer past the window's
-                    // foot, as a row of their own did
-                    // for the section sides
-                    // (batch 60).
-                    let mut body = div().flex().flex_col().gap_1();
+                    // stands. The buttons stand as
+                    // compact chips in this panel
+                    // alone: at the shared entry
+                    // padding the section
+                    // style/width row (batch 61)
+                    // pushed Reload and the footer
+                    // past the window's foot, as a
+                    // row of their own did for the
+                    // section sides (batch 60).
+                    let entry = |selector: String,
+                                 label: String,
+                                 aria: String,
+                                 enabled: bool| {
+                        entry(selector, label, aria, enabled).px_2().py_0()
+                    };
+                    let mut body = div().flex().flex_col().gap_2();
                     match &panel.themes_state {
                         Some(Ok(state)) => {
                             let accent = match state.accent {
@@ -23182,7 +23188,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child("Apply a theme:"));
                             for (index, theme) in state.themes.iter().enumerate() {
                                 let current = *theme == state.current;
@@ -23226,7 +23232,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child("Theme colours:"));
                             for (index, choice) in
                                 state.choices.iter().enumerate()
@@ -23277,7 +23283,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child("Theme fonts:"));
                             for (index, choice) in
                                 state.choices.iter().enumerate()
@@ -23339,7 +23345,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child("Style set:"));
                             for (index, set) in
                                 state.style_sets.iter().enumerate()
@@ -23381,7 +23387,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child("Paragraph spacing:"));
                             for (index, preset) in
                                 state.spacing.iter().enumerate()
@@ -23435,7 +23441,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(format!(
                                     "Font sizes ({}):",
                                     state.font_size_standing
@@ -23498,7 +23504,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(format!(
                                     "Page colour ({standing}{picture_note}):"
                                 )));
@@ -23595,7 +23601,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(
                                     "Page borders (whole document):",
                                 ));
@@ -23678,7 +23684,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(format!(
                                     "Page borders (this section, {} of {}):",
                                     state.caret_section_index + 1,
@@ -23972,7 +23978,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(format!(
                                     "Page border style and width (this section, {} \
                                      of {}; {section_border_standing}):",
@@ -24204,7 +24210,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(format!(
                                     "Page border style and width (whole document; {border_standing}):"
                                 )));
@@ -24393,7 +24399,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child("Page border colour (whole document):"));
                             {
                                 let checked = state
@@ -24542,7 +24548,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child("Page border sides (whole document):"));
                             for (index, choice) in state.border_sides.iter().enumerate() {
                                 let label = if choice.standing {
@@ -24675,7 +24681,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(format!(
                                     "Watermark ({standing}):"
                                 )));
@@ -24767,7 +24773,7 @@ impl Render for Shell {
                                 .flex_row()
                                 .flex_wrap()
                                 .items_center()
-                                .gap_1()
+                                .gap_2()
                                 .child(div().child(
                                     "Watermark layout and colour:",
                                 ));
@@ -24870,7 +24876,7 @@ impl Render for Shell {
                             .flex_row()
                             .flex_wrap()
                             .items_center()
-                            .gap_1()
+                            .gap_2()
                             .child(
                                 entry(
                                     "themes-reload".to_string(),
