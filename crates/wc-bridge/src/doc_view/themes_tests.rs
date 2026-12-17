@@ -1966,8 +1966,21 @@ fn page_border_style_and_width_paint_on_every_section() {
         (box_.style.as_str(), box_.width, box_.effective_width),
         ("thick", 0.5, 1.5)
     );
+    // Through save/reopen, as an imported
+    // document arrives: hand-mutating the
+    // standing document would not bump the
+    // paint generation, so its cached scene
+    // would answer for the old page.
+    let thin_path = dir.join("page-border-thin-thick.docx");
+    thin_thick.save_to(&thin_path).unwrap();
+    let mut thin_reopened = DocumentView::open_path(&thin_path).unwrap();
+    let box_ = standing(&mut thin_reopened);
     assert_eq!(
-        sides(&mut thin_thick, 0, LineStroke::Solid, 1.5),
+        (box_.style.as_str(), box_.width, box_.effective_width),
+        ("thick", 0.5, 1.5)
+    );
+    assert_eq!(
+        sides(&mut thin_reopened, 0, LineStroke::Solid, 1.5),
         (true, true, true, true),
         "imported thin Thick paints at the floor, not as recorded"
     );
