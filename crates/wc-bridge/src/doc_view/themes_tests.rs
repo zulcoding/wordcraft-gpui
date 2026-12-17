@@ -532,6 +532,8 @@ fn design_choices_the_panel_does_not_offer_are_refused() {
     for rgb in [0x12_3ABC, 0xFF_FFFF, 0x100_0000] {
         let err = v.apply_page_border_color(Some(rgb)).unwrap_err();
         assert!(err.contains("nothing changed"), "{rgb:06X}: {err}");
+        let err = v.apply_page_border_color_section(Some(rgb)).unwrap_err();
+        assert!(err.contains("nothing changed"), "{rgb:06X}: {err}");
     }
     assert_eq!(v.themes().unwrap().page_borders, PageBordersStanding::None);
     assert_eq!(v.themes().unwrap().border_standing, None);
@@ -572,6 +574,11 @@ fn protected_document_refuses_design_acts() {
         v.apply_page_borders_section(true).unwrap_err(),
         v.apply_page_borders_section(false).unwrap_err(),
         v.apply_page_border_side_section("top").unwrap_err(),
+        v.apply_page_border_style_section("dashed").unwrap_err(),
+        v.apply_page_border_width_section(24).unwrap_err(),
+        v.apply_page_border_color_section(Some(0xC0_0000))
+            .unwrap_err(),
+        v.apply_page_border_color_section(None).unwrap_err(),
         v.apply_watermark(Some("DRAFT")).unwrap_err(),
         v.apply_watermark(None).unwrap_err(),
         v.apply_font_scale(2).unwrap_err(),
@@ -4617,6 +4624,597 @@ fn page_border_section_style_and_width_paint_on_the_caret_section_alone() {
     let revision = v.content_revision();
     let err = v.apply_page_border_style_section("wave").unwrap_err();
     assert!(err.contains("protected"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the protected refusal keeps the seeded redo");
+    v.session.doc.settings.protection = None;
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, Some(0xE2_EFDA));
+}
+
+#[test]
+fn page_border_section_colour_paints_on_the_caret_section_alone() {
+    // Batch 62 (engine `design.pageBorders`
+    // colour form with `applyTo: "section"`):
+    // the caret section's box takes an
+    // offered colour or automatic, the
+    // colour alone moving where the style
+    // and width stand offered on that
+    // section — and the consumer is the
+    // page: the scene lines at the 24 pt
+    // inset stand in the colour on that
+    // section's pages alone, the other
+    // section's record standing exactly
+    // beside it. Automatic records no
+    // colour, distinct from a recorded
+    // black painting the same line.
+    use crate::page_scene::LineStroke;
+    use wordcraft_engine::doc::props::{Border, BorderStyle, Borders, Rgb};
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(2, 2);
+    let selection = v.paragraph_selection_bytes();
+    assert_eq!(v.session.doc.sections().len(), 2);
+    // The four sides as they paint on a
+    // page: lines at the 24 pt inset, in
+    // this stroke at this width in this
+    // colour — bound to each side's own
+    // span (the batch 57 oracle), so a box
+    // painting on the wrong section, or in
+    // the old colour, cannot pass.
+    let sides = |v: &mut DocumentView, page: usize, stroke: LineStroke, width: f32, rgb: u32| {
+        let (page_w, page_h) = v.page_size(page);
+        let scene = v.scene(page).expect("page scene");
+        let tol = 2.0 + width / 2.0;
+        let painted = |line: &crate::page_scene::LineSeg| {
+            line.stroke == stroke
+                && (line.width - width).abs() < 0.01
+                && ((u32::from(line.color.r) << 16)
+                    | (u32::from(line.color.g) << 8)
+                    | u32::from(line.color.b))
+                    == rgb
+        };
+        let vertical = |x: f32| {
+            scene.lines().any(|line| {
+                painted(line)
+                    && (line.x0 - x).abs() < tol
+                    && (line.x1 - x).abs() < tol
+                    && (line.y0.min(line.y1) - 24.0).abs() < tol
+                    && (line.y0.max(line.y1) - (page_h - 24.0)).abs() < tol
+            })
+        };
+        let horizontal = |y: f32| {
+            scene.lines().any(|line| {
+                painted(line)
+                    && (line.y0 - y).abs() < tol
+                    && (line.y1 - y).abs() < tol
+                    && (line.x0.min(line.x1) - 24.0).abs() < tol
+                    && (line.x0.max(line.x1) - (page_w - 24.0)).abs() < tol
+            })
+        };
+        (
+            vertical(24.0),
+            vertical(page_w - 24.0),
+            horizontal(24.0),
+            horizontal(page_h - 24.0),
+        )
+    };
+    let section_box = |v: &mut DocumentView| {
+        v.themes()
+            .unwrap()
+            .section_border_standing
+            .expect("box stands")
+    };
+    let state = v.themes().unwrap();
+    assert_eq!(state.section_border_standing, None);
+    assert_eq!(
+        (state.caret_section_index, state.caret_section_count),
+        (0, 2)
+    );
+
+    // A colour with no border on this
+    // section applies its box whole,
+    // Single at 1 pt in the colour; the
+    // document stands mixed and the second
+    // section paints nothing.
+    assert!(v.apply_page_border_color_section(Some(0x2E_75B6)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("single", 1.0, Some(0x2E_75B6), 24.0)
+    );
+    assert!(box_.visible);
+    let state = v.themes().unwrap();
+    assert_eq!(state.section_borders, PageBordersStanding::Uniform);
+    assert_eq!(state.page_borders, PageBordersStanding::Mixed);
+    assert_eq!(
+        state.border_standing, None,
+        "no uniform box stands across every section to claim"
+    );
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, None);
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Solid, 1.0, 0x2E_75B6),
+        (true, true, true, true),
+        "the blue box paints on the caret section's page"
+    );
+    assert_eq!(
+        sides(&mut v, 1, LineStroke::Solid, 1.0, 0x2E_75B6),
+        (false, false, false, false),
+        "no blue line paints on the other section's page"
+    );
+
+    // Section style and width acts keep
+    // the recorded colour beside them; a
+    // colour act then moves alone on this
+    // section, the dashed 3 pt standing
+    // beside red, the other section still
+    // unmoved.
+    assert!(v.apply_page_border_style_section("dashed").unwrap());
+    assert!(v.apply_page_border_width_section(24).unwrap());
+    assert_eq!(section_box(&mut v).color, Some(0x2E_75B6));
+    assert!(v.apply_page_border_color_section(Some(0xC0_0000)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, Some(0xC0_0000))
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+        (true, true, true, true)
+    );
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, None);
+
+    // The caret in the second section: a
+    // colour there lays its box whole in
+    // green without moving the first
+    // section's record exactly, and each
+    // page paints its own section's
+    // colour alone.
+    let first = v.session.doc.sections()[0].1.page_borders;
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(
+        (
+            v.themes().unwrap().caret_section_index,
+            v.themes().unwrap().caret_section_count
+        ),
+        (1, 2)
+    );
+    assert_eq!(v.themes().unwrap().section_border_standing, None);
+    assert!(v.apply_page_border_color_section(Some(0x1A_7F37)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("single", 1.0, Some(0x1A_7F37))
+    );
+    assert_eq!(
+        v.session.doc.sections()[0].1.page_borders,
+        first,
+        "the first section's record stands exactly"
+    );
+    assert_eq!(
+        sides(&mut v, 1, LineStroke::Solid, 1.0, 0x1A_7F37),
+        (true, true, true, true),
+        "the green box paints on the second section's page"
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+        (true, true, true, true),
+        "the first section still paints its red dashed 3 pt box"
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Solid, 1.0, 0x1A_7F37),
+        (false, false, false, false),
+        "no green line paints on the first section's page"
+    );
+
+    // Standing whole on this section is a
+    // no-op keeping redo.
+    assert!(v.apply_page_border_color_section(Some(0x70_30A0)).unwrap());
+    v.undo().unwrap();
+    assert_eq!(section_box(&mut v).color, Some(0x1A_7F37));
+    assert!(!v.apply_page_border_color_section(Some(0x1A_7F37)).unwrap());
+    assert!(v.can_redo(), "standing section colour keeps redo");
+    v.redo().unwrap();
+    assert_eq!(section_box(&mut v).color, Some(0x70_30A0));
+    assert!(v.apply_page_border_color_section(Some(0x1A_7F37)).unwrap());
+
+    // Save/reopen: the per-section colours
+    // are document state, standing and
+    // painting section by section.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch62-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page-border-section-colour.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    assert_eq!(
+        sides(&mut reopened, 0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+        (true, true, true, true),
+        "the reopened first section paints red dashed at 3 pt"
+    );
+    assert_eq!(
+        sides(&mut reopened, 1, LineStroke::Solid, 1.0, 0x1A_7F37),
+        (true, true, true, true),
+        "the reopened second section paints green at 1 pt"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Automatic on this section clears its
+    // recorded colour alone; the other
+    // section's red stands. A recorded
+    // black there paints the same line but
+    // stands as its own record — picking
+    // either over the other is a real act.
+    v.nav("caret.docStart", false).unwrap();
+    assert!(v.apply_page_border_color_section(None).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, None)
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::BorderDashed, 3.0, 0x00_0000),
+        (true, true, true, true),
+        "automatic paints black on this section"
+    );
+    assert!(!v.apply_page_border_color_section(None).unwrap());
+    assert!(v.apply_page_border_color_section(Some(0x00_0000)).unwrap());
+    assert_eq!(section_box(&mut v).color, Some(0x00_0000));
+    assert!(!v.apply_page_border_color_section(Some(0x00_0000)).unwrap());
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(
+        section_box(&mut v).color,
+        Some(0x1A_7F37),
+        "the other section's colour stands beside automatic and black"
+    );
+    // Automatic and recorded black stay
+    // distinct records per section through
+    // save and reopen (Dot PR #79 P3):
+    // both paint black, so only the
+    // reopened records can tell a
+    // writer/reader that collapses them
+    // on one section from one that keeps
+    // automatic automatic there beside a
+    // recorded black on the other.
+    v.nav("caret.docStart", false).unwrap();
+    assert!(v.apply_page_border_color_section(None).unwrap());
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(v.apply_page_border_color_section(Some(0x00_0000)).unwrap());
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch62-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page-border-section-automatic-black.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    reopened.nav("caret.docStart", false).unwrap();
+    let box_ = section_box(&mut reopened);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("dashed", 3.0, None),
+        "automatic reopens with no colour recorded on the first section"
+    );
+    assert_eq!(
+        sides(&mut reopened, 0, LineStroke::BorderDashed, 3.0, 0x00_0000),
+        (true, true, true, true),
+        "reopened automatic paints black on the first section"
+    );
+    reopened.nav("caret.docEnd", false).unwrap();
+    let box_ = section_box(&mut reopened);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("single", 1.0, Some(0x00_0000)),
+        "recorded black reopens recorded on the second section, not automatic"
+    );
+    assert_eq!(
+        sides(&mut reopened, 1, LineStroke::Solid, 1.0, 0x00_0000),
+        (true, true, true, true),
+        "reopened black paints black on the second section"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(v.apply_page_border_color_section(Some(0x1A_7F37)).unwrap());
+    v.nav("caret.docStart", false).unwrap();
+    assert!(v.apply_page_border_color_section(Some(0xC0_0000)).unwrap());
+
+    // A colour the panel does not offer
+    // refuses with nothing changed,
+    // however plausible — the engine alone
+    // would record any RRGGBB.
+    let revision = v.content_revision();
+    for rgb in [0x12_3ABC, 0xFF_FFFF, 0x100_0000] {
+        let err = v.apply_page_border_color_section(Some(rgb)).unwrap_err();
+        assert!(err.contains("not a page border colour"), "{rgb:#x}: {err}");
+        assert!(err.contains("nothing changed"), "{rgb:#x}: {err}");
+    }
+    assert_eq!(v.content_revision(), revision);
+    assert_eq!(section_box(&mut v).color, Some(0xC0_0000));
+
+    // A per-side record on the caret
+    // section stands no uniform box there,
+    // and a colour act replaces that
+    // section's record whole in Single at
+    // 1 pt in the picked colour, as the
+    // row states — the other section
+    // unmoved.
+    let second = v.session.doc.sections()[1].1.page_borders;
+    assert!(v.apply_page_border_side_section("bottom").unwrap());
+    let state = v.themes().unwrap();
+    assert_eq!(state.section_borders, PageBordersStanding::Sides);
+    assert_eq!(state.section_border_standing, None);
+    assert!(v.apply_page_border_color_section(Some(0x2E_75B6)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("single", 1.0, Some(0x2E_75B6)),
+        "the per-side record is replaced whole on this section"
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Solid, 1.0, 0x2E_75B6),
+        (true, true, true, true)
+    );
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, second);
+
+    // Inner borders on the caret section
+    // are replaced whole the same way; a
+    // compound imported box there at an
+    // unoffered width falls back to Single
+    // at 1 pt in the picked colour; an
+    // offered style beside an unoffered
+    // width keeps the style, falls back to
+    // 1 pt alone; a recorded line that
+    // paints nothing checks no colour and
+    // is replaced whole; a Thick box under
+    // its painted floor keeps Thick, laid
+    // at 1.5 pt in the picked colour.
+    let end = v.session.doc.sections()[0].0;
+    let line = Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: None,
+        space: 24.0,
+    };
+    v.session.doc.section_mut(end).page_borders = Some(Borders {
+        between: Some(line),
+        ..Borders::box_(line)
+    });
+    assert_eq!(v.themes().unwrap().section_border_standing, None);
+    assert!(v.apply_page_border_color_section(Some(0x70_30A0)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color),
+        ("single", 1.0, Some(0x70_30A0))
+    );
+    v.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::ThinThickSmallGap,
+        width: 1.3,
+        color: Some(Rgb(0x12, 0x3A, 0xBC)),
+        space: 10.0,
+    }));
+    assert_eq!(section_box(&mut v).color, Some(0x12_3ABC));
+    assert!(v.apply_page_border_color_section(Some(0x1A_7F37)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("single", 1.0, Some(0x1A_7F37), 24.0)
+    );
+    v.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::Dashed,
+        width: 1.3,
+        color: Some(Rgb(0x2E, 0x75, 0xB6)),
+        space: 10.0,
+    }));
+    assert!(v.apply_page_border_color_section(Some(0xC0_0000)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("dashed", 1.0, Some(0xC0_0000), 24.0)
+    );
+    v.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::None,
+        width: 1.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 24.0,
+    }));
+    assert!(!section_box(&mut v).visible);
+    assert!(v.apply_page_border_color_section(Some(0x2E_75B6)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.color, box_.visible),
+        ("single", Some(0x2E_75B6), true)
+    );
+    v.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::Thick,
+        width: 0.5,
+        color: None,
+        space: 24.0,
+    }));
+    assert!(v.apply_page_border_color_section(Some(0xC0_0000)).unwrap());
+    let box_ = section_box(&mut v);
+    assert_eq!(
+        (
+            box_.style.as_str(),
+            box_.width,
+            box_.effective_width,
+            box_.color
+        ),
+        ("thick", 1.5, 1.5, Some(0xC0_0000))
+    );
+    assert_eq!(
+        sides(&mut v, 0, LineStroke::Solid, 1.5, 0xC0_0000),
+        (true, true, true, true),
+        "red thick lines paint at the floor on this section"
+    );
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, second);
+
+    // A checked colour re-clicked
+    // preserves the imported box whole
+    // (batch 62, as the checked style and
+    // width do since Dot PR #78 P2): a
+    // dashed 2 pt red box at a 10 pt inset
+    // on this section stands checked for
+    // Red, and clicking Red must not
+    // canonicalize its unoffered width or
+    // inset; automatic checked preserves
+    // its box the same way. Each is a
+    // no-op keeping a seeded redo, record
+    // exact. The whole-document colour
+    // chips preserve theirs the same way.
+    let imported = Borders::box_(Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 10.0,
+    });
+    v.session.doc.section_mut(end).page_borders = Some(imported);
+    assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the checked re-click");
+    let revision = v.content_revision();
+    assert!(
+        !v.apply_page_border_color_section(Some(0xC0_0000)).unwrap(),
+        "the checked colour re-clicked is a no-op"
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the checked re-click keeps the seeded redo");
+    assert_eq!(
+        v.session.doc.sections()[0].1.page_borders,
+        Some(imported),
+        "the imported width and inset stand exactly"
+    );
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, Some(0xDE_EAF6));
+    let automatic = Borders::box_(Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: None,
+        space: 10.0,
+    });
+    v.session.doc.section_mut(end).page_borders = Some(automatic);
+    assert!(!v.apply_page_border_color_section(None).unwrap());
+    assert_eq!(v.session.doc.sections()[0].1.page_borders, Some(automatic));
+    let end2 = v.session.doc.sections()[1].0;
+    v.session.doc.section_mut(end).page_borders = Some(imported);
+    v.session.doc.section_mut(end2).page_borders = Some(imported);
+    assert!(!v.apply_page_border_color(Some(0xC0_0000)).unwrap());
+    assert_eq!(v.session.doc.sections()[0].1.page_borders, Some(imported));
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, Some(imported));
+    v.session.doc.section_mut(end).page_borders = Some(automatic);
+    v.session.doc.section_mut(end2).page_borders = Some(automatic);
+    assert!(!v.apply_page_border_color(None).unwrap());
+    assert_eq!(v.session.doc.sections()[0].1.page_borders, Some(automatic));
+    assert_eq!(v.session.doc.sections()[1].1.page_borders, Some(automatic));
+
+    // A standing section colour is a
+    // no-op even where another section
+    // carries an unchanged non-finite
+    // record — a dispatched no-op would
+    // consume the seeded redo as a
+    // spurious edit — and a real colour
+    // act beside the NaN record moves the
+    // caret section alone, the hostile
+    // record unmoved bit for bit.
+    let mut hostile = view("Front section.\nBody section.");
+    hostile.nav("caret.paraDown", false).unwrap();
+    hostile
+        .run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    hostile.nav("caret.docStart", false).unwrap();
+    assert!(
+        hostile
+            .apply_page_border_color_section(Some(0xC0_0000))
+            .unwrap()
+    );
+    let end = hostile.session.doc.sections()[1].0;
+    hostile.session.doc.section_mut(end).page_borders = Some(Borders::box_(Border {
+        style: BorderStyle::Single,
+        width: f32::NAN,
+        color: None,
+        space: 24.0,
+    }));
+    assert!(hostile.apply_page_color(Some(0xFF_F2CC)).unwrap());
+    hostile.undo().unwrap();
+    assert!(hostile.can_redo(), "redo seeded beside the NaN record");
+    let revision = hostile.content_revision();
+    assert!(
+        !hostile
+            .apply_page_border_color_section(Some(0xC0_0000))
+            .unwrap(),
+        "the standing colour on this section is a no-op"
+    );
+    assert_eq!(hostile.content_revision(), revision);
+    assert!(hostile.can_redo(), "the no-op keeps the seeded redo");
+    assert!(
+        hostile
+            .apply_page_border_color_section(Some(0x2E_75B6))
+            .unwrap()
+    );
+    let record = hostile.session.doc.sections()[1]
+        .1
+        .page_borders
+        .expect("record stands");
+    assert_eq!(
+        record.top.map(|line| line.width.to_bits()),
+        Some(f32::NAN.to_bits()),
+        "the other section's NaN record stands bit for bit"
+    );
+    assert_eq!(
+        sides(&mut hostile, 0, LineStroke::Solid, 1.0, 0x2E_75B6),
+        (true, true, true, true)
+    );
+
+    // A caret in a header the two sections
+    // share, on the second section's page,
+    // colours the second section alone.
+    let mut headed = view("Front section.\nBody section.");
+    headed.nav("caret.paraDown", false).unwrap();
+    headed
+        .run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    headed.nav("caret.docStart", false).unwrap();
+    headed.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    headed.insert_text("Shared head").unwrap();
+    headed.close_header_footer().unwrap();
+    headed.nav("caret.docEnd", false).unwrap();
+    headed.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(
+        (
+            headed.themes().unwrap().caret_section_index,
+            headed.themes().unwrap().caret_section_count
+        ),
+        (1, 2)
+    );
+    assert!(
+        headed
+            .apply_page_border_color_section(Some(0xC0_0000))
+            .unwrap()
+    );
+    assert_eq!(headed.session.doc.sections()[0].1.page_borders, None);
+    assert_eq!(
+        sides(&mut headed, 1, LineStroke::Solid, 1.0, 0xC0_0000),
+        (true, true, true, true)
+    );
+    assert_eq!(
+        sides(&mut headed, 0, LineStroke::Solid, 1.0, 0xC0_0000),
+        (false, false, false, false)
+    );
+
+    // A protected document refuses a
+    // section colour and automatic alike
+    // with nothing changed — over a seeded
+    // redo entry, which the refusal keeps
+    // standing and reappliable.
+    assert!(v.apply_page_color(Some(0xE2_EFDA)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the protected refusal");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let revision = v.content_revision();
+    for err in [
+        v.apply_page_border_color_section(Some(0xC0_0000))
+            .unwrap_err(),
+        v.apply_page_border_color_section(None).unwrap_err(),
+    ] {
+        assert!(err.contains("protected"), "{err}");
+    }
     assert_eq!(v.content_revision(), revision);
     assert!(v.can_redo(), "the protected refusal keeps the seeded redo");
     v.session.doc.settings.protection = None;

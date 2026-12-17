@@ -336,13 +336,23 @@ stands at the click.
   colour the panel does not offer
   refuses with nothing changed. The
   standing whole is a no-op keeping
-  redo; each real act is one undo step,
-  and the scene lines at the inset
-  stand in the colour on every
-  section's page (pinned localized,
-  all four sides). Colour survives
-  save to `.docx` and reopen, pinned
-  by test.
+  redo, and a checked colour
+  re-clicked preserves an imported box
+  whole — its unoffered style, width,
+  or inset beside the checked colour
+  stands exactly, never silently
+  canonicalized (batch 62, as the
+  checked style and width do since
+  Dot PR #78 P2); each real act is one
+  undo step, and the scene lines at
+  the inset stand in the colour on
+  every section's page (pinned
+  localized, all four sides). Colour
+  survives save to `.docx` and reopen,
+  pinned by test. The colour chips
+  stand in the style/width row itself
+  from batch 62, so the section colour
+  row fits the window.
 - **Page border sides** (batch 58):
   Top, Left, Bottom, and Right, whole
   document, checked where that side
@@ -444,9 +454,8 @@ stands at the click.
   Per-section records survive save
   to `.docx` and reopen, pinned by
   test. Style and width on this
-  section followed in batch 61;
-  colour remains a whole-document
-  act, as its row states.
+  section followed in batch 61, and
+  colour on this section in batch 62.
 - **Page border sides on this
   section** (batch 60): Top, Left,
   Bottom, and Right on the caret's
@@ -500,9 +509,8 @@ stands at the click.
   Per-section sides survive save to
   `.docx` and reopen, pinned by
   test. Style and width on this
-  section followed in batch 61;
-  colour remains a whole-document
-  act, as its row states.
+  section followed in batch 61, and
+  colour on this section in batch 62.
 - **Page border style and width on
   this section** (batch 61): Single,
   Double, Dotted, Dashed, Thick,
@@ -569,10 +577,10 @@ stands at the click.
   both sections' pages). Per-section
   style and width survive save to
   `.docx` and reopen, pinned by test.
-  Colour remains a whole-document act,
-  as its row states; a recorded colour
-  on the caret section stands beside a
-  style or width act there. The themes
+  A recorded colour on the caret
+  section stands beside a style or
+  width act there; colour on this
+  section followed in batch 62. The themes
   buttons stand as compact chips from
   this batch, and the panel footer
   states its limits more shortly, so
@@ -580,6 +588,63 @@ stands at the click.
   window with Reload and the footer
   painted (CI dispatch failures at the
   first heads, fixed at the next).
+- **Page border colour on this
+  section** (batch 62): Automatic, or
+  Black `#000000`, Gray `#808080`, Blue
+  `#2E75B6`, Red `#C00000`, Green
+  `#1A7F37`, or Purple `#7030A0`, on
+  the caret's section alone, the row
+  stating which section of how many —
+  the chips in the section
+  style/width row itself, beside the
+  styles and widths, so Reload and the
+  footer stay painted. Checked where
+  that colour stands on a visible
+  uniform box on that section;
+  automatic records no colour there,
+  distinct from a recorded black
+  painting the same line, and picking
+  either over the other on that section
+  is a real act. A colour act moves
+  the colour alone where the standing
+  style and width on that section are
+  offered (a Thick box under its floor
+  laid at 1.5 pt); a standing style or
+  width there the panel does not offer
+  falls back to Single or 1 pt alone,
+  the offered field beside it kept, and
+  with no border, a per-side or inner
+  record on that section, the act
+  applies that section's box whole in
+  Single at 1 pt in the picked colour,
+  as the row states. An imported
+  colour outside the palette on that
+  section stands in the row's own words
+  and matches no button, and a recorded
+  line that paints nothing there checks
+  neither automatic nor a colour. Every
+  other section's record stands exactly
+  as it stood, bit for bit — a mixed
+  document, or a differing, inner, or
+  imported record beside the caret
+  section, never refuses a colour act
+  that does not move it. A colour the
+  panel does not offer refuses with
+  nothing changed. The standing whole
+  on that section is a no-op keeping
+  redo — judged bit for bit before
+  dispatch, as the section box act is,
+  and a checked colour re-clicked
+  preserves an imported box there
+  whole — a refusal keeps a seeded
+  redo entry standing and reappliable,
+  each real act is one undo step, and
+  the scene lines at the inset stand in
+  the colour on that section's pages
+  alone (pinned localized, presence and
+  absence on both sections' pages).
+  Per-section colour survives save to
+  `.docx` and reopen, pinned by test.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -656,7 +721,14 @@ stands at the click.
   (the sample carries one section),
   themes panel open with this section
   (1 of 1) Dashed and 3 pt checked in
-  the section style/width row
+  the section style/width row;
+  `WC_DEMO_BATCH62=1` scripts the page
+  border box dashed at 3 pt in red on
+  the caret's section alone (the sample
+  carries one section), themes panel
+  open with this section (1 of 1)
+  Dashed, 3 pt, and Red checked in the
+  section style/width/colour row
   (fixture-only harness, same guards
   as every demo flag).
 
@@ -680,11 +752,11 @@ stands at the click.
   beside the others' line, for the whole
   document, and the standard box or none,
   each side toggling beside the others'
-  line, and the offered styles and
-  widths for the caret's section alone,
-  not a per-section colour picker, a
-  custom colour, or a distance from the
-  edge, and the
+  line, and the offered styles, widths,
+  and colours (or automatic) for the
+  caret's section alone, not a custom
+  colour or a distance from the edge,
+  and the
   watermark the
   gallery texts
   or Remove with the layout and four colours
