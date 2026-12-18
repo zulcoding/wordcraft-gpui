@@ -38520,6 +38520,13 @@ mod tests {
                 )
             })
         };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-f");
         cx.simulate_keystrokes("s t u d i o");
         cx.run_until_parked();
