@@ -15909,22 +15909,25 @@ impl Shell {
         // close panels (losing drafts), move the
         // caret, or arm a drag. Shift extends.
         if ev.modifiers.control || ev.modifiers.alt || ev.modifiers.platform {
-            // GPUI focus-on-click already moved focus
-            // to the root; hand it back to the open
-            // panel/find bar so typing stays there.
-            if self.comments_panel.is_some() {
-                window.focus(&self.comments_focus, cx);
-            } else if self.links_panel.is_some() {
-                window.focus(&self.links_focus, cx);
-            } else if self.picture_panel.is_some() {
-                window.focus(&self.picture_focus, cx);
-            } else if self.page_setup_panel.is_some() {
-                window.focus(&self.page_setup_focus, cx);
-            } else if self.changes_panel.is_some() {
-                window.focus(&self.changes_focus, cx);
-            } else if self.find_bar.is_some() {
-                window.focus(&self.find_focus, cx);
-            }
+            // GPUI focus-on-click moves focus to the
+            // root after this handler; hand it back
+            // to the open panel/find bar at the end
+            // of the effect cycle so typing stays.
+            cx.defer_in(window, |s, window, cx| {
+                if s.comments_panel.is_some() {
+                    window.focus(&s.comments_focus, cx);
+                } else if s.links_panel.is_some() {
+                    window.focus(&s.links_focus, cx);
+                } else if s.picture_panel.is_some() {
+                    window.focus(&s.picture_focus, cx);
+                } else if s.page_setup_panel.is_some() {
+                    window.focus(&s.page_setup_focus, cx);
+                } else if s.changes_panel.is_some() {
+                    window.focus(&s.changes_focus, cx);
+                } else if s.find_bar.is_some() {
+                    window.focus(&s.find_focus, cx);
+                }
+            });
             return;
         }
         window.focus(&self.focus, cx);
