@@ -39839,10 +39839,7 @@ mod tests {
         cx.run_until_parked();
         view.update(cx, |shell, cx| {
             let panel = shell.links_panel.as_mut().unwrap();
-            assert_eq!(
-                panel.address.text, "native glyphs",
-                "index subentry joins"
-            );
+            assert_eq!(panel.address.text, "native glyphs", "index subentry joins");
             panel.field = LinksField::Name;
             cx.notify();
         });
