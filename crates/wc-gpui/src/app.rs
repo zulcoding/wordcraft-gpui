@@ -7032,6 +7032,10 @@ struct Shell {
     save_as_prompts: usize,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
+    /// Focus before a modified press (batch 143):
+    /// restored after release so a rejected
+    /// modified click changes no keyboard routing.
+    modified_press_focus: Option<(FocusHandle, bool)>,
     caret_on: Rc<Cell<bool>>,
     zoom: f32,
     fit: bool,
@@ -7436,6 +7440,7 @@ impl Shell {
             save_as_prompts: 0,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
+            modified_press_focus: None,
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
@@ -30660,12 +30665,39 @@ LinksMode::AutoCorrect => {
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                 s.on_key_down(ev, window, cx)
             }))
+            // Batch 143: capture focus before a
+            // modified press anywhere; GPUI
+            // focus-on-click and container mouse-up
+            // handlers would otherwise move it even
+            // though the click itself is rejected.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|s, ev: &MouseDownEvent, window, cx| {
+                    let m = ev.modifiers;
+                    let modified = m.control || m.alt || m.platform || m.shift;
+                    s.modified_press_focus =
+                        window.focused(cx).map(|handle| (handle, modified));
+                }),
+            )
             // Mouse-up at the root: releasing over the toolbar
             // or banner ends the drag too, not only releasing
             // over the canvas (Dot PR #26 P2).
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|s, _: &MouseUpEvent, _, _| s.on_mouse_up()),
+                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                    s.on_mouse_up();
+                    let m = ev.modifiers;
+                    let release_modified =
+                        m.control || m.alt || m.platform || m.shift;
+                    if let Some((previous, press_modified)) =
+                        s.modified_press_focus.take()
+                        && (press_modified || release_modified)
+                    {
+                        cx.defer_in(window, move |_, window, cx| {
+                            window.focus(&previous, cx);
+                        });
+                    }
+                }),
             )
             .child(
                 div()
@@ -30691,8 +30723,11 @@ LinksMode::AutoCorrect => {
                     // after mouse-up and win.
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|s, _: &MouseUpEvent, window, cx| {
-                            window.focus(&s.focus, cx);
+                        cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                            let m = ev.modifiers;
+                            if !m.control && !m.alt && !m.platform && !m.shift {
+                                window.focus(&s.focus, cx);
+                            }
                         }),
                     )
                     .child(button("Open").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.open_dialog(cx) } })))
@@ -31162,8 +31197,11 @@ LinksMode::AutoCorrect => {
                 div()
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|s, _: &MouseUpEvent, window, cx| {
-                            window.focus(&s.focus, cx);
+                        cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                            let m = ev.modifiers;
+                            if !m.control && !m.alt && !m.platform && !m.shift {
+                                window.focus(&s.focus, cx);
+                            }
                         }),
                     )
                     .flex()
@@ -31207,8 +31245,11 @@ LinksMode::AutoCorrect => {
                 div()
                     .on_mouse_up(
                         MouseButton::Left,
-                        cx.listener(|s, _: &MouseUpEvent, window, cx| {
-                            window.focus(&s.focus, cx);
+                        cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                            let m = ev.modifiers;
+                            if !m.control && !m.alt && !m.platform && !m.shift {
+                                window.focus(&s.focus, cx);
+                            }
                         }),
                     )
                     .flex()
@@ -42900,6 +42941,96 @@ mod tests {
         );
         cx.run_until_parked();
         assert_eq!(state(cx), before, "modified Page setup click opens nothing");
+        // Dot PR #161 P2: exact prior focus stands
+        // across a rejected modified click — toolbar
+        // control focused via F6, then Find focused.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        let toolbar_focus = cx
+            .update(|window, cx| window.focused(cx))
+            .expect("toolbar control focused");
+        assert!(
+            !cx.update(|window, _| doc_focus.is_focused(window)),
+            "F6 left the document"
+        );
+        cx.simulate_click(
+            bold.center(),
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| toolbar_focus.is_focused(window)),
+            "Ctrl+click Bold keeps exact toolbar focus"
+        );
+        assert_eq!(state(cx), before, "Ctrl+click Bold toggles nothing");
+        cx.simulate_mouse_down(
+            bold.center(),
+            MouseButton::Left,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        cx.simulate_mouse_up(bold.center(), MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| toolbar_focus.is_focused(window)),
+            "Ctrl press, plain release keeps exact toolbar focus"
+        );
+        cx.simulate_mouse_down(bold.center(), MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(
+            bold.center(),
+            MouseButton::Left,
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| toolbar_focus.is_focused(window)),
+            "plain press, Shift release keeps exact toolbar focus"
+        );
+        assert_eq!(state(cx), before, "focus mixes toggle nothing");
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        let find_focus = view.read_with(cx, |shell, _| shell.find_focus.clone());
+        assert!(
+            cx.update(|window, _| find_focus.is_focused(window)),
+            "find bar focused"
+        );
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        cx.simulate_click(
+            bold.center(),
+            gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| find_focus.is_focused(window)),
+            "Alt+click Bold keeps exact find focus"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_some(), "find bar stays open");
+        });
+        assert_eq!(state(cx), before, "Alt+click Bold toggles nothing");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        let page_setup = cx
+            .debug_bounds("toolbar-Page setup")
+            .expect("Page setup painted");
+
         // Plain clicks still act.
         cx.simulate_click(bold.center(), gpui::Modifiers::default());
         cx.run_until_parked();
