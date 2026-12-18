@@ -40513,14 +40513,11 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        // Click the canvas: document takes focus,
-        // panel stays open.
-        let press = view.read_with(cx, |shell, _| {
-            let origin = shell.page_origin(0).expect("canvas painted");
-            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
-            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
-        });
-        cx.simulate_click(press, gpui::Modifiers::default());
+        // Toolbar mouse-up refocuses the document
+        // while the panel stays open (batch 23);
+        // a canvas click would close it instead.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
         cx.run_until_parked();
         let revision = view.read_with(cx, |shell, _| {
             assert!(shell.links_panel.is_some(), "panel stays open");
