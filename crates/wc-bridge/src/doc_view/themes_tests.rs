@@ -5388,15 +5388,16 @@ fn page_border_section_distance_paints_at_the_inset_on_the_caret_section_alone()
     );
     let mut expected = section_before.clone();
     if let Some(borders) = &mut expected.page_borders {
-        for side in [
+        for line in [
             &mut borders.top,
             &mut borders.left,
             &mut borders.bottom,
             &mut borders.right,
-        ] {
-            if let Some(line) = side {
-                line.space = 12.0;
-            }
+        ]
+        .into_iter()
+        .flatten()
+        {
+            line.space = 12.0;
         }
     }
     assert_eq!(

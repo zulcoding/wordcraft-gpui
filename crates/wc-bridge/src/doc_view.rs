@@ -16600,15 +16600,16 @@ impl DocumentView {
             return Some("the caret section does not stand — reload the panel".to_string());
         };
         if let Some(borders) = &mut expected.page_borders {
-            for side in [
+            for line in [
                 &mut borders.top,
                 &mut borders.left,
                 &mut borders.bottom,
                 &mut borders.right,
-            ] {
-                if let Some(line) = side {
-                    line.space = 24.0;
-                }
+            ]
+            .into_iter()
+            .flatten()
+            {
+                line.space = 24.0;
             }
         }
         if !Self::section_page_setup_clean(&expected) {
@@ -18495,15 +18496,16 @@ impl DocumentView {
             .map(|(_, section)| (*section).clone())
             .ok_or_else(|| "the caret section does not stand — reload the panel".to_string())?;
         if let Some(borders) = &mut expected.page_borders {
-            for side in [
+            for line in [
                 &mut borders.top,
                 &mut borders.left,
                 &mut borders.bottom,
                 &mut borders.right,
-            ] {
-                if let Some(line) = side {
-                    line.space = pt as f32;
-                }
+            ]
+            .into_iter()
+            .flatten()
+            {
+                line.space = pt as f32;
             }
         }
         if !Self::section_page_setup_clean(&expected) {
