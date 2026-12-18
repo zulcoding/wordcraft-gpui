@@ -40290,6 +40290,8 @@ mod tests {
         };
         exercise(cx, "comments", &comments_state, &held);
 
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-k");
         cx.run_until_parked();
         view.update(cx, |shell, cx| {
