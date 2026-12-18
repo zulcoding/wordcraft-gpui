@@ -8234,6 +8234,9 @@ impl Shell {
             match ks.key.as_str() {
                 "s" if extend && !ev.is_held => self.save_as_dialog(cx),
                 "s" if !extend && !ev.is_held => self.save(cx),
+                // Plain Ctrl+Z/Y is document
+                // undo/redo by design, not field
+                // undo; it can stale the pin.
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8293,6 +8296,15 @@ impl Shell {
                 return;
             }
             "enter" => {
+                // Modified Enter is not a submit
+                // either (Dot PR #155): Alt+Enter
+                // routed here by key name would
+                // commit the unapplied field.
+                // Plain Enter only, focused or not.
+                if ks.modifiers.alt || extend {
+                    cx.notify();
+                    return;
+                }
                 // A held Enter's repeats are not new
                 // deliberate submits (batch 102, as in
                 // the comments, links, and find panels,
@@ -8381,6 +8393,9 @@ impl Shell {
             match ks.key.as_str() {
                 "s" if extend && !ev.is_held => self.save_as_dialog(cx),
                 "s" if !extend && !ev.is_held => self.save(cx),
+                // Plain Ctrl+Z/Y is document
+                // undo/redo by design, not field
+                // undo; it can stale the pin.
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8451,6 +8466,15 @@ impl Shell {
                 return;
             }
             "enter" => {
+                // Modified Enter is not a submit
+                // either (Dot PR #155): Alt+Enter
+                // routed here by key name would
+                // commit the unapplied field.
+                // Plain Enter only, focused or not.
+                if ks.modifiers.alt || extend {
+                    cx.notify();
+                    return;
+                }
                 // A held Enter's repeats are not new
                 // deliberate submits (batch 102, as in
                 // the comments, links, and find panels,
@@ -8939,6 +8963,9 @@ impl Shell {
             match ks.key.as_str() {
                 "s" if extend && !ev.is_held => self.save_as_dialog(cx),
                 "s" if !extend && !ev.is_held => self.save(cx),
+                // Plain Ctrl+Z/Y is document
+                // undo/redo by design, not field
+                // undo; it can stale the pin.
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -9298,6 +9325,9 @@ impl Shell {
                 "e" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.toggle_track_changes_click(window, cx)
                 }
+                // Plain Ctrl+Z/Y is document
+                // undo/redo by design, not field
+                // undo; it can stale the pin.
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -15146,6 +15176,9 @@ impl Shell {
                     self.open_links_panel(LinksMode::Statistics, window, cx);
                     return;
                 }
+                // Plain Ctrl+Z/Y is document
+                // undo/redo by design, not field
+                // undo; it can stale the pin.
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -16075,6 +16108,9 @@ impl Shell {
                     self.save(cx);
                     return;
                 }
+                // Plain Ctrl+Z/Y is document
+                // undo/redo by design, not field
+                // undo; it can stale the pin.
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -41617,6 +41653,36 @@ mod tests {
             assert_eq!(shell.status, "sentinel", "F9 is swallowed by the panel");
         });
         assert_eq!(doc_state(cx), before, "F9 updates no fields behind the pin");
+        // Alt+Enter commits nothing (Dot PR
+        // #155); plain Enter applies the margin.
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.page_setup_panel.as_ref().expect("panel stands");
+            assert_eq!(
+                (panel.top.text.as_str(), panel.top.cursor),
+                ("2", 1),
+                "Alt+Enter leaves the margin draft exact"
+            );
+            assert_eq!(shell.status, "sentinel", "Alt+Enter applies nothing");
+        });
+        assert_eq!(doc_state(cx), before, "Alt+Enter changes no document");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Margins set to"),
+                "plain Enter applies margins: {}",
+                shell.status
+            );
+            assert!(shell.page_setup_panel.is_some(), "apply keeps the panel");
+            assert_ne!(
+                shell.doc.borrow().content_revision(),
+                before.0,
+                "apply edits the document"
+            );
+        });
         cx.simulate_keystrokes("ctrl-=");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
@@ -41741,6 +41807,33 @@ mod tests {
             notes_before,
             "Ctrl+Alt+F inserts no footnote behind picture"
         );
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("alt-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.picture_panel.as_ref().expect("panel stands");
+            assert_eq!(
+                (panel.alt.text.as_str(), panel.alt.cursor),
+                ("tealx", 5),
+                "Alt+Enter leaves the alt draft exact"
+            );
+            assert_eq!(shell.status, "sentinel", "Alt+Enter applies nothing");
+        });
+        assert_eq!(doc_state(cx), before, "Alt+Enter changes no document");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Picture alt text updated",
+                "plain Enter applies alt text"
+            );
+            assert!(shell.picture_panel.is_some(), "apply keeps the panel");
+            assert_ne!(
+                shell.doc.borrow().content_revision(),
+                before.0,
+                "apply edits the document"
+            );
+        });
         cx.simulate_keystrokes("ctrl--");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {

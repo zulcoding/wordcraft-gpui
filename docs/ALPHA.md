@@ -231,7 +231,10 @@ limits, no daily-driver claim.
   Ctrl+Alt+F clears neither panel and inserts
   no footnote, Ctrl+Alt+M waits for Esc over
   their unapplied fields, and no edit lands
-  behind either pin.
+  behind either pin. Only plain Enter applies
+  a field — Alt+Enter commits nothing. Plain
+  Ctrl+Z/Y in a panel is document undo/redo by
+  design, not field undo, and can stale the pin.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
