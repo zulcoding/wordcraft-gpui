@@ -645,6 +645,114 @@ fn proofing_issue_range_names_the_occurrence_not_the_caret() {
     );
 }
 
+#[test]
+fn proofing_issue_range_shape_and_story_refuse_guessed_endpoints() {
+    // Batch 92 (the batch-91 Dot P3): the range
+    // fixture covered absent, reversed, and
+    // paragraph-spanning ranges, but not a present
+    // endpoint that does not decode as a `Pos`, nor
+    // endpoints in different stories at the same
+    // path and offsets. A regression that guessed a
+    // default endpoint after a decode error, or
+    // dropped the story comparison and compared
+    // path and offsets only, would have passed it.
+    // The check is shape, order, and same-paragraph
+    // only: both endpoints decode exact, start not
+    // after end, one story and one path.
+    let reply = |start: serde_json::Value, end: serde_json::Value| {
+        serde_json::json!({
+            "text": "quik", "kind": "spelling", "message": "",
+            "suggestions": ["quick"], "lang": "en-US",
+            "start": start, "end": end,
+        })
+    };
+    let body = |off: u64| serde_json::json!({ "story": "body", "path": [0], "off": off });
+    let part =
+        |id: u64, off: u64| serde_json::json!({ "story": { "part": id }, "path": [0], "off": off });
+
+    // Positive controls first, so the refusals below
+    // cannot pass by rejecting everything: a body
+    // range and a same-part range both parse, exact.
+    let issue =
+        DocumentView::parse_proofing_issue(&reply(body(0), body(4))).expect("body range parses");
+    assert_eq!((issue.start, issue.end), (Pos::body(0, 0), Pos::body(0, 4)));
+    let issue = DocumentView::parse_proofing_issue(&reply(part(7, 0), part(7, 4)))
+        .expect("same-part range parses");
+    assert_eq!(
+        (issue.start, issue.end),
+        (
+            Pos::new(StoryRef::Part(7), wordcraft_engine::doc::Path(vec![0]), 0),
+            Pos::new(StoryRef::Part(7), wordcraft_engine::doc::Path(vec![0]), 4),
+        ),
+        "a part story is carried exact, not refused or flattened to body"
+    );
+
+    // Present but unparseable endpoints, in either
+    // seat: no issue, never a guessed default
+    // standing in for the endpoint that failed.
+    let unparseable: Vec<(&str, serde_json::Value)> = vec![
+        ("a bare string", serde_json::json!("quik")),
+        ("a bare number", serde_json::json!(4)),
+        ("null", serde_json::Value::Null),
+        (
+            "no offset",
+            serde_json::json!({ "story": "body", "path": [0] }),
+        ),
+        ("no story", serde_json::json!({ "path": [0], "off": 0 })),
+        (
+            "offset as string",
+            serde_json::json!({ "story": "body", "path": [0], "off": "4" }),
+        ),
+        (
+            "negative offset",
+            serde_json::json!({ "story": "body", "path": [0], "off": -1 }),
+        ),
+        (
+            "path as string",
+            serde_json::json!({ "story": "body", "path": "0", "off": 0 }),
+        ),
+        (
+            "negative path index",
+            serde_json::json!({ "story": "body", "path": [-1], "off": 0 }),
+        ),
+        (
+            "unknown story",
+            serde_json::json!({ "story": "nowhere", "path": [0], "off": 0 }),
+        ),
+        (
+            "part id as string",
+            serde_json::json!({ "story": { "part": "7" }, "path": [0], "off": 0 }),
+        ),
+    ];
+    for (label, bad) in &unparseable {
+        assert_eq!(
+            DocumentView::parse_proofing_issue(&reply(bad.clone(), body(4))),
+            None,
+            "unparseable start ({label}) is no issue"
+        );
+        assert_eq!(
+            DocumentView::parse_proofing_issue(&reply(body(0), bad.clone())),
+            None,
+            "unparseable end ({label}) is no issue"
+        );
+    }
+
+    // Different stories at the identical path and
+    // offsets are different paragraphs: the story
+    // comparison, not path or offset, refuses them.
+    for (label, start, end) in [
+        ("body to part", body(0), part(7, 4)),
+        ("part to body", part(7, 0), body(4)),
+        ("part to other part", part(7, 0), part(8, 4)),
+    ] {
+        assert_eq!(
+            DocumentView::parse_proofing_issue(&reply(start, end)),
+            None,
+            "cross-story range ({label}) refused"
+        );
+    }
+}
+
 /// Every mutating proofing act, refused in a
 /// read-only document (batch 90): each error must
 /// name its own engine command and the protection,

@@ -84,11 +84,20 @@ proofing logic is reimplemented in the bridge or shell.
   (batch 91) — the engine's `start`/`end`, the same
   range the layout underlines and F7 selects, never
   the asking caret — so two occurrences of one word
-  are told apart by range alone, a reply without a
-  sane range is no issue at all, and the mixed
+  are told apart by range alone, and the mixed
   refusal fixture re-reads the whole outside issue
   (range and ordered suggestions) exact after every
-  refusal. Ignore All /
+  refusal. The range check is shape, order, and
+  same-paragraph only (batch 92): both endpoints
+  must decode as a `Pos` exactly as sent — a
+  present-but-unparseable endpoint is no issue at
+  all, never a guessed default — the start must
+  not sit after the end, and both must name one
+  paragraph, so identical path and offsets in a
+  different story refuse while a same-part range
+  stands exact. The range is the engine's own
+  report carried exact, not re-checked against the
+  document in the bridge. Ignore All /
   Add to Dictionary stay paint-only session/dictionary
   acts and are no bar in a protected document.
 - **Ignore All / Add to Dictionary** (batch 18,
