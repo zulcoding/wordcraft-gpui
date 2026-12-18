@@ -2588,6 +2588,43 @@ fn ordinary_key_text(
     Some(text.to_string())
 }
 
+/// Batch 139: an Alt-modified key is never a panel
+/// field key. Batches 135-137 made the unfocused
+/// routing and the document guard exact — Ctrl+Alt+X
+/// waits for Esc instead of cutting the draft — but
+/// the panel handlers themselves still matched by
+/// key name alone, so with the panel focused (the
+/// normal route) Ctrl+Alt+X/V/A cut, pasted, and
+/// selected, Ctrl+Alt+Z/S undid and saved behind
+/// the pin, Ctrl+Alt+F/H re-opened Find over its
+/// own fields, and Alt+Backspace/Tab/Escape edited,
+/// cycled, and closed. Every panel handler swallows
+/// these before dispatch; the links panel's own
+/// Alt chords (Alt+Shift+X/I, Alt+=, Alt+F8,
+/// Alt+F9, Alt+F1) are matched before its guard.
+/// Ordinary Alt character input is untouched: a
+/// key with no command modifier and no named field
+/// key still reaches `ordinary_key_text`, which
+/// admits it only under `prefer_character_input`.
+fn alt_modified_panel_key(ks: &gpui::Keystroke) -> bool {
+    ks.modifiers.alt
+        && (ks.modifiers.control
+            || ks.modifiers.platform
+            || matches!(
+                ks.key.as_str(),
+                "enter"
+                    | "tab"
+                    | "escape"
+                    | "backspace"
+                    | "delete"
+                    | "left"
+                    | "right"
+                    | "home"
+                    | "end"
+                    | "f3"
+            ))
+}
+
 /// Deferred composition callbacks (#11): total no-ops. Marked
 /// text never enters the document, whatever the range or text,
 /// and no composition state exists to go stale across document
@@ -8228,6 +8265,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        if alt_modified_panel_key(ks) {
+            cx.notify();
+            return;
+        }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
@@ -8387,6 +8428,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        if alt_modified_panel_key(ks) {
+            cx.notify();
+            return;
+        }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
@@ -8957,6 +9002,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        if alt_modified_panel_key(ks) {
+            cx.notify();
+            return;
+        }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
@@ -9028,6 +9077,16 @@ impl Shell {
                 return;
             }
             "enter" => {
+                // Modified Enter is not a submit
+                // (batch 139, the batch 137 rule):
+                // Shift+Enter routed here by key
+                // name would post the draft; Alt
+                // variants meet the guard above.
+                // Plain Enter only, focused or not.
+                if extend {
+                    cx.notify();
+                    return;
+                }
                 // A held Enter's repeats are not new
                 // deliberate submits (batch 98, Dot
                 // PR #115 P3): the press that learns a
@@ -9312,6 +9371,10 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let ks = &ev.keystroke;
+        if alt_modified_panel_key(ks) {
+            cx.notify();
+            return;
+        }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
@@ -15147,6 +15210,13 @@ impl Shell {
             cx.notify();
             return;
         }
+        // Batch 139: the panel's own Alt chords
+        // above are exact; every other Alt-modified
+        // key waits, as in the sibling panels.
+        if alt_modified_panel_key(ks) {
+            cx.notify();
+            return;
+        }
         if cmd_mod {
             match ks.key.as_str() {
                 "s" if extend && !ev.is_held => self.save_as_dialog(cx),
@@ -15278,6 +15348,16 @@ impl Shell {
                 return;
             }
             "enter" => {
+                // Modified Enter is not a submit
+                // (batch 139, the batch 137 rule):
+                // Shift+Enter routed here by key
+                // name would insert/apply; Alt
+                // variants meet the guard above.
+                // Plain Enter only, focused or not.
+                if extend {
+                    cx.notify();
+                    return;
+                }
                 // A held Enter's repeats are not new
                 // deliberate submits (batch 99, as in
                 // the comments panel, batch 98): most
@@ -16085,15 +16165,24 @@ impl Shell {
     /// replace) with the bar staying open.
     fn find_bar_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        if alt_modified_panel_key(ks) {
+            cx.notify();
+            return;
+        }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "f" if !ev.is_held => {
+                // Exact Find chords (batch 139):
+                // Ctrl+Shift+F/H is not Find, as in
+                // the document handler, and must not
+                // re-open the bar over its fields;
+                // Alt variants meet the guard above.
+                "f" if !extend && !ev.is_held => {
                     self.open_find_bar(false, window, cx);
                     return;
                 }
-                "h" if !ev.is_held => {
+                "h" if !extend && !ev.is_held => {
                     self.open_find_bar(true, window, cx);
                     return;
                 }
@@ -16224,7 +16313,13 @@ impl Shell {
                     // query field only steps to the next
                     // match — navigation, like a held
                     // arrow — so its repeat still steps.
-                    if !ev.is_held {
+                    // Modified Enter never mutates
+                    // (batch 139): Shift+Enter in the
+                    // replace field replaces nothing
+                    // (in the query field it stays
+                    // Prev, below); Alt variants meet
+                    // the guard above.
+                    if !extend && !ev.is_held {
                         self.find_replace_one();
                     }
                 } else {
@@ -41910,6 +42005,422 @@ mod tests {
             notes_before,
             "plain Ctrl+F inserts no note"
         );
+    }
+
+    /// Batch 139: batches 135-137 made the
+    /// unfocused routing and the document guard
+    /// exact, but the panel handlers matched by
+    /// key name alone — with a panel focused (the
+    /// normal route) Ctrl+Alt+X/V/A cut, pasted,
+    /// and selected in its field, Ctrl+Alt+Z/S
+    /// undid and saved behind the pin, Alt+Enter
+    /// and Shift+Enter submitted the comments and
+    /// links drafts (batch 137 fixed only picture
+    /// and page setup), Ctrl+Alt/Shift+F/H
+    /// re-opened Find over its own fields, and
+    /// Alt+Backspace/Tab/Escape edited, cycled,
+    /// and closed. Every handler now swallows
+    /// Alt-modified keys (the links panel's own
+    /// exact Alt chords still act), modified
+    /// Enter submits nothing anywhere, and the
+    /// plain chords still act.
+    #[gpui::test]
+    fn gpui_dispatch_focused_panels_exact_modifiers(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        // An undoable edit stands behind every panel:
+        // Ctrl+Alt+Z must never reach it.
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.doc.borrow().dirty(),
+                )
+            })
+        };
+        let before = doc_state(cx);
+
+        // --- Comments panel, focused. ---
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "comments panel holds focus"
+        );
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for key in [
+            "ctrl-alt-x",
+            "ctrl-alt-c",
+            "ctrl-alt-v",
+            "ctrl-alt-a",
+            "ctrl-alt-z",
+            "ctrl-alt-s",
+            "alt-backspace",
+            "alt-enter",
+            "shift-enter",
+            "alt-escape",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .comments_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the comments panel open"));
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+            assert_eq!(
+                cx.read_from_clipboard().and_then(|item| item.text().map(str::to_string)),
+                Some("SENTINEL".to_string()),
+                "{key} leaves the clipboard exact"
+            );
+        }
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.field.cursor, panel.field.anchor),
+                (10, Some(0)),
+                "plain Ctrl+A still selects the draft"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Links panel, focused. ---
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        let links_focus = view.read_with(cx, |shell, _| shell.links_focus.clone());
+        assert!(
+            cx.update(|window, _| links_focus.is_focused(window)),
+            "links panel holds focus"
+        );
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("links open");
+            panel.field = LinksField::Text;
+            panel.text.text = "alpha beta".into();
+            panel.text.cursor = 5;
+            panel.text.anchor = Some(0);
+            panel.text.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for key in [
+            "ctrl-alt-x",
+            "ctrl-alt-v",
+            "ctrl-alt-a",
+            "ctrl-alt-z",
+            "alt-backspace",
+            "alt-enter",
+            "shift-enter",
+            "alt-tab",
+            "alt-escape",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .links_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the links panel open"));
+                assert_eq!(panel.mode, LinksMode::Link, "{key} switches no mode");
+                assert_eq!(panel.field, LinksField::Text, "{key} cycles no field");
+                assert_eq!(
+                    (
+                        panel.text.text.as_str(),
+                        panel.text.cursor,
+                        panel.text.anchor,
+                        panel.text.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the field exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        // The panel's own exact Alt chord still acts.
+        cx.simulate_keystrokes("alt-shift-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.links_panel.as_ref().unwrap().mode,
+                LinksMode::Index,
+                "Alt+Shift+X still switches to the index mode"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Page setup panel, focused. ---
+        click(cx, "toolbar-Page setup");
+        view.update(cx, |shell, cx| {
+            let panel = shell.page_setup_panel.as_mut().expect("page setup open");
+            panel.field = PageSetupField::Top;
+            panel.top.text = "36pt".into();
+            panel.top.cursor = 2;
+            panel.top.anchor = Some(0);
+            panel.top.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        for key in [
+            "ctrl-alt-x",
+            "ctrl-alt-a",
+            "ctrl-alt-z",
+            "alt-backspace",
+            "alt-tab",
+            "alt-escape",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .page_setup_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps page setup open"));
+                assert_eq!(panel.field, PageSetupField::Top, "{key} cycles no field");
+                assert_eq!(
+                    (
+                        panel.top.text.as_str(),
+                        panel.top.cursor,
+                        panel.top.anchor,
+                        panel.top.edit_generation
+                    ),
+                    ("36pt", 2, Some(0), 0),
+                    "{key} leaves the margin exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.page_setup_panel.as_ref().unwrap().field,
+                PageSetupField::Bottom,
+                "plain Tab still cycles the fields"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Picture panel, focused. ---
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        view.update(cx, |shell, cx| {
+            let panel = shell.picture_panel.as_mut().expect("picture open");
+            panel.field = PictureField::Alt;
+            panel.alt.text = "teal".into();
+            panel.alt.cursor = 2;
+            panel.alt.anchor = Some(0);
+            panel.alt.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        for key in [
+            "ctrl-alt-x",
+            "ctrl-alt-a",
+            "ctrl-alt-z",
+            "alt-backspace",
+            "alt-enter",
+            "alt-tab",
+            "alt-escape",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .picture_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the picture panel open"));
+                assert_eq!(panel.field, PictureField::Alt, "{key} cycles no field");
+                assert_eq!(
+                    (
+                        panel.alt.text.as_str(),
+                        panel.alt.cursor,
+                        panel.alt.anchor,
+                        panel.alt.edit_generation
+                    ),
+                    ("teal", 2, Some(0), 0),
+                    "{key} leaves the alt draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Changes panel, focused: no field, but
+        // Ctrl+Alt+Z/S/E and Alt+Escape must not act
+        // by key name; plain Ctrl+Z still undoes. ---
+        click(cx, "toolbar-Changes");
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.run_until_parked();
+        for key in ["ctrl-alt-z", "ctrl-alt-s", "ctrl-alt-shift-e", "alt-escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(shell.changes_panel.is_some(), "{key} keeps changes open");
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_ne!(doc_state(cx), before, "plain Ctrl+Z still undoes");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.changes_panel.is_none(), "plain Esc closes changes");
+        });
+
+        // --- Find bar, focused, replace field. ---
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        let find_focus = view.read_with(cx, |shell, _| shell.find_focus.clone());
+        assert!(
+            cx.update(|window, _| find_focus.is_focused(window)),
+            "find bar holds focus"
+        );
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("s t u d i o");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("a t e l i e r");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().expect("find open");
+            assert!(bar.replace_mode && bar.field == FindField::Replace);
+            assert!(bar.status.count > 1 && bar.status.current.is_some());
+            bar.query.cursor = 5;
+            bar.query.anchor = Some(0);
+            bar.query.edit_generation = 0;
+            bar.replacement.cursor = 3;
+            bar.replacement.anchor = Some(0);
+            bar.replacement.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        let find_status = view.read_with(cx, |shell, _| shell.find_bar.as_ref().unwrap().status);
+        for key in [
+            "ctrl-alt-f",
+            "ctrl-shift-f",
+            "ctrl-alt-h",
+            "ctrl-shift-h",
+            "ctrl-alt-x",
+            "ctrl-alt-z",
+            "alt-enter",
+            "shift-enter",
+            "alt-tab",
+            "alt-f3",
+            "alt-escape",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let bar = shell
+                    .find_bar
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the find bar open"));
+                assert!(bar.replace_mode, "{key} keeps replace mode");
+                assert_eq!(bar.field, FindField::Replace, "{key} switches no field");
+                assert_eq!(
+                    (
+                        bar.query.text.as_str(),
+                        bar.query.cursor,
+                        bar.query.anchor,
+                        bar.query.edit_generation
+                    ),
+                    ("studio", 5, Some(0), 0),
+                    "{key} leaves the query exact"
+                );
+                assert_eq!(
+                    (
+                        bar.replacement.text.as_str(),
+                        bar.replacement.cursor,
+                        bar.replacement.anchor,
+                        bar.replacement.edit_generation
+                    ),
+                    ("atelier", 3, Some(0), 0),
+                    "{key} leaves the replacement exact"
+                );
+                assert_eq!(bar.status, find_status, "{key} steps no match");
+                assert_eq!(bar.message, None, "{key} replaces nothing");
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert!(
+                bar.message.as_deref().is_some_and(|m| m.starts_with("Replaced")),
+                "plain Enter still replaces one: {:?}",
+                bar.message
+            );
+            assert_ne!(
+                shell.doc.borrow().content_revision(),
+                before.0,
+                "plain Enter edits the document"
+            );
+        });
     }
 
     /// Batch 119: collapsed copy/cut in a panel field

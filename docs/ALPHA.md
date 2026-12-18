@@ -235,6 +235,15 @@ limits, no daily-driver claim.
   a field — Alt+Enter and Shift+Enter commit
   nothing (batch 138 pins the exact applied
   margin/alt values read back from the model).
+  The same exact-modifier rule holds inside a
+  focused panel (batch 139): Ctrl+Alt+X/V/A/Z/S
+  cut, paste, select, undo, and save nothing,
+  Alt+Backspace/Tab/Escape edit, cycle, and
+  close nothing, Alt+Enter and Shift+Enter
+  submit no comment, link, or replacement, and
+  Ctrl+Alt/Shift+F/H never re-open Find over
+  its own fields — while the plain chords and
+  the links panel's own Alt chords still act.
   Plain
   Ctrl+Z/Y in a panel is document undo/redo by
   design, not field undo, and can stale the pin.
