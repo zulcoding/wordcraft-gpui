@@ -53,11 +53,23 @@ limits, no daily-driver claim.
   column selection's corners). Protected documents refuse
   table inserts and structure edits outside editable
   regions with the reason in the status bar; navigation
-  and cell selection still work there
+  and cell selection still work there. A Tab /
+  Shift+Tab the guard refuses (batch 75) asks for
+  that refusal before anything runs, so it also
+  leaves the AutoCorrect continuation in the cell
+  standing — the lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives it, and the
+  Backspace after it still restores `i`
 - Heading styles (Normal, H1–H3) and bullet/numbered lists
   with indent/outdent levels from the toolbar and keyboard
   (Ctrl+Alt+1/2/3, Ctrl+Shift+N/L, Ctrl+M / Ctrl+Shift+M);
-  Enter continues a list, Enter on an empty item exits it
+  Enter continues a list, Enter on an empty item exits it.
+  A protected or formatting-limited toggle, indent, or
+  outdent asks for the guard's refusal before anything
+  runs (batch 75), so it also leaves the AutoCorrect
+  continuation at the caret standing — the lowercase-`i`
+  reversal behind an auto-capitalised `I ` survives it,
+  and the Backspace after it still restores `i`
 - Find & replace bar (Ctrl+F / Ctrl+H, toolbar Find):
   literal query with match count, next/previous (Enter /
   Shift+Enter, buttons), every match highlighted with the

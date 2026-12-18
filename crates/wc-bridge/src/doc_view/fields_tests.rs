@@ -393,3 +393,84 @@ fn fields_round_trip_docx() {
     assert!(reopened.fields_state().selected[0].locked, "lock survives");
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn refused_update_fields_keeps_autocap_pronoun_continuation() {
+    // Batch 75 (the batch-68 class): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected Update Fields into
+    // the guard and rolling back cleared it, so a
+    // refusal that changed nothing ate the reversal
+    // and the Backspace after it left `I` standing.
+    // The guard's refusal is now asked for at the
+    // standing selection before shared text is split
+    // or anything runs — of `references.updateFields`
+    // where no table stands, of
+    // `references.updateToc` where one stands and
+    // runs first — so no command runs, no snapshot
+    // restores, and the reversal survives both.
+    for with_toc in [false, true] {
+        let mut v = view("Tail");
+        if with_toc {
+            v.nav("caret.docEnd", false).unwrap();
+            assert!(!v.insert_toc(3).unwrap(), "new table inserted");
+            assert!(v.has_toc(), "table of contents stands");
+            v.nav("caret.docStart", false).unwrap();
+        }
+        v.insert_text("i").unwrap();
+        v.insert_text(" ").unwrap();
+        assert_eq!(
+            v.paragraph_text(),
+            "I Tail",
+            "AutoCorrect capitalised the pronoun"
+        );
+        let selection = v.paragraph_selection_bytes();
+        let saved = v.save_selection();
+        let redo = v.can_redo();
+        let dirty = v.dirty();
+        let undo = v.can_undo();
+        let content = v.content_revision();
+        let paint = v.paint_generation();
+        let edits = v.edits_since_save();
+        let text = body_text(&v);
+        v.session.also_selected = vec![Pos::body(0, 0)];
+        v.session.doc.settings.protection = Some("readOnly".into());
+        let err = v.update_fields().unwrap_err();
+        let command = if with_toc {
+            "references.updateToc"
+        } else {
+            "references.updateFields"
+        };
+        assert!(err.contains(command) && err.contains("protected"), "{err}");
+        assert_eq!(body_text(&v), text, "refusal edits nothing");
+        assert_eq!(
+            v.paragraph_selection_bytes(),
+            selection,
+            "refusal leaves the caret where it found it"
+        );
+        assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+        assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+        assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+        assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert_eq!(v.paint_generation(), paint, "refusal repaints nothing");
+        assert_eq!(v.edits_since_save(), edits, "refusal save-counts nothing");
+        assert_eq!(
+            v.session.also_selected,
+            vec![Pos::body(0, 0)],
+            "the secondary selection stands through the refusal"
+        );
+        v.session.also_selected.clear();
+        v.session.doc.settings.protection = None;
+        // The consumer: Backspace over the space after
+        // `I` restores the typed lowercase.
+        v.backspace().unwrap();
+        assert_eq!(
+            v.paragraph_text(),
+            "iTail",
+            "the lowercase-i reversal survives the refused update (toc={with_toc})"
+        );
+    }
+}

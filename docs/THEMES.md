@@ -63,7 +63,22 @@ stands at the click.
   bridge refuses a name the panel does not offer
   (free text, a case variant, a padded name)
   with nothing changed, and a protected document
-  refuses through the engine guard. Reading
+  refuses through the engine guard — asked for
+  before anything runs (batch 75, centrally for
+  every design act here and for the
+  whole-document page-border distance before its
+  checkpoint and caret re-seats), so a refused
+  theme, colours, fonts, style set, spacing, page
+  colour or borders, watermark, font scale, or
+  border distance also leaves the AutoCorrect
+  continuation at the caret standing: the
+  lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives it, and the
+  Backspace after it still restores `i`. A
+  refusal past the guard still fails in the
+  engine run (or rolls back, for the distance),
+  and the engine clears the continuation there.
+  Reading
   mutates nothing either: no revision bump, no
   dirty flag, no undo step, selection unmoved,
   pinned by test.

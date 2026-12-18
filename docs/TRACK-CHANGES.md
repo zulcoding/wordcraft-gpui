@@ -94,7 +94,15 @@ round-trip are the engine's.
   tracked — while typing is still recorded as tracked
   insertions. A read-only document refuses the toggle
   and Accept all. Refusals change nothing and surface
-  in the status bar.
+  in the status bar. A refused Accept/Reject/All
+  asks for the guard's refusal before anything runs
+  (batch 75), so it also leaves the AutoCorrect
+  continuation at the caret standing: the
+  lowercase-`i` reversal behind an auto-capitalised
+  `I ` survives it, and the Backspace after it still
+  restores `i`. A refusal past the guard still fails
+  in the engine run, and the engine clears the
+  continuation there.
 - **P3 (Dot PR #38, rendered label Dot PR #39)**:
   the legacy mixed comment thread (resolved root,
   unresolved nested reply) rendered in the real
