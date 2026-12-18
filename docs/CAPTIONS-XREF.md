@@ -21,10 +21,13 @@ and `.docx` round-trip are the engine's.
   honesty (document + content revision + selection,
   stale applies refuse, typing edits the fields never
   the document, Tab cycles caption text / new label,
-  Enter inserts, Esc closes): label choice (Figure /
-  Table / Equation, labels already in use, or a New
-  label typed in its field), caption text, Insert
-  caption, position Below/Above the caret paragraph,
+  Enter inserts — a held Enter's key-repeat never
+  counts as a second submit, in this or any other
+  links-panel mode (batch 99) — Esc closes): label
+  choice (Figure / Table / Equation, labels already
+  in use, or a New label typed in its field), caption
+  text, Insert caption, position Below/Above the caret
+  paragraph,
   table, or selected object, Exclude label, number
   format (1, 2, 3 / a, b, c / A, B, C / i, ii, iii /
   I, II, III), and chapter number (none, or heading

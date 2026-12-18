@@ -70,8 +70,10 @@ of figures here.
   dialog), Subentry, Cross-reference ("See …"),
   page-range bookmark choice (visible bookmarks, first
   10, remainder counted), Bold / Italic page number,
-  Mark all, and Mark entry (Enter). Marking keeps the
-  selection; the hidden `XE` mark stands at its end.
+  Mark all, and Mark entry (Enter; a held Enter's
+  key-repeat never marks a second entry — batch 99).
+  Marking keeps the selection; the hidden `XE` mark
+  stands at its end.
   Mark all marks the first whole-word, same-case match
   of the selection's text (or of the entry at a caret)
   in every body paragraph not already carrying the
