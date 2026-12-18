@@ -374,7 +374,28 @@ fn protected_forms_fill_but_do_not_rebuild() {
     // Filling the form works under protection…
     assert_eq!(v.choose_form_item(1).unwrap().display, "M");
     // …rebuilding it does not: no new controls, no
-    // property changes, no removal.
+    // property changes, no new entries, no removal.
+    // (Batch 81: setting entries was the one
+    // rebuilding act this case did not pin, and
+    // ticking / setting a date the filling acts
+    // beside choosing — the docs claimed all of
+    // them; now each is pinned at its own caret.)
+    v.nav("caret.left", false).unwrap();
+    assert!(
+        v.set_form_items(&items(&["X", "Y"])).is_err(),
+        "entries do not rebuild under forms protection"
+    );
+    let control = v.forms_state().at_caret.expect("still in the list");
+    assert_eq!(
+        control
+            .items
+            .iter()
+            .map(|item| item.display.as_str())
+            .collect::<Vec<_>>(),
+        ["S", "M"],
+        "the refused entries left the list standing"
+    );
+    assert_eq!(control.text, "M", "the chosen entry stands");
     v.nav("caret.docEnd", false).unwrap();
     assert!(
         v.insert_form_control(FormControlKind::CheckBox, "", "", &[], None)
@@ -391,6 +412,173 @@ fn protected_forms_fill_but_do_not_rebuild() {
     assert!(v.remove_form_control().is_err());
     assert_eq!(v.forms_state().body_controls, 1);
     let _ = content;
+
+    // Batch 81, the filling acts beside choosing:
+    // a check box ticks and unticks and a date
+    // picker takes a new date in a forms-protected
+    // document, through the same bridge calls the
+    // panel makes, while the protection stands.
+    let mut v = view("Agree:  When: ");
+    v.nav("caret.docEnd", false).unwrap();
+    let control = v
+        .insert_form_control(
+            FormControlKind::DatePicker,
+            "When",
+            "when",
+            &[],
+            Some("2026-12-17"),
+        )
+        .unwrap();
+    assert_eq!(control.date, "2026-12-17");
+    v.set_paragraph_selection_bytes(7, 7);
+    let control = v
+        .insert_form_control(FormControlKind::CheckBox, "Agree", "agree", &[], None)
+        .unwrap();
+    assert_eq!(control.checked, Some(false));
+    v.session.doc.settings.protection = Some("forms".into());
+    assert!(v.toggle_form_check_box().unwrap(), "ticking fills the form");
+    assert_eq!(
+        v.forms_state().at_caret.unwrap().checked,
+        Some(true),
+        "the tick stands"
+    );
+    assert!(
+        !v.toggle_form_check_box().unwrap(),
+        "unticking fills it too"
+    );
+    v.nav("caret.docEnd", false).unwrap();
+    v.nav("caret.left", false).unwrap();
+    assert_eq!(
+        v.forms_state().at_caret.expect("in the picker").kind,
+        FormControlKind::DatePicker
+    );
+    assert_eq!(
+        v.set_form_date("2027-01-02").unwrap(),
+        "1/2/2027",
+        "setting the date fills the form"
+    );
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("forms"),
+        "filling lifts no protection"
+    );
+    assert_eq!(v.forms_state().body_controls, 2, "no control rebuilt");
+}
+
+#[test]
+fn refused_form_acts_keep_autocap_pronoun_continuation() {
+    // Batch 81 (the batch-68 class, the form acts
+    // batch 79's comment acts stood beside): the
+    // AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores
+    // the lowercase `i` the user typed — is
+    // engine-private state a failed command run
+    // clears. Running a protected insert,
+    // properties, tick, choose, set-date, or remove
+    // into the guard cleared it, so a refusal that
+    // changed nothing ate the reversal and the
+    // Backspace after it left `I` standing. The
+    // guard's refusal is now asked for at the
+    // standing selection before any of those runs
+    // (setting entries asks too, after its bridge
+    // kind check; its forms-protected refusal at a
+    // list caret is pinned above), and the reversal
+    // survives all of them. The tick / choose /
+    // set-date buttons stand in the panel whatever
+    // kind is at the caret, so their refusals here
+    // are the ones a click on the wrong kind in a
+    // read-only document gives.
+    let mut v = view("Tail");
+    v.set_paragraph_selection_bytes(0, 4);
+    let control = v
+        .insert_form_control(FormControlKind::RichText, "Field", "field", &[], None)
+        .unwrap();
+    assert_eq!(control.kind, FormControlKind::RichText);
+    assert_eq!(control.text, "Tail");
+    // Typed as the keyboard types it, letter then
+    // space, inside the control: the space is the
+    // trigger AutoCorrect answers.
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert!(
+        body_text(&v).contains("I Tail"),
+        "AutoCorrect capitalised the pronoun: {:?}",
+        body_text(&v)
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v
+        .insert_form_control(FormControlKind::CheckBox, "", "", &[], None)
+        .unwrap_err();
+    assert!(
+        err.contains("developer.checkBox") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v
+        .apply_form_properties(&FormProperties {
+            title: "Renamed".into(),
+            ..FormProperties::default()
+        })
+        .unwrap_err();
+    assert!(
+        err.contains("developer.properties") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.toggle_form_check_box().unwrap_err();
+    assert!(err.contains("developer.toggleCheckBox"), "{err}");
+    let err = v.choose_form_item(0).unwrap_err();
+    assert!(err.contains("developer.chooseItem"), "{err}");
+    let err = v.set_form_date("2027-01-02").unwrap_err();
+    assert!(err.contains("developer.setDate"), "{err}");
+    let err = v.remove_form_control().unwrap_err();
+    assert!(
+        err.contains("developer.removeControl") && err.contains("protected"),
+        "{err}"
+    );
+    let state = v.forms_state();
+    assert_eq!(state.body_controls, 1, "no form act landed");
+    let control = state.at_caret.expect("the control still stands");
+    assert_eq!(control.kind, FormControlKind::RichText);
+    assert_eq!(control.title, "Field", "no properties landed");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert!(
+        body_text(&v).contains("iTail"),
+        "the lowercase-i reversal survives the refused form acts: {:?}",
+        body_text(&v)
+    );
+    assert_eq!(v.forms_state().body_controls, 1, "the control still stands");
 }
 
 #[test]
