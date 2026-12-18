@@ -136,7 +136,7 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     std::fs::create_dir_all(&dir).unwrap();
 
     let mut v = view("Alpha beta gamma delta.");
-    assert!(v.comments().is_empty());
+    assert!(v.comments().unwrap().is_empty());
     assert!(!v.navigate_comment(true).unwrap(), "no comments: no jump");
     assert!(!v.navigate_comment(false).unwrap());
     assert!(
@@ -159,7 +159,7 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     v.set_paragraph_selection_bytes(6, 10);
     let first = v.add_comment("Check beta.").unwrap();
     assert_eq!(v.paragraph_selection_bytes(), (6, 10));
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert_eq!(comments.len(), 1, "{comments:?}");
     assert_eq!(comments[0].id, first);
     assert_eq!(comments[0].text, "Check beta.");
@@ -177,7 +177,7 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     let reply = v.reply_comment(first, "Beta checked.").unwrap();
     v.set_paragraph_selection_bytes(18, 18);
     let second = v.add_comment("Delta?").unwrap();
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert_eq!(comments.len(), 3, "{comments:?}");
     let reply_entry = comments.iter().find(|c| c.id == reply).unwrap();
     assert_eq!(reply_entry.parent, Some(first));
@@ -189,7 +189,12 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     assert_eq!(v.content_revision(), content, "edit no-op bumps nothing");
     v.edit_comment(first, "Check beta twice.").unwrap();
     assert_eq!(
-        v.comments().iter().find(|c| c.id == first).unwrap().text,
+        v.comments()
+            .unwrap()
+            .iter()
+            .find(|c| c.id == first)
+            .unwrap()
+            .text,
         "Check beta twice."
     );
 
@@ -198,6 +203,7 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     assert!(v.toggle_comment_resolved(first).unwrap());
     assert!(
         v.comments()
+            .unwrap()
             .iter()
             .filter(|c| c.id == first || c.id == reply)
             .all(|c| c.resolved),
@@ -205,6 +211,7 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     );
     assert!(
         !v.comments()
+            .unwrap()
             .iter()
             .find(|c| c.id == second)
             .unwrap()
@@ -214,6 +221,7 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     assert!(!v.toggle_comment_resolved(reply).unwrap());
     assert!(
         v.comments()
+            .unwrap()
             .iter()
             .filter(|c| c.id == first || c.id == reply)
             .all(|c| !c.resolved)
@@ -238,7 +246,7 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     let target = dir.join("comments.docx");
     v.save_to(&target).unwrap();
     let mut reopened = DocumentView::open_path(&target).unwrap();
-    let comments = reopened.comments();
+    let comments = reopened.comments().unwrap();
     assert_eq!(comments.len(), 3, "{comments:?}");
     assert_eq!(
         comments.iter().find(|c| c.id == reply).unwrap().parent,
@@ -249,12 +257,12 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     // Deleting the root deletes its replies; the other
     // thread and the anchored text stay. Undo restores.
     v.delete_comment(first).unwrap();
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert_eq!(comments.len(), 1, "{comments:?}");
     assert_eq!(comments[0].id, second);
     assert!(body_text(&v).contains("Alpha beta gamma delta."));
     v.undo().unwrap();
-    assert_eq!(v.comments().len(), 3, "undo restores the thread");
+    assert_eq!(v.comments().unwrap().len(), 3, "undo restores the thread");
 
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -288,7 +296,7 @@ fn notes_and_comments_protected_honesty() {
     );
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
     assert!(v.add_comment("No.").is_err());
-    assert!(v.notes().is_empty() && v.comments().is_empty());
+    assert!(v.notes().is_empty() && v.comments().unwrap().is_empty());
     assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
 
     // Comments-only protection: comments are exactly
@@ -312,9 +320,9 @@ fn notes_and_comments_protected_honesty() {
         (7, 0),
         "the preserved selection is what the comment anchored"
     );
-    assert_eq!(v.comments().len(), 1);
+    assert_eq!(v.comments().unwrap().len(), 1);
     let reply = v.reply_comment(id, "Also allowed.").unwrap();
-    assert_eq!(v.comments().len(), 2);
+    assert_eq!(v.comments().unwrap().len(), 2);
     assert!(v.notes().is_empty(), "footnote refusal left no note");
 
     // Batch 80 (Dot PR #96 P3): comments-only is not
@@ -329,7 +337,7 @@ fn notes_and_comments_protected_honesty() {
     let body = body_text(&v);
     v.edit_comment(id, "Allowed, edited.").unwrap();
     v.edit_comment(reply, "Also allowed, edited.").unwrap();
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert_eq!(comments.len(), 2, "{comments:?}");
     assert_eq!(
         comments.iter().find(|c| c.id == id).unwrap().text,
@@ -351,13 +359,13 @@ fn notes_and_comments_protected_honesty() {
     // from the reply toggles it back — the same
     // one-click thread judgement as unprotected.
     assert!(v.toggle_comment_resolved(id).unwrap());
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert!(
         comments.iter().all(|c| c.resolved && c.thread_resolved),
         "thread resolved together in comments-only: {comments:?}"
     );
     assert!(!v.toggle_comment_resolved(reply).unwrap());
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert!(
         comments.iter().all(|c| !c.resolved && !c.thread_resolved),
         "thread reopened together in comments-only: {comments:?}"
@@ -370,12 +378,12 @@ fn notes_and_comments_protected_honesty() {
     // through every act, and a footnote is still
     // refused afterwards.
     v.delete_comment(reply).unwrap();
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert_eq!(comments.len(), 1, "{comments:?}");
     assert_eq!(comments[0].id, id);
     assert_eq!(comments[0].text, "Allowed, edited.");
     v.delete_comment(id).unwrap();
-    assert!(v.comments().is_empty(), "the thread is deleted");
+    assert!(v.comments().unwrap().is_empty(), "the thread is deleted");
     assert_eq!(body_text(&v), body, "comment acts edit no body text");
     assert!(
         body.contains("Comment please."),
@@ -549,7 +557,7 @@ fn refused_comment_acts_keep_autocap_pronoun_continuation() {
         err.contains("review.deleteComment") && err.contains("protected"),
         "{err}"
     );
-    let comments = v.comments();
+    let comments = v.comments().unwrap();
     assert_eq!(comments.len(), 1, "no comment act landed: {comments:?}");
     assert_eq!(comments[0].id, root);
     assert_eq!(comments[0].text, "Root.", "no edit landed");
@@ -583,7 +591,11 @@ fn refused_comment_acts_keep_autocap_pronoun_continuation() {
         "iTail",
         "the lowercase-i reversal survives the refused comment acts"
     );
-    assert_eq!(v.comments().len(), 1, "the standing comment still stands");
+    assert_eq!(
+        v.comments().unwrap().len(),
+        1,
+        "the standing comment still stands"
+    );
 }
 
 #[test]
@@ -605,18 +617,26 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
     let reply = v.reply_comment(root, "Reply.").unwrap();
     let nested = v.reply_comment(reply, "Nested.").unwrap();
     assert_eq!(
-        v.comments().iter().find(|c| c.id == nested).unwrap().parent,
+        v.comments()
+            .unwrap()
+            .iter()
+            .find(|c| c.id == nested)
+            .unwrap()
+            .parent,
         Some(reply),
         "reply to a reply nests under it"
     );
     assert!(v.toggle_comment_resolved(root).unwrap());
-    assert!(v.comments().iter().all(|c| c.resolved), "thread resolved");
+    assert!(
+        v.comments().unwrap().iter().all(|c| c.resolved),
+        "thread resolved"
+    );
 
     // Reply to the root, reply to the nested reply,
     // and edit of the nested reply all refuse and
     // change nothing.
     let content = v.content_revision();
-    let before = v.comments();
+    let before = v.comments().unwrap();
     for result in [
         v.reply_comment(root, "Late.").map(|_| ()),
         v.reply_comment(nested, "Late nested.").map(|_| ()),
@@ -626,7 +646,7 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
         assert!(err.contains("reopen"), "{err}");
     }
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
-    assert_eq!(v.comments(), before, "refusals change no comment");
+    assert_eq!(v.comments().unwrap(), before, "refusals change no comment");
 
     // Save/reopen preserves the resolved nested
     // thread exactly, and the policy still applies to
@@ -634,7 +654,7 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
     let target = dir.join("resolved.docx");
     v.save_to(&target).unwrap();
     let mut reopened = DocumentView::open_path(&target).unwrap();
-    let comments = reopened.comments();
+    let comments = reopened.comments().unwrap();
     assert_eq!(comments.len(), 3, "{comments:?}");
     assert!(comments.iter().all(|c| c.resolved), "{comments:?}");
     assert_eq!(
@@ -647,17 +667,17 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
         "nested parent survives save/reopen"
     );
     assert!(reopened.reply_comment(nested, "Still late.").is_err());
-    assert_eq!(reopened.comments().len(), 3);
+    assert_eq!(reopened.comments().unwrap().len(), 3);
 
     // Reopening from the nested reply reopens the
     // whole thread; then reply and edit work again,
     // and the new nested reply round-trips unresolved
     // with the rest of the thread.
     assert!(!reopened.toggle_comment_resolved(nested).unwrap());
-    assert!(reopened.comments().iter().all(|c| !c.resolved));
+    assert!(reopened.comments().unwrap().iter().all(|c| !c.resolved));
     let late = reopened.reply_comment(nested, "After reopen.").unwrap();
     reopened.edit_comment(nested, "Nested, edited.").unwrap();
-    let comments = reopened.comments();
+    let comments = reopened.comments().unwrap();
     assert_eq!(comments.len(), 4, "{comments:?}");
     assert!(comments.iter().all(|c| !c.resolved), "{comments:?}");
     assert_eq!(
@@ -667,7 +687,7 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
     let target = dir.join("reopened.docx");
     reopened.save_to(&target).unwrap();
     let mut again = DocumentView::open_path(&target).unwrap();
-    let comments = again.comments();
+    let comments = again.comments().unwrap();
     assert_eq!(comments.len(), 4, "{comments:?}");
     assert!(comments.iter().all(|c| !c.resolved), "{comments:?}");
     assert_eq!(
@@ -722,7 +742,7 @@ fn legacy_mixed_thread_effective_status_one_click_reopen() {
     std::fs::write(&target, &bytes).unwrap();
     let mut v = DocumentView::open_path(&target).unwrap();
 
-    let entries = v.comments();
+    let entries = v.comments().unwrap();
     assert_eq!(entries.len(), 3, "{entries:?}");
     let by_text = |text: &str| entries.iter().find(|c| c.text == text).unwrap().clone();
     let (root, reply, nested) = (by_text("Root."), by_text("Reply."), by_text("Nested."));
@@ -751,7 +771,7 @@ fn legacy_mixed_thread_effective_status_one_click_reopen() {
         assert!(err.contains("reopen"), "{err}");
     }
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
-    assert_eq!(v.comments(), entries, "refusals change no comment");
+    assert_eq!(v.comments().unwrap(), entries, "refusals change no comment");
 
     // One click from the nested row reopens the whole
     // thread — not a first click that re-resolves it.
@@ -759,7 +779,7 @@ fn legacy_mixed_thread_effective_status_one_click_reopen() {
         !v.toggle_comment_resolved(nested.id).unwrap(),
         "one toggle from the nested row reopens"
     );
-    let entries = v.comments();
+    let entries = v.comments().unwrap();
     assert!(
         entries.iter().all(|c| !c.resolved && !c.thread_resolved),
         "thread reopened together: {entries:?}"
@@ -772,7 +792,7 @@ fn legacy_mixed_thread_effective_status_one_click_reopen() {
     let target = dir.join("healed.docx");
     v.save_to(&target).unwrap();
     let mut reopened = DocumentView::open_path(&target).unwrap();
-    let entries = reopened.comments();
+    let entries = reopened.comments().unwrap();
     assert_eq!(entries.len(), 4, "{entries:?}");
     assert!(
         entries.iter().all(|c| !c.resolved && !c.thread_resolved),
@@ -956,4 +976,94 @@ fn comment_reply_fields_refuse_defaulted_or_dropped_values() {
             "malformed row {seat} poisons the reply"
         );
     }
+}
+
+#[test]
+fn comments_unavailable_is_not_empty_and_acts_refuse_without_mutation() {
+    // Batch 97 (Dot PR #114 P3): an unavailable or
+    // malformed `review.comments` reply and a genuine
+    // empty list both read as an empty `Vec`, so the
+    // panel claimed "none yet" and an act on a
+    // still-standing comment reported it may have
+    // been deleted. The outcomes now stand apart, and
+    // only a list actually read may judge a target.
+    let mut v = view("Alpha beta gamma.");
+
+    // Positive control first: a document with no
+    // comments reads `Ok` with no rows, and reading
+    // mutates nothing.
+    let content = v.content_revision();
+    assert_eq!(v.comments(), Ok(Vec::new()), "genuinely empty is Ok");
+    assert_eq!(v.content_revision(), content, "reading bumps nothing");
+    assert!(!v.dirty() && !v.can_undo(), "reading edits nothing");
+
+    // The reply mapping the read goes through: an
+    // empty reply is that same `Ok`, a malformed one
+    // and a refused read are their own errors — never
+    // the empty list in disguise.
+    assert_eq!(
+        DocumentView::comments_reply(Ok(serde_json::json!([]))),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        DocumentView::comments_reply(Ok(serde_json::Value::Null)),
+        Err("engine comment list was malformed".to_string())
+    );
+    assert_eq!(
+        DocumentView::comments_reply(Err("engine refused".to_string())),
+        Err("engine refused".to_string())
+    );
+
+    // A standing comment, so the target judgments
+    // below have something real to judge.
+    v.set_paragraph_selection_bytes(6, 10);
+    let root = v.add_comment("Root.").unwrap();
+    let before = v.comments().unwrap();
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0].id, root);
+
+    // The lookup every act (reply/edit/delete/
+    // resolve) judges its target through: the
+    // standing id stands, a missing id in a read list
+    // — empty or not — may have been deleted, and an
+    // unavailable list refuses as unavailable even
+    // for the standing id, never as deleted.
+    assert_eq!(
+        DocumentView::comment_entry(Ok(before.clone()), root),
+        Ok(before[0].clone())
+    );
+    for entries in [Vec::new(), before.clone()] {
+        assert_eq!(
+            DocumentView::comment_entry(Ok(entries), 99),
+            Err("no comment 99 — it may have been deleted".to_string())
+        );
+    }
+    assert_eq!(
+        DocumentView::comment_entry(Err("engine comment list was malformed".to_string()), root,),
+        Err("comment list unavailable: engine comment list was malformed".to_string()),
+        "unavailable never reports a standing comment deleted"
+    );
+
+    // The real acts on an unknown id refuse with the
+    // deleted judgment a read list earns, and change
+    // nothing: no revision bump, no body or selection
+    // move, the standing comment exactly as it was.
+    let content = v.content_revision();
+    let selection = v.paragraph_selection_bytes();
+    let body = body_text(&v);
+    for result in [
+        v.reply_comment(99, "hi").map(|_| ()),
+        v.edit_comment(99, "hi"),
+        v.delete_comment(99),
+        v.toggle_comment_resolved(99).map(|_| ()),
+    ] {
+        assert_eq!(
+            result,
+            Err("no comment 99 — it may have been deleted".to_string())
+        );
+    }
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(body_text(&v), body, "refusals edit no body text");
+    assert_eq!(v.comments().unwrap(), before, "refusals change no comment");
 }

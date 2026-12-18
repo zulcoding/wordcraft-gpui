@@ -8612,15 +8612,47 @@ impl DocumentView {
     /// Every comment and reply in reading order (see
     /// [`CommentEntry`]), from the engine's pure
     /// `review.comments`. Read-only. A malformed reply
-    /// reads as no comments at all (batch 96, see
-    /// [`Self::parse_comments`]): every act then refuses
-    /// its unknown id before any command runs, instead
-    /// of judging a guessed thread.
-    pub fn comments(&mut self) -> Vec<CommentEntry> {
-        let value = self
-            .run("review.comments", serde_json::json!({}))
-            .unwrap_or_default();
-        Self::parse_comments(&value).unwrap_or_default()
+    /// (batch 96, see [`Self::parse_comments`]) and a
+    /// refused read are errors, never an empty list
+    /// (batch 97, Dot PR #114 P3): `Ok` with no rows
+    /// is the document genuinely carrying no comments,
+    /// and only that may read as "none yet" in the
+    /// panel or "may have been deleted" for a target
+    /// id. Every act refuses an unavailable list
+    /// before any command runs, instead of judging a
+    /// guessed thread.
+    pub fn comments(&mut self) -> Result<Vec<CommentEntry>, String> {
+        Self::comments_reply(self.run("review.comments", serde_json::json!({})))
+    }
+
+    /// One `review.comments` outcome as the list or
+    /// its reason (batch 97): the engine's refusal
+    /// stands as sent, a malformed reply is its own
+    /// reason, and an empty reply is `Ok` with no
+    /// rows — unavailable and genuinely empty never
+    /// collapse into one another.
+    fn comments_reply(
+        reply: Result<serde_json::Value, String>,
+    ) -> Result<Vec<CommentEntry>, String> {
+        let value = reply?;
+        Self::parse_comments(&value).ok_or_else(|| "engine comment list was malformed".to_string())
+    }
+
+    /// The entry an act targets, judged on one list
+    /// read (batch 97): an unavailable list refuses
+    /// as unavailable, so a comment that still stands
+    /// is never reported deleted; only a list that
+    /// was actually read and does not carry the id
+    /// says it may have been deleted.
+    fn comment_entry(
+        entries: Result<Vec<CommentEntry>, String>,
+        id: u32,
+    ) -> Result<CommentEntry, String> {
+        entries
+            .map_err(|e| format!("comment list unavailable: {e}"))?
+            .into_iter()
+            .find(|entry| entry.id == id)
+            .ok_or_else(|| format!("no comment {id} — it may have been deleted"))
     }
 
     /// One `review.comments` answer as the panel's
@@ -8787,10 +8819,7 @@ impl DocumentView {
     /// continuation at the caret standing.
     pub fn reply_comment(&mut self, id: u32, text: &str) -> Result<u32, String> {
         let text = Self::comment_text(text)?;
-        let entries = self.comments();
-        let Some(target) = entries.iter().find(|entry| entry.id == id) else {
-            return Err(format!("no comment {id} — it may have been deleted"));
-        };
+        let target = Self::comment_entry(self.comments(), id)?;
         if target.thread_resolved {
             return Err("comment thread is resolved — reopen it before replying".into());
         }
@@ -8823,11 +8852,7 @@ impl DocumentView {
     /// caret standing.
     pub fn edit_comment(&mut self, id: u32, text: &str) -> Result<(), String> {
         let text = Self::comment_text(text)?;
-        let entries = self.comments();
-        let current = entries
-            .iter()
-            .find(|entry| entry.id == id)
-            .ok_or_else(|| format!("no comment {id} — it may have been deleted"))?;
+        let current = Self::comment_entry(self.comments(), id)?;
         if current.text.trim() == text {
             return Ok(());
         }
@@ -8857,9 +8882,7 @@ impl DocumentView {
     /// AutoCorrect continuation at the caret
     /// standing.
     pub fn delete_comment(&mut self, id: u32) -> Result<(), String> {
-        if !self.comments().iter().any(|entry| entry.id == id) {
-            return Err(format!("no comment {id} — it may have been deleted"));
-        }
+        Self::comment_entry(self.comments(), id)?;
         if let Some(refusal) = self.refusal_at("review.deleteComment", self.session.sel.clone()) {
             return Err(refusal);
         }
@@ -8884,11 +8907,7 @@ impl DocumentView {
     /// or reopen also leaves the AutoCorrect
     /// continuation at the caret standing.
     pub fn toggle_comment_resolved(&mut self, id: u32) -> Result<bool, String> {
-        let current = self
-            .comments()
-            .into_iter()
-            .find(|entry| entry.id == id)
-            .ok_or_else(|| format!("no comment {id} — it may have been deleted"))?;
+        let current = Self::comment_entry(self.comments(), id)?;
         let resolved = !current.thread_resolved;
         if let Some(refusal) = self.refusal_at("review.resolveComment", self.session.sel.clone()) {
             return Err(refusal);
