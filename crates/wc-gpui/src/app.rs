@@ -42110,8 +42110,7 @@ mod tests {
             });
             assert_eq!(doc_state(cx), before, "{key} changes no document");
             assert_eq!(
-                cx.read_from_clipboard()
-                    .and_then(|item| item.text().map(str::to_string)),
+                cx.read_from_clipboard().and_then(|item| item.text()),
                 Some("SENTINEL".to_string()),
                 "{key} leaves the clipboard exact"
             );
