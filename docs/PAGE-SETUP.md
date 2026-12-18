@@ -89,7 +89,13 @@ change, and `.docx` round-trip are the engine's.
   auto-capitalised `I `), a seeded redo stack,
   and pending caret format standing. Bridge
   validation and no-op checks still refuse or
-  return first.
+  return first. The whole page-setup state —
+  fractional margins, gutter, mirror margins,
+  stored column widths, section position — and
+  every section's raw geometry stand exact
+  after each refusal, including in a second
+  section whose geometry differs from the
+  first in every field (batch 88).
 - **No-ops checkpoint nothing**: re-applying the current
   preset (mirror setting included), exact margins,
   orientation, column count/shape (exact Left/Right

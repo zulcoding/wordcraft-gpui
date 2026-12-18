@@ -765,3 +765,223 @@ fn refused_picture_acts_keep_pending_caret_format() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn picture_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
+    // Batch 88 (Dot PR #104 P3): the batch-86
+    // fixtures pin a blanket read-only refusal and
+    // unprotected success, so a preflight that
+    // rejected every picture command in a
+    // protected document — editable exception or
+    // not — would pass them, and the
+    // outside-exception path (the probe lets the
+    // act through because an exception the author
+    // may edit stands, the engine run changes the
+    // picture, and the protected post-check
+    // refuses it late) was never read back. Here
+    // one picture stands inside an editable
+    // exception and one outside it, at distinct
+    // sizes with distinct alt text: all five acts
+    // land inside with exact readback, all five
+    // refuse outside with the post-check wording
+    // and exact readback after each one, and the
+    // inside picture is still editable after the
+    // outside refusals.
+    let dir = std::env::temp_dir().join(format!("wc-pic88-mixed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bmp = dir.join("gradient.bmp");
+    write_bmp(&bmp);
+
+    let mut v = view("Alpha\nTail");
+    // Inside picture: 45×30, its own alt text.
+    v.insert_image(&bmp).unwrap();
+    v.resize_picture_percent(50.0).unwrap();
+    v.set_picture_alt("Inside picture").unwrap();
+    // Outside picture: 180×120, its own alt text.
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(0, 0);
+    v.insert_image(&bmp).unwrap();
+    v.resize_picture_width(180.0).unwrap();
+    v.set_picture_alt("Outside picture").unwrap();
+
+    // The first paragraph, its picture included,
+    // stays editable for everyone; the second
+    // paragraph and its picture stand outside.
+    v.session.sel = Selection {
+        anchor: Pos::body(0, 0),
+        focus: Pos::body(1, 0),
+    };
+    v.run("review.restrict", serde_json::json!({ "exception": "add" }))
+        .unwrap();
+    v.run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+        .unwrap();
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("readOnly"),
+        "mixed protection stands"
+    );
+
+    // Inside the exception every act lands. The
+    // exception's start marker is one 3-byte
+    // object character before the picture, so
+    // caret byte 3 stands at the picture.
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    let inside = v.picture_state().expect("inside picture targeted");
+    assert!(
+        approx(inside.width_pt, 45.0) && approx(inside.height_pt, 30.0),
+        "{inside:?}"
+    );
+    assert_eq!(inside.alt, "Inside picture");
+    let mut content = v.content_revision();
+    v.resize_picture_percent(200.0).unwrap();
+    assert!(
+        v.content_revision() > content,
+        "percent resize lands inside"
+    );
+    content = v.content_revision();
+    let state = v.picture_state().unwrap();
+    assert!(
+        approx(state.width_pt, 90.0) && approx(state.height_pt, 60.0),
+        "{state:?}"
+    );
+    assert_eq!(state.alt, "Inside picture");
+    v.resize_picture_width(135.0).unwrap();
+    assert!(v.content_revision() > content, "exact width lands inside");
+    content = v.content_revision();
+    let state = v.picture_state().unwrap();
+    assert!(
+        approx(state.width_pt, 135.0) && approx(state.height_pt, 90.0),
+        "{state:?}"
+    );
+    v.reset_picture_size().unwrap();
+    assert!(v.content_revision() > content, "reset lands inside");
+    content = v.content_revision();
+    let state = v.picture_state().unwrap();
+    assert!(
+        approx(state.width_pt, 90.0) && approx(state.height_pt, 60.0),
+        "{state:?}"
+    );
+    v.set_picture_alt("Inside edited").unwrap();
+    assert!(v.content_revision() > content, "alt text lands inside");
+    content = v.content_revision();
+    assert_eq!(v.picture_state().unwrap().alt, "Inside edited");
+    v.insert_image(&bmp).unwrap();
+    assert!(v.content_revision() > content, "insert lands inside");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (6, 6),
+        "the caret stands after a second picture in the editable paragraph"
+    );
+    assert_eq!(v.paragraph_text(), "Alpha");
+    let inserted = v.picture_state().expect("inserted picture targeted");
+    assert!(
+        approx(inserted.width_pt, 90.0) && approx(inserted.height_pt, 60.0),
+        "{inserted:?}"
+    );
+    assert_eq!(inserted.alt, "gradient.bmp");
+
+    // Outside the exception every act refuses
+    // late, with the post-check wording — never
+    // the blanket protected wording, which would
+    // mean the exception was ignored — and the
+    // picture, body, selection, and history stand
+    // exact after each refusal.
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    let outside = v.picture_state().expect("outside picture targeted");
+    assert!(
+        approx(outside.width_pt, 180.0) && approx(outside.height_pt, 120.0),
+        "{outside:?}"
+    );
+    assert_eq!(outside.alt, "Outside picture");
+    let body = v.session.doc.plain_text(StoryRef::Body);
+    let paragraph = v.paragraph_text();
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let redo = v.can_redo();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    for act in 0..5 {
+        let (command, result) = match act {
+            0 => ("insert.picture", v.insert_image(&bmp)),
+            1 => ("picture.size", v.resize_picture_percent(50.0)),
+            2 => ("picture.size", v.resize_picture_width(90.0)),
+            3 => ("picture.size", v.reset_picture_size()),
+            _ => (
+                "picture.altText",
+                v.set_picture_alt("A refused description"),
+            ),
+        };
+        let err = result.unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("only the editable regions"),
+            "{command}: {err}"
+        );
+        assert_eq!(
+            v.picture_state(),
+            Some(outside.clone()),
+            "refused {command} keeps the outside picture exact"
+        );
+        assert_eq!(
+            v.session.doc.plain_text(StoryRef::Body),
+            body,
+            "refused {command} edits nothing"
+        );
+        assert_eq!(v.paragraph_text(), paragraph);
+        assert_eq!(
+            v.paragraph_selection_bytes(),
+            selection,
+            "refused {command} leaves the caret exact"
+        );
+        assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert_eq!(v.paint_generation(), paint, "refusal repaints nothing");
+        assert_eq!(v.edits_since_save(), edits, "refusal save-counts nothing");
+        assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+        assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+        assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+        assert_eq!(
+            v.session.also_selected,
+            vec![Pos::body(0, 0)],
+            "the secondary selection stands through the refusal"
+        );
+    }
+    v.session.also_selected.clear();
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("readOnly"),
+        "the outside refusals lift no protection"
+    );
+
+    // The consumer: the inside picture kept its
+    // edited size and alt through the outside
+    // refusals and is still editable — the
+    // exception survived them. The exception's
+    // start marker and the inserted picture (one
+    // 3-byte object character each) precede it,
+    // so the caret after it is byte 9.
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(9, 9);
+    let state = v.picture_state().expect("inside picture targeted again");
+    assert!(
+        approx(state.width_pt, 90.0) && approx(state.height_pt, 60.0),
+        "{state:?}"
+    );
+    assert_eq!(state.alt, "Inside edited");
+    v.set_picture_alt("Inside still editable").unwrap();
+    assert_eq!(v.picture_state().unwrap().alt, "Inside still editable");
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(3, 3);
+    assert_eq!(
+        v.picture_state(),
+        Some(outside),
+        "the outside picture stands exact through it all"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

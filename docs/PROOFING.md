@@ -110,7 +110,13 @@ proofing logic is reimplemented in the bridge or shell.
   pending caret format stand through those refusals
   untouched, Redo still applying exactly the undone
   edit and the next typed character keeping its
-  pending style
+  pending style. In a protected document with an
+  editable exception, all five acts land on a
+  picture inside the exception and refuse on one
+  outside it with the post-check wording ("only
+  the editable regions"), the outside picture,
+  body, selection, and history exact after each
+  refusal (batch 88).
 - **Screenshot fixture** (batch 18):
   `WC_SHOT=1 WC_DEMO_BATCH18=1` scripts the misspelled
   en-US sentence with a generated BMP picture inserted
