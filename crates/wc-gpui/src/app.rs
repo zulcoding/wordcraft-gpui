@@ -37957,6 +37957,158 @@ mod tests {
         assert_eq!(state(cx).2, (6, 10), "copy after undo keeps the range");
     }
 
+    /// Batch 115: the deliberate-submit rule (batches
+    /// 98-114) must not swallow repeat-by-design
+    /// chords. Zoom, select-all, paste, undo/redo,
+    /// font-size step, and indent/outdent still act on
+    /// every held key-repeat, as in Word — pinned
+    /// exact so a future blanket `is_held` guard
+    /// cannot silently break them, and select-all's
+    /// held repeat is idempotent (same exact range,
+    /// no revision bump).
+    #[gpui::test]
+    fn gpui_dispatch_held_repeat_by_design_chords_still_act(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta"),
+                "batch115".into(),
+            )));
+            shell.zoom = 1.0;
+            shell.fit = false;
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(0, 5);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let zoom_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| (shell.zoom, shell.fit, shell.status.clone()))
+        };
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.paragraph_text(),
+                    doc.paragraph_selection_bytes(),
+                    doc.content_revision(),
+                )
+            })
+        };
+
+        // Zoom steps on every repeat: fresh 100->125,
+        // held 125->150, held Ctrl+- back to 125.
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        assert_eq!(zoom_state(cx).0, 1.25, "fresh Ctrl+= zooms in");
+        held(cx, "ctrl-=");
+        assert_eq!(zoom_state(cx).0, 1.5, "held Ctrl+= zooms in again");
+        assert_eq!(zoom_state(cx).2, "Zoom 150%", "held zoom status exact");
+        held(cx, "ctrl--");
+        assert_eq!(zoom_state(cx).0, 1.25, "held Ctrl+- zooms back out");
+        // Ctrl+0 fit is idempotent under repeat.
+        cx.simulate_keystrokes("ctrl-0");
+        cx.run_until_parked();
+        assert!(zoom_state(cx).1, "fresh Ctrl+0 fits page width");
+        held(cx, "ctrl-0");
+        assert!(zoom_state(cx).1, "held Ctrl+0 keeps fit");
+        assert_eq!(zoom_state(cx).2, "Zoom fit page width");
+
+        // Select-all: fresh selects the exact whole
+        // paragraph; held repeat keeps the exact range
+        // and bumps no revision.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        assert_eq!(before.1, (0, 10), "fresh Ctrl+A exact range");
+        held(cx, "ctrl-a");
+        assert_eq!(doc_state(cx), before, "held Ctrl+A idempotent exact");
+
+        // Font-size step repeats: held grow grows past
+        // the fresh grow, revision advancing each time.
+        let size = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| shell.doc.borrow_mut().font_state().size)
+        };
+        let size0 = size(cx).expect("uniform size");
+        cx.simulate_keystrokes("ctrl-shift-.");
+        cx.run_until_parked();
+        let size1 = size(cx).expect("uniform size");
+        assert!(size1 > size0, "fresh grow {size0} -> {size1}");
+        held(cx, "ctrl-shift-.");
+        let size2 = size(cx).expect("uniform size");
+        assert!(size2 > size1, "held grow repeats {size1} -> {size2}");
+
+        // Indent/outdent repeat: each held event is a
+        // real edit (revision advances), not a no-op.
+        let rev = doc_state(cx).2;
+        held(cx, "ctrl-m");
+        assert_eq!(doc_state(cx).2, rev + 1, "held Ctrl+M indents");
+        held(cx, "ctrl-m");
+        assert_eq!(doc_state(cx).2, rev + 2, "held Ctrl+M indents again");
+        held(cx, "ctrl-shift-m");
+        assert_eq!(doc_state(cx).2, rev + 3, "held Ctrl+Shift+M outdents");
+
+        // Paste repeats: fresh and held each insert.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("XY".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(doc_state(cx).0, "alpha betaXY", "fresh Ctrl+V pastes");
+        held(cx, "ctrl-v");
+        assert_eq!(
+            doc_state(cx).0,
+            "alpha betaXYXY",
+            "held Ctrl+V pastes again"
+        );
+
+        // Undo/redo repeat: fresh undo removes one
+        // paste, held undo the other; held redo
+        // reapplies both, one step per repeat.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(doc_state(cx).0, "alpha betaXY", "fresh Ctrl+Z undoes one");
+        held(cx, "ctrl-z");
+        assert_eq!(doc_state(cx).0, "alpha beta", "held Ctrl+Z undoes again");
+        held(cx, "ctrl-y");
+        assert_eq!(doc_state(cx).0, "alpha betaXY", "held Ctrl+Y redoes");
+        held(cx, "ctrl-shift-z");
+        assert_eq!(
+            doc_state(cx).0,
+            "alpha betaXYXY",
+            "held Ctrl+Shift+Z redoes again"
+        );
+    }
+
     /// Batch 21 notes/comments through real GPUI
     /// dispatch: insert a footnote from the toolbar,
     /// type it, Esc back to the body; then the comments
