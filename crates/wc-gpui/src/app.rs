@@ -15447,7 +15447,20 @@ impl Shell {
                         "No results".into()
                     });
                 }
-                Err(e) => bar.message = Some(e),
+                Err(e) => {
+                    // Batch 95 (Dot PR #112 P3): an
+                    // error can still have landed
+                    // (batch 94's malformed count),
+                    // and the bridge already
+                    // refreshed its matches — sync
+                    // the bar's status here, never
+                    // leave the pre-act count
+                    // standing beside the error
+                    // until a repaint happens to
+                    // re-sync it.
+                    bar.status = self.doc.borrow().find_status();
+                    bar.message = Some(e);
+                }
             }
         }
         self.scroll_to_caret();
@@ -15475,7 +15488,18 @@ impl Shell {
                         format!("Replaced {replaced}")
                     });
                 }
-                Err(e) => bar.message = Some(e),
+                Err(e) => {
+                    // Batch 95 (Dot PR #112 P3): as
+                    // in `find_replace_one` — a
+                    // may-have-landed Replace All
+                    // already refreshed the
+                    // bridge's matches, so the
+                    // bar's status syncs beside
+                    // the error, not at the next
+                    // repaint.
+                    bar.status = self.doc.borrow().find_status();
+                    bar.message = Some(e);
+                }
             }
         }
         self.scroll_to_caret();
@@ -33645,6 +33669,59 @@ mod tests {
             title,
             "esc restores the pre-open selection"
         );
+    }
+
+    /// Batch 95 (Dot PR #112 P3): a replace error syncs
+    /// the bar's status in the handler itself. A
+    /// may-have-landed error (batch 94) leaves the
+    /// bridge's matches already refreshed while the
+    /// bar still holds the pre-act count; the error
+    /// branch must not leave that stale count beside
+    /// the message until a repaint re-syncs it. The
+    /// stale status is seeded and read back inside
+    /// one update, so no render can mask the handler.
+    #[gpui::test]
+    fn gpui_find_replace_error_syncs_bar_status(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            let stale = FindStatus {
+                count: 99,
+                current: Some(0),
+                total: 99,
+            };
+            shell.find_bar = Some(FindBar {
+                replace_mode: true,
+                query: TextField::new("studio".into()),
+                replacement: TextField::new("atelier".into()),
+                field: FindField::Query,
+                match_case: false,
+                status: stale,
+                saved: shell.doc.borrow().save_selection(),
+                message: None,
+            });
+            // The bridge holds no query, so both acts
+            // refuse for real through the handler.
+            shell.find_replace_one();
+            let bar = shell.find_bar.as_ref().expect("bar open");
+            assert_eq!(
+                bar.status,
+                shell.doc.borrow().find_status(),
+                "replace-one error syncs status, not the stale count"
+            );
+            assert_eq!(bar.message.as_deref(), Some("enter text to find first"));
+
+            shell.find_bar.as_mut().expect("bar open").status = stale;
+            shell.find_bar.as_mut().expect("bar open").message = None;
+            shell.find_replace_all();
+            let bar = shell.find_bar.as_ref().expect("bar open");
+            assert_eq!(
+                bar.status,
+                shell.doc.borrow().find_status(),
+                "replace-all error syncs status, not the stale count"
+            );
+            assert_eq!(bar.message.as_deref(), Some("enter text to find first"));
+        });
     }
 
     /// Dot PR #28 P3: find jumps pages away; Esc restores

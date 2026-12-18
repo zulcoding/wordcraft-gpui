@@ -326,6 +326,115 @@ fn replace_counts_refuse_defaulted_values() {
     }
 }
 
+#[test]
+fn malformed_replace_reply_books_the_landed_act() {
+    // Batch 95 (Dot PR #112 P3): batch 94 pinned the
+    // count parser, but no test drove the
+    // malformed-reply branch itself — a regression
+    // dropping its conservative booking, the
+    // Replace All collapse, or the match refresh
+    // would have passed. The test-only fault runs
+    // the act for real in the engine, then mistypes
+    // one count of its answer, so every assertion
+    // below is about an act that actually landed.
+
+    // Replace one, `remaining` mistyped (the
+    // `replaced` count the engine sent stands).
+    let mut v = view(CATS);
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.find("cat", false).unwrap().count, 5);
+    let rev = v.content_revision();
+    let (saves, autosaves) = (v.edits_since_save(), v.edits_since_autosave());
+    assert!(!v.dirty());
+    v.replace_reply_fault = Some("remaining");
+    let err = v.replace_one("dog").unwrap_err();
+    assert!(
+        err.contains("edit.replace")
+            && err.contains("remaining")
+            && err.contains("may have landed")
+            && !err.contains("nothing changed"),
+        "malformed remaining names itself, never zero: {err}"
+    );
+    assert_eq!(v.replace_reply_fault, None, "fault is one shot");
+    assert_eq!(v.paragraph_text(), "dog cat CAT", "the act landed");
+    assert_eq!(v.selected_text(), "cat", "advanced to the next match");
+    assert_eq!(v.content_revision(), rev + 1, "revision booked once");
+    assert_eq!(v.edits_since_save(), saves + 1, "save debt booked");
+    assert_eq!(v.edits_since_autosave(), autosaves + 1, "autosave booked");
+    assert!(v.dirty(), "dirty booked");
+    assert!(!v.find_stale(), "matches refreshed, not fenced stale");
+    let st = v.find_status();
+    assert_eq!((st.count, st.current, st.total), (4, Some(0), 4));
+    assert_eq!(v.find_match_rects().len(), 4, "refreshed highlights");
+    // The fault spent, the next click is the ordinary
+    // exact path — the branch refuses malformed
+    // answers, not every answer.
+    let st = v.replace_one("dog").unwrap();
+    assert_eq!((st.replaced, st.remaining), (1, 3));
+    assert_eq!(v.paragraph_text(), "dog dog CAT");
+    v.undo().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.paragraph_text(), "dog cat CAT", "undo the exact click");
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "malformed click was one undo step");
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.paragraph_text(), "Cat cat CAT", "undo the landed act");
+    v.redo().unwrap();
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.paragraph_text(), "dog cat CAT", "redo the landed act");
+
+    // Replace one, `replaced` mistyped: same branch,
+    // the other count.
+    let mut v = view(CATS);
+    nav(&mut v, "caret.docStart", false);
+    v.find("cat", false).unwrap();
+    let rev = v.content_revision();
+    v.replace_reply_fault = Some("replaced");
+    let err = v.replace_one("dog").unwrap_err();
+    assert!(
+        err.contains("edit.replace") && err.contains("replaced") && err.contains("may have landed"),
+        "malformed replaced names itself: {err}"
+    );
+    assert_eq!(v.paragraph_text(), "dog cat CAT", "the act landed");
+    assert_eq!(v.content_revision(), rev + 1, "revision booked once");
+    assert!(v.dirty() && !v.find_stale());
+    assert_eq!(v.find_status().count, 4, "matches refreshed");
+
+    // Replace All, `replaced` mistyped: booked,
+    // collapsed off the changed text, refreshed.
+    let mut v = view(CATS);
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.find("cat", false).unwrap().count, 5);
+    let rev = v.content_revision();
+    let (saves, autosaves) = (v.edits_since_save(), v.edits_since_autosave());
+    v.replace_reply_fault = Some("replaced");
+    let err = v.replace_all("dog").unwrap_err();
+    assert!(
+        err.contains("edit.replaceAll")
+            && err.contains("replaced")
+            && err.contains("may have landed")
+            && !err.contains("nothing changed"),
+        "malformed replace-all count names itself: {err}"
+    );
+    assert_eq!(v.replace_reply_fault, None, "fault is one shot");
+    assert_eq!(v.content_revision(), rev + 1, "revision booked once");
+    assert_eq!(v.edits_since_save(), saves + 1, "save debt booked");
+    assert_eq!(v.edits_since_autosave(), autosaves + 1, "autosave booked");
+    assert!(v.dirty(), "dirty booked");
+    assert!(!v.find_stale(), "matches refreshed, not fenced stale");
+    let st = v.find_status();
+    assert_eq!((st.count, st.current, st.total), (0, None, 0));
+    assert!(v.find_match_rects().is_empty(), "no stale highlights");
+    assert!(!v.has_selection(), "selection collapsed, not stale");
+    assert!(v.caret_rect().is_some(), "caret geometry valid");
+    assert_eq!(all_text(&mut v), "dog dog dog\ndog dog bird\ndog");
+    v.undo().unwrap();
+    assert!(!v.can_undo(), "landed batch was a single undo step");
+    assert_eq!(all_text(&mut v), CATS, "one undo restores everything");
+    v.redo().unwrap();
+    assert_eq!(all_text(&mut v), "dog dog dog\ndog dog bird\ndog");
+}
+
 /// Document with a shown header and footer (Dot PR #28 P2):
 /// body, header, and footer each carry matches, so the
 /// body count/highlight scope and the Replace All

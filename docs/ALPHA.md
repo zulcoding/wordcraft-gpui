@@ -97,7 +97,12 @@ limits, no daily-driver claim.
   and to check the document, and the mutation is booked
   conservatively so a landed replace keeps its revision,
   dirty flag, and autosave; a real zero the engine sends
-  stands. Esc
+  stands. That branch is proven against an act that
+  actually landed (batch 95, test-only fault injection:
+  booking, Replace All collapse, and match refresh
+  exact), and a replace error syncs the bar's match
+  status beside the message instead of leaving the
+  pre-act count standing until a repaint. Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had
