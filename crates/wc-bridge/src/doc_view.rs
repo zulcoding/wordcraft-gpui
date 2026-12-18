@@ -16818,6 +16818,39 @@ impl DocumentView {
         Ok(value)
     }
 
+    /// Run one mutating proofing command so a refusal
+    /// changes nothing the user can feel (batch 90,
+    /// the batch-68 class, beside batch 85's
+    /// formatting acts and batch 86's picture acts):
+    /// the guard's refusal is asked for at the
+    /// standing selection before anything runs,
+    /// because running a protected language,
+    /// do-not-check, or apply-suggestion act into
+    /// the guard cleared the AutoCorrect
+    /// continuation at the caret, which no snapshot
+    /// covers — so the lowercase-`i` reversal behind
+    /// an auto-capitalised `I ` survives a refused
+    /// language pick, the Backspace after it still
+    /// restores `i`, and a seeded redo stack and
+    /// pending caret format stand through the
+    /// refusals untouched. Bridge validation (tag
+    /// shape, the verified issue and suggestion)
+    /// still refuses first, before this is reached.
+    /// A refusal past the guard — outside an
+    /// editable exception the probe lets through —
+    /// still fails in the engine run as before.
+    /// Ignore All and Add to Dictionary are not
+    /// routed here: they are paint-only session /
+    /// dictionary acts, not document edits, and a
+    /// protected document is no bar to them.
+    fn run_proofing(&mut self, command: &str, params: serde_json::Value) -> Result<(), String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run(command, params)?;
+        Ok(())
+    }
+
     /// Set the proofing language of the selection (engine
     /// `review.language`, selection scope): the whole word
     /// at a collapsed caret inside one, the pending format
@@ -16847,11 +16880,10 @@ impl DocumentView {
         // otherwise the selection would keep its noProof
         // flag and the new language would proof nothing,
         // with the toolbar claiming it is checked.
-        self.run(
+        self.run_proofing(
             "review.language",
             serde_json::json!({ "lang": lang, "noProof": false }),
-        )?;
-        Ok(())
+        )
     }
 
     /// "Do not check spelling or grammar" on/off for the
@@ -16861,11 +16893,10 @@ impl DocumentView {
     /// proofing. Same targeting/undo/protection as
     /// [`Self::set_proofing_language`].
     pub fn set_no_proof(&mut self, no_proof: bool) -> Result<(), String> {
-        self.run(
+        self.run_proofing(
             "review.language",
             serde_json::json!({ "noProof": no_proof }),
-        )?;
-        Ok(())
+        )
     }
 
     /// Refresh layout + paint generation after a paint-only
@@ -17036,11 +17067,10 @@ impl DocumentView {
                 "{suggestion:?} is not a suggestion for {expected:?} — nothing changed"
             ));
         }
-        self.run(
+        self.run_proofing(
             "review.applySuggestion",
             serde_json::json!({ "text": suggestion }),
-        )?;
-        Ok(())
+        )
     }
 
     /// Ignore every occurrence of the spelling issue at
