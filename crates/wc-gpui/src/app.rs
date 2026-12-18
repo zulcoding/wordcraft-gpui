@@ -40315,6 +40315,18 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("home");
         cx.run_until_parked();
+        // Batch 132 (Dot PR #149 P3): a message
+        // sentinel pins the refresh call boundary
+        // itself — `find_query_changed` clears the
+        // message first, so an unconditional refresh
+        // on a boundary no-op would erase it even
+        // when every result value stands.
+        view.update(cx, |shell, cx| {
+            shell.find_bar.as_mut().unwrap().message =
+                Some("batch132-sentinel".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
         let find_snapshot = view.read_with(cx, |shell, _| {
             let bar = shell.find_bar.as_ref().unwrap();
             let doc = shell.doc.borrow();
@@ -40344,6 +40356,11 @@ mod tests {
                 find_snapshot,
                 "find: boundary word-delete preserves search exact"
             );
+            assert_eq!(
+                bar.message.as_deref(),
+                Some("batch132-sentinel"),
+                "find: boundary no-op never refreshes"
+            );
         });
         cx.simulate_keystrokes("end");
         cx.run_until_parked();
@@ -40358,6 +40375,10 @@ mod tests {
                 "find: word-delete refresh clears results"
             );
             assert!(shell.doc.borrow().find_match_rects().is_empty());
+            assert_eq!(
+                bar.message, None,
+                "find: real word-delete refresh clears sentinel"
+            );
         });
         held(cx, "ctrl-backspace");
         view.read_with(cx, |shell, _| {
