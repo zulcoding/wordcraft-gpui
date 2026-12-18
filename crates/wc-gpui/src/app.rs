@@ -32427,20 +32427,20 @@ mod tests {
         assert!(!n.backspace(), "backspace at start refuses");
         assert_eq!(
             (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
-            ("studio", 0, Some(0), 0))
+            ("studio", 0, Some(0), 0)
         );
         assert!(!n.insert(""), "empty insert refuses");
         assert!(!n.insert("\n\r"), "newline-only insert refuses");
         assert_eq!(
             (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
-            ("studio", 0, Some(0), 0))
+            ("studio", 0, Some(0), 0)
         );
         n.cursor = 6;
         n.anchor = Some(6);
         assert!(!n.delete(), "delete at end refuses");
         assert_eq!(
             (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
-            ("studio", 6, Some(6), 0))
+            ("studio", 6, Some(6), 0)
         );
         // A selection makes even an empty insert a real
         // deletion, and real edits still report changed.
@@ -32448,7 +32448,7 @@ mod tests {
         assert!(n.insert(""), "empty insert deletes the selection");
         assert_eq!(
             (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
-            ("", 0, None, 1))
+            ("", 0, None, 1)
         );
         assert!(n.insert("x") && n.backspace(), "real edits report changed");
         assert_eq!(n.edit_generation, 3);
