@@ -18709,6 +18709,7 @@ impl DocumentView {
         let goal_x = self.session.goal_x;
         let hf_return = self.session.hf_return.clone();
         let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
         self.note_merge_preview_history();
         // Checkpointed before the caret
         // re-seats, so the one undo step
@@ -18728,19 +18729,36 @@ impl DocumentView {
             }
             Ok(())
         })();
-        self.session.sel = selection.clone();
-        self.session.column = column;
-        self.session.column_mode = column_mode;
-        self.session.page_hint = page_hint;
-        self.session.goal_x = goal_x;
-        self.session.hf_return = hf_return;
-        self.session.also_selected = also_selected;
         if let Err(e) = dispatched {
+            // Snapshot rollback first (Dot
+            // PR #81 P2): `restore` clears
+            // the secondary selection and
+            // the picked group member, so
+            // the saved view state stands
+            // back only after it — a
+            // refusal leaves the whole
+            // selection it found, secondary
+            // objects included.
             self.session.restore(snapshot);
             self.session.sel = selection;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.page_hint = page_hint;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.also_selected = also_selected;
+            self.session.member = member;
             self.change_target = change_target;
             return Err(e);
         }
+        self.session.sel = selection.clone();
+        self.session.column = column.clone();
+        self.session.column_mode = column_mode;
+        self.session.page_hint = page_hint;
+        self.session.goal_x = goal_x;
+        self.session.hf_return = hf_return.clone();
+        self.session.also_selected = also_selected.clone();
+        self.session.member = member.clone();
         if snapshot.doc().same_content(&self.session.doc) {
             // Nothing stood differently: the
             // checkpoint above must not stand
@@ -18748,6 +18766,13 @@ impl DocumentView {
             // redo.
             self.session.restore(snapshot);
             self.session.sel = selection;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.page_hint = page_hint;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.also_selected = also_selected;
+            self.session.member = member;
             self.change_target = change_target;
             return Ok(false);
         }
@@ -18786,6 +18811,13 @@ impl DocumentView {
         {
             self.session.restore(snapshot);
             self.session.sel = selection;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.page_hint = page_hint;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.also_selected = also_selected;
+            self.session.member = member;
             self.change_target = change_target;
             return Err("the engine laid the page border box at the distance \
                  but it does not stand on every section as the act left \

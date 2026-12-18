@@ -5999,8 +5999,15 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     v.nav("caret.docStart", false).unwrap();
     v.nav("caret.docEnd", true).unwrap();
     let selection = v.session.sel.clone();
+    v.session.also_selected = vec![Pos::body(0, 0), Pos::body(1, 0)];
     assert!(v.apply_page_border_distance(12).unwrap());
     assert_eq!(v.session.sel, selection, "the spanning selection stands");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0), Pos::body(1, 0)],
+        "the secondary selection stands beside it"
+    );
+    v.session.also_selected.clear();
     let box_ = whole_box(&mut v);
     assert_eq!(
         (box_.style.as_str(), box_.width, box_.color, box_.space),
@@ -6480,6 +6487,12 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     v.undo().unwrap();
     assert!(v.can_redo(), "redo seeded before the protected refusal");
     v.session.doc.settings.protection = Some("readOnly".into());
+    // A secondary selection stands beside
+    // the primary one (Dot PR #81 P2):
+    // the snapshot rollback clears it, so
+    // the refusal must stand it back
+    // after the rollback, not before.
+    v.session.also_selected = vec![Pos::body(0, 0), Pos::body(1, 0)];
     let revision = v.content_revision();
     let err = v.apply_page_border_distance(18).unwrap_err();
     assert!(err.contains("protected"), "{err}");
@@ -6487,6 +6500,11 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     assert!(v.can_redo(), "the protected refusal keeps the seeded redo");
     assert_eq!(whole_box(&mut v).space, 12.0);
     assert_eq!(v.session.sel, selection, "the selection stands");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0), Pos::body(1, 0)],
+        "the secondary selection stands through the refusal"
+    );
     v.session.doc.settings.protection = None;
     v.redo().unwrap();
     assert_eq!(v.themes().unwrap().page_color, Some(0xE2_EFDA));
