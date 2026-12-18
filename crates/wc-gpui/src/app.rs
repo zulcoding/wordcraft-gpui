@@ -682,9 +682,12 @@ fn page_setup_heading(state: &PageSetupState, stale: bool, format: LengthFormat)
 /// Comments panel heading (batch 21): thread and
 /// reply counts as snapshot at open / last apply, or
 /// honestly that there are none yet and the field adds
-/// the first. A stale panel says so instead of listing
-/// threads its buttons would refuse.
-fn comments_heading(entries: &[CommentEntry], stale: bool) -> String {
+/// the first. A list that could not be read says so
+/// (batch 97, Dot PR #114 P3) — never "none yet" for
+/// comments that may still stand. A stale panel says
+/// so instead of listing threads its buttons would
+/// refuse.
+fn comments_heading(entries: &[CommentEntry], unavailable: Option<&str>, stale: bool) -> String {
     let threads = entries.iter().filter(|e| e.parent.is_none()).count();
     let replies = entries.len() - threads;
     // Effective thread status, not the root row's own
@@ -699,7 +702,9 @@ fn comments_heading(entries: &[CommentEntry], stale: bool) -> String {
     } else {
         ""
     };
-    if entries.is_empty() {
+    if let Some(reason) = unavailable {
+        format!("Comments — comment list unavailable: {reason}{stale_note}")
+    } else if entries.is_empty() {
         format!("Comments — none yet; type below to comment on the selection{stale_note}")
     } else {
         format!(
@@ -5069,15 +5074,34 @@ impl CommentFieldMode {
 struct CommentsPanel {
     pin: ImagePickerPin,
     entries: Vec<CommentEntry>,
+    /// Why the list could not be read, when it could
+    /// not (batch 97): `entries` is then empty because
+    /// nothing was read, not because the document
+    /// carries no comments, and the heading says so.
+    unavailable: Option<String>,
     field: TextField,
     mode: CommentFieldMode,
 }
 
 impl CommentsPanel {
     fn capture(doc: &mut DocumentView) -> Self {
+        let read = doc.comments();
+        Self::capture_read(doc, read)
+    }
+
+    /// Capture pinned to `doc` with one list read as
+    /// it came back (batch 97): the read is a value
+    /// here so a refresh outcome — read, empty, or
+    /// unavailable — can be judged exactly.
+    fn capture_read(doc: &DocumentView, read: Result<Vec<CommentEntry>, String>) -> Self {
+        let (entries, unavailable) = match read {
+            Ok(entries) => (entries, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
         Self {
             pin: ImagePickerPin::capture(doc),
-            entries: doc.comments(),
+            entries,
+            unavailable,
             field: TextField::new(String::new()),
             mode: CommentFieldMode::Add,
         }
@@ -5086,18 +5110,38 @@ impl CommentsPanel {
     /// Re-pin and re-list after a successful apply or an
     /// anchor navigation, so the next click acts on the
     /// comments as they now are. Unapplied field text
-    /// and its mode survive unless the mode's target is
-    /// gone (deleted thread), which resets to Add with
-    /// the text kept — never silently retargeted.
+    /// and its mode survive unless a list actually read
+    /// proves the mode's target gone (deleted thread),
+    /// which resets to Add with the text kept — never
+    /// silently retargeted. A list that could not be
+    /// read proves nothing about the target, so a
+    /// Reply/Edit draft stands blocked in its mode
+    /// (batch 97, Dot PR #115 P2): resetting it to Add
+    /// would let the next Enter anchor a new root
+    /// comment at the re-pinned selection instead of
+    /// sending the reply/edit the user typed.
     fn refresh(&mut self, doc: &mut DocumentView, preserve_field: bool) {
+        let read = doc.comments();
+        self.recapture(doc, preserve_field, read);
+    }
+
+    /// [`Self::refresh`] with the list read as it came
+    /// back, so the unavailable outcome is judged
+    /// exactly.
+    fn recapture(
+        &mut self,
+        doc: &DocumentView,
+        preserve_field: bool,
+        read: Result<Vec<CommentEntry>, String>,
+    ) {
         let field = preserve_field.then(|| self.field.clone());
         let mode = self.mode;
-        *self = Self::capture(doc);
+        *self = Self::capture_read(doc, read);
         if let Some(field) = field {
             self.field = field;
             self.mode = match mode {
                 CommentFieldMode::Reply(id) | CommentFieldMode::Edit(id)
-                    if !self.entries.iter().any(|e| e.id == id) =>
+                    if self.unavailable.is_none() && !self.entries.iter().any(|e| e.id == id) =>
                 {
                     CommentFieldMode::Add
                 }
@@ -8336,6 +8380,34 @@ impl Shell {
         if !self.comments_pin_current() {
             return;
         }
+        // A Reply/Edit draft blocked by an unavailable
+        // list (batch 97, Dot PR #115 P2) re-reads
+        // before it acts: recovered with its target
+        // standing, it applies as typed; still
+        // unavailable, it stands blocked with draft and
+        // intent kept; a read that proves the target
+        // gone stops this Enter — the draft becomes a
+        // new comment only on a second, explicit Enter,
+        // never by the same keystroke that learned the
+        // target is gone.
+        let blocked = self.comments_panel.as_ref().is_some_and(|panel| {
+            panel.unavailable.is_some() && panel.mode != CommentFieldMode::Add
+        });
+        if blocked {
+            if let Some(panel) = &mut self.comments_panel {
+                panel.refresh(&mut self.doc.borrow_mut(), true);
+            }
+            let panel = self.comments_panel.as_ref().expect("panel open");
+            if let Some(reason) = &panel.unavailable {
+                self.status = format!("Comment list unavailable: {reason} — draft kept");
+                return;
+            }
+            if panel.mode == CommentFieldMode::Add {
+                self.status = "That comment may have been deleted — draft                                kept as a new comment; Enter again to add it"
+                    .into();
+                return;
+            }
+        }
         let Some((mode, text)) = self
             .comments_panel
             .as_ref()
@@ -8475,12 +8547,21 @@ impl Shell {
             Ok(false) => {
                 // No move is not always "none": with the
                 // caret already on the only anchor, Next
-                // wraps back to it and stays.
+                // wraps back to it and stays; and a list
+                // that could not be read cannot say
+                // whether an anchor stands at all
+                // (batch 97).
+                let unavailable = self
+                    .comments_panel
+                    .as_ref()
+                    .and_then(|panel| panel.unavailable.clone());
                 let anchored = self
                     .comments_panel
                     .as_ref()
                     .is_some_and(|panel| panel.entries.iter().any(|e| e.anchored));
-                self.status = if anchored {
+                self.status = if let Some(reason) = unavailable {
+                    format!("No move — comment list unavailable: {reason}")
+                } else if anchored {
                     "Already at the anchored comment".into()
                 } else {
                     "No anchored comments to move to".into()
@@ -18900,7 +18981,11 @@ impl Render for Shell {
                     div()
                         .debug_selector(|| "comments-heading".to_string())
                         .text_color(rgb(palette::TEXT_HEADING))
-                        .child(comments_heading(&panel.entries, stale)),
+                        .child(comments_heading(
+                            &panel.entries,
+                            panel.unavailable.as_deref(),
+                            stale,
+                        )),
                 )
                 .child(nav_row)
                 .child(list)
@@ -35694,10 +35779,10 @@ mod tests {
         assert_eq!(notes[0].kind, NoteKind::Footnote);
         assert_eq!(notes[0].text, "Batch 21 note, typed in the footnote.");
         assert_eq!(doc.note_kind_at_caret(), None, "fixture returns to body");
-        let comments = doc.comments();
+        let comments = doc.comments().unwrap();
         assert_eq!(comments.len(), 2, "{comments:?}");
         assert_eq!(comments[1].parent, Some(comments[0].id));
-        let heading = comments_heading(&comments, false);
+        let heading = comments_heading(&comments, None, false);
         assert!(
             heading.contains("1 thread, 1 reply, 0 resolved"),
             "{heading}"
@@ -35725,7 +35810,7 @@ mod tests {
             mixed(2, Some(1), false),
             mixed(3, Some(2), false),
         ];
-        let heading = comments_heading(&mixed, false);
+        let heading = comments_heading(&mixed, None, false);
         assert!(
             heading.contains("1 thread, 2 replies, 1 resolved"),
             "{heading}"
@@ -35746,6 +35831,139 @@ mod tests {
 
         assert_eq!(control_spec("Footnote").0, "Insert footnote");
         assert_eq!(control_spec("Comments").2, Some("Ctrl+Alt+M"));
+    }
+
+    #[test]
+    fn comments_heading_distinguishes_unavailable_from_empty() {
+        // Batch 97 (Dot PR #114 P3): a comment list
+        // that could not be read must not head the
+        // panel "none yet" over comments that may
+        // still stand; only a list actually read and
+        // empty earns that.
+        assert_eq!(
+            comments_heading(&[], None, false),
+            "Comments — none yet; type below to comment on the selection"
+        );
+        assert_eq!(
+            comments_heading(&[], Some("engine comment list was malformed"), false,),
+            "Comments — comment list unavailable: \
+             engine comment list was malformed"
+        );
+        // Unavailable outranks any rows handed in and
+        // keeps the stale note: no counts are claimed
+        // from a list that was not read.
+        let row = CommentEntry {
+            id: 1,
+            author: "Ann".into(),
+            date: String::new(),
+            resolved: false,
+            thread_resolved: false,
+            parent: None,
+            text: "Root.".into(),
+            anchored: true,
+        };
+        assert_eq!(
+            comments_heading(&[row], Some("engine refused"), true),
+            "Comments — comment list unavailable: engine refused \
+             — changed since the panel opened; close and reopen"
+        );
+    }
+
+    /// Batch 97 (Dot PR #115 P2): an unsent Reply
+    /// draft whose refresh cannot read the comment
+    /// list stands blocked in Reply mode — draft and
+    /// intent kept, no new root, no revision change —
+    /// and the next Enter re-reads, recovers, and
+    /// sends the reply to its thread. Only a list
+    /// actually read proving the target gone resets
+    /// the draft to Add.
+    #[gpui::test]
+    fn gpui_dispatch_blocked_reply_draft_survives_unavailable_refresh(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        cx.simulate_keystrokes("root space comment");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        let id = comments[0].id;
+
+        // Arm a Reply draft, then the refresh a
+        // navigation would do comes back unavailable.
+        click(cx, &format!("comment-reply-{id}"));
+        cx.simulate_keystrokes("draft space reply");
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("panel open");
+            panel.recapture(
+                &shell.doc.borrow(),
+                true,
+                Err("engine comment list was malformed".to_string()),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("panel open");
+            assert_eq!(panel.mode, CommentFieldMode::Reply(id), "intent kept");
+            assert_eq!(panel.field.text, "draft reply", "draft kept");
+            assert!(panel.unavailable.is_some(), "list unavailable");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "unavailable refresh bumps nothing"
+            );
+        });
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .comments()
+                .unwrap()
+                .len()),
+            1,
+            "no new root comment from the blocked draft"
+        );
+
+        // Enter re-reads, recovers with the target
+        // standing, and sends the reply to its thread
+        // — still one root, never a second one.
+        click(cx, "comment-apply");
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 2, "{comments:?}");
+        assert_eq!(
+            comments.iter().filter(|c| c.parent.is_none()).count(),
+            1,
+            "reply landed on its thread, no new root: {comments:?}"
+        );
+        assert_eq!(comments[1].parent, Some(id));
+        assert_eq!(comments[1].text, "draft reply");
+
+        // A list actually read that proves the target
+        // gone is the only reset to Add, text kept.
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("panel open");
+            panel.mode = CommentFieldMode::Edit(comments[1].id);
+            panel.field = TextField::new("edit draft".to_string());
+            panel.recapture(&shell.doc.borrow(), true, Ok(Vec::new()));
+            assert_eq!(panel.mode, CommentFieldMode::Add);
+            assert_eq!(panel.field.text, "edit draft", "draft text kept");
+            cx.notify();
+        });
     }
 
     /// Batch 21 notes/comments through real GPUI
@@ -35798,7 +36016,7 @@ mod tests {
         cx.simulate_keystrokes("first space comment");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
         assert_eq!(comments.len(), 1, "{comments:?}");
         assert_eq!(comments[0].text, "first comment");
         assert_eq!(
@@ -35812,7 +36030,7 @@ mod tests {
         cx.simulate_keystrokes("a space reply");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
         assert_eq!(comments.len(), 2, "{comments:?}");
         assert_eq!(comments[1].parent, Some(id));
 
@@ -35822,6 +36040,7 @@ mod tests {
                 .doc
                 .borrow_mut()
                 .comments()
+                .unwrap()
                 .iter()
                 .all(|c| c.resolved)),
             "thread resolved from the panel"
@@ -35844,7 +36063,12 @@ mod tests {
             "resolved edit refusal is the status"
         );
         assert_eq!(
-            view.update(cx, |shell, _| shell.doc.borrow_mut().comments().len()),
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .comments()
+                .unwrap()
+                .len()),
             2,
             "refusals added nothing"
         );
@@ -35856,7 +36080,7 @@ mod tests {
         cx.simulate_keystrokes("after space reopen");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
         assert_eq!(comments.len(), 3, "{comments:?}");
         assert!(
             comments.iter().all(|c| !c.resolved),
@@ -36382,7 +36606,7 @@ mod tests {
                 .contains("reopened"),
             "reopen status"
         );
-        let entries = view.update(cx, |shell, _| shell.doc.borrow_mut().comments());
+        let entries = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
         assert!(
             entries.iter().all(|c| !c.resolved && !c.thread_resolved),
             "whole thread reopened from the nested row: {entries:?}"

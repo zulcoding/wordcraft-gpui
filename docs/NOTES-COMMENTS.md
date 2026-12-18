@@ -72,14 +72,30 @@ engine's.
   `date`, `resolved`, `parent`, `text`, and `anchor`
   on every row, so a missing or mistyped one (or a
   dropped row, which would break the ancestor walk
-  the thread status is judged on) is no comments at
-  all, never a defaulted `resolved` flipping the
+  the thread status is judged on) is an unavailable
+  list, never a defaulted `resolved` flipping the
   Resolve/Reopen toggle, a reply dressed as a root,
   or a non-position anchor claiming Previous/Next
   can land; empty author/date/text, a root's null
   parent, and an unanchored row's null anchor stand
-  as sent, and every act then refuses its unknown id
-  before any command runs; unknown ids refuse before
+  as sent. Unavailable and genuinely empty stand
+  apart (batch 97, Dot PR #114 P3): a malformed or
+  refused `review.comments` read heads the panel
+  "comment list unavailable" with its reason and
+  every act refuses as unavailable before any
+  command runs, while only a list actually read and
+  empty heads it "none yet" — and only a read list
+  that does not carry an id reports that comment
+  may have been deleted. An unsent Reply/Edit draft
+  whose refresh cannot read the list stands blocked
+  in its mode, draft and intent kept — it never
+  resets to Add on an unread list, so Enter cannot
+  anchor a new root at the re-pinned selection; the
+  next Enter re-reads first and applies only with
+  its target standing, and only a read proving the
+  target gone resets it to Add (that Enter stops;
+  a second explicit Enter adds it as new); unknown
+  ids refuse before
   any command (the engine would checkpoint a no-op
   delete); editing to
   the same text is a no-op with no checkpoint;

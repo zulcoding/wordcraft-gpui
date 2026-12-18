@@ -654,7 +654,7 @@ fn comments_and_formatting_toggles_paint_live() {
         tracking_painted(&mut v).0 < fills,
         "comment background cleared while off"
     );
-    assert_eq!(v.comments().len(), 1, "the comment itself stands");
+    assert_eq!(v.comments().unwrap().len(), 1, "the comment itself stands");
     v.set_tracking_toggle(TrackingToggle::Comments, true)
         .unwrap();
     assert_eq!(tracking_painted(&mut v).0, fills);
