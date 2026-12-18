@@ -15725,7 +15725,19 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|bar| bar.replace_mode && bar.field == FindField::Replace);
                 if in_replace {
-                    self.find_replace_one();
+                    // A held Enter's repeats are not new
+                    // deliberate submits (batch 100, as in
+                    // the comments and links panels,
+                    // batches 98/99): Replace mutates, so
+                    // key-repeat would replace match after
+                    // match the user never asked for. One
+                    // press, one replace. Enter in the
+                    // query field only steps to the next
+                    // match — navigation, like a held
+                    // arrow — so its repeat still steps.
+                    if !ev.is_held {
+                        self.find_replace_one();
+                    }
                 } else {
                     self.find_step(!extend);
                 }
@@ -33845,6 +33857,114 @@ mod tests {
             );
             assert_eq!(bar.message.as_deref(), Some("enter text to find first"));
         });
+    }
+
+    /// Batch 100: a held Enter in the find bar's
+    /// replacement field is not a second deliberate
+    /// submit — its key-repeat replaces no second
+    /// match; count, message, revision, and the
+    /// selected next match stay exact, and a fresh
+    /// Enter still replaces. Enter in the query field
+    /// only navigates, so its held repeat still steps.
+    #[gpui::test]
+    fn gpui_dispatch_find_held_enter_replaces_no_second_match(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let held_enter = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let bar_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let bar = shell.find_bar.as_ref().expect("bar open");
+                (
+                    bar.status,
+                    bar.message.clone(),
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().selected_text(),
+                )
+            })
+        };
+
+        // Click into the page so the document holds
+        // focus, then Ctrl+H and type the query.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.simulate_keystrokes("ctrl-h");
+        cx.simulate_keystrokes("s t u d i o");
+        let (status, _, _, _) = bar_state(cx);
+        assert!(status.count >= 2, "studio matches: {status:?}");
+        let initial = status.count;
+        let current = status.current.expect("a current match");
+
+        // Query field: a held Enter still steps —
+        // navigation repeat, like a held arrow.
+        held_enter(cx);
+        assert_eq!(
+            bar_state(cx).0.current,
+            Some((current + 1) % status.count),
+            "held Enter in the query field steps to the next match"
+        );
+
+        // Replacement field: one deliberate Enter
+        // replaces exactly one match.
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("a t e l i e r");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (status, message, content, selected) = bar_state(cx);
+        assert_eq!(message.as_deref(), Some("Replaced 1"));
+        assert_eq!(
+            status.count,
+            initial - 1,
+            "deliberate Enter replaces exactly one match"
+        );
+        let remaining = status.count;
+        assert!(
+            selected.eq_ignore_ascii_case("studio"),
+            "next match selected: {selected:?}"
+        );
+
+        // Its held repeat replaces nothing: count,
+        // message, revision, and selection exact.
+        held_enter(cx);
+        let (status, message, revision, selected_after) = bar_state(cx);
+        assert_eq!(
+            status.count, remaining,
+            "held Enter replaces no second match"
+        );
+        assert_eq!(
+            message.as_deref(),
+            Some("Replaced 1"),
+            "held Enter is not a submit"
+        );
+        assert_eq!(revision, content, "held Enter bumps nothing");
+        assert_eq!(selected_after, selected, "held Enter keeps the next match");
+
+        // A fresh Enter still replaces exactly one
+        // more.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (status, message, _, _) = bar_state(cx);
+        assert_eq!(message.as_deref(), Some("Replaced 1"));
+        assert_eq!(
+            status.count,
+            remaining - 1,
+            "deliberate Enter replaces exactly the next match"
+        );
     }
 
     /// Dot PR #28 P3: find jumps pages away; Esc restores
