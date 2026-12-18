@@ -4069,12 +4069,15 @@ fn first_line_paste_text(text: &str) -> &str {
 /// author/title/publisher/journal, bibliography
 /// title, form title/placeholder, document
 /// properties, version label, compare author,
-/// AutoCorrect from/to phrases) join; every
+/// AutoCorrect With phrase) join; every
 /// single-value field (address, name, year, URL,
 /// pages, tag, date, format, path, style/block/
 /// macro name, folder, dictionary word, exception
-/// word) keeps its first line, so a paste can
-/// never fuse lines into a different value.
+/// word, AutoCorrect Replace — the bridge accepts
+/// only a single token with no internal
+/// whitespace, Dot PR #145 P2) keeps its first
+/// line, so a paste can never fuse lines into a
+/// different value.
 fn links_paste_is_prose(mode: LinksMode, field: LinksField) -> bool {
     match field {
         LinksField::Text => matches!(mode, LinksMode::Link | LinksMode::Caption),
@@ -4094,7 +4097,6 @@ fn links_paste_is_prose(mode: LinksMode, field: LinksField) -> bool {
         | LinksField::PropCustomValue
         | LinksField::VersionLabel
         | LinksField::CompareAuthor
-        | LinksField::AcFrom
         | LinksField::AcTo => true,
         _ => false,
     }
@@ -39669,6 +39671,76 @@ mod tests {
             assert_eq!(panel.text.edit_generation, 1);
             assert_eq!(panel.print_settings.range, PrintRange::Custom);
             assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // AutoCorrect pair (Dot PR #145 P2):
+        // Replace is a single token in the
+        // bridge, so its paste keeps the first
+        // line only; With is a phrase and joins.
+        // Enter then saves exactly that mapping.
+        click(cx, "toolbar-AutoCorrect");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::AutoCorrect);
+            panel.autocorrect_section = 1;
+            panel.field = LinksField::AcFrom;
+            panel.ac_from.text = String::new();
+            panel.ac_from.cursor = 0;
+            panel.ac_from.anchor = None;
+            panel.ac_from.edit_generation = 0;
+            panel.ac_to.text = String::new();
+            panel.ac_to.cursor = 0;
+            panel.ac_to.anchor = None;
+            panel.ac_to.edit_generation = 0;
+            assert!(panel.active_field_visible());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("wcqzx\r\nnotes".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(
+                panel.ac_from.text, "wcqzx",
+                "autocorrect Replace: first line only, single token"
+            );
+            assert_eq!(panel.ac_from.edit_generation, 1);
+            panel.field = LinksField::AcTo;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("word\r\ncraft notes".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                panel.ac_to.text, "word craft notes",
+                "autocorrect With: lines joined"
+            );
+            assert_eq!(panel.ac_to.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            let state = panel
+                .autocorrect_state
+                .as_ref()
+                .expect("autocorrect captured")
+                .as_ref()
+                .expect("options stand");
+            assert!(
+                state
+                    .entries
+                    .iter()
+                    .any(|row| row.from == "wcqzx" && row.to == "word craft notes"),
+                "Enter saves the pasted mapping exactly"
+            );
         });
     }
 
