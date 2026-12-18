@@ -40535,8 +40535,9 @@ mod tests {
         // removing delete/left/right from the
         // matcher must fail here, with document
         // selection exact throughout.
-        let doc_selection =
-            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_selection_bytes());
+        let doc_selection = view.read_with(cx, |shell, _| {
+            shell.doc.borrow().paragraph_selection_bytes()
+        });
         cx.simulate_keystrokes("ctrl-left");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
@@ -40546,7 +40547,10 @@ mod tests {
                 (6, None),
                 "ctrl-left acts on panel field"
             );
-            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
         });
         cx.simulate_keystrokes("ctrl-shift-left");
         cx.run_until_parked();
@@ -40557,7 +40561,10 @@ mod tests {
                 (0, Some(6)),
                 "ctrl-shift-left extends panel selection"
             );
-            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
         });
         cx.simulate_keystrokes("ctrl-right");
         cx.run_until_parked();
@@ -40568,7 +40575,10 @@ mod tests {
                 (5, None),
                 "ctrl-right acts on panel field"
             );
-            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
         });
         cx.simulate_keystrokes("ctrl-delete");
         cx.run_until_parked();
@@ -40583,7 +40593,10 @@ mod tests {
                 ("alpha", 5, 1),
                 "ctrl-delete acts on panel field"
             );
-            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
             assert_eq!(shell.doc.borrow().content_revision(), revision);
         });
         cx.simulate_keystrokes("ctrl-backspace");
@@ -40599,7 +40612,10 @@ mod tests {
                 ("", 0, 2),
                 "word-delete acts on panel field"
             );
-            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
             assert_eq!(
                 shell.doc.borrow().content_revision(),
                 revision,
