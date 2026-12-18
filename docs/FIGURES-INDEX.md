@@ -143,7 +143,10 @@ of figures here.
   deletes the old entries, new field included, and
   the insert would report success for a list that no
   longer stands; Mark All landing a match in an
-  imported range's entries rolls back whole.
+  imported range's entries rolls back whole and
+  publishes nothing — layout, revisions, and save
+  counters stand, so a selection saved before the
+  refusal still restores (batch 71).
   Marking an entry is not a rebuild and still works
   beside a blocked list.
   A protected document refuses insert, update, and

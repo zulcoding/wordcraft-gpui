@@ -1150,8 +1150,21 @@ fn generated_list_blockers_and_wrapped_ranges() {
     assert_eq!(v.save_selection(), selection);
     // Mark All from outside: the match inside the
     // range entries would be deleted on update, so
-    // the whole mark rolls back.
+    // the whole mark rolls back — and publishes
+    // nothing (Dot PR #88 P2): the bridge mutation
+    // finishes only once a mark is accepted, so
+    // layout/scene, content/paint revisions, and
+    // save counters stand where they stood and a
+    // selection saved before the refusal still
+    // restores after it.
     v.nav("caret.docEnd", false).unwrap();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let undo = v.can_undo();
+    let dirty = v.dirty();
+    let saved = v.save_selection();
+    let scene = v.scene(0).expect("first page scene");
     let err = v
         .mark_index_entry(&IndexEntryOptions {
             entry: "kiln".to_string(),
@@ -1162,6 +1175,31 @@ fn generated_list_blockers_and_wrapped_ranges() {
     assert!(err.contains("outside a generated list"), "why: {err}");
     assert_eq!(v.index_state().marked, 0, "mark all rolled back");
     assert_eq!(body_text(&v), before);
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "refused mark all bumps no content revision"
+    );
+    assert_eq!(
+        v.paint_generation(),
+        paint,
+        "refused mark all bumps no paint generation"
+    );
+    assert_eq!(
+        v.edits_since_save(),
+        edits,
+        "refused mark all counts no edit since save"
+    );
+    assert_eq!(v.can_undo(), undo, "refused mark all keeps undo");
+    assert_eq!(v.dirty(), dirty, "refused mark all keeps dirty");
+    assert!(
+        std::sync::Arc::ptr_eq(&scene, &v.scene(0).expect("first page scene")),
+        "refused mark all leaves the cached scene standing"
+    );
+    assert!(
+        v.restore_selection(&saved),
+        "a selection saved before the refusal still restores"
+    );
     // Outside the entries the insert works and the
     // range converts on the shared rebuild.
     v.nav("caret.docStart", false).unwrap();

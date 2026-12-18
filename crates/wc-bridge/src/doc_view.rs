@@ -10876,7 +10876,13 @@ impl DocumentView {
     /// caret standing — the lowercase-`i` reversal
     /// behind an auto-capitalised `I ` survives a
     /// refused mark, and the Backspace after it
-    /// still restores `i`.
+    /// still restores `i`. A Mark All match landing
+    /// inside a generated list rolls back whole
+    /// and publishes nothing: the bridge mutation
+    /// is finished only once the mark is accepted,
+    /// so the refusal leaves layout, content/paint
+    /// revisions, and save counters where they
+    /// stood (Dot PR #88 P2).
     pub fn mark_index_entry(&mut self, options: &IndexEntryOptions) -> Result<usize, String> {
         if self.session.sel.focus.story != StoryRef::Body
             || self.session.sel.anchor.story != StoryRef::Body
@@ -10982,7 +10988,26 @@ impl DocumentView {
         let hf_return = self.session.hf_return.clone();
         let last_command = self.session.last_command.clone();
         let recording = self.session.recording.clone();
-        match self.run("references.markEntry", params) {
+        // Run the engine transaction directly,
+        // not through `run`, and publish the
+        // bridge mutation only once the mark is
+        // accepted (Dot PR #88 P2): `run` calls
+        // `finish_mutation` on the engine's
+        // success, so a Mark All match inside a
+        // generated list — detected only after
+        // the run — rolled the document back
+        // over a bridge layout and content/paint
+        // revisions and save counters that had
+        // already advanced, and a selection
+        // saved before the refusal read stale
+        // on return. The preview record at this
+        // history position is noted before the
+        // run, as `run` notes it; an accepted
+        // mark then ends the navigated change
+        // and finishes the mutation exactly as
+        // `run` would.
+        self.note_merge_preview_history();
+        match self.session.run("references.markEntry", &params) {
             Ok(out) => {
                 if self.xe_in_generated_regions() > xe_inside_before {
                     self.session.restore(snapshot);
@@ -11000,6 +11025,8 @@ impl DocumentView {
                          on the next update"
                         .into());
                 }
+                self.change_target = None;
+                self.finish_mutation();
                 Ok(out
                     .get("marked")
                     .and_then(|marked| marked.as_u64())
@@ -11016,7 +11043,7 @@ impl DocumentView {
                 self.session.last_command = last_command;
                 self.session.recording = recording;
                 self.change_target = change_target;
-                Err(e)
+                Err(e.to_string())
             }
         }
     }
