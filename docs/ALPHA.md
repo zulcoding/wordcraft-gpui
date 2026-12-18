@@ -162,7 +162,10 @@ limits, no daily-driver claim.
   (batch 123): a CRLF paste into the comments field
   joins lines with one space (not two), a breaks-only
   paste there inserts nothing at a collapsed caret,
-  and a lone CR ends the links field's first line
+  and a lone CR ends the links field's first line;
+  adjacent or mixed breaks each keep their own
+  separator space, and literal spaces in a comments
+  paste stand exact (batch 124)
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
