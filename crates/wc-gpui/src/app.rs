@@ -37165,7 +37165,14 @@ mod tests {
         };
         let standing = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
-                (shell.doc.borrow().content_revision(), shell.status.clone())
+                let doc = shell.doc.borrow();
+                (
+                    doc.content_revision(),
+                    shell.status.clone(),
+                    doc.paragraph_selection_bytes(),
+                    doc.selected_text(),
+                    doc.note_kind_at_caret(),
+                )
             })
         };
         assert_eq!(notes(cx), (0, 0), "no notes stand");
@@ -37187,7 +37194,7 @@ mod tests {
                 "Footnote inserted — type the note, Back to body or Esc returns"
             );
         });
-        let (content, status) = standing(cx);
+        let before = standing(cx);
         held(cx, "ctrl-alt-f");
         assert_eq!(
             notes(cx),
@@ -37196,7 +37203,7 @@ mod tests {
         );
         assert_eq!(
             standing(cx),
-            (content, status),
+            before,
             "held Ctrl+Alt+F bumps no revision and keeps the status"
         );
         view.read_with(cx, |shell, _| {
@@ -37214,6 +37221,18 @@ mod tests {
             None,
             "Esc returns to the body"
         );
+        // Batch 105: held repeats at a valid body
+        // insertion point insert nothing either — the
+        // guard is not story-dependent.
+        let before = standing(cx);
+        held(cx, "ctrl-alt-f");
+        held(cx, "ctrl-alt-d");
+        assert_eq!(notes(cx), (1, 0), "held chords in body insert no note");
+        assert_eq!(
+            standing(cx),
+            before,
+            "held chords in body keep exact standing"
+        );
 
         // Ctrl+Alt+D: the same for the endnote.
         cx.simulate_keystrokes("ctrl-alt-d");
@@ -37230,7 +37249,7 @@ mod tests {
                 "Endnote inserted — type the note, Back to body or Esc returns"
             );
         });
-        let (content, status) = standing(cx);
+        let before = standing(cx);
         held(cx, "ctrl-alt-d");
         assert_eq!(
             notes(cx),
@@ -37239,17 +37258,31 @@ mod tests {
         );
         assert_eq!(
             standing(cx),
-            (content, status),
+            before,
             "held Ctrl+Alt+D bumps no revision and keeps the status"
         );
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+        let before = standing(cx);
+        held(cx, "ctrl-alt-d");
+        held(cx, "ctrl-alt-f");
+        assert_eq!(notes(cx), (1, 1), "held chords in body insert no note");
+        assert_eq!(
+            standing(cx),
+            before,
+            "held chords in body keep exact standing"
+        );
 
         // A fresh press still inserts: the guard is the
         // repeat, not the chord.
         cx.simulate_keystrokes("ctrl-alt-f");
         cx.run_until_parked();
         assert_eq!(notes(cx), (2, 1), "fresh Ctrl+Alt+F inserts again");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-d");
+        cx.run_until_parked();
+        assert_eq!(notes(cx), (2, 2), "fresh Ctrl+Alt+D inserts again");
     }
 
     /// Batch 21 notes/comments through real GPUI

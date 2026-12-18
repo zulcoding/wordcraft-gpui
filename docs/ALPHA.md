@@ -128,8 +128,8 @@ limits, no daily-driver claim.
   insert the same way (batch 104): Ctrl+Alt+F/D insert
   one footnote/endnote per deliberate press — a held
   chord's key-repeat stacks no second note at the
-  caret. Esc
-  closes, restores the pre-open selection and scrolls it
+  caret, in the note or back in the body (batch 105).
+  Esc closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had
   carried at the restored caret once the caret has been
