@@ -16673,17 +16673,41 @@ impl DocumentView {
         };
         (format, font, proofing)
     }
-    pub fn toggle_bold(&mut self) -> Result<(), String> {
-        self.run("format.bold", serde_json::json!({}))?;
+    /// Run one toolbar formatting command so a
+    /// refusal changes nothing the user can feel
+    /// (batch 85, the batch-68 class, beside batch
+    /// 75's list acts and batch 84's table structure
+    /// acts): the guard's refusal is asked for at
+    /// the standing selection before anything runs,
+    /// because running a protected B/I/U, font,
+    /// alignment, or paragraph-style act into the
+    /// guard cleared the AutoCorrect continuation
+    /// at the caret, which no snapshot covers — so
+    /// the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives the refusal,
+    /// the Backspace after it still restores `i`,
+    /// and a seeded redo stack stands through it
+    /// untouched. Bridge validation (family name,
+    /// size range, colour width, report-only style)
+    /// still refuses first, before this is reached.
+    /// A refusal past the guard still fails in the
+    /// engine run as before.
+    fn run_formatting(&mut self, command: &str, params: serde_json::Value) -> Result<(), String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run(command, params)?;
         Ok(())
+    }
+
+    pub fn toggle_bold(&mut self) -> Result<(), String> {
+        self.run_formatting("format.bold", serde_json::json!({}))
     }
     pub fn toggle_italic(&mut self) -> Result<(), String> {
-        self.run("format.italic", serde_json::json!({}))?;
-        Ok(())
+        self.run_formatting("format.italic", serde_json::json!({}))
     }
     pub fn toggle_underline(&mut self) -> Result<(), String> {
-        self.run("format.underline", serde_json::json!({}))?;
-        Ok(())
+        self.run_formatting("format.underline", serde_json::json!({}))
     }
 
     /// Rich font state (batch 12) from the same engine
@@ -25722,8 +25746,7 @@ impl DocumentView {
     /// command runs, so it cannot dirty or checkpoint.
     pub fn set_font_family(&mut self, family: &str) -> Result<(), String> {
         let family = Self::checked_family(family)?;
-        self.run("format.font", serde_json::json!({ "name": family }))?;
-        Ok(())
+        self.run_formatting("format.font", serde_json::json!({ "name": family }))
     }
 
     /// Set only the East Asian font family (engine
@@ -25738,8 +25761,7 @@ impl DocumentView {
     /// command runs.
     pub fn set_east_asian_font_family(&mut self, family: &str) -> Result<(), String> {
         let family = Self::checked_family(family)?;
-        self.run("format.font", serde_json::json!({ "eastAsia": family }))?;
-        Ok(())
+        self.run_formatting("format.font", serde_json::json!({ "eastAsia": family }))
     }
 
     /// Set the font size in points (engine `format.size`,
@@ -25753,8 +25775,7 @@ impl DocumentView {
         if !size.is_finite() || !(1.0..=1638.0).contains(&size) {
             return Err("font size must be between 1 and 1638 points".into());
         }
-        self.run("format.size", serde_json::json!({ "size": size }))?;
-        Ok(())
+        self.run_formatting("format.size", serde_json::json!({ "size": size }))
     }
 
     /// Step the font size to the next value in
@@ -25762,15 +25783,13 @@ impl DocumentView {
     /// steps from its own size, so a mixed selection keeps
     /// its relative sizes instead of flattening to one.
     pub fn grow_font(&mut self) -> Result<(), String> {
-        self.run("format.growFont", serde_json::json!({}))?;
-        Ok(())
+        self.run_formatting("format.growFont", serde_json::json!({}))
     }
 
     /// Step the font size down [`FONT_SIZES`] (engine
     /// `format.shrinkFont`), per run like [`Self::grow_font`].
     pub fn shrink_font(&mut self) -> Result<(), String> {
-        self.run("format.shrinkFont", serde_json::json!({}))?;
-        Ok(())
+        self.run_formatting("format.shrinkFont", serde_json::json!({}))
     }
 
     /// Set the font color (engine `format.color`): `Auto`
@@ -25785,8 +25804,7 @@ impl DocumentView {
                 return Err("font color must be a 0xRRGGBB value".into());
             }
         };
-        self.run("format.color", serde_json::json!({ "color": value }))?;
-        Ok(())
+        self.run_formatting("format.color", serde_json::json!({ "color": value }))
     }
 
     /// Families for the font dropdowns: the document's own
@@ -25908,8 +25926,7 @@ impl DocumentView {
     /// active alignment keeps it, unlike the toggling
     /// `para.alignCenter` button commands). Undoable.
     pub fn set_alignment(&mut self, align: Alignment) -> Result<(), String> {
-        self.run("para.align", serde_json::json!({ "value": align.value() }))?;
-        Ok(())
+        self.run_formatting("para.align", serde_json::json!({ "value": align.value() }))
     }
 
     /// Paragraph style of the caret paragraph (toolbar active
@@ -25937,8 +25954,7 @@ impl DocumentView {
         let Some(command) = style.command() else {
             return Err("no toolbar style to apply".into());
         };
-        self.run(command, serde_json::json!({}))?;
-        Ok(())
+        self.run_formatting(command, serde_json::json!({}))
     }
 
     /// List kind of the caret paragraph (toolbar active
