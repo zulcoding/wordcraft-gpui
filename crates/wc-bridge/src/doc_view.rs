@@ -9156,7 +9156,15 @@ impl DocumentView {
         let Some(landed) = landed else {
             return Ok(TrackedResolve::NoChange);
         };
-        self.session.sel = after_sel;
+        // The destination is a committed user move,
+        // so it lands through the engine's front-end
+        // selection move (batch 66): the snapshot
+        // restore put back any carried formatting
+        // anchored where the caret stood, and a raw
+        // assignment would resurrect it on a raw
+        // return there (the find bar's Esc restore).
+        // The NoChange rollback above stays exact.
+        self.session.set_selection(after_sel);
         self.arm_change_target(&list, Some(landed));
         self.drag = None;
         self.session.close_typing();
@@ -15976,18 +15984,29 @@ impl DocumentView {
     /// Reading mutates nothing: no revision bump, no
     /// dirty flag, no undo step, selection unmoved.
     pub fn thesaurus(&mut self) -> Result<ThesaurusEntry, String> {
-        let (a, _, word) = self.thesaurus_range()?;
+        let (a, b, word) = self.thesaurus_range()?;
         // The engine answers for the word at the
         // selection focus, which for a double-click
         // selection stands on the next word: the
         // focus stands inside the verified word for
         // the pure command and is restored after,
-        // whatever the command answers.
+        // whatever the command answers. When the
+        // focus already answers for the verified
+        // word — a caret inside it — the selection
+        // does not move at all (batch 66): parking
+        // it at the word's start for the command
+        // made the engine drop formatting Backspace
+        // had carried at the caret, so a read-only
+        // lookup silently ate the waiting style.
         let before = self.session.sel.clone();
-        self.session.sel = Selection {
-            anchor: a.clone(),
-            focus: a,
-        };
+        let focus_answers = wordcraft_engine::cmd::review::thesaurus_word(&self.session)
+            .is_some_and(|(fa, fb)| fa == a && fb == b);
+        if !focus_answers {
+            self.session.sel = Selection {
+                anchor: a.clone(),
+                focus: a,
+            };
+        }
         let answer = self.run("review.thesaurus", serde_json::json!({}));
         self.session.sel = before;
         let value = answer?;
@@ -24920,10 +24939,24 @@ impl DocumentView {
     // characters, not a paragraph mark.
 
     fn find_params(&self) -> serde_json::Value {
+        // Every engine find option is named, the
+        // advanced four included (batch 66, Dot
+        // PR #83 P2): the engine only updates an
+        // option when it is passed, so omitting
+        // them let a preseeded live option survive
+        // into body Find and Replace All while the
+        // scratch-session story count ran with
+        // defaults — the preview total could
+        // understate what Replace All changes.
+        // This simple route is defaults throughout.
         serde_json::json!({
             "text": self.find_query,
             "matchCase": self.find_match_case,
             "wholeWord": false,
+            "matchPrefix": false,
+            "matchSuffix": false,
+            "ignorePunct": false,
+            "ignoreSpace": false,
             "regex": false,
             "wildcards": false,
             "special": false,
@@ -24940,11 +24973,17 @@ impl DocumentView {
     /// it silently edit outside the highlighted body scope
     /// (Dot PR #28 P2). Per-story counting uses the engine's
     /// own pure `edit.find`, which searches the caret's
-    /// story: park a caret at each story's start, count,
-    /// then restore the selection exactly and re-run the
-    /// body search last so the engine's find state is the
-    /// body list the bar highlights. No mutation, no dirty
-    /// flag, no undo step, no revision bump.
+    /// story: a scratch session over the same document
+    /// parks its caret at each story's start and counts
+    /// there (batch 66, Dot PR #83 P2) — parking the
+    /// live caret and restoring only the selection was
+    /// not an exact restore, because the command run
+    /// dropped formatting Backspace had carried at the
+    /// caret, so a no-match search silently ate the
+    /// waiting style. The body search then runs last on
+    /// the live session so the engine's find state is
+    /// the body list the bar highlights. No mutation,
+    /// no dirty flag, no undo step, no revision bump.
     fn find_refresh_matches(&mut self) -> Result<(), String> {
         if self.find_query.is_empty() {
             self.find_matches.clear();
@@ -24952,31 +24991,31 @@ impl DocumentView {
             self.find_content_revision = self.content_revision;
             return Ok(());
         }
-        let saved_sel = self.session.sel.clone();
         let mut outside_body = 0usize;
-        let mut count_result: Result<(), String> = Ok(());
-        for story in self.session.doc.shown_stories() {
-            if story == StoryRef::Body {
-                continue;
-            }
-            let Some(path) = self.session.doc.para_paths(story).into_iter().next() else {
-                continue;
-            };
-            self.session.sel = Selection::caret(Pos {
-                story,
-                path,
-                off: 0,
-            });
-            match self.run("edit.find", self.find_params()) {
-                Ok(_) => outside_body += self.session.find.results.len(),
-                Err(e) => {
-                    count_result = Err(e);
-                    break;
-                }
+        let stories: Vec<StoryRef> = self
+            .session
+            .doc
+            .shown_stories()
+            .into_iter()
+            .filter(|story| *story != StoryRef::Body)
+            .collect();
+        if !stories.is_empty() {
+            let mut scratch = Session::new(self.session.doc.clone());
+            for story in stories {
+                let Some(path) = scratch.doc.para_paths(story).into_iter().next() else {
+                    continue;
+                };
+                scratch.sel = Selection::caret(Pos {
+                    story,
+                    path,
+                    off: 0,
+                });
+                scratch
+                    .run("edit.find", &self.find_params())
+                    .map_err(|e| e.to_string())?;
+                outside_body += scratch.find.results.len();
             }
         }
-        self.session.sel = saved_sel;
-        count_result?;
         let mut params = self.find_params();
         params["in"] = serde_json::json!("main");
         self.run("edit.advancedFind", params)?;
@@ -25258,7 +25297,13 @@ impl DocumentView {
         if self.session.sel != saved.selection {
             self.change_target = None;
         }
-        self.session.sel = saved.selection.clone();
+        // Esc returning is a committed user move, so
+        // it lands through the engine's front-end
+        // selection move (batch 66): a raw assignment
+        // would resurrect carried formatting the
+        // caret had left behind. Restoring the
+        // selection the caret never left keeps it.
+        self.session.set_selection(saved.selection.clone());
         self.drag = None;
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;

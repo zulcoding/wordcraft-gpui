@@ -281,3 +281,51 @@ fn apply_from_a_word_selection_replaces_the_word() {
         "only the word is replaced; the space stands"
     );
 }
+
+#[test]
+fn lookup_keeps_carried_formatting_waiting_at_the_caret() {
+    // Batch 66 (raw-selection audit): the lookup
+    // parked the selection at the word's start for
+    // the pure command and restored it raw after,
+    // but the command run itself dropped
+    // formatting Backspace had carried at the
+    // caret inside the word — a read-only lookup
+    // silently ate the waiting style, and the
+    // next character typed regular. When the
+    // focus already answers for the verified
+    // word the selection does not move at all.
+    let mut v = view("a good day");
+    caret_in(&mut v, 2);
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    assert_eq!(body_text(&v), "a good day");
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "bold waits anchored inside the word"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let entry = v.thesaurus().unwrap();
+    assert_eq!(entry.word, "good");
+    assert!(entry.synonyms.iter().any(|s| s == "fine"), "{entry:?}");
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(v.can_redo(), redo, "lookup keeps redo");
+    assert_eq!(v.dirty(), dirty, "lookup keeps dirty");
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "the waiting bold survives the lookup"
+    );
+    v.insert_text("X").unwrap();
+    v.nav("caret.left", true).unwrap();
+    assert!(
+        v.format_state().bold,
+        "typed inside the word after the lookup: bold, as carried"
+    );
+    assert_eq!(body_text(&v), "a gXood day");
+}
