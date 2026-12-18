@@ -116,7 +116,15 @@ proofing logic is reimplemented in the bridge or shell.
   outside it with the post-check wording ("only
   the editable regions"), the outside picture,
   body, selection, and history exact after each
-  refusal (batch 88).
+  refusal (batch 88). Identity stands exact too
+  (batch 89): with distinct media bytes inside and
+  outside, a neighbouring ellipse, and a refused
+  insert offering a file the store has never seen,
+  the whole inline-object inventory and media
+  store (keys and bytes) are unchanged after every
+  refused act — blanket read-only refusals
+  included — and the refused acts then land on
+  those same resources once protection lifts.
 - **Screenshot fixture** (batch 18):
   `WC_SHOT=1 WC_DEMO_BATCH18=1` scripts the misspelled
   en-US sentence with a generated BMP picture inserted
