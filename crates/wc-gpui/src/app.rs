@@ -38153,8 +38153,11 @@ mod tests {
     /// field to field, and F3 steps match to match
     /// in the find bar — a blanket is_held guard
     /// added for deliberate chords must not swallow
-    /// any of them. Exact ranges/status each step;
-    /// revision never moves (navigation only).
+    /// any of them. Exact ranges/status each step —
+    /// Alt+F1 also pins the selected field's identity
+    /// at its distinct AUTHOR/PAGE positions, not a
+    /// status substring (batch 118); revision never
+    /// moves (navigation only).
     #[gpui::test]
     fn gpui_dispatch_held_navigation_repeats_still_step(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
@@ -38248,7 +38251,31 @@ mod tests {
         assert_eq!(second.2, revision, "F7 bumps no revision");
 
         // Alt+F1: fresh walks to the AUTHOR field,
-        // held walks on to the PAGE field.
+        // held walks on to the PAGE field, held again
+        // wraps back to AUTHOR — exact selection
+        // range, field identity, and status each step
+        // (batch 118), never a status substring alone:
+        // a walk landing on the wrong field, or
+        // selecting a range beside the right one,
+        // cannot pass. The 28-byte base text plus the
+        // inserted space puts the AUTHOR object (one
+        // U+FFFC, 3 bytes) at 29..32, the next space
+        // at 32, and the PAGE object at 33..36.
+        let field_state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let state = shell.doc.borrow_mut().fields_state();
+                (
+                    state.body_fields,
+                    state.body_locked,
+                    state.field_codes,
+                    state
+                        .selected
+                        .iter()
+                        .map(|field| (field.instr.clone(), field.locked, field.range, field.code))
+                        .collect::<Vec<_>>(),
+                )
+            })
+        };
         view.update(cx, |shell, cx| {
             shell.suggestions_menu = false;
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
@@ -38257,16 +38284,47 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("alt-f1");
         cx.run_until_parked();
-        assert!(
-            state(cx).3.contains("AUTHOR"),
-            "fresh Alt+F1 AUTHOR field: {:?}",
-            state(cx).3
+        let author = state(cx);
+        assert_eq!(author.0, (29, 32), "fresh Alt+F1 AUTHOR exact range");
+        assert_eq!(
+            author.3, "Next field: { AUTHOR }",
+            "fresh Alt+F1 exact status"
+        );
+        assert_eq!(
+            field_state(cx),
+            (
+                2,
+                0,
+                false,
+                vec![("AUTHOR".to_string(), false, false, false)]
+            ),
+            "fresh Alt+F1 selects the AUTHOR field itself"
         );
         held(cx, "alt-f1");
-        assert!(
-            state(cx).3.contains("PAGE") && !state(cx).3.contains("AUTHOR"),
-            "held Alt+F1 PAGE field: {:?}",
-            state(cx).3
+        let page = state(cx);
+        assert_eq!(page.0, (33, 36), "held Alt+F1 PAGE exact range");
+        assert_eq!(page.3, "Next field: { PAGE }", "held Alt+F1 exact status");
+        assert_eq!(
+            field_state(cx),
+            (2, 0, false, vec![("PAGE".to_string(), false, false, false)]),
+            "held Alt+F1 selects the PAGE field itself"
+        );
+        held(cx, "alt-f1");
+        let wrapped = state(cx);
+        assert_eq!(wrapped.0, (29, 32), "held Alt+F1 wraps to AUTHOR range");
+        assert_eq!(
+            wrapped.3, "Next field: { AUTHOR }",
+            "held Alt+F1 wrap exact status"
+        );
+        assert_eq!(
+            field_state(cx),
+            (
+                2,
+                0,
+                false,
+                vec![("AUTHOR".to_string(), false, false, false)]
+            ),
+            "held Alt+F1 wrap selects the AUTHOR field itself"
         );
         assert_eq!(state(cx).2, revision, "Alt+F1 bumps no revision");
 
