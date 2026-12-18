@@ -187,6 +187,11 @@ limits, no daily-driver claim.
   and the page range does not. Picture alt text
   joins the same way (batch 129); the picture
   width beside it keeps its first line only.
+  Word chords work in every panel field (batch
+  130): Ctrl+Left/Right move by word (Shift
+  extends), Ctrl+Backspace/Delete delete a word
+  or the selection, held repeats keep acting,
+  and at the field boundary they change nothing.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
