@@ -8101,8 +8101,8 @@ impl Shell {
                 if let Some(panel) = &mut self.page_setup_panel {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => { let _ = field.backspace(); }
+                        "delete" => { let _ = field.delete(); }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
@@ -8235,8 +8235,8 @@ impl Shell {
                 if let Some(panel) = &mut self.picture_panel {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => { let _ = field.backspace(); }
+                        "delete" => { let _ = field.delete(); }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
@@ -8753,8 +8753,8 @@ impl Shell {
                 if let Some(panel) = &mut self.comments_panel {
                     let field = &mut panel.field;
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => { let _ = field.backspace(); }
+                        "delete" => { let _ = field.delete(); }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
@@ -15401,8 +15401,8 @@ impl Shell {
                 {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => { let _ = field.backspace(); }
+                        "delete" => { let _ = field.delete(); }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
