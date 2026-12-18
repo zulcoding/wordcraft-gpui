@@ -18523,7 +18523,7 @@ impl DocumentView {
         let stands = sections.len() == before.len()
             && sections
                 .get(at)
-                .is_some_and(|(_, section)| *section == expected)
+                .is_some_and(|(_, section)| **section == expected)
             && sections.iter().enumerate().all(|(pos, (_, section))| {
                 pos == at || Self::same_border_record(&section.page_borders, &before[pos])
             });
