@@ -8261,9 +8261,8 @@ impl Shell {
                     }
                 }
                 "backspace" | "delete" | "left" | "right"
-                    if ks.modifiers.control
-                        && !ks.modifiers.platform
-                        && !ks.modifiers.alt => {
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
                     if let Some(panel) = &mut self.page_setup_panel {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
@@ -8409,9 +8408,8 @@ impl Shell {
                     }
                 }
                 "backspace" | "delete" | "left" | "right"
-                    if ks.modifiers.control
-                        && !ks.modifiers.platform
-                        && !ks.modifiers.alt => {
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
                     if let Some(panel) = &mut self.picture_panel {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
@@ -8968,9 +8966,8 @@ impl Shell {
                     }
                 }
                 "backspace" | "delete" | "left" | "right"
-                    if ks.modifiers.control
-                        && !ks.modifiers.platform
-                        && !ks.modifiers.alt => {
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
                     if let Some(panel) = &mut self.comments_panel {
                         field_word_key(&mut panel.field, &ks.key, extend);
                     }
@@ -15182,9 +15179,8 @@ impl Shell {
                     }
                 }
                 "backspace" | "delete" | "left" | "right"
-                    if ks.modifiers.control
-                        && !ks.modifiers.platform
-                        && !ks.modifiers.alt => {
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
                     if let Some(panel) = &mut self.links_panel
                         && panel.active_field_visible()
                     {
@@ -16127,9 +16123,8 @@ impl Shell {
                     return;
                 }
                 "backspace" | "delete" | "left" | "right"
-                    if ks.modifiers.control
-                        && !ks.modifiers.platform
-                        && !ks.modifiers.alt => {
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
                     let was_query = self
                         .find_bar
                         .as_ref()
