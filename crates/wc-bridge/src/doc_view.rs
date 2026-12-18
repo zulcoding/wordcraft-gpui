@@ -7938,12 +7938,25 @@ impl DocumentView {
     /// runs — no dirty flag, revision bump, or undo step —
     /// rather than silently clamped to a different size
     /// than picked. Undoable; a protected document refuses
-    /// through the engine guard with no mutation.
+    /// through the engine guard with no mutation. The
+    /// guard's refusal is asked for at the standing
+    /// selection before anything runs (batch 84, the
+    /// batch-68 class, beside batch 75's Tab / Shift+Tab):
+    /// running a refused insert into the guard cleared
+    /// the AutoCorrect continuation at the caret, which
+    /// no snapshot covers, so the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` in the cell
+    /// survives the refusal and the Backspace after it
+    /// still restores `i` — and a seeded redo stack
+    /// stands through it untouched.
     pub fn insert_table(&mut self, rows: usize, cols: usize) -> Result<(), String> {
         if !(1..=MAX_TABLE_ROWS).contains(&rows) || !(1..=MAX_TABLE_COLS).contains(&cols) {
             return Err(format!(
                 "table size must be 1–{MAX_TABLE_ROWS} rows × 1–{MAX_TABLE_COLS} columns"
             ));
+        }
+        if let Some(refusal) = self.refusal_at("insert.table", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run(
             "insert.table",
@@ -16480,33 +16493,53 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Run one table-structure command so a refusal
+    /// changes nothing the user can feel (batch 84,
+    /// the batch-68 class, beside batch 75's Tab /
+    /// Shift+Tab): the guard's refusal is asked for
+    /// at the standing selection before anything
+    /// runs, because running a protected row /
+    /// column insert or delete into the guard
+    /// cleared the AutoCorrect continuation at the
+    /// caret, which no snapshot covers — so the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` in the cell survives
+    /// the refusal, the Backspace after it still
+    /// restores `i`, and a seeded redo stack stands
+    /// through it untouched. A refusal past the
+    /// guard still fails in the engine run as
+    /// before.
+    fn run_table_structure(&mut self, command: &str) -> Result<(), String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run(command, serde_json::json!({}))?;
+        Ok(())
+    }
+
     /// Insert a row above the caret row (engine
     /// `table.insertRowAbove`). Undoable; protected guard
     /// applies; outside a table the engine refuses.
     pub fn insert_row_above(&mut self) -> Result<(), String> {
-        self.run("table.insertRowAbove", serde_json::json!({}))?;
-        Ok(())
+        self.run_table_structure("table.insertRowAbove")
     }
 
     /// Insert a row below the caret row (engine
     /// `table.insertRowBelow`).
     pub fn insert_row_below(&mut self) -> Result<(), String> {
-        self.run("table.insertRowBelow", serde_json::json!({}))?;
-        Ok(())
+        self.run_table_structure("table.insertRowBelow")
     }
 
     /// Insert a column left of the caret column (engine
     /// `table.insertColumnLeft`).
     pub fn insert_column_left(&mut self) -> Result<(), String> {
-        self.run("table.insertColumnLeft", serde_json::json!({}))?;
-        Ok(())
+        self.run_table_structure("table.insertColumnLeft")
     }
 
     /// Insert a column right of the caret column (engine
     /// `table.insertColumnRight`).
     pub fn insert_column_right(&mut self) -> Result<(), String> {
-        self.run("table.insertColumnRight", serde_json::json!({}))?;
-        Ok(())
+        self.run_table_structure("table.insertColumnRight")
     }
 
     /// Delete the caret row — or every row the cell
@@ -16514,16 +16547,14 @@ impl DocumentView {
     /// Deleting the last row deletes the table. Undoable;
     /// protected guard applies.
     pub fn delete_row(&mut self) -> Result<(), String> {
-        self.run("table.deleteRow", serde_json::json!({}))?;
-        Ok(())
+        self.run_table_structure("table.deleteRow")
     }
 
     /// Delete the caret column — or every column the cell
     /// selection covers (engine `table.deleteColumn`).
     /// Deleting the last column deletes the table.
     pub fn delete_column(&mut self) -> Result<(), String> {
-        self.run("table.deleteColumn", serde_json::json!({}))?;
-        Ok(())
+        self.run_table_structure("table.deleteColumn")
     }
 
     /// Select the caret cell whole (engine

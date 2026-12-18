@@ -873,3 +873,232 @@ fn refused_table_navigation_keeps_autocap_pronoun_continuation() {
         "the lowercase-i reversal survives the refused navigation"
     );
 }
+
+#[test]
+fn refused_table_structure_acts_keep_autocap_pronoun_continuation() {
+    // Batch 84 (the batch-68 class, beside batch 75's
+    // Tab / Shift+Tab): the AutoCorrect continuation
+    // behind an auto-capitalised `I ` — Backspace
+    // restores the lowercase `i` the user typed — is
+    // engine-private state no snapshot covers. The
+    // Table panel's structure acts (insert a nested
+    // table, Row Above/Below, Column Left/Right,
+    // Delete Row/Column) ran straight into the
+    // protected guard, so a refusal that changed
+    // nothing ate the reversal and the Backspace
+    // after it left `I` standing in the cell. The
+    // guard's refusal is now asked for at the
+    // standing selection before any of them runs,
+    // and the reversal survives all seven.
+    let mut v = view("Tail");
+    v.insert_table(2, 2).unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "caret in the first cell"
+    );
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(grid(&v)[0][0], "I ", "AutoCorrect capitalised the pronoun");
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_table(2, 2).unwrap_err();
+    assert!(
+        err.contains("insert.table") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_row_above().unwrap_err();
+    assert!(
+        err.contains("table.insertRowAbove") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_row_below().unwrap_err();
+    assert!(
+        err.contains("table.insertRowBelow") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_column_left().unwrap_err();
+    assert!(
+        err.contains("table.insertColumnLeft") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_column_right().unwrap_err();
+    assert!(
+        err.contains("table.insertColumnRight") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.delete_row().unwrap_err();
+    assert!(
+        err.contains("table.deleteRow") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.delete_column().unwrap_err();
+    assert!(
+        err.contains("table.deleteColumn") && err.contains("protected"),
+        "{err}"
+    );
+    assert_eq!(
+        grid(&v),
+        vec![
+            vec!["I ".to_string(), String::new()],
+            vec![String::new(), String::new()]
+        ],
+        "refusals edit nothing, whole grid exact"
+    );
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "refusals leave the caret in its cell"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        grid(&v)[0][0],
+        "i",
+        "the lowercase-i reversal survives the refused structure acts"
+    );
+}
+
+#[test]
+fn refused_table_structure_acts_keep_seeded_redo() {
+    // Batch 84 (the batch-82 class): the autocap
+    // case above snapshots `can_redo` after fresh
+    // typing, so it stands false throughout — a
+    // refusal that cleared a populated redo stack
+    // would pass it. Here the redo stack is seeded
+    // first (a cell edit made and undone, `can_redo`
+    // true), the seven refused structure acts run
+    // against it in a read-only document, and the
+    // consumer is Redo itself: it must still apply
+    // exactly the undone edit, whole grid compared
+    // against the grid captured right after the
+    // original edit (batch 83's full-body lesson),
+    // not a substring. Separate from the AutoCorrect
+    // case, whose Undo would discard the
+    // continuation it pins.
+    let mut v = view("Tail");
+    v.insert_table(2, 2).unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "caret in the first cell"
+    );
+    let unseeded_grid = grid(&v);
+    v.insert_text("Seed ").unwrap();
+    assert_eq!(grid(&v)[0][0], "Seed ", "the seeded edit lands");
+    let seeded_grid = grid(&v);
+    v.undo().unwrap();
+    assert!(v.can_redo(), "edit undone, redo seeded");
+    assert_eq!(
+        grid(&v),
+        unseeded_grid,
+        "undo took the seeded edit back, exactly"
+    );
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "caret back in the first cell"
+    );
+    assert!(v.can_redo(), "standing in the cell keeps the seeded redo");
+    let saved = v.save_selection();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_table(2, 2).unwrap_err();
+    assert!(
+        err.contains("insert.table") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused insert keeps the seeded redo");
+    let err = v.insert_row_above().unwrap_err();
+    assert!(
+        err.contains("table.insertRowAbove") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused row above keeps the seeded redo");
+    let err = v.insert_row_below().unwrap_err();
+    assert!(
+        err.contains("table.insertRowBelow") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused row below keeps the seeded redo");
+    let err = v.insert_column_left().unwrap_err();
+    assert!(
+        err.contains("table.insertColumnLeft") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused column left keeps the seeded redo");
+    let err = v.insert_column_right().unwrap_err();
+    assert!(
+        err.contains("table.insertColumnRight") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused column right keeps the seeded redo");
+    let err = v.delete_row().unwrap_err();
+    assert!(
+        err.contains("table.deleteRow") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused delete row keeps the seeded redo");
+    let err = v.delete_column().unwrap_err();
+    assert!(
+        err.contains("table.deleteColumn") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused delete column keeps the seeded redo");
+    assert_eq!(grid(&v), unseeded_grid, "refusals edit nothing");
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "refusals leave the caret in its cell"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Redo still applies exactly the
+    // undone edit, in the cell that stood through
+    // the refusals.
+    v.redo().unwrap();
+    assert_eq!(
+        grid(&v),
+        seeded_grid,
+        "redo reapplies the seeded edit exactly, whole grid, nothing twice"
+    );
+    assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+}
