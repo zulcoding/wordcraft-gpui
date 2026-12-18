@@ -5829,6 +5829,855 @@ fn page_border_section_distance_paints_at_the_inset_on_the_caret_section_alone()
 }
 
 #[test]
+fn page_border_distance_paints_at_the_inset_on_every_section() {
+    // Batch 64 (engine `layout.pageSetup`
+    // whole section handed each section in
+    // turn — `design.pageBorders` lays
+    // every box 24 pt out and takes no
+    // distance, and one page setup over a
+    // spanning selection would replace
+    // every section it touches with the
+    // handed one): the whole document's
+    // uniform box takes an offered
+    // distance from the page edge, the
+    // distance alone moving on every
+    // section — style, width, recorded
+    // colour, and each whole section
+    // beside the box stand exactly,
+    // differing setups included — and the
+    // consumer is the page: the scene
+    // lines stand at that inset on every
+    // section's pages.
+    use crate::page_scene::LineStroke;
+    use wordcraft_engine::doc::props::{Border, BorderStyle, Borders, Rgb};
+    let mut v = view("Front section.\nBody section.");
+    v.nav("caret.paraDown", false).unwrap();
+    v.run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.session.doc.sections().len(), 2);
+    // The second section's setup differs
+    // from the first: a whole-document
+    // distance that handed one section to
+    // a spanning page setup would
+    // homogenize it away.
+    let end2 = v.session.doc.sections()[1].0;
+    v.session.doc.section_mut(end2).margin_top = 36.0;
+    v.session.doc.section_mut(end2).margin_left = 54.0;
+    // The four sides as they paint on a
+    // page at one inset, in this stroke
+    // at this width in this colour —
+    // bound to each side's own span (the
+    // batch 63 oracle on every page), so
+    // a box painting at the old distance,
+    // or on one section alone, cannot
+    // pass.
+    let sides = |v: &mut DocumentView,
+                 page: usize,
+                 inset: f32,
+                 stroke: LineStroke,
+                 width: f32,
+                 rgb: u32| {
+        let (page_w, page_h) = v.page_size(page);
+        let scene = v.scene(page).expect("page scene");
+        let tol = 2.0 + width / 2.0;
+        let painted = |line: &crate::page_scene::LineSeg| {
+            line.stroke == stroke
+                && (line.width - width).abs() < 0.01
+                && ((u32::from(line.color.r) << 16)
+                    | (u32::from(line.color.g) << 8)
+                    | u32::from(line.color.b))
+                    == rgb
+        };
+        let vertical = |x: f32| {
+            scene.lines().any(|line| {
+                painted(line)
+                    && (line.x0 - x).abs() < tol
+                    && (line.x1 - x).abs() < tol
+                    && (line.y0.min(line.y1) - inset).abs() < tol
+                    && (line.y0.max(line.y1) - (page_h - inset)).abs() < tol
+            })
+        };
+        let horizontal = |y: f32| {
+            scene.lines().any(|line| {
+                painted(line)
+                    && (line.y0 - y).abs() < tol
+                    && (line.y1 - y).abs() < tol
+                    && (line.x0.min(line.x1) - inset).abs() < tol
+                    && (line.x0.max(line.x1) - (page_w - inset)).abs() < tol
+            })
+        };
+        (
+            vertical(inset),
+            vertical(page_w - inset),
+            horizontal(inset),
+            horizontal(page_h - inset),
+        )
+    };
+    let whole_box = |v: &mut DocumentView| v.themes().unwrap().border_standing.expect("box stands");
+    let sections_exact =
+        |v: &DocumentView, expected: &[wordcraft_engine::doc::section::SectionProps]| {
+            v.session
+                .doc
+                .sections()
+                .iter()
+                .zip(expected)
+                .all(|((_, section), expected)| *section == expected)
+        };
+
+    // No box on the document: the chips
+    // stand disabled with their reason,
+    // and the act refuses with it,
+    // keeping a seeded redo.
+    let state = v.themes().unwrap();
+    assert_eq!(
+        state
+            .border_distances
+            .iter()
+            .map(|c| (c.pt, c.label.as_str(), c.enabled))
+            .collect::<Vec<_>>(),
+        [
+            (0, "0 pt", false),
+            (6, "6 pt", false),
+            (12, "12 pt", false),
+            (18, "18 pt", false),
+            (24, "24 pt", false),
+            (31, "31 pt", false),
+        ]
+    );
+    assert!(
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("apply one first")),
+        "{:?}",
+        state.border_distance_reason
+    );
+    assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the refusal");
+    let revision = v.content_revision();
+    let err = v.apply_page_border_distance(12).unwrap_err();
+    assert!(err.contains("apply one first"), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the refusal keeps the seeded redo");
+    v.redo().unwrap();
+    assert!(v.apply_page_color(None).unwrap());
+
+    // A dashed 3 pt red box on every
+    // section at the standard 24 pt: the
+    // chips stand enabled, no reason
+    // beside them.
+    assert!(v.apply_page_border_style("dashed").unwrap());
+    assert!(v.apply_page_border_width(24).unwrap());
+    assert!(v.apply_page_border_color(Some(0xC0_0000)).unwrap());
+    let state = v.themes().unwrap();
+    assert_eq!(state.border_distance_reason, None);
+    assert!(
+        state.border_distances.iter().all(|c| c.enabled),
+        "a uniform visible box enables every distance"
+    );
+    assert_eq!(whole_box(&mut v).space, 24.0);
+
+    // 12 pt under a selection spanning
+    // both sections: the distance alone
+    // moves on every section — each whole
+    // section beside the box stands
+    // exactly, the second section's
+    // differing margins included, the
+    // spanning selection unmoved — and
+    // the lines paint at the 12 pt inset
+    // on both pages, nowhere at 24 pt.
+    let before: Vec<_> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(_, section)| (*section).clone())
+        .collect();
+    v.nav("caret.docStart", false).unwrap();
+    v.nav("caret.docEnd", true).unwrap();
+    let selection = v.session.sel.clone();
+    v.session.also_selected = vec![Pos::body(0, 0), Pos::body(1, 0)];
+    assert!(v.apply_page_border_distance(12).unwrap());
+    assert_eq!(v.session.sel, selection, "the spanning selection stands");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0), Pos::body(1, 0)],
+        "the secondary selection stands beside it"
+    );
+    v.session.also_selected.clear();
+    let box_ = whole_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("dashed", 3.0, Some(0xC0_0000), 12.0)
+    );
+    let mut expected = before.clone();
+    for section in &mut expected {
+        if let Some(borders) = &mut section.page_borders {
+            for line in [
+                &mut borders.top,
+                &mut borders.left,
+                &mut borders.bottom,
+                &mut borders.right,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                line.space = 12.0;
+            }
+        }
+    }
+    assert!(
+        sections_exact(&v, &expected),
+        "every section stands exactly as left, distance alone moved"
+    );
+    for page in [0, 1] {
+        assert_eq!(
+            sides(&mut v, page, 12.0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+            (true, true, true, true),
+            "the red dashed box paints at 12 pt on page {page}"
+        );
+        assert_eq!(
+            sides(&mut v, page, 24.0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+            (false, false, false, false),
+            "no red dashed line still paints at 24 pt on page {page}"
+        );
+    }
+
+    // One undo step restores the 24 pt
+    // distance on every section and the
+    // spanning selection the act found;
+    // redo lays it at 12 again, selection
+    // standing.
+    v.undo().unwrap();
+    assert_eq!(whole_box(&mut v).space, 24.0);
+    assert!(sections_exact(&v, &before), "undo restores every section");
+    assert_eq!(v.session.sel, selection, "undo restores the selection");
+    v.redo().unwrap();
+    assert_eq!(whole_box(&mut v).space, 12.0);
+    assert_eq!(v.session.sel, selection, "redo keeps the selection");
+
+    // The standing distance re-clicked is
+    // a no-op keeping redo.
+    assert!(v.apply_page_border_distance(18).unwrap());
+    v.undo().unwrap();
+    assert_eq!(whole_box(&mut v).space, 12.0);
+    let revision = v.content_revision();
+    assert!(!v.apply_page_border_distance(12).unwrap());
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "standing whole distance keeps redo");
+    v.redo().unwrap();
+    assert_eq!(whole_box(&mut v).space, 18.0);
+    assert!(v.apply_page_border_distance(12).unwrap());
+
+    // The ends of the offered list paint
+    // where they stand on every page:
+    // 0 pt at the page edge itself, 31 pt
+    // at the engine check's far end.
+    assert!(v.apply_page_border_distance(0).unwrap());
+    for page in [0, 1] {
+        assert_eq!(
+            sides(&mut v, page, 0.0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+            (true, true, true, true),
+            "the box paints at the page edge on page {page}"
+        );
+    }
+    assert!(v.apply_page_border_distance(31).unwrap());
+    for page in [0, 1] {
+        assert_eq!(
+            sides(&mut v, page, 31.0, LineStroke::BorderDashed, 3.0, 0xC0_0000),
+            (true, true, true, true),
+            "the box paints at 31 pt on page {page}"
+        );
+    }
+    assert!(v.apply_page_border_distance(12).unwrap());
+
+    // Save/reopen: the whole-document
+    // distance is document state,
+    // standing and painting on every
+    // section — a writer collapsing the
+    // distance to the standard inset on
+    // either section cannot pass.
+    let dir = std::env::temp_dir().join(format!("wc-bridge-batch64-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("page-border-distance-whole.docx");
+    v.save_to(&path).unwrap();
+    let mut reopened = DocumentView::open_path(&path).unwrap();
+    assert_eq!(whole_box(&mut reopened).space, 12.0);
+    for page in [0, 1] {
+        assert_eq!(
+            sides(
+                &mut reopened,
+                page,
+                12.0,
+                LineStroke::BorderDashed,
+                3.0,
+                0xC0_0000
+            ),
+            (true, true, true, true),
+            "the reopened box paints at 12 pt on page {page}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // A distance the panel does not offer
+    // refuses with nothing changed,
+    // however plausible.
+    let revision = v.content_revision();
+    for pt in [10, 32, 100] {
+        let err = v.apply_page_border_distance(pt).unwrap_err();
+        assert!(err.contains("not a page border distance"), "{pt}: {err}");
+        assert!(err.contains("nothing changed"), "{pt}: {err}");
+    }
+    assert_eq!(v.content_revision(), revision);
+    assert_eq!(whole_box(&mut v).space, 12.0);
+
+    // An imported box at an unoffered
+    // distance on every section stands as
+    // stored and matches no chip; a picked
+    // distance then moves alone beside its
+    // compound style, unoffered width, and
+    // imported colour, exactly, on every
+    // section.
+    let imported = Borders::box_(Border {
+        style: BorderStyle::ThinThickSmallGap,
+        width: 2.0,
+        color: Some(Rgb(0x12, 0x3A, 0xBC)),
+        space: 10.0,
+    });
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
+        v.session.doc.section_mut(end).page_borders = Some(imported);
+    }
+    let state = v.themes().unwrap();
+    assert_eq!(state.border_distance_reason, None);
+    assert_eq!(whole_box(&mut v).space, 10.0);
+    assert!(v.apply_page_border_distance(18).unwrap());
+    let box_ = whole_box(&mut v);
+    assert_eq!(
+        (box_.style.as_str(), box_.width, box_.color, box_.space),
+        ("thinThickSmallGap", 2.0, Some(0x12_3ABC), 18.0),
+        "the imported line stands exactly beside the moved distance"
+    );
+    assert_eq!(v.session.doc.sections()[1].1.margin_top, 36.0);
+    assert_eq!(v.session.doc.sections()[1].1.margin_left, 54.0);
+
+    // Per-side, inner, invisible, and
+    // mixed records disable the chips with
+    // their reason and refuse the act,
+    // every record exact.
+    let line = Border {
+        style: BorderStyle::Dashed,
+        width: 2.0,
+        color: None,
+        space: 24.0,
+    };
+    for (record, reason) in [
+        (
+            Borders {
+                bottom: None,
+                ..Borders::box_(line)
+            },
+            "per-side borders stand",
+        ),
+        (
+            Borders {
+                between: Some(line),
+                ..Borders::box_(line)
+            },
+            "inner borders stand",
+        ),
+        (
+            Borders::box_(Border {
+                style: BorderStyle::None,
+                ..line
+            }),
+            "paints nothing",
+        ),
+    ] {
+        let ends: Vec<usize> = v
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(end, _)| *end)
+            .collect();
+        for end in ends {
+            v.session.doc.section_mut(end).page_borders = Some(record);
+        }
+        let state = v.themes().unwrap();
+        assert!(
+            state.border_distances.iter().all(|c| !c.enabled),
+            "{reason}: chips disabled"
+        );
+        assert!(
+            state
+                .border_distance_reason
+                .as_deref()
+                .is_some_and(|standing| standing.contains(reason)),
+            "{reason}: {:?}",
+            state.border_distance_reason
+        );
+        let revision = v.content_revision();
+        let err = v.apply_page_border_distance(12).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+        assert!(err.contains("nothing changed"), "{err}");
+        assert_eq!(v.content_revision(), revision);
+        assert!(
+            v.session
+                .doc
+                .sections()
+                .iter()
+                .all(|(_, s)| s.page_borders == Some(record)),
+            "{reason}: every record exact"
+        );
+    }
+    // Mixed: one section's box beside
+    // another's differing box.
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
+        v.session.doc.section_mut(end).page_borders = Some(Borders::box_(line));
+    }
+    v.session.doc.section_mut(end2).page_borders = Some(Borders::box_(Border {
+        color: Some(Rgb(0x1A, 0x7F, 0x37)),
+        ..line
+    }));
+    let state = v.themes().unwrap();
+    assert!(state.border_distances.iter().all(|c| !c.enabled));
+    assert!(
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("borders differ")),
+        "{:?}",
+        state.border_distance_reason
+    );
+    let err = v.apply_page_border_distance(12).unwrap_err();
+    assert!(err.contains("borders differ"), "{err}");
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
+        v.session.doc.section_mut(end).page_borders = Some(imported);
+    }
+    assert!(v.apply_page_border_distance(12).unwrap());
+
+    // A box the engine page-setup check
+    // would move beside the distance — a
+    // 12 pt width it would clamp to 6 —
+    // disables the chips and refuses on
+    // every section, never silently
+    // canonicalized; the checked distance
+    // re-clicked still preserves it whole,
+    // keeping redo.
+    let wide = Borders::box_(Border {
+        style: BorderStyle::Dashed,
+        width: 12.0,
+        color: Some(Rgb(0xC0, 0x00, 0x00)),
+        space: 24.0,
+    });
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
+        v.session.doc.section_mut(end).page_borders = Some(wide);
+    }
+    let state = v.themes().unwrap();
+    assert!(state.border_distances.iter().all(|c| !c.enabled));
+    assert!(
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("page-setup check would move")),
+        "{:?}",
+        state.border_distance_reason
+    );
+    assert!(v.apply_page_color(Some(0xE2_EFDA)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the checked re-click");
+    let revision = v.content_revision();
+    assert!(
+        !v.apply_page_border_distance(24).unwrap(),
+        "the checked distance re-clicked is a no-op"
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the checked re-click keeps the seeded redo");
+    assert!(
+        v.session
+            .doc
+            .sections()
+            .iter()
+            .all(|(_, s)| s.page_borders == Some(wide)),
+        "the imported width stands exactly on every section"
+    );
+    let err = v.apply_page_border_distance(12).unwrap_err();
+    assert!(err.contains("page-setup check would move"), "{err}");
+    assert!(v.can_redo(), "the refusal keeps the seeded redo");
+    v.redo().unwrap();
+    assert!(v.apply_page_color(None).unwrap());
+
+    // A value beside the box on the
+    // second section alone that the check
+    // would move — a gutter past its
+    // range, then a single custom column
+    // width it would clear — refuses the
+    // whole act atomically: the first
+    // section never stands already laid
+    // at the distance beside the refused
+    // second, and a seeded redo stands.
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
+        v.session.doc.section_mut(end).page_borders = Some(imported);
+    }
+    v.session.doc.section_mut(end2).gutter = 2000.0;
+    let standing_sections: Vec<_> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(_, section)| (*section).clone())
+        .collect();
+    let err = v.apply_page_border_distance(12).unwrap_err();
+    assert!(err.contains("page-setup check would move"), "{err}");
+    assert!(
+        sections_exact(&v, &standing_sections),
+        "the refusal is atomic: no section moved"
+    );
+    v.session.doc.section_mut(end2).gutter = 0.0;
+    v.session.doc.section_mut(end2).columns.widths = vec![(240.0, 18.0)];
+    let standing_sections: Vec<_> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(_, section)| (*section).clone())
+        .collect();
+    let state = v.themes().unwrap();
+    assert!(state.border_distances.iter().all(|c| !c.enabled));
+    assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the atomic refusal");
+    let revision = v.content_revision();
+    let err = v.apply_page_border_distance(12).unwrap_err();
+    assert!(err.contains("page-setup check would move"), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the atomic refusal keeps the seeded redo");
+    assert!(
+        sections_exact(&v, &standing_sections),
+        "every section exact, lone column width included"
+    );
+    v.redo().unwrap();
+    assert!(v.apply_page_color(None).unwrap());
+    v.session.doc.section_mut(end2).columns.widths.clear();
+    assert!(v.apply_page_border_distance(12).unwrap());
+
+    // A caret in a header the two sections
+    // share, on the second section's page,
+    // lays every section's box at the
+    // distance, the header caret standing
+    // where it stood.
+    let mut headed = view("Front section.\nBody section.");
+    headed.nav("caret.paraDown", false).unwrap();
+    headed
+        .run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+        .unwrap();
+    headed.nav("caret.docStart", false).unwrap();
+    assert!(headed.apply_page_borders(true).unwrap());
+    headed.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    headed.insert_text("Shared head").unwrap();
+    headed.close_header_footer().unwrap();
+    headed.nav("caret.docEnd", false).unwrap();
+    headed.edit_header_footer(HeaderFooterKind::Header).unwrap();
+    assert_eq!(
+        (
+            headed.themes().unwrap().caret_section_index,
+            headed.themes().unwrap().caret_section_count
+        ),
+        (1, 2)
+    );
+    assert_eq!(headed.themes().unwrap().border_distance_reason, None);
+    let header_selection = headed.session.sel.clone();
+    assert!(headed.apply_page_border_distance(12).unwrap());
+    assert_eq!(
+        headed.session.sel, header_selection,
+        "the header caret stands where it stood"
+    );
+    for page in [0, 1] {
+        assert_eq!(
+            sides(&mut headed, page, 12.0, LineStroke::Solid, 1.0, 0x00_0000),
+            (true, true, true, true),
+            "every section paints at 12 pt from the header caret, page {page}"
+        );
+    }
+
+    // Explicitly non-recordable, and out
+    // of Repeat (Dot PR #81 P2): a
+    // recording would keep the full
+    // section payloads without the
+    // caret re-seats, and replay over a
+    // spanning selection could lay one
+    // section's whole setup over both.
+    // While a recording stands the
+    // chips disable with the reason and
+    // the act refuses; the stopped
+    // macro carries no step, and
+    // replaying it over a spanning
+    // selection moves no margin.
+    let sections_before: Vec<_> = v
+        .session
+        .doc
+        .sections()
+        .into_iter()
+        .map(|(_, section)| section.clone())
+        .collect();
+    v.start_recording_macro("Distance").unwrap();
+    let state = v.themes().unwrap();
+    assert!(
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("a macro is recording")),
+        "{:?}",
+        state.border_distance_reason
+    );
+    assert!(state.border_distances.iter().all(|chip| !chip.enabled));
+    let err = v.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("a macro is recording"), "{err}");
+    assert_eq!(
+        v.session
+            .doc
+            .sections()
+            .into_iter()
+            .map(|(_, section)| section.clone())
+            .collect::<Vec<_>>(),
+        sections_before,
+        "the recording refusal moved no section"
+    );
+    let report = v.stop_recording_macro().unwrap();
+    assert_eq!(report.steps, 0, "nothing was recorded");
+    v.nav("caret.docStart", false).unwrap();
+    v.nav("caret.docEnd", true).unwrap();
+    let row = v
+        .macros_state()
+        .unwrap()
+        .macros
+        .into_iter()
+        .find(|row| row.name == "Distance")
+        .unwrap();
+    v.run_macro(&row).unwrap();
+    assert_eq!(
+        v.session
+            .doc
+            .sections()
+            .into_iter()
+            .map(|(_, section)| section.clone())
+            .collect::<Vec<_>>(),
+        sections_before,
+        "replay over a spanning selection lays no section over another"
+    );
+    // Repeat keeps the command it found:
+    // the act's own page setups never
+    // stand as the repeatable command.
+    v.session.last_command = Some((
+        "design.pageColor".to_string(),
+        serde_json::json!({ "color": "FFFF00" }),
+    ));
+    let last_before = v.session.last_command.clone();
+    assert!(v.apply_page_border_distance(18).unwrap());
+    assert_eq!(
+        v.session.last_command, last_before,
+        "the distance act leaves Repeat as it found it"
+    );
+    v.session
+        .run("edit.repeat", &serde_json::json!({}))
+        .unwrap();
+    let sections_now: Vec<_> = v
+        .session
+        .doc
+        .sections()
+        .into_iter()
+        .map(|(_, section)| section.clone())
+        .collect();
+    assert_eq!(sections_now[0].margin_top, sections_before[0].margin_top);
+    assert_eq!(sections_now[1].margin_top, 36.0);
+    assert_eq!(sections_now[1].margin_left, 54.0);
+    assert!(v.apply_page_border_distance(12).unwrap());
+
+    // A final section sharing the last
+    // paragraph's end with the section
+    // before it has no block a page setup
+    // could move alone: the chips stand
+    // disabled with that reason and the
+    // act refuses, records exact — never
+    // a caret re-seated for it naming the
+    // earlier section instead.
+    let mut phantom = view("Only section.");
+    assert!(phantom.apply_page_borders(true).unwrap());
+    let last = phantom.session.doc.sections()[0].1.clone();
+    match std::sync::Arc::make_mut(phantom.session.doc.body.last_mut().unwrap()) {
+        wordcraft_engine::doc::Block::Para(p) => p.section = Some(Box::new(last)),
+        _ => panic!("paragraph stands"),
+    }
+    assert_eq!(phantom.session.doc.sections().len(), 2);
+    let state = phantom.themes().unwrap();
+    assert!(state.border_distances.iter().all(|c| !c.enabled));
+    assert!(
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("no block of its own")),
+        "{:?}",
+        state.border_distance_reason
+    );
+    let err = phantom.apply_page_border_distance(12).unwrap_err();
+    assert!(err.contains("no block of its own"), "{err}");
+    assert!(
+        phantom.session.doc.sections().iter().all(|(_, s)| s
+            .page_borders
+            .is_some_and(|b| b.top.is_some_and(|l| l.space == 24.0))),
+        "both records stand at 24 pt"
+    );
+
+    // A protected document refuses a
+    // distance with nothing changed on
+    // any section — over a seeded redo
+    // entry, which the refusal keeps
+    // standing and reappliable, the
+    // selection standing.
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(2, 2);
+    let selection = v.session.sel.clone();
+    assert!(v.apply_page_color(Some(0xE2_EFDA)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the protected refusal");
+    v.session.doc.settings.protection = Some("readOnly".into());
+    // A secondary selection stands beside
+    // the primary one (Dot PR #81 P2):
+    // the snapshot rollback clears it, so
+    // the refusal must stand it back
+    // after the rollback, not before.
+    v.session.also_selected = vec![Pos::body(0, 0), Pos::body(1, 0)];
+    let revision = v.content_revision();
+    let err = v.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the protected refusal keeps the seeded redo");
+    assert_eq!(whole_box(&mut v).space, 12.0);
+    assert_eq!(v.session.sel, selection, "the selection stands");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0), Pos::body(1, 0)],
+        "the secondary selection stands through the refusal"
+    );
+    v.session.doc.settings.protection = None;
+    v.redo().unwrap();
+    assert_eq!(v.themes().unwrap().page_color, Some(0xE2_EFDA));
+
+    // Formatting waiting at the caret
+    // fails closed (Dot PR #81 P2):
+    // Backspace carries the deleted
+    // character's formatting anchored
+    // at the caret, the synthetic
+    // section-start carets would drop
+    // the anchor, and handing the
+    // props back unanchored would let
+    // them leak to a click elsewhere.
+    // Both branches on fresh
+    // two-section fixtures: the act
+    // refuses with the reason, chips
+    // disabled, box unmoved — then the
+    // immediate replacement is bold,
+    // and a click elsewhere types
+    // regular.
+    let carried = || {
+        let mut fresh = view("Regular paragraph.\nSecond paragraph.");
+        fresh.nav("caret.paraDown", false).unwrap();
+        fresh
+            .run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+            .unwrap();
+        assert_eq!(fresh.session.doc.sections().len(), 2);
+        assert!(fresh.apply_page_borders(true).unwrap());
+        assert!(fresh.apply_page_border_distance(12).unwrap());
+        fresh.nav("caret.docEnd", false).unwrap();
+        fresh.toggle_bold().unwrap();
+        fresh.insert_text("B").unwrap();
+        fresh.backspace().unwrap();
+        assert!(
+            fresh
+                .session
+                .waiting()
+                .is_some_and(|props| props.bold == Some(true)),
+            "bold waits anchored at the caret Backspace left"
+        );
+        fresh
+    };
+    let mut immediate = carried();
+    let state = immediate.themes().unwrap();
+    assert!(
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("formatting is waiting")),
+        "{:?}",
+        state.border_distance_reason
+    );
+    assert!(state.border_distances.iter().all(|chip| !chip.enabled));
+    let err = immediate.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("formatting is waiting"), "{err}");
+    assert_eq!(whole_box(&mut immediate).space, 12.0);
+    immediate.insert_text("R").unwrap();
+    immediate.nav("caret.left", true).unwrap();
+    assert!(
+        immediate.format_state().bold,
+        "the immediate replacement carries the deleted character's bold"
+    );
+    assert!(
+        immediate.apply_page_border_distance(18).unwrap(),
+        "typed, the distance lays"
+    );
+    let mut elsewhere = carried();
+    let err = elsewhere.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("formatting is waiting"), "{err}");
+    elsewhere.nav("caret.docStart", false).unwrap();
+    elsewhere.set_paragraph_selection_bytes(2, 2);
+    elsewhere.insert_text("X").unwrap();
+    elsewhere.nav("caret.left", true).unwrap();
+    assert!(
+        !elsewhere.format_state().bold,
+        "a click elsewhere types regular — the carried bold does not leak"
+    );
+}
+
+#[test]
 fn watermark_authored_size_stands_beside_every_act() {
     // Batch 55 (Dot PR #71 P3): an authored
     // watermark size — the box the text is
