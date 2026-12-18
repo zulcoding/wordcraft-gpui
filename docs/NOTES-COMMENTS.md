@@ -95,7 +95,18 @@ engine's.
   as Word does. A document protected for comments
   accepts comments and replies and still refuses
   footnotes; a read-only document refuses both —
-  the engine guard, surfaced in the status bar.
+  the engine guard, surfaced in the status bar. A
+  protected comment add, reply, edit, resolve, or
+  delete also changes nothing and leaves the
+  AutoCorrect continuation at the caret standing:
+  the guard's refusal is asked for at the standing
+  selection before the act runs (batch 79), so the
+  lowercase-`i` reversal behind an auto-capitalised
+  `I ` survives it and the Backspace after it still
+  restores `i` (pinned by
+  `refused_comment_acts_keep_autocap_pronoun_continuation`).
+  A refusal past the guard still fails in the run,
+  and the engine clears the continuation there.
 - **P3 (Dot PR #37, PR #38)**: orientation tests with
   asymmetric margins and a gutter
   (`orientation_asymmetric_margins_and_gutter`,
