@@ -252,7 +252,14 @@ limits, no daily-driver claim.
   chords (including Save, undo/redo, and
   alignment) act nowhere, and assigned Shift
   chords (Save As, redo, bullets, Track
-  Changes) still act.
+  Changes) still act. Named keys are exact
+  too (batch 141): Ctrl/Alt/Shift+Backspace,
+  Delete, and Enter edit nothing in the
+  document, Ctrl/Alt+Tab inserts nothing,
+  Shift+Escape closes no panel, field, or
+  find bar, Shift+Backspace/Delete edit no
+  panel field, and document navigation takes
+  exactly its assigned modifiers.
   Plain
   Ctrl+Z/Y in a panel is document undo/redo by
   design, not field undo, and can stale the pin.
