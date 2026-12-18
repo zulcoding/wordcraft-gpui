@@ -601,3 +601,60 @@ fn refused_field_acts_keep_autocap_pronoun_continuation() {
         "no field inserted or unlinked"
     );
 }
+
+#[test]
+fn field_act_inside_editable_region_still_lands() {
+    // Batch 78 (Dot PR #95 P3): the blanket read-only
+    // pin above cannot tell a guard probe that asks
+    // the engine's judgement from one that denies
+    // every protected field act. Paired case: with an
+    // editable exception standing, locking the field
+    // inside it lands, and locking the field outside
+    // it refuses — the probe lets both through (an
+    // exception the author may edit stands), the
+    // engine run lands the first, and its protected
+    // post-check refuses the second late.
+    let mut v = view("Alpha\nTail");
+    v.session.doc.core.creator = "Ada".into();
+    v.session.doc.core.title = "Report".into();
+    v.set_paragraph_selection_bytes(5, 5);
+    assert_eq!(v.insert_field(FieldKind::Author).unwrap(), "AUTHOR");
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(4, 4);
+    assert_eq!(v.insert_field(FieldKind::Title).unwrap(), "TITLE");
+    // The first paragraph, its AUTHOR field included,
+    // stays editable for everyone; the TITLE field in
+    // the second paragraph stands outside.
+    v.session.sel = Selection {
+        anchor: Pos::body(0, 0),
+        focus: Pos::body(1, 0),
+    };
+    v.run("review.restrict", serde_json::json!({ "exception": "add" }))
+        .unwrap();
+    v.run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+        .unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(v.go_to_field(true).unwrap().instr, "AUTHOR");
+    assert_eq!(
+        v.set_selected_fields_locked(true).unwrap(),
+        1,
+        "locking inside the editable region lands"
+    );
+    let selected = wordcraft_engine::cmd::fields::selected(&v.session);
+    assert_eq!(selected[0].instr, "AUTHOR");
+    assert!(selected[0].locked, "the inside field stands locked");
+    assert_eq!(v.go_to_field(true).unwrap().instr, "TITLE");
+    let err = v.set_selected_fields_locked(true).unwrap_err();
+    assert!(
+        err.contains("fields.lock") && err.contains("only the editable regions"),
+        "locking outside refuses late: {err}"
+    );
+    let selected = wordcraft_engine::cmd::fields::selected(&v.session);
+    assert_eq!(selected[0].instr, "TITLE");
+    assert!(!selected[0].locked, "the outside field stays unlocked");
+    assert_eq!(v.go_to_field(false).unwrap().instr, "AUTHOR");
+    let selected = wordcraft_engine::cmd::fields::selected(&v.session);
+    assert!(selected[0].locked, "the inside lock stands through it");
+    let state = v.fields_state();
+    assert_eq!((state.body_fields, state.body_locked), (2, 1));
+}
