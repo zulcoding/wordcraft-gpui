@@ -8611,47 +8611,63 @@ impl DocumentView {
 
     /// Every comment and reply in reading order (see
     /// [`CommentEntry`]), from the engine's pure
-    /// `review.comments`. Read-only.
+    /// `review.comments`. Read-only. A malformed reply
+    /// reads as no comments at all (batch 96, see
+    /// [`Self::parse_comments`]): every act then refuses
+    /// its unknown id before any command runs, instead
+    /// of judging a guessed thread.
     pub fn comments(&mut self) -> Vec<CommentEntry> {
         let value = self
             .run("review.comments", serde_json::json!({}))
             .unwrap_or_default();
-        let Some(list) = value.as_array() else {
-            return Vec::new();
-        };
+        Self::parse_comments(&value).unwrap_or_default()
+    }
+
+    /// One `review.comments` answer as the panel's
+    /// rows, held exact (batch 96): the engine always
+    /// sends `id`, `author`, `date`, `resolved`,
+    /// `parent`, `text`, and `anchor` on every row, so
+    /// a missing or mistyped one is a malformed reply,
+    /// not a value to invent — a defaulted `resolved`
+    /// would flip the Resolve/Reopen toggle and open a
+    /// resolved thread to replies and edits, a
+    /// defaulted `parent` would dress a reply up as a
+    /// thread root, a non-position `anchor` would claim
+    /// Previous/Next can land where nothing stands,
+    /// and a dropped row would break the ancestor walk
+    /// `thread_resolved` is judged on. The whole reply
+    /// stands or none of it does. Empty values the
+    /// engine itself sends stand: an empty author, date,
+    /// or text, a root's null `parent`, and an
+    /// unanchored row's null `anchor`.
+    fn parse_comments(value: &serde_json::Value) -> Option<Vec<CommentEntry>> {
+        let list = value.as_array()?;
         let mut entries: Vec<CommentEntry> = list
             .iter()
-            .filter_map(|entry| {
+            .map(|entry| {
+                let parent = match entry.get("parent")? {
+                    serde_json::Value::Null => None,
+                    parent => Some(u32::try_from(parent.as_u64()?).ok()?),
+                };
+                let anchored = match entry.get("anchor")? {
+                    serde_json::Value::Null => false,
+                    anchor => {
+                        serde_json::from_value::<Pos>(anchor.clone()).ok()?;
+                        true
+                    }
+                };
                 Some(CommentEntry {
                     id: u32::try_from(entry.get("id")?.as_u64()?).ok()?,
-                    author: entry
-                        .get("author")
-                        .and_then(|a| a.as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    date: entry
-                        .get("date")
-                        .and_then(|d| d.as_str())
-                        .unwrap_or_default()
-                        .to_string(),
-                    resolved: entry
-                        .get("resolved")
-                        .and_then(|r| r.as_bool())
-                        .unwrap_or(false),
-                    parent: entry
-                        .get("parent")
-                        .and_then(|p| p.as_u64())
-                        .and_then(|p| u32::try_from(p).ok()),
-                    text: entry
-                        .get("text")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or_default()
-                        .to_string(),
+                    author: entry.get("author")?.as_str()?.to_string(),
+                    date: entry.get("date")?.as_str()?.to_string(),
+                    resolved: entry.get("resolved")?.as_bool()?,
+                    parent,
+                    text: entry.get("text")?.as_str()?.to_string(),
                     thread_resolved: false,
-                    anchored: entry.get("anchor").is_some_and(|a| !a.is_null()),
+                    anchored,
                 })
             })
-            .collect();
+            .collect::<Option<Vec<CommentEntry>>>()?;
         // Effective status per row (see CommentEntry):
         // a legacy mixed thread's unresolved nested
         // reply under a resolved root is resolved for
@@ -8665,7 +8681,7 @@ impl DocumentView {
         for (entry, thread_resolved) in entries.iter_mut().zip(effective) {
             entry.thread_resolved = thread_resolved;
         }
-        entries
+        Some(entries)
     }
 
     /// The comment text this bridge will hand the
