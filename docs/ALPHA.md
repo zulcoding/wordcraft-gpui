@@ -124,7 +124,11 @@ limits, no daily-driver claim.
   a held chord's key-repeat never flips the state
   back, so the outcome never rests on repeat-rate
   parity; typing, paste, undo/redo, zoom, and indent
-  still repeat while held, as in Word. Esc
+  still repeat while held, as in Word. Note chords
+  insert the same way (batch 104): Ctrl+Alt+F/D insert
+  one footnote/endnote per deliberate press — a held
+  chord's key-repeat stacks no second note at the
+  caret. Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had

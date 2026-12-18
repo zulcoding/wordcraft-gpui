@@ -16361,12 +16361,19 @@ impl Shell {
                 // Notes and comments (Word: Ctrl+Alt+F
                 // footnote, Ctrl+Alt+D endnote, Ctrl+Alt+M
                 // new comment). The Alt guard keeps plain
-                // Ctrl+F/M with Find/indent above.
-                "f" if ks.modifiers.alt && !extend => {
+                // Ctrl+F/M with Find/indent above. A note
+                // insert is a deliberate act (batch 104,
+                // the batch 98-103 rule): a held chord's
+                // key-repeat would stack another note at
+                // the caret per repeat, so only the
+                // deliberate press inserts. Opening the
+                // comments panel is idempotent and its
+                // repeat stays harmless.
+                "f" if ks.modifiers.alt && !extend && !ev.is_held => {
                     self.insert_note_click(NoteKind::Footnote, window, cx);
                     return;
                 }
-                "d" if ks.modifiers.alt && !extend => {
+                "d" if ks.modifiers.alt && !extend && !ev.is_held => {
                     self.insert_note_click(NoteKind::Endnote, window, cx);
                     return;
                 }
@@ -36861,7 +36868,18 @@ mod tests {
             assert_eq!(fmt(cx), initial, "fresh {keys} flips again");
         }
 
-        // Ctrl+Shift+L bullets, the same way.
+        // Ctrl+Shift+L bullets, the same way. Seed a
+        // non-left alignment first (Dot PR #121 P3):
+        // a held chord falling through to plain
+        // Ctrl+L Align Left would otherwise hide
+        // behind the paragraph's standing alignment.
+        cx.simulate_keystrokes("ctrl-e");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment()),
+            Alignment::Center,
+            "alignment seeded center"
+        );
         cx.simulate_keystrokes("ctrl-shift-l");
         cx.run_until_parked();
         assert_eq!(
@@ -36876,6 +36894,11 @@ mod tests {
             Some(ListKind::Bullet),
             "held Ctrl+Shift+L keeps bullets"
         );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment()),
+            Alignment::Center,
+            "held Ctrl+Shift+L aligns nothing left"
+        );
         assert_eq!(standing(cx), (content, status), "held bullets exact");
         cx.simulate_keystrokes("ctrl-shift-l");
         cx.run_until_parked();
@@ -36884,8 +36907,23 @@ mod tests {
             None,
             "fresh Ctrl+Shift+L ends bullets"
         );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment()),
+            Alignment::Center,
+            "fresh Ctrl+Shift+L aligns nothing left"
+        );
 
-        // Ctrl+Shift+E track changes in the document.
+        // Ctrl+Shift+E track changes in the document,
+        // over a seeded non-center alignment for the
+        // same reason: a held chord falling through
+        // to plain Ctrl+E Align Center must show.
+        cx.simulate_keystrokes("ctrl-r");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().alignment()),
+            Alignment::Right,
+            "alignment seeded right"
+        );
         assert!(
             !view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
             "tracking starts off"
@@ -36909,12 +36947,22 @@ mod tests {
                 shell.status, "Track Changes on — edits are recorded as changes",
                 "held Ctrl+Shift+E keeps the status"
             );
+            assert_eq!(
+                shell.doc.borrow().alignment(),
+                Alignment::Right,
+                "held Ctrl+Shift+E aligns nothing center"
+            );
         });
         cx.simulate_keystrokes("ctrl-shift-e");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             assert!(!shell.doc.borrow().track_changes_enabled(), "tracking off");
             assert_eq!(shell.status, "Track Changes off — edits apply directly");
+            assert_eq!(
+                shell.doc.borrow().alignment(),
+                Alignment::Right,
+                "fresh Ctrl+Shift+E aligns nothing center"
+            );
         });
 
         // The same chord with the changes panel holding
@@ -36935,6 +36983,11 @@ mod tests {
             assert_eq!(
                 shell.status,
                 "Track Changes on — edits are recorded as changes"
+            );
+            assert_eq!(
+                shell.doc.borrow().alignment(),
+                Alignment::Right,
+                "held panel Ctrl+Shift+E aligns nothing center"
             );
             assert!(shell.changes_panel.is_some(), "panel stands open");
         });
@@ -37056,6 +37109,147 @@ mod tests {
         );
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
+    }
+
+    /// Batch 104: a held note chord inserts once, not
+    /// once per key-repeat — Ctrl+Alt+F footnote and
+    /// Ctrl+Alt+D endnote are deliberate inserts (the
+    /// batch 98-103 rule), so a repeat stacking another
+    /// note at the caret is not a second decision. The
+    /// note list, revision, and status stay exact
+    /// through the held repeat, a held Ctrl+Alt+F opens
+    /// no Find bar in its place, and a fresh press
+    /// after Esc back to the body inserts again.
+    #[gpui::test]
+    fn gpui_dispatch_held_note_chords_insert_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let held = |cx: &mut gpui::VisualTestContext, keys: &'static str| {
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse(keys).unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        // Focus the document canvas, as a user would.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        // (footnotes, endnotes) — counts, not list
+        // order, which is the engine's to choose.
+        let notes = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let notes = shell.doc.borrow_mut().notes();
+                (
+                    notes
+                        .iter()
+                        .filter(|note| note.kind == NoteKind::Footnote)
+                        .count(),
+                    notes
+                        .iter()
+                        .filter(|note| note.kind == NoteKind::Endnote)
+                        .count(),
+                )
+            })
+        };
+        let standing = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (shell.doc.borrow().content_revision(), shell.status.clone())
+            })
+        };
+        assert_eq!(notes(cx), (0, 0), "no notes stand");
+
+        // Ctrl+Alt+F: one deliberate press inserts one
+        // footnote and lands the caret in it; its held
+        // repeat inserts nothing and opens no Find.
+        cx.simulate_keystrokes("ctrl-alt-f");
+        cx.run_until_parked();
+        assert_eq!(notes(cx), (1, 0), "one footnote");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().note_kind_at_caret(),
+                Some(NoteKind::Footnote),
+                "caret lands in the footnote"
+            );
+            assert_eq!(
+                shell.status,
+                "Footnote inserted — type the note, Back to body or Esc returns"
+            );
+        });
+        let (content, status) = standing(cx);
+        held(cx, "ctrl-alt-f");
+        assert_eq!(
+            notes(cx),
+            (1, 0),
+            "held Ctrl+Alt+F stacks no second footnote"
+        );
+        assert_eq!(
+            standing(cx),
+            (content, status),
+            "held Ctrl+Alt+F bumps no revision and keeps the status"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_none(), "held Ctrl+Alt+F opens no Find");
+            assert_eq!(
+                shell.doc.borrow().note_kind_at_caret(),
+                Some(NoteKind::Footnote),
+                "caret stays in the footnote"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().note_kind_at_caret()),
+            None,
+            "Esc returns to the body"
+        );
+
+        // Ctrl+Alt+D: the same for the endnote.
+        cx.simulate_keystrokes("ctrl-alt-d");
+        cx.run_until_parked();
+        assert_eq!(notes(cx), (1, 1), "one endnote joins the footnote");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().note_kind_at_caret(),
+                Some(NoteKind::Endnote),
+                "caret lands in the endnote"
+            );
+            assert_eq!(
+                shell.status,
+                "Endnote inserted — type the note, Back to body or Esc returns"
+            );
+        });
+        let (content, status) = standing(cx);
+        held(cx, "ctrl-alt-d");
+        assert_eq!(
+            notes(cx),
+            (1, 1),
+            "held Ctrl+Alt+D stacks no second endnote"
+        );
+        assert_eq!(
+            standing(cx),
+            (content, status),
+            "held Ctrl+Alt+D bumps no revision and keeps the status"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // A fresh press still inserts: the guard is the
+        // repeat, not the chord.
+        cx.simulate_keystrokes("ctrl-alt-f");
+        cx.run_until_parked();
+        assert_eq!(notes(cx), (2, 1), "fresh Ctrl+Alt+F inserts again");
     }
 
     /// Batch 21 notes/comments through real GPUI
