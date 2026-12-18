@@ -38481,7 +38481,12 @@ mod tests {
     /// unchanged query. Fresh and held, all three now
     /// leave the field tuple, find status, document
     /// selection, and revision exact; a real backspace
-    /// still edits and re-runs.
+    /// still edits and re-runs. Batch 122 (Dot PR
+    /// #139 P3): the real edit's refreshed bridge/UI
+    /// state is pinned too — a caller that stopped
+    /// re-running the search on a real edit would
+    /// leave the old six-letter match selected behind
+    /// the five-letter query and fail here.
     #[gpui::test]
     fn gpui_dispatch_find_noop_edit_reruns_nothing(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -38566,14 +38571,272 @@ mod tests {
         assert_eq!(state(cx), at_end, "fresh delete at query end");
         held(cx, "delete");
         assert_eq!(state(cx), at_end, "held delete at query end");
-        // A real backspace still edits exactly.
+        // A real backspace still edits exactly — and
+        // the caller re-runs the search on it (batch
+        // 122, Dot PR #139 P3): the refreshed current
+        // match is the five-letter query itself, in
+        // the shell status, the bridge status, the
+        // document selection, and the highlight rects
+        // alike. A stale, un-refreshed search would
+        // still select the six-letter "studio" match
+        // standing before the edit.
+        let revision_before = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert!(
+                doc.selected_text().eq_ignore_ascii_case("studio"),
+                "six-letter match selected before the real edit: {:?}",
+                doc.selected_text()
+            );
+            doc.content_revision()
+        });
         cx.simulate_keystrokes("backspace");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
             assert_eq!(bar.query.text, "studi");
             assert_eq!(bar.query.cursor, 5);
+            assert_eq!(bar.query.anchor, None);
             assert_eq!(bar.query.edit_generation, 1);
+            assert!(
+                bar.status.count > 1 && bar.status.current.is_some(),
+                "refreshed results stand: {:?}",
+                bar.status
+            );
+            assert!(
+                bar.status.total >= bar.status.count,
+                "refreshed total covers body: {:?}",
+                bar.status
+            );
+            assert_eq!(
+                doc.find_status(),
+                bar.status,
+                "bridge and shell status agree refreshed"
+            );
+            assert_eq!(bar.message, None, "refreshed search leaves no message");
+            assert!(
+                doc.selected_text().eq_ignore_ascii_case("studi"),
+                "refreshed current match selected: {:?}",
+                doc.selected_text()
+            );
+            let rects = doc.find_match_rects();
+            assert!(!rects.is_empty(), "refreshed highlights paint");
+            assert!(
+                rects.iter().any(|(_, _, current)| *current),
+                "refreshed current highlight paints"
+            );
+            assert_eq!(
+                doc.content_revision(),
+                revision_before,
+                "refreshing the search edits no document"
+            );
+            assert!(!doc.dirty(), "refreshing the search never dirties");
+        });
+    }
+
+    /// Batch 122 (Dot PR #139 P3): the Links paste
+    /// caller's effect, through real GPUI dispatch.
+    /// Batch 121 made an empty first-line paste a
+    /// field no-op so it must not flip the Figures
+    /// label choice to the custom label or the Print
+    /// range to Custom — but the batch-121 dispatch
+    /// test only pinned the Find caller, so a Links
+    /// caller that toggled either choice on an empty
+    /// paste would have passed. Here each mode stands
+    /// with its field painted, active, and visible, a
+    /// collapsed mid-field caret, and the standing
+    /// choice re-chosen over a typed draft (Figure
+    /// over the custom-label draft, All pages over
+    /// the custom-pages draft): fresh and held
+    /// empty-first-line pastes preserve the field
+    /// tuple, edit generation, and choice exact,
+    /// while a real first-line paste inserts exactly
+    /// that line and flips the choice.
+    #[gpui::test]
+    fn gpui_dispatch_links_empty_paste_keeps_choice(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Figures: the custom-label field paints and
+        // is the active, visible field; the Figure
+        // choice stands over a seeded draft.
+        click(cx, "toolbar-Figures");
+        assert!(
+            cx.debug_bounds("figures-custom-label-field").is_some(),
+            "figures custom-label field painted"
+        );
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Figures);
+            panel.field = LinksField::Name;
+            panel.name.text = "studio".into();
+            panel.name.cursor = 3;
+            panel.name.anchor = None;
+            panel.name.edit_generation = 0;
+            panel.figures_label = "Figure".into();
+            panel.figures_custom_label = false;
+            assert!(panel.active_field_visible(), "figures field visible");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let figures_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().unwrap();
+                format!(
+                    "{:?}",
+                    (
+                        panel.mode,
+                        panel.field,
+                        panel.active_field_visible(),
+                        panel.name.text.clone(),
+                        panel.name.cursor,
+                        panel.name.anchor,
+                        panel.name.edit_generation,
+                        panel.figures_label.clone(),
+                        panel.figures_custom_label,
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let figures_before = figures_state(cx);
+        // An empty first line pastes nothing, however
+        // much stands after the newline — fresh and
+        // held alike, the Figure choice stands.
+        cx.write_to_clipboard(ClipboardItem::new_string("\nrest".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(
+            figures_state(cx),
+            figures_before,
+            "figures: fresh empty-first-line paste keeps choice"
+        );
+        held(cx, "ctrl-v");
+        assert_eq!(
+            figures_state(cx),
+            figures_before,
+            "figures: held empty-first-line paste keeps choice"
+        );
+        // A real first line inserts exactly that line
+        // at the collapsed caret and chooses the
+        // custom label.
+        cx.write_to_clipboard(ClipboardItem::new_string("X\nrest".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(panel.mode, LinksMode::Figures);
+            assert_eq!(panel.name.text, "stuXdio");
+            assert_eq!(panel.name.cursor, 4);
+            assert_eq!(panel.name.anchor, None);
+            assert_eq!(panel.name.edit_generation, 1);
+            assert!(
+                panel.figures_custom_label,
+                "figures: real paste chooses the custom label"
+            );
+            assert_eq!(panel.figures_label, "Figure");
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Print: the custom-pages field paints and is
+        // the active, visible field; All pages stands
+        // over a seeded draft.
+        click(cx, "toolbar-Print");
+        assert!(
+            cx.debug_bounds("print-pages").is_some(),
+            "print custom-pages field painted"
+        );
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Print);
+            panel.field = LinksField::Text;
+            panel.text.text = "12".into();
+            panel.text.cursor = 1;
+            panel.text.anchor = None;
+            panel.text.edit_generation = 0;
+            panel.print_settings.range = PrintRange::All;
+            assert!(panel.active_field_visible(), "print field visible");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let print_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().unwrap();
+                format!(
+                    "{:?}",
+                    (
+                        panel.mode,
+                        panel.field,
+                        panel.active_field_visible(),
+                        panel.text.text.clone(),
+                        panel.text.cursor,
+                        panel.text.anchor,
+                        panel.text.edit_generation,
+                        panel.print_settings.range,
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let print_before = print_state(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("\n9".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(
+            print_state(cx),
+            print_before,
+            "print: fresh empty-first-line paste keeps All pages"
+        );
+        held(cx, "ctrl-v");
+        assert_eq!(
+            print_state(cx),
+            print_before,
+            "print: held empty-first-line paste keeps All pages"
+        );
+        // A real first line inserts exactly that line
+        // at the collapsed caret and chooses Custom.
+        cx.write_to_clipboard(ClipboardItem::new_string("3\n9".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(panel.mode, LinksMode::Print);
+            assert_eq!(panel.text.text, "132");
+            assert_eq!(panel.text.cursor, 2);
+            assert_eq!(panel.text.anchor, None);
+            assert_eq!(panel.text.edit_generation, 1);
+            assert_eq!(
+                panel.print_settings.range,
+                PrintRange::Custom,
+                "print: real paste chooses Custom pages"
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
         });
     }
 
