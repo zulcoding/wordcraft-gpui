@@ -39277,7 +39277,7 @@ mod tests {
     /// share the batch-123 line-break policy. Find is
     /// prose: a pasted break joins with one space —
     /// stripping it fused "foo\nbar" into the query
-    /// "foobar". Page setup and picture are
+    /// "foobar". Page setup and picture width are
     /// single-value fields like links: first line
     /// only — joining fused a numeric "1\n2" into
     /// "12", silently changing the value, and an
@@ -39492,7 +39492,8 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 
-        // Picture alt: first line only likewise.
+        // Picture width: first line only likewise
+        // (alt text is prose and joins, batch 129).
         let image = fixture_image_path().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
@@ -39502,14 +39503,16 @@ mod tests {
         });
         cx.run_until_parked();
         click(cx, "toolbar-Picture");
-        click(cx, "picture-alt-field");
+        click(cx, "picture-width-field");
         view.update(cx, |shell, cx| {
-            seed(&mut shell.picture_panel.as_mut().unwrap().alt, "cat", 3);
+            let panel = shell.picture_panel.as_mut().unwrap();
+            panel.field = PictureField::Width;
+            seed(&mut panel.width, "2", 1);
             cx.notify();
         });
         cx.run_until_parked();
         let picture_before = view.read_with(cx, |shell, _| {
-            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            let field = &shell.picture_panel.as_ref().unwrap().width;
             (
                 field.text.clone(),
                 field.cursor,
@@ -39517,12 +39520,12 @@ mod tests {
                 field.edit_generation,
             )
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("\ndog".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string("\n9".into()));
         cx.simulate_keystrokes("ctrl-v");
         cx.run_until_parked();
         held(cx, "ctrl-v");
         view.read_with(cx, |shell, _| {
-            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            let field = &shell.picture_panel.as_ref().unwrap().width;
             assert_eq!(
                 (
                     field.text.clone(),
@@ -39534,13 +39537,13 @@ mod tests {
                 "picture: empty-first-line paste no-op fresh and held"
             );
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("s\ndog".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string("5\n9".into()));
         cx.simulate_keystrokes("ctrl-v");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            let field = &shell.picture_panel.as_ref().unwrap().alt;
-            assert_eq!(field.text, "cats", "picture: first line only");
-            assert_eq!(field.cursor, 4);
+            let field = &shell.picture_panel.as_ref().unwrap().width;
+            assert_eq!(field.text, "25", "picture width: first line only");
+            assert_eq!(field.cursor, 2);
             assert_eq!(field.edit_generation, 1);
         });
     }
