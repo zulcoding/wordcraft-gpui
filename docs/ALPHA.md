@@ -149,7 +149,10 @@ limits, no daily-driver claim.
   that exact all-story total before the click whenever it
   exceeds the body count. No
   whole-word/regex/wildcard options in the bar yet, and
-  `^p`-style codes are literal text
+  `^p`-style codes are literal text. A no-op query
+  edit (backspace at its start, delete at its end,
+  empty paste) re-runs nothing and moves no match
+  (batch 121)
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and

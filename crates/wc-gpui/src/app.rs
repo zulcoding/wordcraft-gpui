@@ -3898,9 +3898,17 @@ impl TextField {
     /// Insert text, replacing any selection. Newlines are
     /// stripped: the bar is single-line, so a pasted
     /// paragraph cannot smuggle a multi-line query in.
-    fn insert(&mut self, text: &str) {
-        self.edit_generation = self.edit_generation.wrapping_add(1);
+    /// Returns whether the field changed (batch 121): an
+    /// empty / newline-only insert at a collapsed caret is
+    /// a no-op — it must not bump `edit_generation` (which
+    /// would invalidate pins bound to the standing draft)
+    /// nor trigger caller side effects keyed on an edit.
+    fn insert(&mut self, text: &str) -> bool {
         let clean: String = text.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+        if clean.is_empty() && self.selected_range().is_none() {
+            return false;
+        }
+        self.edit_generation = self.edit_generation.wrapping_add(1);
         if let Some(range) = self.selected_range() {
             self.text.replace_range(range.clone(), &clean);
             self.cursor = range.start + clean.len();
@@ -3909,9 +3917,17 @@ impl TextField {
             self.cursor += clean.len();
         }
         self.anchor = None;
+        true
     }
 
-    fn backspace(&mut self) {
+    /// Returns whether the field changed (batch 121):
+    /// backspace at the start with no selection is a
+    /// no-op and leaves text, caret, anchor, and
+    /// `edit_generation` exactly standing.
+    fn backspace(&mut self) -> bool {
+        if self.selected_range().is_none() && self.cursor == 0 {
+            return false;
+        }
         self.edit_generation = self.edit_generation.wrapping_add(1);
         if let Some(range) = self.selected_range() {
             self.cursor = range.start;
@@ -3926,9 +3942,16 @@ impl TextField {
             self.cursor = prev;
         }
         self.anchor = None;
+        true
     }
 
-    fn delete(&mut self) {
+    /// Returns whether the field changed (batch 121):
+    /// delete at the end with no selection is a no-op,
+    /// exactly like backspace at the start.
+    fn delete(&mut self) -> bool {
+        if self.selected_range().is_none() && self.cursor >= self.text.len() {
+            return false;
+        }
         self.edit_generation = self.edit_generation.wrapping_add(1);
         if let Some(range) = self.selected_range() {
             self.cursor = range.start;
@@ -3942,6 +3965,7 @@ impl TextField {
             self.text.replace_range(self.cursor..next, "");
         }
         self.anchor = None;
+        true
     }
 
     fn move_cursor(&mut self, to: usize, extend: bool) {
@@ -8077,8 +8101,12 @@ impl Shell {
                 if let Some(panel) = &mut self.page_setup_panel {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => {
+                            let _ = field.backspace();
+                        }
+                        "delete" => {
+                            let _ = field.delete();
+                        }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
@@ -8211,8 +8239,12 @@ impl Shell {
                 if let Some(panel) = &mut self.picture_panel {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => {
+                            let _ = field.backspace();
+                        }
+                        "delete" => {
+                            let _ = field.delete();
+                        }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
@@ -8729,8 +8761,12 @@ impl Shell {
                 if let Some(panel) = &mut self.comments_panel {
                     let field = &mut panel.field;
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => {
+                            let _ = field.backspace();
+                        }
+                        "delete" => {
+                            let _ = field.delete();
+                        }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
@@ -14899,13 +14935,18 @@ impl Shell {
                         // only, never a newline the bridge
                         // would refuse whole.
                         let line = text.lines().next().unwrap_or_default();
-                        if panel.mode == LinksMode::Figures {
-                            panel.figures_custom_label = true;
+                        // Batch 121: an empty first line
+                        // pasted nothing; it must not flip
+                        // the figures label choice or the
+                        // print range to Custom.
+                        if panel.active_field().insert(line) {
+                            if panel.mode == LinksMode::Figures {
+                                panel.figures_custom_label = true;
+                            }
+                            if panel.mode == LinksMode::Print {
+                                panel.print_settings.range = PrintRange::Custom;
+                            }
                         }
-                        if panel.mode == LinksMode::Print {
-                            panel.print_settings.range = PrintRange::Custom;
-                        }
-                        panel.active_field().insert(line);
                     }
                 }
                 _ => {}
@@ -15372,8 +15413,12 @@ impl Shell {
                 {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => {
+                            let _ = field.backspace();
+                        }
+                        "delete" => {
+                            let _ = field.delete();
+                        }
                         "left" => field.move_left(extend),
                         "right" => field.move_right(extend),
                         "home" => field.move_cursor(0, extend),
@@ -15406,15 +15451,16 @@ impl Shell {
             // Typing in the figures custom-label field
             // chooses it, so typed text is never ignored
             // behind the Figure/Table/Equation choice.
-            if panel.mode == LinksMode::Figures {
-                panel.figures_custom_label = true;
+            if panel.active_field().insert(&text) {
+                if panel.mode == LinksMode::Figures {
+                    panel.figures_custom_label = true;
+                }
+                // Typing a page range chooses Custom, so
+                // Enter never prints All behind typed text.
+                if panel.mode == LinksMode::Print {
+                    panel.print_settings.range = PrintRange::Custom;
+                }
             }
-            // Typing a page range chooses Custom, so
-            // Enter never prints All behind typed text.
-            if panel.mode == LinksMode::Print {
-                panel.print_settings.range = PrintRange::Custom;
-            }
-            panel.active_field().insert(&text);
             cx.notify();
         }
     }
@@ -15801,8 +15847,11 @@ impl Shell {
                         && let Some(bar) = &mut self.find_bar
                     {
                         let was_query = bar.field == FindField::Query;
-                        bar.active_field().insert(&text);
-                        if was_query {
+                        // Batch 121: an empty/newline-only
+                        // paste changed nothing; re-running
+                        // the search would move the current
+                        // match behind an unchanged query.
+                        if bar.active_field().insert(&text) && was_query {
                             self.find_query_changed();
                         }
                     }
@@ -15864,19 +15913,32 @@ impl Shell {
                 if let Some(bar) = &mut self.find_bar {
                     let was_query = bar.field == FindField::Query;
                     let field = bar.active_field();
-                    match ks.key.as_str() {
+                    let changed = match ks.key.as_str() {
                         "backspace" => field.backspace(),
                         "delete" => field.delete(),
-                        "left" => field.move_left(extend),
-                        "right" => field.move_right(extend),
-                        "home" => field.move_cursor(0, extend),
+                        "left" => {
+                            field.move_left(extend);
+                            false
+                        }
+                        "right" => {
+                            field.move_right(extend);
+                            false
+                        }
+                        "home" => {
+                            field.move_cursor(0, extend);
+                            false
+                        }
                         "end" => {
                             let len = field.text.len();
                             field.move_cursor(len, extend);
+                            false
                         }
                         _ => unreachable!(),
-                    }
-                    if was_query && matches!(ks.key.as_str(), "backspace" | "delete") {
+                    };
+                    // Batch 121: backspace at the query
+                    // start / delete at its end changed
+                    // nothing; do not re-run the search.
+                    if changed && was_query {
                         self.find_query_changed();
                     }
                 }
@@ -15895,8 +15957,7 @@ impl Shell {
         ) && let Some(bar) = &mut self.find_bar
         {
             let was_query = bar.field == FindField::Query;
-            bar.active_field().insert(&text);
-            if was_query {
+            if bar.active_field().insert(&text) && was_query {
                 self.find_query_changed();
             }
             cx.notify();
@@ -32374,6 +32435,39 @@ mod tests {
         assert_eq!(f.selected_text(), "ca", "shift-home selects");
         f.insert("do\ng");
         assert_eq!(f.text, "dog", "newlines stripped, selection replaced");
+        // Batch 121: no-op edits change nothing, not
+        // even the edit generation pins bind to.
+        let mut n = TextField::new("studio".into());
+        n.cursor = 0;
+        n.anchor = Some(0);
+        assert!(!n.backspace(), "backspace at start refuses");
+        assert_eq!(
+            (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
+            ("studio", 0, Some(0), 0)
+        );
+        assert!(!n.insert(""), "empty insert refuses");
+        assert!(!n.insert("\n\r"), "newline-only insert refuses");
+        assert_eq!(
+            (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
+            ("studio", 0, Some(0), 0)
+        );
+        n.cursor = 6;
+        n.anchor = Some(6);
+        assert!(!n.delete(), "delete at end refuses");
+        assert_eq!(
+            (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
+            ("studio", 6, Some(6), 0)
+        );
+        // A selection makes even an empty insert a real
+        // deletion, and real edits still report changed.
+        n.select_all();
+        assert!(n.insert(""), "empty insert deletes the selection");
+        assert_eq!(
+            (n.text.as_str(), n.cursor, n.anchor, n.edit_generation),
+            ("", 0, None, 1)
+        );
+        assert!(n.insert("x") && n.backspace(), "real edits report changed");
+        assert_eq!(n.edit_generation, 3);
         // Unicode cursor movement is char-boundary safe.
         let mut u = TextField::new("café".into());
         u.backspace();
@@ -38377,6 +38471,110 @@ mod tests {
         held(cx, "shift-f3");
         assert_eq!(state(cx).0, (15, 18), "held Shift+F3 back to second");
         assert_eq!(state(cx).2, revision, "F3 bumps no revision");
+    }
+
+    /// Batch 121: a no-op field edit is not an edit.
+    /// Backspace at the find-query start, delete at
+    /// its end, and an empty/newline-only paste used
+    /// to bump the field's edit generation and re-run
+    /// the search, moving the current match behind an
+    /// unchanged query. Fresh and held, all three now
+    /// leave the field tuple, find status, document
+    /// selection, and revision exact; a real backspace
+    /// still edits and re-runs.
+    #[gpui::test]
+    fn gpui_dispatch_find_noop_edit_reruns_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let bar = shell.find_bar.as_ref().unwrap();
+                let doc = shell.doc.borrow();
+                format!(
+                    "{:?}",
+                    (
+                        bar.query.text.clone(),
+                        bar.query.cursor,
+                        bar.query.anchor,
+                        bar.query.edit_generation,
+                        bar.status,
+                        doc.find_status(),
+                        doc.paragraph_selection_bytes(),
+                        doc.content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("s t u d i o");
+        cx.run_until_parked();
+        // Park the caret at the query start with a
+        // confirmed current match standing.
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().unwrap();
+            assert!(bar.status.count > 1 && bar.status.current.is_some());
+            bar.query.cursor = 0;
+            bar.query.anchor = None;
+            bar.query.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = state(cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "fresh backspace at query start");
+        held(cx, "backspace");
+        assert_eq!(state(cx), before, "held backspace at query start");
+        cx.write_to_clipboard(ClipboardItem::new_string("\n".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "newline-only paste");
+        held(cx, "ctrl-v");
+        assert_eq!(state(cx), before, "held newline-only paste");
+        // Delete at the query end is the same no-op.
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().unwrap();
+            bar.query.cursor = bar.query.text.len();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let at_end = state(cx);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_eq!(state(cx), at_end, "fresh delete at query end");
+        held(cx, "delete");
+        assert_eq!(state(cx), at_end, "held delete at query end");
+        // A real backspace still edits exactly.
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(bar.query.text, "studi");
+            assert_eq!(bar.query.cursor, 5);
+            assert_eq!(bar.query.edit_generation, 1);
+        });
     }
 
     /// Batch 119: collapsed copy/cut in a panel field
