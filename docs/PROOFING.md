@@ -79,7 +79,16 @@ proofing logic is reimplemented in the bridge or shell.
   the outside word, its language/do-not-check state,
   squiggle, body, selection, and history exact after
   each refusal; the refused suggestion then lands on
-  that same word once protection lifts. Ignore All /
+  that same word once protection lifts. The bridge
+  issue also carries the flagged range itself
+  (batch 91) — the engine's `start`/`end`, the same
+  range the layout underlines and F7 selects, never
+  the asking caret — so two occurrences of one word
+  are told apart by range alone, a reply without a
+  sane range is no issue at all, and the mixed
+  refusal fixture re-reads the whole outside issue
+  (range and ordered suggestions) exact after every
+  refusal. Ignore All /
   Add to Dictionary stay paint-only session/dictionary
   acts and are no bar in a protected document.
 - **Ignore All / Add to Dictionary** (batch 18,
