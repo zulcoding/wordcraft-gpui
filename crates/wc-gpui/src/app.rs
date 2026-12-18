@@ -39193,7 +39193,17 @@ mod tests {
     /// only — joining fused a numeric "1\n2" into
     /// "12", silently changing the value, and an
     /// empty first line must paste nothing fresh or
-    /// held.
+    /// held. Batch 126 (Dot PR #143 P3): the find
+    /// paste's caller effect is pinned too — the
+    /// seeded query really matches with a current
+    /// match selected and highlights painting, and
+    /// the paste makes the query absent, so a paste
+    /// branch that stopped re-running the search
+    /// would leave the seeded results, current
+    /// match, and highlight rects standing behind
+    /// the new query and fail here (batch 122
+    /// pinned the same effect for a real backspace,
+    /// not for Ctrl+V).
     #[gpui::test]
     fn gpui_dispatch_find_and_value_panel_paste_breaks(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -39228,6 +39238,13 @@ mod tests {
         };
 
         // Find query: CRLF paste joins with one space.
+        // Batch 126 (Dot PR #143 P3): type the seed so
+        // it really matches — a confirmed current
+        // match stands selected with highlights
+        // painting before the paste — then the paste
+        // makes the query absent on purpose, so the
+        // cleared results below can only come from
+        // the paste branch re-running the search.
         let press = view.read_with(cx, |shell, _| {
             let origin = shell.page_origin(0).expect("canvas painted");
             let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
@@ -39236,19 +39253,61 @@ mod tests {
         cx.simulate_click(press, gpui::Modifiers::default());
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("s t u d i o");
         cx.run_until_parked();
         view.update(cx, |shell, cx| {
             let bar = shell.find_bar.as_mut().unwrap();
             bar.field = FindField::Query;
-            seed(&mut bar.query, "studio", 3);
+            assert_eq!(bar.query.text, "studio", "find: typed seed query");
+            bar.query.cursor = 3;
+            bar.query.anchor = None;
+            bar.query.edit_generation = 0;
             cx.notify();
         });
         cx.run_until_parked();
+        let find_selection = view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
+            assert!(
+                bar.status.count > 1,
+                "find: seeded studio matches: {:?}",
+                bar.status
+            );
+            assert!(
+                bar.status.current.is_some(),
+                "find: seeded current match: {:?}",
+                bar.status
+            );
+            assert!(
+                bar.status.total >= bar.status.count,
+                "find: seeded total covers body: {:?}",
+                bar.status
+            );
+            assert_eq!(
+                doc.find_status(),
+                bar.status,
+                "find: bridge and shell status agree seeded"
+            );
+            let rects = doc.find_match_rects();
+            assert!(!rects.is_empty(), "find: seeded highlights paint");
+            assert!(
+                rects.iter().any(|(_, _, current)| *current),
+                "find: seeded current highlight paints"
+            );
+            assert!(
+                doc.selected_text().eq_ignore_ascii_case("studio"),
+                "find: seeded current match selected: {:?}",
+                doc.selected_text()
+            );
+            assert!(!doc.dirty(), "find: seeding never edits the document");
+            doc.paragraph_selection_bytes()
+        });
         cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb".into()));
         cx.simulate_keystrokes("ctrl-v");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
             assert_eq!(
                 bar.query.text, "stua bdio",
                 "find: CRLF joins with one space"
@@ -39256,8 +39315,37 @@ mod tests {
             assert_eq!(bar.query.cursor, 6);
             assert_eq!(bar.query.anchor, None);
             assert_eq!(bar.query.edit_generation, 1);
-            assert_eq!(shell.doc.borrow().content_revision(), revision);
-            assert!(!shell.doc.borrow().dirty());
+            // The pasted query is absent, and the paste
+            // re-ran the search: results, current, and
+            // total clear in shell and bridge alike and
+            // no highlight rect survives. A paste branch
+            // that dropped `find_query_changed` would
+            // leave the seeded studio results standing.
+            assert_eq!(
+                (bar.status.count, bar.status.current, bar.status.total),
+                (0, None, 0),
+                "find: paste clears shell results/current/total"
+            );
+            assert_eq!(
+                doc.find_status(),
+                bar.status,
+                "find: paste clears bridge results/current/total"
+            );
+            assert!(
+                doc.find_match_rects().is_empty(),
+                "find: paste clears every highlight rect"
+            );
+            assert_eq!(bar.message, None, "find: paste leaves no message");
+            // Clearing is not a document edit, and a
+            // no-match search leaves the selection the
+            // seeded current match occupied exact.
+            assert_eq!(
+                doc.paragraph_selection_bytes(),
+                find_selection,
+                "find: paste leaves the document selection exact"
+            );
+            assert_eq!(doc.content_revision(), revision);
+            assert!(!doc.dirty());
         });
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
