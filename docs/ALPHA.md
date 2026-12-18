@@ -202,6 +202,16 @@ limits, no daily-driver claim.
   (batches 133-134), never editing behind it.
   Ctrl+Right from a word start lands on the next
   word, never past the field end (batch 134).
+  Typing and field chords likewise route to the
+  comments draft while its panel is open but the
+  document holds focus; Tab and the F9/Alt+F1
+  field keys are swallowed by the panel instead
+  of editing behind it, and other editing chords
+  wait for Esc (batch 135). Only the exact
+  Find (plain Ctrl+F), zoom, and comment
+  (Ctrl+Alt+M) chords act past the open panel —
+  Ctrl+Alt+F inserts no footnote behind it and
+  the draft stands.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
