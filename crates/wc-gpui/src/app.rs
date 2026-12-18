@@ -42576,6 +42576,14 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        // The open panel shifts the canvas; aim at
+        // the page as now painted, not the stale
+        // pre-panel point (which hits the panel).
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
         let doc_state = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
                 (
