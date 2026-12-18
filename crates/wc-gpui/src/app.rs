@@ -4007,6 +4007,112 @@ impl TextField {
             .unwrap_or(self.text.len());
         self.move_cursor(next, extend);
     }
+
+    /// Start of the word before the caret (batch
+    /// 130): skip whitespace, then the word itself.
+    fn word_left_pos(&self) -> usize {
+        let mut pos = self.cursor;
+        let mut chars = self.text[..pos].char_indices().rev();
+        for (i, c) in &mut chars {
+            if !c.is_whitespace() {
+                pos = i + c.len_utf8();
+                break;
+            }
+            pos = i;
+        }
+        for (i, c) in self.text[..pos].char_indices().rev() {
+            if c.is_whitespace() {
+                return i + c.len_utf8();
+            }
+        }
+        0
+    }
+
+    /// Start of the next word after the caret
+    /// (batch 130): skip the word, then whitespace.
+    fn word_right_pos(&self) -> usize {
+        let mut pos = self.cursor;
+        for (i, c) in self.text[pos..].char_indices() {
+            if c.is_whitespace() {
+                pos += i;
+                break;
+            }
+            pos = self.text.len();
+        }
+        for (i, c) in self.text[pos..].char_indices() {
+            if !c.is_whitespace() {
+                return pos + i;
+            }
+        }
+        self.text.len()
+    }
+
+    fn move_word_left(&mut self, extend: bool) {
+        let pos = self.word_left_pos();
+        self.move_cursor(pos, extend);
+    }
+
+    fn move_word_right(&mut self, extend: bool) {
+        let pos = self.word_right_pos();
+        self.move_cursor(pos, extend);
+    }
+
+    /// Ctrl+Backspace (batch 130): delete the word
+    /// before the caret, or the selection. At the
+    /// field start it is a batch-121 no-op.
+    fn backspace_word(&mut self) -> bool {
+        if self.selected_range().is_some() {
+            return self.backspace();
+        }
+        let pos = self.word_left_pos();
+        if pos == self.cursor {
+            return false;
+        }
+        self.edit_generation = self.edit_generation.wrapping_add(1);
+        self.text.replace_range(pos..self.cursor, "");
+        self.cursor = pos;
+        self.anchor = None;
+        true
+    }
+
+    /// Ctrl+Delete (batch 130): delete the word
+    /// after the caret, or the selection. At the
+    /// field end it is a batch-121 no-op.
+    fn delete_word(&mut self) -> bool {
+        if self.selected_range().is_some() {
+            return self.delete();
+        }
+        let pos = self.word_right_pos();
+        if pos == self.cursor {
+            return false;
+        }
+        self.edit_generation = self.edit_generation.wrapping_add(1);
+        self.text.replace_range(self.cursor..pos, "");
+        self.anchor = None;
+        true
+    }
+}
+
+/// Word chords in a panel field (batch 130):
+/// Ctrl+Backspace/Delete delete a word,
+/// Ctrl+Left/Right move by word (Shift extends).
+/// These used to fall into the command-modifier
+/// catch-all and do nothing at all. Returns
+/// whether the field text changed.
+fn field_word_key(field: &mut TextField, key: &str, extend: bool) -> bool {
+    match key {
+        "backspace" => field.backspace_word(),
+        "delete" => field.delete_word(),
+        "left" => {
+            field.move_word_left(extend);
+            false
+        }
+        "right" => {
+            field.move_word_right(extend);
+            false
+        }
+        _ => false,
+    }
 }
 
 /// The text a paste lands in a prose panel field
@@ -8154,6 +8260,13 @@ impl Shell {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
+                    if let Some(panel) = &mut self.page_setup_panel {
+                        field_word_key(panel.active_field(), &ks.key, extend);
+                    }
+                }
                 "v" => {
                     if let Some(text) = cx
                         .read_from_clipboard()
@@ -8292,6 +8405,13 @@ impl Shell {
                     });
                     if let Some(text) = text {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
+                    if let Some(panel) = &mut self.picture_panel {
+                        field_word_key(panel.active_field(), &ks.key, extend);
                     }
                 }
                 "v" => {
@@ -8843,6 +8963,13 @@ impl Shell {
                     });
                     if let Some(text) = text {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    }
+                }
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
+                    if let Some(panel) = &mut self.comments_panel {
+                        field_word_key(&mut panel.field, &ks.key, extend);
                     }
                 }
                 "v" => {
@@ -15051,6 +15178,15 @@ impl Shell {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
+                    if let Some(panel) = &mut self.links_panel
+                        && panel.active_field_visible()
+                    {
+                        field_word_key(panel.active_field(), &ks.key, extend);
+                    }
+                }
                 "v" => {
                     if let Some(text) = cx
                         .read_from_clipboard()
@@ -15982,6 +16118,23 @@ impl Shell {
                         if ks.key == "x" && was_query {
                             self.find_query_changed();
                         }
+                    }
+                    cx.notify();
+                    return;
+                }
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control && !ks.modifiers.platform && !ks.modifiers.alt =>
+                {
+                    let was_query = self
+                        .find_bar
+                        .as_ref()
+                        .is_some_and(|bar| bar.field == FindField::Query);
+                    let changed = self
+                        .find_bar
+                        .as_mut()
+                        .is_some_and(|bar| field_word_key(bar.active_field(), &ks.key, extend));
+                    if changed && was_query {
+                        self.find_query_changed();
                     }
                     cx.notify();
                     return;
@@ -40000,6 +40153,257 @@ mod tests {
             assert_eq!(field.text, "12", "width: first line only");
             assert_eq!(field.edit_generation, 1);
         });
+    }
+
+    /// Batch 130: word chords in panel fields.
+    /// Ctrl+Backspace/Delete/Left/Right fell into
+    /// every panel handler's command-modifier
+    /// catch-all and did nothing at all. They now
+    /// share `field_word_key`: Ctrl+Left/Right move
+    /// by word (Shift extends), Ctrl+Backspace/
+    /// Delete delete a word or the selection, held
+    /// repeats keep acting, and at the field
+    /// boundary they are batch-121 no-ops leaving
+    /// text, caret, anchor, and edit generation
+    /// exact. Exercised through real dispatch in
+    /// all five field panels.
+    #[gpui::test]
+    fn gpui_dispatch_panel_word_chords(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        fn seed(field: &mut TextField) {
+            field.text = "alpha beta gamma".into();
+            field.cursor = 16;
+            field.anchor = None;
+            field.edit_generation = 0;
+        }
+        type State = (String, usize, Option<usize>, u64);
+        fn tuple(field: &TextField) -> State {
+            (
+                field.text.clone(),
+                field.cursor,
+                field.anchor,
+                field.edit_generation,
+            )
+        }
+        fn exercise(
+            cx: &mut gpui::VisualTestContext,
+            name: &str,
+            state: &dyn Fn(&mut gpui::VisualTestContext) -> State,
+            held: &dyn Fn(&mut gpui::VisualTestContext, &'static str),
+        ) {
+            // Dot PR #148 P2: only plain Ctrl (Shift
+            // may extend) is a word chord. Ctrl+Alt
+            // and platform-only chords, fresh or
+            // held, must leave the draft exact —
+            // they used to enter through the
+            // command-modifier catch-all and delete
+            // a word.
+            cx.simulate_keystrokes("ctrl-alt-backspace");
+            cx.run_until_parked();
+            held(cx, "ctrl-alt-backspace");
+            cx.simulate_keystrokes("cmd-backspace");
+            cx.run_until_parked();
+            held(cx, "cmd-left");
+            assert_eq!(
+                state(cx),
+                ("alpha beta gamma".into(), 16, None, 0),
+                "{name}: rejected modifiers are exact no-ops"
+            );
+            cx.simulate_keystrokes("ctrl-left");
+            cx.run_until_parked();
+            assert_eq!(state(cx).1, 11, "{name}: ctrl-left to word start");
+            cx.simulate_keystrokes("ctrl-shift-left");
+            cx.run_until_parked();
+            assert_eq!(
+                (state(cx).1, state(cx).2),
+                (6, Some(11)),
+                "{name}: ctrl-shift-left extends by word"
+            );
+            cx.simulate_keystrokes("ctrl-backspace");
+            cx.run_until_parked();
+            assert_eq!(
+                state(cx),
+                ("alpha gamma".into(), 6, None, 1),
+                "{name}: ctrl-backspace deletes the selection"
+            );
+            held(cx, "ctrl-backspace");
+            assert_eq!(
+                state(cx),
+                ("gamma".into(), 0, None, 2),
+                "{name}: held ctrl-backspace deletes the word before"
+            );
+            held(cx, "ctrl-backspace");
+            assert_eq!(
+                state(cx),
+                ("gamma".into(), 0, None, 2),
+                "{name}: ctrl-backspace at start is a no-op"
+            );
+            cx.simulate_keystrokes("ctrl-right");
+            cx.run_until_parked();
+            assert_eq!(state(cx).1, 5, "{name}: ctrl-right to next word");
+            cx.simulate_keystrokes("ctrl-delete");
+            cx.run_until_parked();
+            assert_eq!(
+                state(cx),
+                ("gamma".into(), 5, None, 2),
+                "{name}: ctrl-delete at end is a no-op"
+            );
+            cx.simulate_keystrokes("home");
+            cx.run_until_parked();
+            cx.simulate_keystrokes("ctrl-delete");
+            cx.run_until_parked();
+            assert_eq!(
+                state(cx),
+                (String::new(), 0, None, 3),
+                "{name}: ctrl-delete deletes the word after"
+            );
+        }
+
+        // Find query field (click canvas first, as
+        // batch 125 learned Ctrl+F needs focus).
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        // Dot PR #148 P3: seed a real match first,
+        // so the word-delete below can only clear
+        // results/highlights if it re-runs search.
+        cx.simulate_keystrokes("s t u d i o");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(bar.query.text, "studio");
+            assert!(bar.status.count > 0, "find: seeded matches");
+            assert!(!shell.doc.borrow().find_match_rects().is_empty());
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(bar.query.text, "", "find: word-delete empties query");
+            assert_eq!(
+                (bar.status.count, bar.status.current, bar.status.total),
+                (0, None, 0),
+                "find: word-delete refresh clears results"
+            );
+            assert!(shell.doc.borrow().find_match_rects().is_empty());
+        });
+        held(cx, "ctrl-backspace");
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(bar.query.text, "");
+            assert_eq!(
+                (bar.status.count, bar.status.current, bar.status.total),
+                (0, None, 0),
+                "find: boundary no-op preserves cleared results"
+            );
+        });
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.find_bar.as_mut().unwrap().query);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let find_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.find_bar.as_ref().unwrap().query)
+            })
+        };
+        exercise(cx, "find", &find_state, &held);
+
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.comments_panel.as_mut().unwrap().field);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let comments_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.comments_panel.as_ref().unwrap().field)
+            })
+        };
+        exercise(cx, "comments", &comments_state, &held);
+
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.field = LinksField::Text;
+            seed(&mut panel.text);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let links_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.links_panel.as_ref().unwrap().text)
+            })
+        };
+        exercise(cx, "links", &links_state, &held);
+
+        click(cx, "toolbar-Page setup");
+        click(cx, "page-margin-top-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.page_setup_panel.as_mut().unwrap().top);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let page_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.page_setup_panel.as_ref().unwrap().top)
+            })
+        };
+        exercise(cx, "page setup", &page_state, &held);
+
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        click(cx, "picture-alt-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.picture_panel.as_mut().unwrap().alt);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let picture_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.picture_panel.as_ref().unwrap().alt)
+            })
+        };
+        exercise(cx, "picture", &picture_state, &held);
     }
 
     /// Batch 119: collapsed copy/cut in a panel field
