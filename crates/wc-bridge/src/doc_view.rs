@@ -338,6 +338,42 @@ pub struct ThemeState {
     /// Thick box never disables these:
     /// the act does not move it.
     pub section_border_widths: Vec<BorderWidthChoice>,
+    /// The page border distances from the
+    /// page edge the panel offers on the
+    /// caret's section alone (batch 63,
+    /// engine `layout.pageSetup` whole
+    /// section, whose check keeps a border
+    /// distance at 0–31 pt — the
+    /// `design.pageBorders` command itself
+    /// lays every box 24 pt out and takes
+    /// no distance): whole points, the
+    /// label the panel shows, and whether
+    /// picking one can move the distance
+    /// alone beside the box as it now
+    /// stands on that section. Disabled
+    /// exactly where the distance act
+    /// would refuse — no uniform visible
+    /// box there, a selection spanning
+    /// sections, a header/footer caret
+    /// whose page-setup section is not
+    /// the caret page's section, or a
+    /// section value the engine's
+    /// page-setup check would move beside
+    /// the distance — with the reason in
+    /// `section_border_distance_reason`,
+    /// never offered and then refused.
+    /// A standing distance outside this
+    /// list stands as stored in
+    /// `section_border_standing` and
+    /// matches no button.
+    pub section_border_distances: Vec<BorderDistanceChoice>,
+    /// Why the distance chips stand
+    /// disabled on the caret's section
+    /// (batch 63), or `None` where a
+    /// distance act there can move the
+    /// distance alone. The row states it
+    /// beside the chips.
+    pub section_border_distance_reason: Option<String>,
     /// Which section the caret stands in
     /// (batch 59), zero-based, and how many
     /// sections the document carries: the
@@ -454,6 +490,30 @@ pub struct WatermarkStanding {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BorderWidthChoice {
     pub eighths: u32,
+    pub label: String,
+    pub enabled: bool,
+}
+
+/// One page border distance from the page
+/// edge the panel offers on the caret's
+/// section alone (batch 63): whole points
+/// and the label the panel shows.
+/// `enabled` is whether picking it can
+/// move the distance alone beside the
+/// box as it now stands there — where it
+/// cannot, every distance stands
+/// disabled with the reason in the row
+/// (`section_border_distance_reason`),
+/// as the sub-floor widths stand
+/// disabled, and the bridge act refuses
+/// all the same, so a click that somehow
+/// lands changes nothing. The checked
+/// distance re-clicked is still an
+/// honest no-op in the bridge, keeping
+/// the imported box whole.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BorderDistanceChoice {
+    pub pt: u32,
     pub label: String,
     pub enabled: bool,
 }
@@ -756,6 +816,28 @@ const BORDER_SIDES: &[(&str, &str)] = &[
     ("left", "Left"),
     ("bottom", "Bottom"),
     ("right", "Right"),
+];
+
+/// The page border distances from the
+/// page edge the panel offers on the
+/// caret's section alone (batch 63):
+/// whole points across the 0–31 pt the
+/// engine's `layout.pageSetup` check
+/// keeps (Word's own `w:space` unit),
+/// the standard 24 pt among them, and
+/// the label the panel shows. A distance
+/// the panel does not offer refuses with
+/// nothing changed; a standing distance
+/// outside the list stands as stored and
+/// matches no button until one is
+/// picked.
+const BORDER_DISTANCES: &[(u32, &str)] = &[
+    (0, "0 pt"),
+    (6, "6 pt"),
+    (12, "12 pt"),
+    (18, "18 pt"),
+    (24, "24 pt"),
+    (31, "31 pt"),
 ];
 
 /// One style as the Organizer lists it (batch 39,
@@ -16055,6 +16137,16 @@ impl DocumentView {
         let section_thick_standing = section_border_standing
             .as_ref()
             .is_some_and(|border| border.style == "thick");
+        // The distance chips on that section
+        // (batch 63), read once: enabled
+        // exactly where a distance act there
+        // can move the distance alone, the
+        // reason stated where it cannot.
+        let section_border_distance_reason = self.section_border_distance_reason(
+            caret_section_index,
+            section_borders,
+            section_border_standing.as_ref(),
+        );
         let settings = &self.session.doc.settings;
         // The uniform box as it stands, read
         // once: it states the row, and it
@@ -16187,6 +16279,15 @@ impl DocumentView {
                     enabled: !(section_thick_standing && *eighths < 12),
                 })
                 .collect(),
+            section_border_distances: BORDER_DISTANCES
+                .iter()
+                .map(|(pt, label)| BorderDistanceChoice {
+                    pt: *pt,
+                    label: label.to_string(),
+                    enabled: section_border_distance_reason.is_none(),
+                })
+                .collect(),
+            section_border_distance_reason,
             caret_section_index,
             caret_section_count,
             watermark: settings.watermark.as_ref().map(|wm| WatermarkStanding {
@@ -16297,6 +16398,229 @@ impl DocumentView {
             .iter()
             .position(|(section_end, _)| *section_end == end)
             .unwrap_or(0)
+    }
+
+    /// Whether a whole section handed to
+    /// the engine's `layout.pageSetup`
+    /// (batch 63) would stand exactly as
+    /// handed: the engine checks a handed
+    /// section like Size, Margins,
+    /// Columns, Line Numbers, Footnotes
+    /// and Page Borders — refusing a
+    /// non-finite number or margins that
+    /// leave no room for text, clamping
+    /// the rest to those commands' ranges
+    /// — so a section carrying a value
+    /// outside them would move beside
+    /// whatever the act meant to move.
+    /// The ranges here are that check's
+    /// own, and the section must also
+    /// survive its JSON round trip whole
+    /// (a non-finite value the check does
+    /// not name, in a tracked section
+    /// change beside it, would not), or a
+    /// distance act on it could not move
+    /// the distance alone.
+    fn section_page_setup_clean(section: &wordcraft_engine::doc::section::SectionProps) -> bool {
+        let finite = [
+            section.page_w,
+            section.page_h,
+            section.margin_top,
+            section.margin_bottom,
+            section.margin_left,
+            section.margin_right,
+            section.header,
+            section.footer,
+            section.gutter,
+            section.columns.space,
+        ];
+        if finite.iter().any(|n| !n.is_finite())
+            || section
+                .columns
+                .widths
+                .iter()
+                .any(|(w, sp)| !w.is_finite() || !sp.is_finite())
+            || section
+                .line_numbers
+                .as_ref()
+                .is_some_and(|l| !l.distance.is_finite())
+            || section
+                .doc_grid
+                .as_ref()
+                .is_some_and(|g| !g.line_pitch.is_finite())
+        {
+            return false;
+        }
+        if !(7.2..=1584.0).contains(&section.page_w)
+            || !(7.2..=1584.0).contains(&section.page_h)
+            || (section.page_w != section.page_h
+                && section.landscape != (section.page_w > section.page_h))
+            || section.margin_left < 0.0
+            || section.margin_right < 0.0
+            || !(0.0..=section.page_h).contains(&section.header)
+            || !(0.0..=section.page_h).contains(&section.footer)
+            || !(0.0..=1584.0).contains(&section.gutter)
+        {
+            return false;
+        }
+        let room = |side: f32| 36.0f32.min(side);
+        if section.margin_left + section.margin_right + section.gutter
+            > section.page_w - room(section.page_w)
+            || section.margin_top.abs() + section.margin_bottom.abs()
+                > section.page_h - room(section.page_h)
+        {
+            return false;
+        }
+        if !(0.0..=300.0).contains(&section.columns.space)
+            || section.columns.widths.len() > 12
+            || section
+                .columns
+                .widths
+                .iter()
+                .any(|(w, sp)| !(18.0..=1584.0).contains(w) || !(0.0..=300.0).contains(sp))
+            || match section.columns.widths.len() {
+                0 => !(1..=12).contains(&section.columns.count),
+                1 => true,
+                n => section.columns.count != n as u32,
+            }
+        {
+            return false;
+        }
+        if section.line_numbers.as_ref().is_some_and(|l| {
+            !(1..=32_767).contains(&l.start)
+                || !(1..=100).contains(&l.count_by)
+                || !(0.0..=1584.0).contains(&l.distance)
+        }) || section.doc_grid.as_ref().is_some_and(|g| {
+            !(1.0..=1584.0).contains(&g.line_pitch)
+                || !(-1584 * 4096..=1584 * 4096).contains(&g.char_space)
+        }) || section.page_num_start.is_some_and(|n| n > 100_000)
+            || [&section.footnote_pr, &section.endnote_pr]
+                .iter()
+                .any(|n| n.num_start.is_some_and(|v| !(1..=32_767).contains(&v)))
+        {
+            return false;
+        }
+        if let Some(borders) = &section.page_borders {
+            let sides = [
+                borders.top,
+                borders.left,
+                borders.bottom,
+                borders.right,
+                borders.between,
+                borders.inside_v,
+            ];
+            if sides.into_iter().flatten().any(|line| {
+                !line.width.is_finite()
+                    || !line.space.is_finite()
+                    || !(0.25..=6.0).contains(&line.width)
+                    || !(0.0..=31.0).contains(&line.space)
+            }) {
+                return false;
+            }
+        }
+        serde_json::to_value(section)
+            .ok()
+            .and_then(|value| {
+                serde_json::from_value::<wordcraft_engine::doc::section::SectionProps>(value).ok()
+            })
+            .is_some_and(|round_tripped| round_tripped == *section)
+    }
+
+    /// Why a distance act on the caret's
+    /// section cannot move the distance
+    /// alone as it now stands (batch 63),
+    /// or `None` where it can: no uniform
+    /// visible box there to lay at a
+    /// distance, a selection spanning
+    /// sections (the engine's page-setup
+    /// act would replace every section it
+    /// touches with the handed one), a
+    /// header/footer caret whose
+    /// page-setup section is not the
+    /// caret page's section the row names
+    /// (the page-border section act
+    /// follows the caret page; page setup
+    /// follows the story), or a section
+    /// value the engine's page-setup
+    /// check would move beside the
+    /// distance. The chips stand disabled
+    /// with this reason, and the act
+    /// refuses with it, so the two never
+    /// disagree.
+    fn section_border_distance_reason(
+        &self,
+        at: usize,
+        section_borders: PageBordersStanding,
+        standing: Option<&BorderStanding>,
+    ) -> Option<String> {
+        let Some(border) = standing else {
+            return Some(match section_borders {
+                PageBordersStanding::Sides => {
+                    "per-side borders stand on this section — a distance \
+                     moves a uniform box alone"
+                        .to_string()
+                }
+                PageBordersStanding::Mixed => "inner borders stand on this section — a distance \
+                     moves a uniform box alone"
+                    .to_string(),
+                _ => "no page border box stands on this section — apply \
+                      one first, then lay it at a distance"
+                    .to_string(),
+            });
+        };
+        if !border.visible {
+            return Some(
+                "a recorded line paints nothing on this section — a \
+                 distance moves a visible box alone"
+                    .to_string(),
+            );
+        }
+        if self.selected_section_range().1 > 1 {
+            return Some(
+                "the selection spans sections — a distance moves this \
+                 section alone"
+                    .to_string(),
+            );
+        }
+        if wordcraft_engine::cmd::page::section_index_of_focus(&self.session) != at {
+            return Some(
+                "this header or footer caret names another section for \
+                 page setup — a distance here would move that section, \
+                 not this one"
+                    .to_string(),
+            );
+        }
+        let Some(mut expected) = self
+            .session
+            .doc
+            .sections()
+            .get(at)
+            .map(|(_, section)| (*section).clone())
+        else {
+            return Some("the caret section does not stand — reload the panel".to_string());
+        };
+        if let Some(borders) = &mut expected.page_borders {
+            for line in [
+                &mut borders.top,
+                &mut borders.left,
+                &mut borders.bottom,
+                &mut borders.right,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                line.space = 24.0;
+            }
+        }
+        if !Self::section_page_setup_clean(&expected) {
+            return Some(
+                "this section carries a value the engine page-setup \
+                 check would move beside the distance — a distance \
+                 here could not move alone"
+                    .to_string(),
+            );
+        }
+        None
     }
 
     /// Page borders as one section's own
@@ -18073,6 +18397,170 @@ impl DocumentView {
             return Ok(false);
         }
         self.apply_page_border_format_section(None, None, Some(color))
+    }
+
+    /// Lay the caret section's page border
+    /// box at one offered distance from
+    /// the page edge (batch 63, engine
+    /// `layout.pageSetup` whole section —
+    /// the `design.pageBorders` command
+    /// lays every box 24 pt out and takes
+    /// no distance, so the section itself,
+    /// distance alone moved, is handed to
+    /// the engine command whose check
+    /// keeps a border distance at 0–31
+    /// pt): the distance alone moves
+    /// where a uniform visible box stands
+    /// on that section — its style, width,
+    /// and recorded colour stand exactly,
+    /// an imported compound style, an
+    /// unoffered width inside the check's
+    /// 0.25–6 pt, and an imported colour
+    /// included, as the whole section
+    /// beside the box stands exactly.
+    /// Where the distance could not move
+    /// alone — no uniform visible box
+    /// there, a selection spanning
+    /// sections, a header/footer caret
+    /// whose page-setup section is not
+    /// the caret page's section, or a
+    /// section value the engine check
+    /// would move beside it — the act
+    /// refuses with that reason and
+    /// nothing changed, as the row's
+    /// disabled chips state it. Every
+    /// other section's record stands
+    /// exactly as it stood, bit for bit.
+    /// A distance the panel does not offer
+    /// refuses with nothing changed. The
+    /// standing distance re-clicked is an
+    /// honest no-op keeping redo and the
+    /// imported box whole; one undo step,
+    /// held after the act to that section
+    /// standing exactly as left; a
+    /// protected document refuses through
+    /// the engine guard; the selection
+    /// does not move. The layout draws
+    /// the box at the distance on that
+    /// section's pages alone, so the
+    /// scene lines stand at that inset —
+    /// and nowhere else.
+    pub fn apply_page_border_distance_section(&mut self, pt: u32) -> Result<bool, String> {
+        if !BORDER_DISTANCES.iter().any(|(offered, _)| *offered == pt) {
+            return Err(format!(
+                "{pt} pt is not a page border distance the panel offers — \
+                 nothing changed"
+            ));
+        }
+        let state = self.themes()?;
+        let at = state.caret_section_index;
+        let standing = state.section_border_standing.clone();
+        // The checked distance re-clicked
+        // preserves this section's box
+        // whole, as the checked style,
+        // width, and colour do (Dot PR #78
+        // P2): an imported box there at
+        // that distance beside an unoffered
+        // style or width stands checked for
+        // its distance, and clicking the
+        // checked chip must not silently
+        // replace the fields beside it —
+        // nor dispatch a page setup whose
+        // check would clamp them. A
+        // protected document still
+        // dispatches below, so its refusal
+        // stands as the engine guard gives
+        // it.
+        if self.session.doc.settings.protection.is_none()
+            && standing.as_ref().is_some_and(|border| {
+                border.visible && border.space.to_bits() == (pt as f32).to_bits()
+            })
+        {
+            return Ok(false);
+        }
+        if let Some(reason) = &state.section_border_distance_reason {
+            return Err(format!("{reason} — nothing changed"));
+        }
+        let before: Vec<Option<wordcraft_engine::doc::props::Borders>> = self
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(_, section)| section.page_borders)
+            .collect();
+        let mut expected = self
+            .session
+            .doc
+            .sections()
+            .get(at)
+            .map(|(_, section)| (*section).clone())
+            .ok_or_else(|| "the caret section does not stand — reload the panel".to_string())?;
+        if let Some(borders) = &mut expected.page_borders {
+            for line in [
+                &mut borders.top,
+                &mut borders.left,
+                &mut borders.bottom,
+                &mut borders.right,
+            ]
+            .into_iter()
+            .flatten()
+            {
+                line.space = pt as f32;
+            }
+        }
+        if !Self::section_page_setup_clean(&expected) {
+            return Err("this section carries a value the engine page-setup \
+                 check would move beside the distance — a distance \
+                 here could not move alone; nothing changed"
+                .into());
+        }
+        let section = serde_json::to_value(&expected)
+            .map_err(|e| format!("the caret section could not be handed to page setup: {e}"))?;
+        let changed = self.design_act(
+            "layout.pageSetup",
+            serde_json::json!({ "section": section }),
+        )?;
+        let now = self.themes()?;
+        let sections = self.session.doc.sections();
+        let stands = sections.len() == before.len()
+            && sections
+                .get(at)
+                .is_some_and(|(_, section)| **section == expected)
+            && sections.iter().enumerate().all(|(pos, (_, section))| {
+                pos == at || Self::same_border_record(&section.page_borders, &before[pos])
+            });
+        let whole = if standing.as_ref().is_some_and(|border| {
+            border.style == "single" && border.width == 1.0 && border.color.is_none()
+        }) && pt == 24
+        {
+            PageBordersStanding::Box
+        } else {
+            PageBordersStanding::Uniform
+        };
+        if !stands
+            || now.caret_section_index != at
+            || now.section_borders != whole
+            || now.section_border_standing.as_ref().is_none_or(|after| {
+                standing.as_ref().is_none_or(|before_box| {
+                    after.style != before_box.style
+                        || after.width.to_bits() != before_box.width.to_bits()
+                        || after.effective_width.to_bits() != before_box.effective_width.to_bits()
+                        || after.color != before_box.color
+                        || !after.visible
+                }) || after.space.to_bits() != (pt as f32).to_bits()
+            })
+            || now.current != state.current
+            || now.heading_font != state.heading_font
+            || now.body_font != state.body_font
+            || now.accent != state.accent
+        {
+            return Err("the engine laid the page border box at the distance \
+                 on the caret's section but it does not stand there as \
+                 the act left it, another section moved beside it, or \
+                 the theme moved — reload the panel"
+                .into());
+        }
+        Ok(changed)
     }
 
     /// One page border style/width/colour

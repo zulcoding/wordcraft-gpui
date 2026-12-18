@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, and 61)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, and 63)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -645,6 +645,74 @@ stands at the click.
   absence on both sections' pages).
   Per-section colour survives save to
   `.docx` and reopen, pinned by test.
+- **Page border distance on this
+  section** (batch 63): 0, 6, 12, 18,
+  24, or 31 pt from the page edge, on
+  the caret's section alone, the chips
+  in the section style/width/colour
+  row itself. The engine's
+  `design.pageBorders` lays every box
+  24 pt out and takes no distance, so
+  the act hands the caret section
+  itself — distance alone moved — to
+  `layout.pageSetup`, whose check
+  keeps a border distance at 0–31 pt.
+  Checked where that distance stands
+  on a visible uniform box on that
+  section; an imported distance
+  outside the list stands in the row's
+  own words and matches no button. A
+  distance act keeps the standing
+  style, width, and recorded colour
+  exactly — an imported compound
+  style, an unoffered width inside
+  the check's 0.25–6 pt, and an
+  imported colour included — and the
+  whole section beside the box
+  exactly. Where the distance could
+  not move alone — no uniform visible
+  box there (none, per-side, inner,
+  or a recorded line that paints
+  nothing), a selection spanning
+  sections (page setup would replace
+  every section it touches with the
+  handed one), a header/footer caret
+  whose page-setup section is not the
+  caret page's section, or a section
+  value the engine check would move
+  beside the distance (a 12 pt width
+  it would clamp to 6, a gutter past
+  its range) — the chips stand
+  disabled with the reason in the row
+  and the act refuses with it, nothing
+  changed, never silently
+  canonicalized. Every other
+  section's record stands exactly as
+  it stood, bit for bit. The standing
+  distance re-clicked is a no-op
+  keeping redo and the imported box
+  whole; a refusal keeps a seeded
+  redo entry standing and reappliable,
+  each real act is one undo step, and
+  the scene lines stand at the inset
+  on that section's pages alone
+  (pinned localized, presence at the
+  new inset and absence at the old,
+  on both sections' pages, 0 pt at
+  the page edge and 31 pt at the
+  check's far end included).
+  Per-section distance survives save
+  to `.docx` and reopen, pinned by
+  test beside the other section's
+  24 pt. A style, width, or colour
+  act on that section still lays its
+  box back at 24 pt, as those rows
+  state. The watermark has no
+  per-section form to offer beside
+  it: the engine keeps it as a
+  document setting, one mark for
+  every section, so no section
+  watermark button stands here.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -728,7 +796,16 @@ stands at the click.
   carries one section), themes panel
   open with this section (1 of 1)
   Dashed, 3 pt, and Red checked in the
-  section style/width/colour row
+  section style/width/colour row;
+  `WC_DEMO_BATCH63=1` scripts the page
+  border box dashed at 3 pt in red,
+  12 pt from the page edge, on the
+  caret's section alone (the sample
+  carries one section), themes panel
+  open with this section (1 of 1)
+  Dashed, 3 pt, Red, and 12 pt
+  checked in the section
+  style/width/colour/distance row
   (fixture-only harness, same guards
   as every demo flag).
 
@@ -753,15 +830,23 @@ stands at the click.
   document, and the standard box or none,
   each side toggling beside the others'
   line, and the offered styles, widths,
-  and colours (or automatic) for the
-  caret's section alone, not a custom
-  colour or a distance from the edge,
-  and the
+  colours (or automatic), and
+  distances from the page edge for the
+  caret's section alone — a distance
+  there moves a uniform visible box
+  alone, not a per-side or inner
+  record, and no whole-document
+  distance stands — not a custom
+  colour, and the
   watermark the
   gallery texts
   or Remove with the layout and four colours
   above, not a custom text, font, size, or
-  transparency picker — a custom watermark
+  transparency picker, and no
+  per-section watermark — the engine
+  keeps the watermark as a document
+  setting, one mark for every
+  section — a custom watermark
   an imported document carries paints as it
   stands and keeps its record, authored
   size included, beside a gallery text,
