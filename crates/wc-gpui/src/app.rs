@@ -4031,13 +4031,16 @@ impl TextField {
     /// Start of the next word after the caret
     /// (batch 130): skip the word, then whitespace.
     fn word_right_pos(&self) -> usize {
-        let mut pos = self.cursor;
-        for (i, c) in self.text[pos..].char_indices() {
+        // Batch 134: relative index must anchor at
+        // the caret, not at a running end-of-text —
+        // "alpha beta" from 0 computed pos 15 and
+        // panicked slicing past the field.
+        let mut pos = self.text.len();
+        for (i, c) in self.text[self.cursor..].char_indices() {
             if c.is_whitespace() {
-                pos += i;
+                pos = self.cursor + i;
                 break;
             }
-            pos = self.text.len();
         }
         for (i, c) in self.text[pos..].char_indices() {
             if !c.is_whitespace() {
@@ -40572,7 +40575,7 @@ mod tests {
             let panel = shell.links_panel.as_ref().unwrap();
             assert_eq!(
                 (panel.text.cursor, panel.text.anchor),
-                (5, None),
+                (6, None),
                 "ctrl-right acts on panel field"
             );
             assert_eq!(
@@ -40590,7 +40593,7 @@ mod tests {
                     panel.text.cursor,
                     panel.text.edit_generation
                 ),
-                ("alpha", 5, 1),
+                ("alpha ", 6, 1),
                 "ctrl-delete acts on panel field"
             );
             assert_eq!(

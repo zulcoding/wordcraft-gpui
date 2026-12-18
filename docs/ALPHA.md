@@ -200,6 +200,8 @@ limits, no daily-driver claim.
   Word chords also route to the links field while
   the panel is open but the document holds focus
   (batches 133-134), never editing behind it.
+  Ctrl+Right from a word start lands on the next
+  word, never past the field end (batch 134).
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
