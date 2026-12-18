@@ -37404,8 +37404,9 @@ mod tests {
     /// Batch 108: held alignment/style set chords are
     /// deliberate; repeats add no revision/undo churn.
     #[gpui::test]
-    fn gpui_dispatch_held_set_chords_apply_once(cx: &mut TestAppContext) {
-        let (view, cx) = open_app(cx);
+    fn gpui_dispatch_held_set_chords_apply_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
         let press = view.read_with(cx, |shell, _| {
             let origin = shell.page_origin(0).expect("canvas painted");
             let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
