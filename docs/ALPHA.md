@@ -244,6 +244,15 @@ limits, no daily-driver claim.
   Ctrl+Alt/Shift+F/H never re-open Find over
   its own fields — while the plain chords and
   the links panel's own Alt chords still act.
+  Shift variants are exact too (batch 140):
+  Ctrl+Shift+A/C/X/V select, copy, cut, and
+  paste nothing in a field panel or the
+  document, Ctrl+Shift+B/I/U/Y and the
+  Ctrl+Alt variants of the plain document
+  chords (including Save, undo/redo, and
+  alignment) act nowhere, and assigned Shift
+  chords (Save As, redo, bullets, Track
+  Changes) still act.
   Plain
   Ctrl+Z/Y in a panel is document undo/redo by
   design, not field undo, and can stale the pin.
