@@ -4056,6 +4056,52 @@ fn first_line_paste_text(text: &str) -> &str {
     text.split(['\n', '\r']).next().unwrap_or_default()
 }
 
+/// Whether a Links-panel field holds prose, so a
+/// paste joins its lines with one space
+/// (`single_line_paste_text`, batch 127) instead of
+/// keeping the first line only. The panel reuses
+/// the Text/Name fields across modes — Text is the
+/// link's display text and the caption text
+/// (prose), but also the print page range and the
+/// field instruction (single values) — so the
+/// classification is by (mode, field), never field
+/// alone. Dedicated prose fields (source
+/// author/title/publisher/journal, bibliography
+/// title, form title/placeholder, document
+/// properties, version label, compare author,
+/// AutoCorrect With phrase) join; every
+/// single-value field (address, name, year, URL,
+/// pages, tag, date, format, path, style/block/
+/// macro name, folder, dictionary word, exception
+/// word, AutoCorrect Replace — the bridge accepts
+/// only a single token with no internal
+/// whitespace, Dot PR #145 P2) keeps its first
+/// line, so a paste can never fuse lines into a
+/// different value.
+fn links_paste_is_prose(mode: LinksMode, field: LinksField) -> bool {
+    match field {
+        LinksField::Text => matches!(mode, LinksMode::Link | LinksMode::Caption),
+        LinksField::SrcAuthor
+        | LinksField::SrcTitle
+        | LinksField::SrcPublisher
+        | LinksField::SrcJournal
+        | LinksField::BibTitle
+        | LinksField::FormTitle
+        | LinksField::FormPlaceholder
+        | LinksField::PropTitle
+        | LinksField::PropSubject
+        | LinksField::PropAuthor
+        | LinksField::PropKeywords
+        | LinksField::PropComments
+        | LinksField::PropCategory
+        | LinksField::PropCustomValue
+        | LinksField::VersionLabel
+        | LinksField::CompareAuthor
+        | LinksField::AcTo => true,
+        _ => false,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FindField {
     Query,
@@ -14986,16 +15032,29 @@ impl Shell {
                         && let Some(panel) = &mut self.links_panel
                         && panel.active_field_visible()
                     {
-                        // Fields are one line: a pasted
-                        // address/name keeps its first line
-                        // only, never a newline the bridge
-                        // would refuse whole. A lone CR ends
-                        // the first line too (batch 123):
-                        // `str::lines` splits on LF/CRLF
-                        // only, so "\rfoo" used to paste
-                        // "foo" behind an empty first line
-                        // and "abc\rdef" joined to "abcdef".
-                        let line = first_line_paste_text(&text);
+                        // Fields are one line. A prose
+                        // field (batch 127: display text,
+                        // caption, source/property prose)
+                        // joins pasted lines with one
+                        // space, as comments/find do; a
+                        // single-value field (address,
+                        // name, pages) keeps its first
+                        // line only, never a newline the
+                        // bridge would refuse whole. A
+                        // lone CR ends the first line too
+                        // (batch 123): `str::lines` splits
+                        // on LF/CRLF only, so "\rfoo" used
+                        // to paste "foo" behind an empty
+                        // first line and "abc\rdef" joined
+                        // to "abcdef".
+                        let prose = links_paste_is_prose(panel.mode, panel.field);
+                        let joined;
+                        let line = if prose {
+                            joined = single_line_paste_text(&text);
+                            &joined
+                        } else {
+                            first_line_paste_text(&text)
+                        };
                         // Batch 121: an empty first line
                         // pasted nothing; it must not flip
                         // the figures label choice or the
@@ -39047,8 +39106,12 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 
-        // Links: the text field painted, active, and
-        // visible, collapsed mid-field caret seeded.
+        // Links: the address field painted, active,
+        // and visible, collapsed mid-field caret
+        // seeded. Address is a single value, so it
+        // keeps the first line (batch 127: the
+        // display-text field beside it is prose and
+        // joins lines instead).
         cx.simulate_keystrokes("ctrl-k");
         cx.run_until_parked();
         assert!(
@@ -39058,11 +39121,11 @@ mod tests {
         view.update(cx, |shell, cx| {
             let panel = shell.links_panel.as_mut().unwrap();
             assert_eq!(panel.mode, LinksMode::Link);
-            panel.field = LinksField::Text;
-            panel.text.text = "studio".into();
-            panel.text.cursor = 3;
-            panel.text.anchor = None;
-            panel.text.edit_generation = 0;
+            panel.field = LinksField::Address;
+            panel.address.text = "studio".into();
+            panel.address.cursor = 3;
+            panel.address.anchor = None;
+            panel.address.edit_generation = 0;
             assert!(panel.active_field_visible(), "link field visible");
             cx.notify();
         });
@@ -39076,10 +39139,10 @@ mod tests {
                         panel.mode,
                         panel.field,
                         panel.active_field_visible(),
-                        panel.text.text.clone(),
-                        panel.text.cursor,
-                        panel.text.anchor,
-                        panel.text.edit_generation,
+                        panel.address.text.clone(),
+                        panel.address.cursor,
+                        panel.address.anchor,
+                        panel.address.edit_generation,
                         shell.doc.borrow().content_revision(),
                         shell.status.clone(),
                     )
@@ -39111,10 +39174,10 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let panel = shell.links_panel.as_ref().unwrap();
-            assert_eq!(panel.text.text, "stuXdio");
-            assert_eq!(panel.text.cursor, 4);
-            assert_eq!(panel.text.anchor, None);
-            assert_eq!(panel.text.edit_generation, 1);
+            assert_eq!(panel.address.text, "stuXdio");
+            assert_eq!(panel.address.cursor, 4);
+            assert_eq!(panel.address.anchor, None);
+            assert_eq!(panel.address.edit_generation, 1);
             assert_eq!(shell.doc.borrow().content_revision(), revision);
             assert!(!shell.doc.borrow().dirty());
         });
@@ -39453,6 +39516,231 @@ mod tests {
             assert_eq!(field.text, "cats", "picture: first line only");
             assert_eq!(field.cursor, 4);
             assert_eq!(field.edit_generation, 1);
+        });
+    }
+
+    /// Batch 127: Links-panel prose fields join a
+    /// multi-line paste with one space; single-value
+    /// fields keep the first line. Every Links field
+    /// used to take the first line only, so pasting
+    /// a two-line title into Properties comments (or
+    /// link display text) silently dropped the
+    /// second line. The Text field is reused across
+    /// modes, so classification is (mode, field):
+    /// Link display text joins, Print page range —
+    /// the same field — still keeps its first line
+    /// and flips to Custom only on a real insert.
+    /// Breaks-only prose paste is the batch-121
+    /// no-op fresh and held.
+    #[gpui::test]
+    fn gpui_dispatch_links_prose_paste_joins_lines(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Properties comments: prose joins CRLF with
+        // exactly one space; breaks-only is a no-op.
+        click(cx, "toolbar-Properties");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Properties);
+            panel.field = LinksField::PropComments;
+            panel.prop_comments.text = "draft".into();
+            panel.prop_comments.cursor = 5;
+            panel.prop_comments.anchor = None;
+            panel.prop_comments.edit_generation = 0;
+            assert!(panel.active_field_visible());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let comments_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let field = &shell.links_panel.as_ref().unwrap().prop_comments;
+                format!(
+                    "{:?}",
+                    (
+                        field.text.clone(),
+                        field.cursor,
+                        field.anchor,
+                        field.edit_generation,
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let before = comments_state(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("\r\n".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(
+            comments_state(cx),
+            before,
+            "comments: breaks-only fresh no-op"
+        );
+        held(cx, "ctrl-v");
+        assert_eq!(
+            comments_state(cx),
+            before,
+            "comments: breaks-only held no-op"
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string(" one\r\ntwo".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.links_panel.as_ref().unwrap().prop_comments;
+            assert_eq!(
+                field.text, "draft one two",
+                "comments: lines joined, none dropped"
+            );
+            assert_eq!(field.cursor, 13);
+            assert_eq!(field.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Link display text (Text field, Link mode):
+        // prose joins.
+        click(cx, "toolbar-Link");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Link);
+            panel.field = LinksField::Text;
+            panel.text.text = "see".into();
+            panel.text.cursor = 3;
+            panel.text.anchor = None;
+            panel.text.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string(" the\nreport".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.links_panel.as_ref().unwrap().text;
+            assert_eq!(field.text, "see the report", "link text: lines joined");
+            assert_eq!(field.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Print page range (same Text field, Print
+        // mode): single value keeps first line only.
+        click(cx, "toolbar-Print");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Print);
+            panel.field = LinksField::Text;
+            panel.text.text = "1".into();
+            panel.text.cursor = 1;
+            panel.text.anchor = None;
+            panel.text.edit_generation = 0;
+            panel.print_settings.range = PrintRange::All;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("-3\n9".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(panel.text.text, "1-3", "print range: first line only");
+            assert_eq!(panel.text.edit_generation, 1);
+            assert_eq!(panel.print_settings.range, PrintRange::Custom);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // AutoCorrect pair (Dot PR #145 P2):
+        // Replace is a single token in the
+        // bridge, so its paste keeps the first
+        // line only; With is a phrase and joins.
+        // Enter then saves exactly that mapping.
+        click(cx, "toolbar-AutoCorrect");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::AutoCorrect);
+            panel.autocorrect_section = 1;
+            panel.field = LinksField::AcFrom;
+            panel.ac_from.text = String::new();
+            panel.ac_from.cursor = 0;
+            panel.ac_from.anchor = None;
+            panel.ac_from.edit_generation = 0;
+            panel.ac_to.text = String::new();
+            panel.ac_to.cursor = 0;
+            panel.ac_to.anchor = None;
+            panel.ac_to.edit_generation = 0;
+            assert!(panel.active_field_visible());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("wcqzx\r\nnotes".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(
+                panel.ac_from.text, "wcqzx",
+                "autocorrect Replace: first line only, single token"
+            );
+            assert_eq!(panel.ac_from.edit_generation, 1);
+            panel.field = LinksField::AcTo;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("word\r\ncraft notes".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                panel.ac_to.text, "word craft notes",
+                "autocorrect With: lines joined"
+            );
+            assert_eq!(panel.ac_to.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            let state = panel
+                .autocorrect_state
+                .as_ref()
+                .expect("autocorrect captured")
+                .as_ref()
+                .expect("options stand");
+            assert!(
+                state
+                    .entries
+                    .iter()
+                    .any(|row| row.from == "wcqzx" && row.to == "word craft notes"),
+                "Enter saves the pasted mapping exactly"
+            );
         });
     }
 

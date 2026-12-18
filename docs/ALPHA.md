@@ -174,7 +174,16 @@ limits, no daily-driver claim.
   the search too (batch 126): pasting into a matched
   query until it is absent clears the results,
   current match, and highlights without editing the
-  document or moving its selection.
+  document or moving its selection. Links-panel
+  prose fields join pasted lines the same way
+  (batch 127): link display text, caption text,
+  source/property prose, and the AutoCorrect With
+  phrase keep every line with one space per break,
+  while single-value fields (address, name, print
+  range, AutoCorrect Replace — a single token)
+  keep the first line only — the reused Text field
+  is classified by mode, so display text joins
+  and the page range does not.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
