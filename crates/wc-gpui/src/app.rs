@@ -33859,16 +33859,34 @@ mod tests {
         });
     }
 
-    /// Batch 100: a held Enter in the find bar's
+    /// Batch 100, pinned exact in batch 101 (Dot
+    /// PR #118 P3): a held Enter in the find bar's
     /// replacement field is not a second deliberate
     /// submit — its key-repeat replaces no second
-    /// match; count, message, revision, and the
-    /// selected next match stay exact, and a fresh
-    /// Enter still replaces. Enter in the query field
-    /// only navigates, so its held repeat still steps.
+    /// match. Three identical seeded matches at
+    /// distinct positions pin the exact current-match
+    /// index and selection range before/after the
+    /// held event (selected text alone cannot tell
+    /// identical matches apart), and a fresh Enter's
+    /// replaced occurrence is read back in place.
+    /// Enter in the query field only navigates, so
+    /// its held repeat still steps.
     #[gpui::test]
     fn gpui_dispatch_find_held_enter_replaces_no_second_match(cx: &mut gpui::TestAppContext) {
-        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        // Seeded document: three identical matches at
+        // distinct known positions (0..3, 4..7, 8..11)
+        // in one paragraph, so the count is exact and
+        // every occurrence reads back in place.
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new(
+                DocumentView::from_document(
+                    wordcraft_engine::doc::Document::from_text("zqx zqx zqx\ntail"),
+                    "batch101".into(),
+                ),
+                None,
+                cx,
+            )
+        });
         cx.run_until_parked();
         let held_enter = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
@@ -33883,88 +33901,108 @@ mod tests {
             });
             cx.run_until_parked();
         };
+        // (status, message, content revision, exact
+        // selection byte range in the caret paragraph,
+        // caret paragraph text)
         let bar_state = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
                 let bar = shell.find_bar.as_ref().expect("bar open");
+                let doc = shell.doc.borrow();
                 (
                     bar.status,
                     bar.message.clone(),
-                    shell.doc.borrow().content_revision(),
-                    shell.doc.borrow().selected_text(),
+                    doc.content_revision(),
+                    doc.paragraph_selection_bytes(),
+                    doc.paragraph_text(),
                 )
             })
         };
 
         // Click into the page so the document holds
-        // focus, then Ctrl+H and type the query.
+        // focus, then park the caret at the start so
+        // the query lands on the first seeded match.
         let press = view.read_with(cx, |shell, _| {
             let origin = shell.page_origin(0).expect("canvas painted");
             let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
             point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
         });
         cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+        });
+        cx.run_until_parked();
+
         cx.simulate_keystrokes("ctrl-h");
-        cx.simulate_keystrokes("s t u d i o");
-        let (status, _, _, _) = bar_state(cx);
-        assert!(status.count >= 2, "studio matches: {status:?}");
-        let initial = status.count;
-        let current = status.current.expect("a current match");
+        cx.simulate_keystrokes("z q x");
+        let (status, _, _, range, para) = bar_state(cx);
+        assert_eq!(status.count, 3, "seeded matches: {status:?}");
+        assert_eq!(status.current, Some(0), "first match current");
+        assert_eq!(range, (0, 3), "first match range exact");
+        assert_eq!(para, "zqx zqx zqx", "seeded paragraph exact");
 
         // Query field: a held Enter still steps —
-        // navigation repeat, like a held arrow.
+        // navigation repeat, like a held arrow — to
+        // the second identical match, by index and
+        // range, not by text.
         held_enter(cx);
-        assert_eq!(
-            bar_state(cx).0.current,
-            Some((current + 1) % status.count),
-            "held Enter in the query field steps to the next match"
-        );
+        let (status, _, _, range, _) = bar_state(cx);
+        assert_eq!(status.current, Some(1), "held Enter steps to match 2");
+        assert_eq!(range, (4, 7), "second match range exact");
 
         // Replacement field: one deliberate Enter
-        // replaces exactly one match.
+        // replaces exactly that second occurrence.
+        // The replacement is longer than the match, so
+        // every later position shifts by three and the
+        // replaced occurrence reads back in place.
         cx.simulate_keystrokes("tab");
-        cx.simulate_keystrokes("a t e l i e r");
+        cx.simulate_keystrokes("w o b b l y");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let (status, message, content, selected) = bar_state(cx);
+        let (status, message, content, range, para) = bar_state(cx);
         assert_eq!(message.as_deref(), Some("Replaced 1"));
+        assert_eq!(status.count, 2, "deliberate Enter replaces exactly one");
         assert_eq!(
-            status.count,
-            initial - 1,
-            "deliberate Enter replaces exactly one match"
+            para, "zqx wobbly zqx",
+            "second occurrence replaced in place"
         );
-        let remaining = status.count;
-        assert!(
-            selected.eq_ignore_ascii_case("studio"),
-            "next match selected: {selected:?}"
-        );
+        // The next match (the seeded third, shifted
+        // 8..11 -> 11..14) is selected: second of the
+        // two remaining, exact index and range.
+        assert_eq!(status.current, Some(1), "next match index exact");
+        assert_eq!(range, (11, 14), "next match range exact");
 
         // Its held repeat replaces nothing: count,
-        // message, revision, and selection exact.
+        // current index, range, message, revision,
+        // and paragraph text all exact — a repeat
+        // that replaced the identical match at
+        // 11..14 (or stepped to 0..3) would show.
         held_enter(cx);
-        let (status, message, revision, selected_after) = bar_state(cx);
-        assert_eq!(
-            status.count, remaining,
-            "held Enter replaces no second match"
-        );
+        let (status, message, revision, range_after, para_after) = bar_state(cx);
+        assert_eq!(status.count, 2, "held Enter replaces no second match");
+        assert_eq!(status.current, Some(1), "held Enter keeps match index");
+        assert_eq!(range_after, (11, 14), "held Enter keeps match range");
         assert_eq!(
             message.as_deref(),
             Some("Replaced 1"),
             "held Enter is not a submit"
         );
         assert_eq!(revision, content, "held Enter bumps nothing");
-        assert_eq!(selected_after, selected, "held Enter keeps the next match");
+        assert_eq!(para_after, para, "held Enter edits nothing");
 
-        // A fresh Enter still replaces exactly one
-        // more.
+        // A fresh Enter replaces exactly the match at
+        // 11..14, read back in place; selection wraps
+        // to the one remaining match at 0..3.
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
-        let (status, message, _, _) = bar_state(cx);
+        let (status, message, _, range, para) = bar_state(cx);
         assert_eq!(message.as_deref(), Some("Replaced 1"));
+        assert_eq!(status.count, 1, "fresh Enter replaces exactly one more");
         assert_eq!(
-            status.count,
-            remaining - 1,
-            "deliberate Enter replaces exactly the next match"
+            para, "zqx wobbly wobbly",
+            "held-over occurrence replaced in place"
         );
+        assert_eq!(status.current, Some(0), "wraps to remaining match");
+        assert_eq!(range, (0, 3), "remaining match range exact");
     }
 
     /// Dot PR #28 P3: find jumps pages away; Esc restores
