@@ -90,7 +90,14 @@ limits, no daily-driver claim.
   current match in orange, Match Case (Aa) toggle, Replace
   and Replace All (one undo step) through the engine
   commands; protected documents only change inside editable
-  regions and the bar says how many actually changed; Esc
+  regions and the bar says how many actually changed. The
+  answers' counts are held exact (batch 94): a missing or
+  mistyped `replaced`/`remaining` count is never reported
+  as zero changed — the bar says the act may have landed
+  and to check the document, and the mutation is booked
+  conservatively so a landed replace keeps its revision,
+  dirty flag, and autosave; a real zero the engine sends
+  stands. Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had

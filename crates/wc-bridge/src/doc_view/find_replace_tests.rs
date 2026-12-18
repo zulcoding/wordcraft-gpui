@@ -257,6 +257,75 @@ fn replace_all_one_undo_step() {
     assert_eq!(all_text(&mut v), "dog dog dog\ndog dog bird\ndog");
 }
 
+#[test]
+fn replace_counts_refuse_defaulted_values() {
+    // Batch 94 (the batch-93 class): the replace
+    // answers' counts defaulted to zero when missing
+    // or mistyped, so a malformed reply reported
+    // nothing changed and skipped the mutation
+    // booking for an act that may have landed. The
+    // engine always sends each count as a
+    // non-negative integer; anything else refuses,
+    // and the error says the act may have landed.
+    // The three counts the bridge reads, exactly:
+    // `edit.replace` replaced/remaining and
+    // `edit.replaceAll` replaced.
+    let counts = [
+        ("edit.replace", "replaced"),
+        ("edit.replace", "remaining"),
+        ("edit.replaceAll", "replaced"),
+    ];
+
+    // Positive controls first, exact — including a
+    // real zero, which the engine itself sends (no
+    // match replaced, none remaining, a protected
+    // Replace All that changed nothing) — so the
+    // refusals cannot pass by rejecting everything
+    // or by treating zero as absent.
+    for (command, field) in counts {
+        for value in [0, 1, 5] {
+            let out = serde_json::json!({ field: value });
+            assert_eq!(
+                DocumentView::parse_replace_count(&out, command, field),
+                Ok(value),
+                "{command} {field}={value} stands exact"
+            );
+        }
+    }
+
+    // Each count missing or mistyped refuses, one
+    // shape at a time. A float that happens to be
+    // whole and a negative count are not the
+    // non-negative integer the engine sends.
+    for (command, field) in counts {
+        let missing = serde_json::json!({});
+        let err = DocumentView::parse_replace_count(&missing, command, field).unwrap_err();
+        assert!(
+            err.contains(command) && err.contains(field) && err.contains("may have landed"),
+            "missing {command} {field} names itself and the landed act: {err}"
+        );
+        assert!(
+            !err.contains("nothing changed"),
+            "a malformed count never claims nothing changed: {err}"
+        );
+        for (label, bad) in [
+            ("null", serde_json::Value::Null),
+            ("a string", serde_json::json!("1")),
+            ("a bool", serde_json::json!(true)),
+            ("a whole float", serde_json::json!(1.0)),
+            ("a negative", serde_json::json!(-1)),
+            ("an object", serde_json::json!({ "count": 1 })),
+            ("a list", serde_json::json!([1])),
+        ] {
+            let out = serde_json::json!({ field: bad });
+            assert!(
+                DocumentView::parse_replace_count(&out, command, field).is_err(),
+                "{command} {field} as {label} refuses, never defaults to zero"
+            );
+        }
+    }
+}
+
 /// Document with a shown header and footer (Dot PR #28 P2):
 /// body, header, and footer each carry matches, so the
 /// body count/highlight scope and the Replace All
