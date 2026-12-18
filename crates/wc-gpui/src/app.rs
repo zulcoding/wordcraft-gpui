@@ -37421,11 +37421,11 @@ mod tests {
         // then applies the intended value. A swapped
         // action or a dropped guard now fails.
         let held = |cx: &mut gpui::VisualTestContext, chord: &str| {
-            let chord = chord.to_string();
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
             cx.update(|window, cx| {
                 window.dispatch_event(
                     gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke: gpui::Keystroke::parse(&chord).unwrap(),
+                        keystroke,
                         is_held: true,
                         prefer_character_input: false,
                     }),
