@@ -83,7 +83,17 @@ shipped as batch 29 (`docs/MAIL-MERGE.md`).
   heading count is body-only.
 - **Protected document** refuses insert, built-in,
   replace, display, number, and convert alike,
-  through the engine guard, mutating nothing.
+  through the engine guard, mutating nothing. The
+  guard's refusal is asked for before anything
+  commits (batch 74; convert before its session
+  input-format flip), so it also leaves the
+  AutoCorrect continuation at the caret standing:
+  the lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives all six, and the
+  Backspace after them still restores `i`. A
+  refusal past the guard still rolls back to the
+  snapshot, and the engine clears the continuation
+  there.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH28=1` scripts a sentence with an
   inline equation and a numbered display equation

@@ -407,3 +407,117 @@ fn header_and_table_equations_and_docx_round_trip() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn refused_equation_acts_keep_autocap_pronoun_continuation() {
+    // Batch 74 (the batch-68 class): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected equation insert,
+    // built-in insert, replace, display, number, or
+    // convert into the guard and rolling back cleared
+    // it (convert also flipped the session input
+    // format first), so a refusal that changed
+    // nothing ate the reversal and the Backspace
+    // after it left `I` standing. The guard's refusal
+    // is now asked for at the standing selection
+    // before anything commits — convert before its
+    // format flip — so no command runs, no snapshot
+    // restores, and the reversal survives all six.
+    let mut v = view("Tail");
+    v.insert_equation("E=mc^2", EquationFormat::Linear, Some(false))
+        .unwrap();
+    assert_eq!(v.equation_state().total, 1, "equation stands");
+    v.nav("caret.docStart", false).unwrap();
+    // Typed as the keyboard types it, letter then
+    // space, in front of the equation: the caret the
+    // space leaves stands on the equation, so every
+    // at-caret act below is judged there.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert!(
+        body_text(&v).starts_with("I "),
+        "AutoCorrect capitalised the pronoun: {:?}",
+        body_text(&v)
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v
+        .insert_equation("x+1", EquationFormat::Linear, None)
+        .unwrap_err();
+    assert!(
+        err.contains("insert.equation") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_builtin_equation("euler", None).unwrap_err();
+    assert!(
+        err.contains("insert.equation") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v
+        .replace_equation("x+1", EquationFormat::Linear)
+        .unwrap_err();
+    assert!(
+        err.contains("equation.set") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.set_equation_display(true).unwrap_err();
+    assert!(
+        err.contains("equation.display") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.set_equation_numbered(true).unwrap_err();
+    assert!(
+        err.contains("equation.number") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.convert_equation(true, EquationFormat::Latex).unwrap_err();
+    assert!(
+        err.contains("equation.convert") && err.contains("protected"),
+        "{err}"
+    );
+    assert_eq!(v.equation_state().total, 1, "no second equation landed");
+    let at = v.equation_state().at_caret.expect("equation at the caret");
+    assert!(
+        at.linear.contains("E=mc") && !at.display && !at.numbered && !at.linear_form,
+        "the standing equation is unmoved: {at:?}"
+    );
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert!(
+        body_text(&v).starts_with('i'),
+        "the lowercase-i reversal survives the refused equation acts: {:?}",
+        body_text(&v)
+    );
+}
