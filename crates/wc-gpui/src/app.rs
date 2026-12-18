@@ -4009,8 +4009,8 @@ impl TextField {
     }
 }
 
-/// The text a paste lands in the comments field
-/// (batch 123): the field is single-line, so each
+/// The text a paste lands in a prose panel field
+/// (comments batch 123, find batch 125): the field is single-line, so each
 /// line break becomes one space joining the lines —
 /// a CRLF pair is one break, not two (the old
 /// per-character replace turned every Windows
@@ -4023,7 +4023,7 @@ impl TextField {
 /// deletes the selection like every other panel's
 /// empty paste. Literal spaces in the paste are
 /// content and stand.
-fn comment_paste_text(text: &str) -> String {
+fn single_line_paste_text(text: &str) -> String {
     if text.chars().all(|c| c == '\n' || c == '\r') {
         return String::new();
     }
@@ -4042,6 +4042,18 @@ fn comment_paste_text(text: &str) -> String {
         }
     }
     out
+}
+
+/// The text a paste lands in a single-value panel
+/// field (links batch 123, page-setup/picture batch
+/// 125): the first line only. Joining lines instead
+/// would silently change the value — a numeric paste
+/// "1\n2" must never land as "12" — and an empty
+/// first line pastes nothing, so "\rfoo" cannot slip
+/// "foo" in behind it. A lone CR ends the first line
+/// too: `str::lines` splits on LF/CRLF only.
+fn first_line_paste_text(text: &str) -> &str {
+    text.split(['\n', '\r']).next().unwrap_or_default()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -8087,7 +8099,10 @@ impl Shell {
                         .and_then(|item| item.text().map(|t| t.to_string()))
                         && let Some(panel) = &mut self.page_setup_panel
                     {
-                        panel.active_field().insert(&text);
+                        // Batch 125: first line only — joining
+                        // lines would silently change the
+                        // value ("1\n2" landing as "12").
+                        panel.active_field().insert(first_line_paste_text(&text));
                     }
                 }
                 _ => {}
@@ -8224,7 +8239,10 @@ impl Shell {
                         .and_then(|item| item.text().map(|t| t.to_string()))
                         && let Some(panel) = &mut self.picture_panel
                     {
-                        panel.active_field().insert(&text);
+                        // Batch 125: first line only — joining
+                        // lines would silently change the
+                        // value ("1\n2" landing as "12").
+                        panel.active_field().insert(first_line_paste_text(&text));
                     }
                 }
                 _ => {}
@@ -8766,8 +8784,8 @@ impl Shell {
                         // space, never a paragraph the
                         // comment did not ask for — and a
                         // breaks-only paste inserts nothing
-                        // (batch 123, `comment_paste_text`).
-                        panel.field.insert(&comment_paste_text(&text));
+                        // (batch 123, `single_line_paste_text`).
+                        panel.field.insert(&single_line_paste_text(&text));
                     }
                 }
                 _ => {}
@@ -14977,7 +14995,7 @@ impl Shell {
                         // only, so "\rfoo" used to paste
                         // "foo" behind an empty first line
                         // and "abc\rdef" joined to "abcdef".
-                        let line = text.split(['\n', '\r']).next().unwrap_or_default();
+                        let line = first_line_paste_text(&text);
                         // Batch 121: an empty first line
                         // pasted nothing; it must not flip
                         // the figures label choice or the
@@ -15894,7 +15912,11 @@ impl Shell {
                         // paste changed nothing; re-running
                         // the search would move the current
                         // match behind an unchanged query.
-                        if bar.active_field().insert(&text) && was_query {
+                        // Batch 125: a pasted line break joins
+                        // with one space, like comments —
+                        // stripping it fused the words
+                        // ("foo\nbar" searching "foobar").
+                        if bar.active_field().insert(&single_line_paste_text(&text)) && was_query {
                             self.find_query_changed();
                         }
                     }
@@ -39099,7 +39121,7 @@ mod tests {
     }
 
     /// Batch 124 (Dot PR #141 P3): exact
-    /// `comment_paste_text` output beyond the single
+    /// `single_line_paste_text` output beyond the single
     /// CRLF and breaks-only pastes batch 123 pinned
     /// through dispatch. A normalizer that collapsed
     /// every run of breaks/whitespace to one space, or
@@ -39112,7 +39134,7 @@ mod tests {
     /// stand, leading/trailing ones included; only a
     /// paste of breaks alone (or nothing) is empty.
     #[test]
-    fn comment_paste_text_exact_breaks_and_spaces() {
+    fn single_line_paste_text_exact_breaks_and_spaces() {
         for (input, expected) in [
             // Nothing, or breaks only: empty, so the
             // batch-121 empty-paste rule applies.
@@ -39155,11 +39177,188 @@ mod tests {
             (" \r\n ", "   "),
         ] {
             assert_eq!(
-                comment_paste_text(input).as_str(),
+                single_line_paste_text(input).as_str(),
                 expected,
                 "comment paste {input:?}"
             );
         }
+    }
+
+    /// Batch 125: the remaining panel paste routes
+    /// share the batch-123 line-break policy. Find is
+    /// prose: a pasted break joins with one space —
+    /// stripping it fused "foo\nbar" into the query
+    /// "foobar". Page setup and picture are
+    /// single-value fields like links: first line
+    /// only — joining fused a numeric "1\n2" into
+    /// "12", silently changing the value, and an
+    /// empty first line must paste nothing fresh or
+    /// held.
+    #[gpui::test]
+    fn gpui_dispatch_find_and_value_panel_paste_breaks(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let seed = |field: &mut TextField, text: &str, cursor: usize| {
+            field.text = text.into();
+            field.cursor = cursor;
+            field.anchor = None;
+            field.edit_generation = 0;
+        };
+
+        // Find query: CRLF paste joins with one space.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().unwrap();
+            bar.field = FindField::Query;
+            seed(&mut bar.query, "studio", 3);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(
+                bar.query.text, "stua bdio",
+                "find: CRLF joins with one space"
+            );
+            assert_eq!(bar.query.cursor, 6);
+            assert_eq!(bar.query.anchor, None);
+            assert_eq!(bar.query.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert!(!shell.doc.borrow().dirty());
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Page-setup margin: first line only, and an
+        // empty first line pastes nothing.
+        click(cx, "toolbar-Page setup");
+        click(cx, "page-margin-top-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.page_setup_panel.as_mut().unwrap().top, "2", 1);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let page_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let field = &shell.page_setup_panel.as_ref().unwrap().top;
+                format!(
+                    "{:?}",
+                    (
+                        field.text.clone(),
+                        field.cursor,
+                        field.anchor,
+                        field.edit_generation,
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let page_before = page_state(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("\r9".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(
+            page_state(cx),
+            page_before,
+            "page: fresh empty-first-line paste no-op"
+        );
+        held(cx, "ctrl-v");
+        assert_eq!(
+            page_state(cx),
+            page_before,
+            "page: held empty-first-line paste no-op"
+        );
+        cx.write_to_clipboard(ClipboardItem::new_string("5\n9".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.page_setup_panel.as_ref().unwrap().top;
+            assert_eq!(field.text, "25", "page: first line only, never fused 259");
+            assert_eq!(field.cursor, 2);
+            assert_eq!(field.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Picture alt: first line only likewise.
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        click(cx, "picture-alt-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.picture_panel.as_mut().unwrap().alt, "cat", 3);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let picture_before = view.read_with(cx, |shell, _| {
+            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            (
+                field.text.clone(),
+                field.cursor,
+                field.anchor,
+                field.edit_generation,
+            )
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("\ndog".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        held(cx, "ctrl-v");
+        view.read_with(cx, |shell, _| {
+            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            assert_eq!(
+                (
+                    field.text.clone(),
+                    field.cursor,
+                    field.anchor,
+                    field.edit_generation
+                ),
+                picture_before,
+                "picture: empty-first-line paste no-op fresh and held"
+            );
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string("s\ndog".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            assert_eq!(field.text, "cats", "picture: first line only");
+            assert_eq!(field.cursor, 4);
+            assert_eq!(field.edit_generation, 1);
+        });
     }
 
     /// Batch 119: collapsed copy/cut in a panel field

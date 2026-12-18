@@ -165,7 +165,12 @@ limits, no daily-driver claim.
   and a lone CR ends the links field's first line;
   adjacent or mixed breaks each keep their own
   separator space, and literal spaces in a comments
-  paste stand exact (batch 124)
+  paste stand exact (batch 124). The same policy
+  covers every panel (batch 125): a find paste joins
+  lines with one space instead of fusing the words,
+  and page-setup/picture fields keep the first line
+  only, so a numeric paste never fuses its lines
+  into a different value.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
