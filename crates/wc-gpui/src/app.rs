@@ -37420,7 +37420,7 @@ mod tests {
         // revision and selection survive; fresh dispatch
         // then applies the intended value. A swapped
         // action or a dropped guard now fails.
-        let held = |cx: &mut gpui::VisualTestContext, chord: &str| {
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
             let keystroke = gpui::Keystroke::parse(chord).unwrap();
             cx.update(|window, cx| {
                 window.dispatch_event(
