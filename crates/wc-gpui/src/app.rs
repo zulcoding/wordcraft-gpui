@@ -15910,24 +15910,16 @@ impl Shell {
         // caret, or arm a drag. Shift extends.
         if ev.modifiers.control || ev.modifiers.alt || ev.modifiers.platform {
             // GPUI focus-on-click moves focus to the
-            // root after this handler; hand it back
-            // to the open panel/find bar at the end
-            // of the effect cycle so typing stays.
-            cx.defer_in(window, |s, window, cx| {
-                if s.comments_panel.is_some() {
-                    window.focus(&s.comments_focus, cx);
-                } else if s.links_panel.is_some() {
-                    window.focus(&s.links_focus, cx);
-                } else if s.picture_panel.is_some() {
-                    window.focus(&s.picture_focus, cx);
-                } else if s.page_setup_panel.is_some() {
-                    window.focus(&s.page_setup_focus, cx);
-                } else if s.changes_panel.is_some() {
-                    window.focus(&s.changes_focus, cx);
-                } else if s.find_bar.is_some() {
-                    window.focus(&s.find_focus, cx);
-                }
-            });
+            // root after this handler; restore the
+            // exact handle that held focus before
+            // the click (panel, document, or toolbar
+            // control — Dot PR #160 P2) at the end
+            // of the effect cycle.
+            if let Some(previous) = window.focused(cx) {
+                cx.defer_in(window, move |_, window, cx| {
+                    window.focus(&previous, cx);
+                });
+            }
             return;
         }
         window.focus(&self.focus, cx);
@@ -42670,6 +42662,91 @@ mod tests {
                 "plain click still dismisses the panel"
             );
         });
+
+        // Dot PR #160 P2: an open-but-unfocused
+        // panel must not gain focus from a modified
+        // click — the exact previous handle stands.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments reopen");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_click(
+            press,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "modified click keeps document focus over open panel"
+        );
+        assert!(
+            !cx.update(|window, _| comments_focus.is_focused(window)),
+            "modified click does not reassign focus to the panel"
+        );
+        view.read_with(cx, |shell, _| {
+            let panel = shell
+                .comments_panel
+                .as_ref()
+                .expect("modified click keeps open-but-unfocused panel");
+            assert_eq!(panel.field.text, "alpha beta", "draft exact");
+            assert_eq!(shell.status, "sentinel", "modified click acts on nothing");
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.comments_panel.is_none(),
+                "plain click dismisses again"
+            );
+        });
+
+        // No panel: a focused toolbar control keeps
+        // focus across a modified canvas click.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|window, _| doc_focus.is_focused(window)),
+            "F6 moved focus to the toolbar"
+        );
+        cx.simulate_click(
+            press,
+            gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|window, _| doc_focus.is_focused(window)),
+            "modified click keeps toolbar focus, no panel open"
+        );
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "plain click returns focus to the document"
+        );
 
         // Mid-drag Ctrl ends the gesture.
         cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
