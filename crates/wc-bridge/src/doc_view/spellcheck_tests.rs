@@ -753,6 +753,112 @@ fn proofing_issue_range_shape_and_story_refuse_guessed_endpoints() {
     }
 }
 
+#[test]
+fn proofing_issue_fields_refuse_defaulted_or_dropped_values() {
+    // Batch 93: the range was held exact (batches
+    // 91–92) while the rest of the reply was not —
+    // a missing or mistyped `message` or `lang`
+    // defaulted to empty, a missing or mistyped
+    // `suggestions` defaulted to an empty list,
+    // and a non-text suggestion was dropped,
+    // silently renumbering the panel's picks. The
+    // engine always sends all three, so anything
+    // else is a malformed reply: no issue, never
+    // an issue with invented or dropped fields.
+    let reply = || {
+        serde_json::json!({
+            "text": "quik", "kind": "spelling",
+            "message": "Not in the dictionary",
+            "suggestions": ["quick", "quirk"], "lang": "en-US",
+            "start": { "story": "body", "path": [0], "off": 0 },
+            "end": { "story": "body", "path": [0], "off": 4 },
+        })
+    };
+
+    // Positive controls first, exact: the full
+    // reply, and the empty values the engine
+    // itself sends — a spelling issue's empty
+    // message, an empty suggestion list, and the
+    // empty tag of a language with no code — so
+    // the refusals cannot pass by rejecting
+    // everything or by treating empty as absent.
+    let issue = DocumentView::parse_proofing_issue(&reply()).expect("full reply parses");
+    assert_eq!(issue.message, "Not in the dictionary");
+    assert_eq!(issue.suggestions, ["quick", "quirk"]);
+    assert_eq!(issue.language, "en-US");
+    let mut empty = reply();
+    empty["message"] = serde_json::json!("");
+    empty["suggestions"] = serde_json::json!([]);
+    empty["lang"] = serde_json::json!("");
+    let issue = DocumentView::parse_proofing_issue(&empty).expect("empty values parse");
+    assert_eq!(issue.message, "");
+    assert!(issue.suggestions.is_empty());
+    assert_eq!(issue.language, "");
+
+    // Each field missing or mistyped refuses,
+    // one field at a time off the valid reply.
+    for field in ["message", "suggestions", "lang"] {
+        let mut missing = reply();
+        missing.as_object_mut().unwrap().remove(field);
+        assert_eq!(
+            DocumentView::parse_proofing_issue(&missing),
+            None,
+            "missing {field} is no issue"
+        );
+        for (label, bad) in [
+            ("null", serde_json::Value::Null),
+            ("a number", serde_json::json!(4)),
+            ("a bool", serde_json::json!(true)),
+            ("an object", serde_json::json!({ "value": "quick" })),
+        ] {
+            let mut mistyped = reply();
+            mistyped[field] = bad;
+            assert_eq!(
+                DocumentView::parse_proofing_issue(&mistyped),
+                None,
+                "{field} as {label} is no issue"
+            );
+        }
+    }
+    // The two text fields also refuse a list, and
+    // the list refuses a bare string — the shapes
+    // a defaulting parse would have papered over.
+    for field in ["message", "lang"] {
+        let mut mistyped = reply();
+        mistyped[field] = serde_json::json!(["en-US"]);
+        assert_eq!(
+            DocumentView::parse_proofing_issue(&mistyped),
+            None,
+            "{field} as a list is no issue"
+        );
+    }
+    let mut mistyped = reply();
+    mistyped["suggestions"] = serde_json::json!("quick");
+    assert_eq!(
+        DocumentView::parse_proofing_issue(&mistyped),
+        None,
+        "suggestions as a bare string is no issue"
+    );
+
+    // A non-text suggestion refuses in any seat —
+    // first, middle, or last — never dropped so
+    // the surviving picks renumber.
+    for (label, suggestions) in [
+        ("first", serde_json::json!([null, "quick", "quirk"])),
+        ("middle", serde_json::json!(["quick", 4, "quirk"])),
+        ("last", serde_json::json!(["quick", "quirk", true])),
+        ("only", serde_json::json!([{ "text": "quick" }])),
+    ] {
+        let mut dropped = reply();
+        dropped["suggestions"] = suggestions;
+        assert_eq!(
+            DocumentView::parse_proofing_issue(&dropped),
+            None,
+            "non-text suggestion ({label}) is no issue"
+        );
+    }
+}
+
 /// Every mutating proofing act, refused in a
 /// read-only document (batch 90): each error must
 /// name its own engine command and the protection,
