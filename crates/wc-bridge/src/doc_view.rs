@@ -16090,6 +16090,36 @@ impl DocumentView {
             })
     }
 
+    /// Run one page-setup command so a refusal
+    /// changes nothing the user can feel (batch 87,
+    /// the batch-68 class, beside batch 84's table
+    /// structure acts, batch 85's formatting acts,
+    /// and batch 86's picture acts): the guard's
+    /// refusal is asked for at the standing
+    /// selection before anything runs, because
+    /// running a protected margin, orientation, or
+    /// column apply into the guard cleared the
+    /// AutoCorrect continuation at the caret, which
+    /// no snapshot covers — so the lowercase-`i`
+    /// reversal behind an auto-capitalised `I `
+    /// survives the refusal, the Backspace after it
+    /// still restores `i`, and a seeded redo stack
+    /// and pending caret format stand through it
+    /// untouched. Bridge validation and the no-op
+    /// checks still refuse or return first, before
+    /// this is reached; the state reads they make
+    /// are the pure `layout.section`, which a
+    /// refusal never turns into an error run. A
+    /// refusal past the guard still fails in the
+    /// engine run as before.
+    fn run_page_setup(&mut self, command: &str, params: serde_json::Value) -> Result<(), String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run(command, params)?;
+        Ok(())
+    }
+
     /// Apply a margin preset (engine `layout.margins`
     /// `preset`, batch 20) to the caret's section — or
     /// every section a body selection touches. Mirrored
@@ -16126,7 +16156,7 @@ impl DocumentView {
                     .into(),
             );
         }
-        self.run(
+        self.run_page_setup(
             "layout.margins",
             serde_json::json!({ "preset": preset.value() }),
         )?;
@@ -16196,7 +16226,7 @@ impl DocumentView {
                     .into(),
             );
         }
-        self.run(
+        self.run_page_setup(
             "layout.margins",
             serde_json::json!({
                 "top": top_pt,
@@ -16245,7 +16275,7 @@ impl DocumentView {
                     .into(),
             );
         }
-        self.run(
+        self.run_page_setup(
             "layout.orientation",
             serde_json::json!({
                 "value": if landscape { "landscape" } else { "portrait" }
@@ -16316,7 +16346,7 @@ impl DocumentView {
                     .into(),
             );
         }
-        self.run(
+        self.run_page_setup(
             "layout.columns",
             serde_json::json!({
                 "count": count,
@@ -16376,7 +16406,7 @@ impl DocumentView {
                     .into(),
             );
         }
-        self.run(
+        self.run_page_setup(
             "layout.columns",
             serde_json::json!({
                 "preset": if narrow_left { "left" } else { "right" },
@@ -16449,7 +16479,7 @@ impl DocumentView {
         if !state.column_widths.is_empty() {
             params["widths"] = serde_json::json!(state.column_widths);
         }
-        self.run("layout.columns", params)?;
+        self.run_page_setup("layout.columns", params)?;
         Ok(())
     }
 
@@ -16504,7 +16534,7 @@ impl DocumentView {
                     .into(),
             );
         }
-        self.run(
+        self.run_page_setup(
             "layout.columns",
             serde_json::json!({
                 "count": state.columns,
