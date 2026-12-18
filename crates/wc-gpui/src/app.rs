@@ -15944,6 +15944,11 @@ impl Shell {
             }
             return;
         }
+        // Allowed canvas gesture (plain/Shift): the
+        // root capture must not restore pre-press
+        // focus on release (Dot PR #161 P2) — the
+        // document keeps focus and typing edits.
+        self.modified_press_focus = None;
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
         // or table panel.
@@ -43038,6 +43043,43 @@ mod tests {
         cx.simulate_click(page_setup.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(state(cx).2, "plain Page setup click still opens");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Dot PR #161 P2: allowed canvas Shift-click
+        // is not a rejected control click — from
+        // toolbar focus it extends the selection,
+        // keeps exact document focus after release,
+        // and typing edits the document.
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|window, _| doc_focus.is_focused(window)),
+            "F6 left the document before Shift-click"
+        );
+        cx.simulate_click(
+            point(press.x + px(120.0), press.y),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "Shift-click canvas keeps exact document focus"
+        );
+        let selected = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        assert!(
+            !selected.is_empty(),
+            "Shift-click canvas extends selection: {selected:?}"
+        );
+        let revision = state(cx).0;
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        assert_ne!(state(cx).0, revision, "typing after Shift-click edits");
     }
 
     /// Batch 142: pointer modifiers matched by
