@@ -39098,6 +39098,70 @@ mod tests {
         });
     }
 
+    /// Batch 124 (Dot PR #141 P3): exact
+    /// `comment_paste_text` output beyond the single
+    /// CRLF and breaks-only pastes batch 123 pinned
+    /// through dispatch. A normalizer that collapsed
+    /// every run of breaks/whitespace to one space, or
+    /// discarded an all-whitespace paste, would have
+    /// passed batch 123 while losing the second
+    /// separator of a paragraph break (`a\r\n\r\nb`)
+    /// or a literal-space paste. Each break — CRLF,
+    /// LF, or lone CR, adjacent or mixed — is exactly
+    /// one space; literal spaces are content and
+    /// stand, leading/trailing ones included; only a
+    /// paste of breaks alone (or nothing) is empty.
+    #[test]
+    fn comment_paste_text_exact_breaks_and_spaces() {
+        for (input, expected) in [
+            // Nothing, or breaks only: empty, so the
+            // batch-121 empty-paste rule applies.
+            ("", ""),
+            ("\r\n", ""),
+            ("\n\r", ""),
+            ("\r\n\r\n", ""),
+            // One break of each kind, and breaks in
+            // sequence: one space per break, never
+            // collapsed — a paragraph break keeps both
+            // separators.
+            ("a\r\nb", "a b"),
+            ("a\nb", "a b"),
+            ("a\rb", "a b"),
+            ("a\r\n\r\nb", "a  b"),
+            ("a\n\nb", "a  b"),
+            ("a\r\rb", "a  b"),
+            // Mixed kinds stay per-break: CRLF beside
+            // LF or a lone CR is two breaks, and a lone
+            // CR before a CRLF is not absorbed into it.
+            ("a\r\n\nb", "a  b"),
+            ("a\n\r\nb", "a  b"),
+            ("a\n\rb", "a  b"),
+            ("a\r\r\nb", "a  b"),
+            ("a\r\nb\nc\rd", "a b c d"),
+            // Breaks beside real text at the edges
+            // become edge spaces, as before.
+            ("\na", " a"),
+            ("a\r\n", "a "),
+            ("\r\na\n", " a "),
+            // Literal spaces are content: a spaces-only
+            // paste stands whole, runs and edges
+            // included, and spaces beside a break add
+            // to its separator instead of merging.
+            (" ", " "),
+            ("   ", "   "),
+            ("a  b", "a  b"),
+            (" a ", " a "),
+            ("a \r\n b", "a   b"),
+            (" \r\n ", "   "),
+        ] {
+            assert_eq!(
+                comment_paste_text(input).as_str(),
+                expected,
+                "comment paste {input:?}"
+            );
+        }
+    }
+
     /// Batch 119: collapsed copy/cut in a panel field
     /// refuse, as in the document (batch 113). The
     /// panel handlers routed Ctrl+X through the
