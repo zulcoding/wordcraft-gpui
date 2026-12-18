@@ -10671,7 +10671,15 @@ impl DocumentView {
     /// command runs, so what the panel showed is what
     /// lands. The insert rebuilds every generated list,
     /// so a locked or unreachable one refuses it (see
-    /// the batch-25 note above).
+    /// the batch-25 note above). The protected guard's
+    /// refusal is asked for at the collapsed caret
+    /// before the insert runs (batch 70, the batch-68
+    /// class), so it also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused table
+    /// of figures, and the Backspace after it still
+    /// restores `i`.
     pub fn insert_figures(&mut self, options: &FiguresOptions) -> Result<(), String> {
         let label = options.label.trim();
         if label.is_empty()
@@ -10695,9 +10703,35 @@ impl DocumentView {
         if let Some(blocker) = self.generated_span_blocker("insert a table of figures") {
             return Err(blocker);
         }
+        let (_, end) = self.session.sel.ordered();
+        // A refusal the guard would give at the
+        // collapsed caret the insert would run
+        // from is returned before anything
+        // commits (batch 70): collapsing, running,
+        // and rolling back cleared the AutoCorrect
+        // continuation at the caret, which no
+        // snapshot covers.
+        if let Some(refusal) =
+            self.refusal_at("references.tableOfFigures", Selection::caret(end.clone()))
+        {
+            return Err(refusal);
+        }
+        // Snapshot before collapsing: a refusal past
+        // the guard restores document, history, dirty
+        // flag, and the exact selection. View state
+        // the snapshot does not cover (Dot PR #84 P2)
+        // stands beside it, stood back after the
+        // rollback, never before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
-        let (_, end) = self.session.sel.ordered();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         self.session.sel = Selection::caret(end);
         let params = serde_json::json!({
             "label": label,
@@ -10708,6 +10742,14 @@ impl DocumentView {
         });
         if let Err(e) = self.run("references.tableOfFigures", params) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -10900,7 +10942,17 @@ impl DocumentView {
     /// index leaves the selection where it is. A new
     /// index goes in the main text only. The insert
     /// rebuilds every generated list, so a locked or
-    /// unreachable one refuses it.
+    /// unreachable one refuses it. The protected
+    /// guard's refusal is asked for at the selection
+    /// the insert would run from — the collapsed
+    /// caret for a new index, the standing selection
+    /// for a re-set — before anything commits
+    /// (batch 70, the batch-68 class), so it also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing: the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives a
+    /// refused index, and the Backspace after it
+    /// still restores `i`.
     pub fn insert_index(&mut self, options: &IndexOptions) -> Result<bool, String> {
         if !(1..=4).contains(&options.columns) {
             return Err(format!(
@@ -10920,10 +10972,39 @@ impl DocumentView {
                  header, footer, or note cannot be updated"
                 .into());
         }
+        let (_, end) = self.session.sel.ordered();
+        // A refusal the guard would give at the
+        // selection the insert would run from is
+        // returned before anything commits
+        // (batch 70): collapsing (a new index),
+        // running, and rolling back cleared the
+        // AutoCorrect continuation at the caret,
+        // which no snapshot covers.
+        let at = if present {
+            self.session.sel.clone()
+        } else {
+            Selection::caret(end.clone())
+        };
+        if let Some(refusal) = self.refusal_at("references.index", at) {
+            return Err(refusal);
+        }
+        // Snapshot before collapsing: a refusal past
+        // the guard restores document, history, dirty
+        // flag, and the exact selection. View state
+        // the snapshot does not cover (Dot PR #84 P2)
+        // stands beside it, stood back after the
+        // rollback, never before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         if !present {
-            let (_, end) = self.session.sel.ordered();
             self.session.sel = Selection::caret(end);
         }
         let params = serde_json::json!({
@@ -10935,6 +11016,14 @@ impl DocumentView {
         });
         if let Err(e) = self.run("references.index", params) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -14561,7 +14650,18 @@ impl DocumentView {
     /// A refusal (a caret outside the main text, a
     /// protected document) restores the exact selection
     /// collapsed for the insert, backward selections
-    /// included, and changes nothing else.
+    /// included, and changes nothing else. The
+    /// protected guard's refusal is asked for at the
+    /// collapsed caret before shared text is split
+    /// or the insert runs (batch 70, the batch-68
+    /// class), so a refused insert splits nothing
+    /// and also leaves the AutoCorrect continuation
+    /// at the caret standing — the lowercase-`i`
+    /// reversal behind an auto-capitalised `I `
+    /// survives it, and the Backspace after it still
+    /// restores `i`. The guard's wording therefore
+    /// precedes a shared-text refusal the split
+    /// would have given.
     pub fn insert_toc(&mut self, levels: u8) -> Result<bool, String> {
         if !(1..=9).contains(&levels) {
             return Err(format!(
@@ -14569,13 +14669,50 @@ impl DocumentView {
             ));
         }
         let replaced = self.has_toc();
+        let (_, end) = self.session.sel.ordered();
+        // A refusal the guard would give at the
+        // collapsed caret the insert would run
+        // from is returned before anything
+        // commits (batch 70): splitting shared
+        // text, collapsing, running, and rolling
+        // back cleared the AutoCorrect
+        // continuation at the caret, which no
+        // snapshot covers. The split keeps the
+        // selection on the same text, so the
+        // guard judges the same position either
+        // way.
+        if let Some(refusal) = self.refusal_at("references.toc", Selection::caret(end)) {
+            return Err(refusal);
+        }
+        // Snapshot before splitting: a refusal past
+        // the guard restores document, history, dirty
+        // flag, and the exact selection. View state
+        // the snapshot does not cover (Dot PR #84 P2)
+        // stands beside it, stood back after the
+        // rollback, never before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         let preserved =
             match self.preserve_shared_toc_text(Some("Table of Contents"), TocAction::Replace) {
                 Ok(preserved) => preserved,
                 Err(e) => {
                     self.session.restore(snapshot);
+                    self.session.also_selected = also_selected;
+                    self.session.member = member;
+                    self.session.column = column;
+                    self.session.column_mode = column_mode;
+                    self.session.goal_x = goal_x;
+                    self.session.hf_return = hf_return;
+                    self.session.last_command = last_command;
+                    self.session.recording = recording;
                     self.change_target = change_target;
                     return Err(e);
                 }
@@ -14587,6 +14724,14 @@ impl DocumentView {
         }
         if let Err(e) = self.run("references.toc", serde_json::json!({ "levels": levels })) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             // The collapse alone must not end a navigated
             // tracked change the refusal leaves untouched.
             self.change_target = change_target;

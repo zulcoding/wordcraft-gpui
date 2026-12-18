@@ -43,7 +43,13 @@ of figures here.
   populated one. A selection is never deleted by the
   insert: it collapses to its end first, the table
   lands after the selected text, and a refused insert
-  restores the exact selection. A caret outside the
+  restores the exact selection. A protected refusal
+  is asked for at that collapsed caret before the
+  insert runs (batch 70), so it also leaves the
+  AutoCorrect continuation at the caret standing —
+  the lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives it, pinned by the
+  Backspace after it restoring `i`. A caret outside the
   main text (table, header, footer, note) is refused —
   a list there cannot be updated — and a label the
   engine would silently rewrite (empty replaced with
@@ -86,6 +92,10 @@ of figures here.
   is marked yet — or Apply index settings where the
   standing index is, rebuilding it in place and leaving
   the selection where it is; never a second index.
+  A protected refusal of either is asked for at the
+  selection the insert would run from before anything
+  commits (batch 70), so the AutoCorrect continuation
+  at the caret survives it as above.
   Update index rebuilds entries and page numbers
   wherever the caret is, disabled with no index (exact
   no-op in the bridge besides). The heading counts the
