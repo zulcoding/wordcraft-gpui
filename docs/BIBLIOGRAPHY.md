@@ -142,7 +142,17 @@ list.
   converts and rebuilds it, keeping the text after
   its field end. A protected document refuses source,
   citation, style, and bibliography changes alike,
-  mutating nothing.
+  mutating nothing — the guard's refusal is asked for
+  before anything commits (batch 73), so it also
+  leaves the AutoCorrect continuation at the caret
+  standing: the lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives a refused source
+  add or edit, source removal, citation insert,
+  style change, bibliography insert, and bibliography
+  update, and the Backspace after them still restores
+  `i`. A refusal past the guard still rolls back to
+  the snapshot, and the engine clears that
+  continuation there.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH26=1` scripts two sources in the
   sample, both cited in the intro, and a bibliography

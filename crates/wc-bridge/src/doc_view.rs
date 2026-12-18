@@ -13618,16 +13618,40 @@ impl DocumentView {
 
     /// [`DocumentView::run_commands`] with the exact
     /// document and selection restored on any refusal.
+    /// View state the snapshot does not cover (Dot
+    /// PR #84 P2) stands beside it, stood back after
+    /// the rollback, never before it (batch 69): a
+    /// refusal past the guard (batch 73) restores the
+    /// secondary selection and picked group member
+    /// `restore` clears, and the column, goal,
+    /// header-return, Repeat, and recording state a
+    /// refused run could move.
     fn run_joined(
         &mut self,
         commands: &[(&str, serde_json::Value)],
     ) -> Result<Vec<serde_json::Value>, String> {
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         match self.run_commands(commands) {
             Ok(out) => Ok(out),
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 Err(e)
             }
@@ -13724,7 +13748,16 @@ impl DocumentView {
     /// entry, as do a tag — or a type the caller picked
     /// or typed — with whitespace, quotes, or
     /// backslashes the field instruction could not
-    /// carry back.
+    /// carry back. The protected guard's refusal is
+    /// asked for at the standing selection before
+    /// anything commits (batch 73, the batch-68 class
+    /// batch 72 named), so it also leaves the
+    /// AutoCorrect continuation at the caret standing —
+    /// the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused add or
+    /// edit, and the Backspace after it still restores
+    /// `i`; the exact no-op and the validation and
+    /// blocker refusals above still come first.
     pub fn save_source(&mut self, options: &SourceOptions) -> Result<String, String> {
         let standing: Vec<SourceEntry> = self
             .bibliography_state()
@@ -13910,6 +13943,20 @@ impl DocumentView {
                 serde_json::json!({ "style": style.name() }),
             ));
         }
+        // A refusal the guard would give any command
+        // in the chain at the standing selection is
+        // returned before anything commits (batch 73,
+        // the batch-68 class batch 72 named for the
+        // bibliography acts): running into the guard
+        // and rolling back cleared the AutoCorrect
+        // continuation at the caret, which no snapshot
+        // covers. Asked in chain order, so the wording
+        // is the first refusing command's own.
+        for (command, _) in &commands {
+            if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+                return Err(refusal);
+            }
+        }
         self.run_joined(&commands)?;
         if !normalized.tag.is_empty() {
             return Ok(normalized.tag);
@@ -13936,7 +13983,16 @@ impl DocumentView {
     /// bibliography that lists every source (nothing
     /// cited yet) the removal chains the rebuild that
     /// drops its entry, with the same locked and
-    /// unreachable refusals as an add.
+    /// unreachable refusals as an add. The protected
+    /// guard's refusal is asked for at the standing
+    /// selection before anything commits (batch 73),
+    /// so it also leaves the AutoCorrect continuation
+    /// at the caret standing — the lowercase-`i`
+    /// reversal behind an auto-capitalised `I `
+    /// survives a refused removal, and the Backspace
+    /// after it still restores `i`; the zero-standing
+    /// no-op and the cited and blocker refusals above
+    /// still come first.
     pub fn remove_source(&mut self, tag: &str) -> Result<usize, String> {
         let standing = self
             .session
@@ -13970,6 +14026,20 @@ impl DocumentView {
                 serde_json::json!({ "style": style.name() }),
             ));
         }
+        // A refusal the guard would give any command
+        // in the chain at the standing selection is
+        // returned before anything commits (batch 73,
+        // the batch-68 class batch 72 named for the
+        // bibliography acts): running into the guard
+        // and rolling back cleared the AutoCorrect
+        // continuation at the caret, which no snapshot
+        // covers. Asked in chain order, so the wording
+        // is the first refusing command's own.
+        for (command, _) in &commands {
+            if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+                return Err(refusal);
+            }
+        }
         self.run_joined(&commands)?;
         Ok(standing)
     }
@@ -13999,7 +14069,15 @@ impl DocumentView {
     /// there too. The caret lands right after the new
     /// field even when the chained refresh grows or
     /// shrinks a bibliography above it and shifts its
-    /// block.
+    /// block. The protected guard's refusal is asked
+    /// for at the standing selection before anything
+    /// commits (batch 73), so it also leaves the
+    /// AutoCorrect continuation at the caret standing —
+    /// the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused cite,
+    /// and the Backspace after it still restores `i`;
+    /// the validation and blocker refusals above still
+    /// come first.
     pub fn insert_citation(&mut self, tag: &str, pages: &str) -> Result<String, String> {
         let standing = self
             .session
@@ -14066,6 +14144,25 @@ impl DocumentView {
                  so its result is not rewritten"
                 .into());
         }
+        // A refusal the guard would give the citation
+        // — or the chained refresh beside a standing
+        // bibliography — at the standing selection is
+        // returned before anything commits (batch 73,
+        // the batch-68 class batch 72 named for the
+        // bibliography acts): running into the guard
+        // and rolling back cleared the AutoCorrect
+        // continuation at the caret, which no snapshot
+        // covers. Asked in chain order, so the wording
+        // is the first refusing command's own.
+        if let Some(refusal) = self.refusal_at("references.citation", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        if state.present > 0
+            && let Some(refusal) =
+                self.refusal_at("references.citationStyle", self.session.sel.clone())
+        {
+            return Err(refusal);
+        }
         let mut params = serde_json::json!({ "tag": tag });
         if !pages.is_empty() {
             params["pages"] = serde_json::json!(pages);
@@ -14093,8 +14190,22 @@ impl DocumentView {
         // selection from the snapshot, as `run_joined`
         // would. The two commands still land as one
         // undo step.
+        // Snapshot before running: a refusal past the
+        // guard restores document, history, dirty
+        // flag, and the exact selection. View state
+        // the snapshot does not cover (Dot PR #84 P2)
+        // stands beside it, stood back after the
+        // rollback, never before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         let attempt = (|| -> Result<String, String> {
             self.session
                 .run("references.citation", &params)
@@ -14172,6 +14283,14 @@ impl DocumentView {
             }
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 Err(e)
             }
@@ -14188,6 +14307,15 @@ impl DocumentView {
     /// every citation and rebuilds every generated
     /// list, so a locked or unreachable list or a
     /// locked citation refuses and mutates nothing.
+    /// The protected guard's refusal is asked for at
+    /// the standing selection before anything commits
+    /// (batch 73), so it also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused style
+    /// change, and the Backspace after it still
+    /// restores `i`; the exact no-op and the blocker
+    /// refusal above still come first.
     pub fn set_citation_style(&mut self, style: CitationStyle) -> Result<bool, String> {
         if self.bibliography_state().style == style
             && self.session.doc.settings.bib_style.as_deref() == Some(style.name())
@@ -14196,6 +14324,16 @@ impl DocumentView {
         }
         if let Some(blocker) = self.citation_refresh_blocker() {
             return Err(blocker);
+        }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 73): running into
+        // the guard and rolling back cleared the
+        // AutoCorrect continuation at the caret, which
+        // no snapshot covers.
+        if let Some(refusal) = self.refusal_at("references.citationStyle", self.session.sel.clone())
+        {
+            return Err(refusal);
         }
         self.run_joined(&[(
             "references.citationStyle",
@@ -14220,6 +14358,15 @@ impl DocumentView {
     /// chains the citation refresh its numbers need.
     /// With no sources yet the bibliography stands
     /// empty under its heading, and the status says so.
+    /// The protected guard's refusal is asked for at
+    /// the collapsed caret before anything commits
+    /// (batch 73), so it also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused
+    /// insert, and the Backspace after it still
+    /// restores `i`; the title, main-text, and blocker
+    /// refusals above still come first.
     pub fn insert_bibliography(&mut self, title: &str) -> Result<usize, String> {
         let title = title.trim();
         if title.chars().count() > 200 || title.chars().any(|c| c.is_control()) {
@@ -14241,10 +14388,7 @@ impl DocumentView {
         }
         let state = self.bibliography_state();
         let present = state.present;
-        let snapshot = self.session.edit_snapshot();
-        let change_target = self.change_target.clone();
         let (_, end) = self.session.sel.ordered();
-        self.session.sel = Selection::caret(end);
         let mut params = serde_json::json!({});
         if !title.is_empty() {
             params["title"] = serde_json::json!(title);
@@ -14256,8 +14400,48 @@ impl DocumentView {
                 serde_json::json!({ "style": state.style.name() }),
             ),
         ];
+        // A refusal the guard would give any command
+        // in the chain at the collapsed caret the
+        // insert would run from is returned before
+        // anything commits (batch 73, the batch-68
+        // class batch 72 named for the bibliography
+        // acts): collapsing, running into the guard,
+        // and rolling back cleared the AutoCorrect
+        // continuation at the caret, which no snapshot
+        // covers. Asked in chain order, so the wording
+        // is the first refusing command's own.
+        for (command, _) in &commands {
+            if let Some(refusal) = self.refusal_at(command, Selection::caret(end.clone())) {
+                return Err(refusal);
+            }
+        }
+        // Snapshot before collapsing: a refusal past
+        // the guard restores document, history, dirty
+        // flag, and the exact selection. View state
+        // the snapshot does not cover (Dot PR #84 P2)
+        // stands beside it, stood back after the
+        // rollback, never before it (batch 69).
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
+        self.session.sel = Selection::caret(end);
         if let Err(e) = self.run_commands(&commands) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -14277,6 +14461,15 @@ impl DocumentView {
     /// nothing. The refresh rebuilds every generated
     /// list, so a locked or unreachable one, or a
     /// locked citation, refuses and mutates nothing.
+    /// The protected guard's refusal is asked for at
+    /// the standing selection before anything commits
+    /// (batch 73), so it also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused
+    /// update, and the Backspace after it still
+    /// restores `i`; the blocker refusal and the
+    /// no-bibliography no-op above still come first.
     pub fn update_bibliography(&mut self) -> Result<bool, String> {
         if let Some(blocker) = self.citation_refresh_blocker() {
             return Err(blocker);
@@ -14284,6 +14477,16 @@ impl DocumentView {
         let state = self.bibliography_state();
         if state.present == 0 {
             return Ok(false);
+        }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 73): running into
+        // the guard and rolling back cleared the
+        // AutoCorrect continuation at the caret, which
+        // no snapshot covers.
+        if let Some(refusal) = self.refusal_at("references.citationStyle", self.session.sel.clone())
+        {
+            return Err(refusal);
         }
         self.run_joined(&[(
             "references.citationStyle",
