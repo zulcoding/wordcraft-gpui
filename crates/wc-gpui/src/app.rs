@@ -38438,77 +38438,90 @@ mod tests {
             field.edit_generation = 0;
         };
         let tuple = |field: &TextField| {
-            (field.text.clone(), field.cursor, field.anchor, field.edit_generation)
+            (
+                field.text.clone(),
+                field.cursor,
+                field.anchor,
+                field.edit_generation,
+            )
         };
         type FieldTuple = (String, usize, Option<usize>, u64);
-        let exercise = |cx: &mut gpui::VisualTestContext,
-                        name: &str,
-                        state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
-                        extra: &dyn Fn(&mut gpui::VisualTestContext) -> String| {
-            cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
-            let before = state(cx);
-            assert_eq!(
-                before,
-                ("garden".to_string(), 3, None, 0),
-                "{name}: seeded collapsed mid-field caret"
-            );
-            let extra_before = extra(cx);
-            for chord in ["ctrl-x", "ctrl-c"] {
-                cx.simulate_keystrokes(chord);
+        let exercise =
+            |cx: &mut gpui::VisualTestContext,
+             name: &str,
+             state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
+             extra: &dyn Fn(&mut gpui::VisualTestContext) -> String| {
+                cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+                let before = state(cx);
+                assert_eq!(
+                    before,
+                    ("garden".to_string(), 3, None, 0),
+                    "{name}: seeded collapsed mid-field caret"
+                );
+                let extra_before = extra(cx);
+                for chord in ["ctrl-x", "ctrl-c"] {
+                    cx.simulate_keystrokes(chord);
+                    cx.run_until_parked();
+                    assert_eq!(state(cx), before, "{name}: fresh {chord} collapsed");
+                    assert_eq!(
+                        clipboard(cx).as_deref(),
+                        Some("SENTINEL"),
+                        "{name}: fresh {chord} keeps clipboard"
+                    );
+                    held(cx, chord);
+                    assert_eq!(state(cx), before, "{name}: held {chord} collapsed");
+                    assert_eq!(
+                        clipboard(cx).as_deref(),
+                        Some("SENTINEL"),
+                        "{name}: held {chord} keeps clipboard"
+                    );
+                }
+                assert_eq!(
+                    extra(cx),
+                    extra_before,
+                    "{name}: collapsed chords act nowhere"
+                );
+                // A real selection still cuts exactly, and
+                // its held repeat preserves the cut text.
+                cx.simulate_keystrokes("ctrl-a");
                 cx.run_until_parked();
-                assert_eq!(state(cx), before, "{name}: fresh {chord} collapsed");
+                assert_eq!(
+                    state(cx),
+                    ("garden".to_string(), 6, Some(0), 0),
+                    "{name}: Ctrl+A selects the field exact"
+                );
+                cx.simulate_keystrokes("ctrl-x");
+                cx.run_until_parked();
+                assert_eq!(
+                    state(cx),
+                    (String::new(), 0, None, 1),
+                    "{name}: fresh Ctrl+X cuts the selection exact"
+                );
                 assert_eq!(
                     clipboard(cx).as_deref(),
-                    Some("SENTINEL"),
-                    "{name}: fresh {chord} keeps clipboard"
+                    Some("garden"),
+                    "{name}: cut fills the clipboard"
                 );
-                held(cx, chord);
-                assert_eq!(state(cx), before, "{name}: held {chord} collapsed");
+                held(cx, "ctrl-x");
+                assert_eq!(
+                    state(cx),
+                    (String::new(), 0, None, 1),
+                    "{name}: held Ctrl+X repeat cuts nothing more"
+                );
                 assert_eq!(
                     clipboard(cx).as_deref(),
-                    Some("SENTINEL"),
-                    "{name}: held {chord} keeps clipboard"
+                    Some("garden"),
+                    "{name}: held Ctrl+X keeps the cut text"
                 );
-            }
-            assert_eq!(extra(cx), extra_before, "{name}: collapsed chords act nowhere");
-            // A real selection still cuts exactly, and
-            // its held repeat preserves the cut text.
-            cx.simulate_keystrokes("ctrl-a");
-            cx.run_until_parked();
-            assert_eq!(
-                state(cx),
-                ("garden".to_string(), 6, Some(0), 0),
-                "{name}: Ctrl+A selects the field exact"
-            );
-            cx.simulate_keystrokes("ctrl-x");
-            cx.run_until_parked();
-            assert_eq!(
-                state(cx),
-                (String::new(), 0, None, 1),
-                "{name}: fresh Ctrl+X cuts the selection exact"
-            );
-            assert_eq!(
-                clipboard(cx).as_deref(),
-                Some("garden"),
-                "{name}: cut fills the clipboard"
-            );
-            held(cx, "ctrl-x");
-            assert_eq!(
-                state(cx),
-                (String::new(), 0, None, 1),
-                "{name}: held Ctrl+X repeat cuts nothing more"
-            );
-            assert_eq!(
-                clipboard(cx).as_deref(),
-                Some("garden"),
-                "{name}: held Ctrl+X keeps the cut text"
-            );
-            cx.simulate_keystrokes("escape");
-            cx.run_until_parked();
-        };
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+            };
         let doc_extra = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
-                format!("{:?}", (shell.doc.borrow().content_revision(), shell.status.clone()))
+                format!(
+                    "{:?}",
+                    (shell.doc.borrow().content_revision(), shell.status.clone())
+                )
             })
         };
 
@@ -38527,7 +38540,9 @@ mod tests {
         });
         cx.run_until_parked();
         let find_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| tuple(&shell.find_bar.as_ref().unwrap().query))
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.find_bar.as_ref().unwrap().query)
+            })
         };
         let find_extra = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
@@ -38556,7 +38571,9 @@ mod tests {
         });
         cx.run_until_parked();
         let comments_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| tuple(&shell.comments_panel.as_ref().unwrap().field))
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.comments_panel.as_ref().unwrap().field)
+            })
         };
         exercise(cx, "comments", &comments_state, &doc_extra);
 
@@ -38571,7 +38588,9 @@ mod tests {
         });
         cx.run_until_parked();
         let links_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| tuple(&shell.links_panel.as_ref().unwrap().text))
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.links_panel.as_ref().unwrap().text)
+            })
         };
         exercise(cx, "links", &links_state, &doc_extra);
 
@@ -38584,7 +38603,9 @@ mod tests {
         });
         cx.run_until_parked();
         let page_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| tuple(&shell.page_setup_panel.as_ref().unwrap().top))
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.page_setup_panel.as_ref().unwrap().top)
+            })
         };
         exercise(cx, "page setup", &page_state, &doc_extra);
 
@@ -38605,7 +38626,9 @@ mod tests {
         });
         cx.run_until_parked();
         let picture_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| tuple(&shell.picture_panel.as_ref().unwrap().alt))
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.picture_panel.as_ref().unwrap().alt)
+            })
         };
         exercise(cx, "picture", &picture_state, &doc_extra);
     }
