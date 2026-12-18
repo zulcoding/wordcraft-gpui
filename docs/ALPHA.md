@@ -170,7 +170,11 @@ limits, no daily-driver claim.
   lines with one space instead of fusing the words,
   and page-setup/picture fields keep the first line
   only, so a numeric paste never fuses its lines
-  into a different value.
+  into a different value. A real find paste re-runs
+  the search too (batch 126): pasting into a matched
+  query until it is absent clears the results,
+  current match, and highlights without editing the
+  document or moving its selection.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
