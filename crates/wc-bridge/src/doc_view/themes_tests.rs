@@ -6602,34 +6602,78 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     v.redo().unwrap();
     assert_eq!(v.themes().unwrap().page_color, Some(0xE2_EFDA));
 
-    // Formatting Backspace carried at
-    // the caret survives the act (Dot
-    // PR #81 P2): backspace a bold
-    // character at a nonzero offset on
-    // this two-section document, move
-    // the whole-document distance
-    // without moving the caret, type
-    // the replacement — it carries the
-    // deleted character's bold, not
-    // the regular formatting around it.
-    v.session.also_selected.clear();
-    v.nav("caret.docEnd", false).unwrap();
-    v.toggle_bold().unwrap();
-    v.insert_text("B").unwrap();
-    v.backspace().unwrap();
+    // Formatting waiting at the caret
+    // fails closed (Dot PR #81 P2):
+    // Backspace carries the deleted
+    // character's formatting anchored
+    // at the caret, the synthetic
+    // section-start carets would drop
+    // the anchor, and handing the
+    // props back unanchored would let
+    // them leak to a click elsewhere.
+    // Both branches on fresh
+    // two-section fixtures: the act
+    // refuses with the reason, chips
+    // disabled, box unmoved — then the
+    // immediate replacement is bold,
+    // and a click elsewhere types
+    // regular.
+    let carried = || {
+        let mut fresh = view("Regular paragraph.\nSecond paragraph.");
+        fresh.nav("caret.paraDown", false).unwrap();
+        fresh
+            .run("layout.break", serde_json::json!({ "kind": "nextPage" }))
+            .unwrap();
+        assert_eq!(fresh.session.doc.sections().len(), 2);
+        assert!(fresh.apply_page_borders(true).unwrap());
+        assert!(fresh.apply_page_border_distance(12).unwrap());
+        fresh.nav("caret.docEnd", false).unwrap();
+        fresh.toggle_bold().unwrap();
+        fresh.insert_text("B").unwrap();
+        fresh.backspace().unwrap();
+        assert!(
+            fresh
+                .session
+                .waiting()
+                .is_some_and(|props| props.bold == Some(true)),
+            "bold waits anchored at the caret Backspace left"
+        );
+        fresh
+    };
+    let mut immediate = carried();
+    let state = immediate.themes().unwrap();
     assert!(
-        v.session
-            .waiting()
-            .is_some_and(|props| props.bold == Some(true)),
-        "bold waits at the caret Backspace left"
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("formatting is waiting")),
+        "{:?}",
+        state.border_distance_reason
     );
-    assert!(v.apply_page_border_distance(18).unwrap());
-    assert_eq!(whole_box(&mut v).space, 18.0);
-    v.insert_text("R").unwrap();
-    v.nav("caret.left", true).unwrap();
+    assert!(state.border_distances.iter().all(|chip| !chip.enabled));
+    let err = immediate.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("formatting is waiting"), "{err}");
+    assert_eq!(whole_box(&mut immediate).space, 12.0);
+    immediate.insert_text("R").unwrap();
+    immediate.nav("caret.left", true).unwrap();
     assert!(
-        v.format_state().bold,
-        "the replacement carries the deleted character's bold"
+        immediate.format_state().bold,
+        "the immediate replacement carries the deleted character's bold"
+    );
+    assert!(
+        immediate.apply_page_border_distance(18).unwrap(),
+        "typed, the distance lays"
+    );
+    let mut elsewhere = carried();
+    let err = elsewhere.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("formatting is waiting"), "{err}");
+    elsewhere.nav("caret.docStart", false).unwrap();
+    elsewhere.set_paragraph_selection_bytes(2, 2);
+    elsewhere.insert_text("X").unwrap();
+    elsewhere.nav("caret.left", true).unwrap();
+    assert!(
+        !elsewhere.format_state().bold,
+        "a click elsewhere types regular — the carried bold does not leak"
     );
 }
 

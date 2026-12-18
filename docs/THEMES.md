@@ -794,15 +794,21 @@ stands at the click.
   no step and replaying it moves no
   margin, and Repeat keeps the
   command it found, never the act's
-  page setups. Formatting waiting at
-  the caret the act found —
-  Backspace's carried formatting
-  included — stands back after the
-  act, so the replacement typed next
-  carries it (pinned by the inserted
-  character's resolved formatting);
-  the autocapitalised-pronoun state
-  is the engine's alone and does not
+  page setups. Formatting waiting
+  at the caret fails closed: while
+  it waits — Backspace's carried
+  formatting included — the chips
+  disable with that reason and the
+  act refuses, since the anchor
+  cannot be carried through the
+  page setups and handing the props
+  back unanchored would leak them
+  to a click elsewhere (both
+  branches pinned: immediate
+  replacement bold, click elsewhere
+  regular); the
+  autocapitalised-pronoun state is
+  the engine's alone and does not
   survive the act.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's

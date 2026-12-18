@@ -16760,6 +16760,31 @@ impl DocumentView {
                     .to_string(),
             );
         }
+        if self.session.waiting().is_some() {
+            // Fail closed (Dot PR #81 P2):
+            // formatting waiting at the
+            // caret — Backspace carries the
+            // deleted character's formatting
+            // anchored there — cannot be
+            // carried through the synthetic
+            // section-start carets: the
+            // engine drops the anchor, and
+            // handing the props back
+            // unanchored would let them
+            // leak to a later click
+            // elsewhere. The anchor is
+            // engine-private, so refuse
+            // while formatting waits; the
+            // checked distance re-clicked
+            // still no-ops in the act.
+            return Some(
+                "formatting is waiting at the caret — a \
+                 whole-document distance cannot carry it through \
+                 the page setups it runs; type first, then lay \
+                 the distance"
+                    .to_string(),
+            );
+        }
         let sections = self.session.doc.sections();
         if sections.windows(2).any(|pair| pair[1].0 <= pair[0].0) {
             return Some(
@@ -18735,39 +18760,24 @@ impl DocumentView {
         // Caret-anchored typing state,
         // audited together (Dot PR #81
         // P2): formatting waiting at the
-        // caret the act found — Backspace
-        // carries the deleted character's
-        // formatting anchored there, and
-        // the engine drops it when a
-        // command runs at the synthetic
-        // section-start carets — stands
-        // back after the dispatches, so
-        // the replacement typed next
-        // carries it. Only formatting
-        // that applies at the found caret
-        // is kept; the anchor itself is
-        // the engine's own and cannot be
-        // handed back, so the kept
-        // formatting stands as ordinary
-        // waiting formatting at the
-        // restored caret. The rest of
-        // the audit: an equation session
-        // stands (a page setup is no
-        // typing/caret/paste command), a
-        // widened selection stands (the
-        // re-seats assign directly and
-        // the found selection returns),
-        // a review target is forgotten
-        // as any mutating edit forgets
-        // it, and the autocapitalised-
-        // pronoun state is the engine's
-        // alone, dropped at the
-        // synthetic caret — a stated
-        // limit. Rollback exits need
-        // none of this: the snapshot
-        // restores pending and anchor
-        // exact.
-        let pending = self.session.waiting().cloned();
+        // caret refuses above, fail
+        // closed, so nothing anchored is
+        // dropped or unanchored here. An
+        // equation session stands (a
+        // page setup is no typing/caret/
+        // paste command), a widened
+        // selection stands (the re-seats
+        // assign directly and the found
+        // selection returns), a review
+        // target is forgotten as any
+        // mutating edit forgets it, and
+        // the autocapitalised-pronoun
+        // state is the engine's alone,
+        // dropped at the synthetic caret
+        // — a stated limit. Rollback
+        // exits restore pending and its
+        // anchor exact from the
+        // snapshot.
         self.note_merge_preview_history();
         // Checkpointed before the caret
         // re-seats, so the one undo step
@@ -18826,7 +18836,6 @@ impl DocumentView {
         // keeps the command it found.
         self.session.last_command = last_command.clone();
         self.session.recording = recording.clone();
-        self.session.pending = pending;
         if snapshot.doc().same_content(&self.session.doc) {
             // Nothing stood differently: the
             // checkpoint above must not stand
