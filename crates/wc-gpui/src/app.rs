@@ -30670,15 +30670,15 @@ LinksMode::AutoCorrect => {
             // focus-on-click and container mouse-up
             // handlers would otherwise move it even
             // though the click itself is rejected.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, ev: &MouseDownEvent, window, cx| {
-                    let m = ev.modifiers;
+            .capture_any_mouse_down(cx.listener(|s, ev: &MouseDownEvent, window, cx| {
+                if ev.button != MouseButton::Left {
+                    return;
+                }
+                let m = ev.modifiers;
                     let modified = m.control || m.alt || m.platform || m.shift;
-                    s.modified_press_focus =
-                        window.focused(cx).map(|handle| (handle, modified));
-                }),
-            )
+                s.modified_press_focus =
+                    window.focused(cx).map(|handle| (handle, modified));
+            }))
             // Mouse-up at the root: releasing over the toolbar
             // or banner ends the drag too, not only releasing
             // over the canvas (Dot PR #26 P2).
