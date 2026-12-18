@@ -37,10 +37,13 @@ looked up.
   is still offered before acting, so a stale
   panel can never type into the document, and a
   protected document refuses and changes
-  nothing: the selection, and formatting
-  Backspace had carried at that caret, stand
-  as the refusal found them (batch 67,
-  pinned by typed style) — selecting the word
+  nothing: the selection, formatting
+  Backspace had carried at that caret, and
+  the AutoCorrect continuation waiting there
+  stand as the refusal found them (batch 67,
+  pinned by typed style; batch 68 asks the
+  guard at the word range before the insert
+  runs) — selecting the word
   for the insert must not eat the waiting
   style behind a refusal. The click
   replaces that explicit word range — it is not

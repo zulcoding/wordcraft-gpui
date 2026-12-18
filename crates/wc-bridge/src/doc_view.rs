@@ -16059,6 +16059,40 @@ impl DocumentView {
         synonym.to_string()
     }
 
+    /// Why `command` would refuse at `at`, asked
+    /// before anything moves (batch 68): the
+    /// engine's own grey-out judgement — its
+    /// enabled check and the protected guard —
+    /// read at the selection the act would run
+    /// from, with the selection put back exactly
+    /// as found. The probe assigns the selection
+    /// directly, never through the front-end
+    /// move, so it drops neither formatting
+    /// Backspace had carried at the caret nor
+    /// the AutoCorrect continuation waiting
+    /// there (the lowercase-`i` reversal behind
+    /// an auto-capitalised `I `): a refusal
+    /// learned this way runs no command and
+    /// restores no snapshot, and both of those
+    /// clear that continuation in the engine.
+    /// The wording is the run's own refusal
+    /// (`{command}: {why}`), so the panel shows
+    /// the same reason either way. A command
+    /// this probe lets through can still fail
+    /// in its handler or at the protected
+    /// post-check; that refusal rolls back to
+    /// the caller's snapshot as before.
+    fn refusal_at(&mut self, command: &str, at: Selection) -> Option<String> {
+        let before = self.session.sel.clone();
+        self.session.sel = at;
+        let why = self
+            .session
+            .why_disabled(command)
+            .map(|why| format!("{command}: {why}"));
+        self.session.sel = before;
+        why
+    }
+
     /// Replace the word at the caret with one of its
     /// synonyms (batch 37), returning the text as
     /// inserted. `expected` is the word the user saw
@@ -16089,7 +16123,12 @@ impl DocumentView {
     /// the insert made the command run drop the
     /// carry before the guard refused, and
     /// restoring only the selection left the
-    /// next character typing regular).
+    /// next character typing regular). The
+    /// guard's refusal is now asked for at the
+    /// word range before the insert runs
+    /// (batch 68, Dot PR #84 P3), so it also
+    /// leaves the AutoCorrect continuation at
+    /// the caret standing.
     pub fn apply_synonym(&mut self, expected: &str, synonym: &str) -> Result<String, String> {
         let entry = self.thesaurus()?;
         if entry.word != expected {
@@ -16106,6 +16145,21 @@ impl DocumentView {
         }
         let (a, b, _) = self.thesaurus_range()?;
         let applied = synonym.to_string();
+        // A refusal the guard would give at the
+        // word range is returned before the
+        // insert runs (batch 68): running it and
+        // rolling back cleared the AutoCorrect
+        // continuation at the caret, which no
+        // snapshot covers.
+        if let Some(refusal) = self.refusal_at(
+            "text.insert",
+            Selection {
+                anchor: a.clone(),
+                focus: b.clone(),
+            },
+        ) {
+            return Err(refusal);
+        }
         // Snapshot before selecting the word range:
         // a refused insert restores document,
         // history, dirty flag, the exact selection,
@@ -27001,14 +27055,16 @@ impl DocumentView {
         }
     }
 
-    /// Land the caret (or the selection) where a
-    /// finding stands: its `select` range when the
-    /// engine gives one (the object or link text
-    /// the finding is about), else its `pos`.
-    /// Returns whether the selection moved. Pure
-    /// navigation: no dirty flag, no revision bump.
-    fn a11y_land(&mut self, issue: &A11yIssue) -> Result<bool, String> {
-        let before = self.session.sel.clone();
+    /// Where a finding stands, as a selection:
+    /// its `select` range when the engine gives
+    /// one, else its `pos`, clamped to the
+    /// document. Reading it moves nothing — a
+    /// malformed or whole-document finding
+    /// refuses here, before any landing
+    /// (batch 68: the fix asks whether its
+    /// command would refuse at this selection
+    /// before committing to the landing).
+    fn a11y_landing(&self, issue: &A11yIssue) -> Result<Selection, String> {
         if let Some(select) = issue.raw.get("select") {
             let anchor: Pos = serde_json::from_value(
                 select
@@ -27024,27 +27080,33 @@ impl DocumentView {
                     .ok_or("the finding's selection is malformed")?,
             )
             .map_err(|_| "the finding's selection is malformed".to_string())?;
-            // Committed landing through the
-            // front-end selection move
-            // (batch 65).
-            let selection = Selection {
+            Ok(Selection {
                 anchor: self.session.doc.clamp(&anchor),
                 focus: self.session.doc.clamp(&focus),
-            };
-            self.session.set_selection(selection);
+            })
         } else if let Some(pos) = issue.raw.get("pos") {
             let pos: Pos = serde_json::from_value(pos.clone())
                 .map_err(|_| "the finding's position is malformed".to_string())?;
             let pos = self.session.doc.clamp(&pos);
-            self.session.set_selection(Selection {
+            Ok(Selection {
                 anchor: pos.clone(),
                 focus: pos,
-            });
+            })
         } else {
-            return Err(
-                "this finding is about the whole document — there is nowhere to jump to".into(),
-            );
+            Err("this finding is about the whole document — there is nowhere to jump to".into())
         }
+    }
+
+    /// Land the caret (or the selection) where a
+    /// finding stands (see [`Self::a11y_landing`]).
+    /// Returns whether the selection moved. Pure
+    /// navigation: no dirty flag, no revision bump.
+    fn a11y_land(&mut self, issue: &A11yIssue) -> Result<bool, String> {
+        let before = self.session.sel.clone();
+        let selection = self.a11y_landing(issue)?;
+        // Committed landing through the
+        // front-end selection move (batch 65).
+        self.session.set_selection(selection);
         let moved = self.session.sel != before;
         if moved {
             self.drag = None;
@@ -27087,6 +27149,14 @@ impl DocumentView {
     /// landing on the finding first dropped the
     /// carry, and restoring only the selection
     /// left the next character typing regular).
+    /// The guard's refusal is asked for at the
+    /// finding before the landing commits
+    /// (batch 68, Dot PR #84 P3), so it also
+    /// leaves the AutoCorrect continuation at
+    /// the caret standing — the lowercase-`i`
+    /// reversal behind an auto-capitalised
+    /// `I ` survives a refused fix, and the
+    /// Backspace after it still restores `i`.
     /// A fix that runs keeps the landing: it is a
     /// committed move, and the carry left behind
     /// drops with it.
@@ -27100,6 +27170,21 @@ impl DocumentView {
             "this finding has no one-click fix here — its fix wording says what to do".to_string()
         })?;
         let label = label.to_string();
+        // A refusal the guard would give at the
+        // finding is returned before the landing
+        // commits (batch 68): landing first
+        // dropped the AutoCorrect continuation
+        // at the caret left behind, and rolling
+        // the refusal back cleared what was
+        // left of it — no snapshot covers it.
+        // A landing that cannot stand (a
+        // malformed or whole-document finding)
+        // refuses here too, before the selection
+        // moves, as it always has.
+        let landing = self.a11y_landing(&issue)?;
+        if let Some(refusal) = self.refusal_at(command, landing) {
+            return Err(refusal);
+        }
         // Land first (the action runs at the finding),
         // but a refused fix restores everything it
         // found: the refusal changes nothing, and the
@@ -27131,10 +27216,9 @@ impl DocumentView {
         let hf_return = self.session.hf_return.clone();
         let last_command = self.session.last_command.clone();
         let recording = self.session.recording.clone();
-        // A landing that cannot stand (a malformed
-        // or whole-document finding) refuses before
-        // the selection moves, as it always has;
-        // only the command's refusal rolls back.
+        // Only a failure past the guard — in the
+        // handler or at the protected post-check
+        // — rolls back to the snapshot.
         self.a11y_land(&issue)?;
         if let Err(e) = self.run(command, params) {
             self.session.restore(snapshot);

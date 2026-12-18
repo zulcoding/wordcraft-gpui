@@ -306,6 +306,79 @@ fn refused_fix_keeps_carried_formatting_waiting_at_the_caret() {
 }
 
 #[test]
+fn refused_fix_keeps_autocap_pronoun_continuation() {
+    // Batch 68 (Dot PR #84 P3): the AutoCorrect
+    // continuation behind an auto-capitalised
+    // `I ` — Backspace restores the lowercase
+    // `i` the user typed — is engine-private
+    // state no snapshot covers. Landing on
+    // the finding dropped it, and the snapshot
+    // rollback behind a protected refusal
+    // cleared what was left, so a click that
+    // changed nothing ate the reversal and
+    // the Backspace after it left `I` standing.
+    // The guard's refusal is now asked for at
+    // the finding before the landing commits:
+    // no command runs, no snapshot restores,
+    // and the reversal survives.
+    let mut v = fixture();
+    for _ in 0..3 {
+        v.nav("caret.paraDown", false).unwrap();
+    }
+    assert_eq!(v.paragraph_text(), "Tail");
+    // Typed as the keyboard types it, letter
+    // then space: the space is the trigger
+    // AutoCorrect answers.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let state = v.accessibility_state();
+    let index = index_of(&state, "tableHeader");
+    let shown = state.issues[index].clone();
+    let err = v.fix_accessibility_issue(index, &shown).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert!(
+        rules(&v.accessibility_state()).contains(&"tableHeader"),
+        "nothing was fixed behind the refusal"
+    );
+    assert_eq!(body_text(&v), text, "refusal edits nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusal leaves the caret where it found it"
+    );
+    assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+    assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+    assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusal"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space
+    // after `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused fix"
+    );
+}
+
+#[test]
 fn heading_outline_jump_and_current_heading() {
     let mut v = fixture();
     let targets = v.link_targets();
