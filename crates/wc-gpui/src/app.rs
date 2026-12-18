@@ -2624,6 +2624,23 @@ fn ordinary_key_text(
 /// key with no command modifier and no named field
 /// key still reaches `ordinary_key_text`, which
 /// admits it only under `prefer_character_input`.
+/// Batch 143: a modified click on a control is
+/// not a plain click. Every `on_click` site
+/// ignored the ClickEvent, so Ctrl/Alt/Cmd/Shift
+/// +click toggled, applied, and deleted exactly
+/// like a plain click. Keyboard/touch activation
+/// carries no modifiers and still acts; canvas
+/// Shift+click selection is separate (batch 142).
+fn modified_control_click(ev: &gpui::ClickEvent) -> bool {
+    match ev {
+        gpui::ClickEvent::Mouse(mouse) => {
+            let modified = |m: gpui::Modifiers| m.control || m.alt || m.platform || m.shift;
+            modified(mouse.down.modifiers) || modified(mouse.up.modifiers)
+        }
+        _ => false,
+    }
+}
+
 fn alt_modified_panel_key(ks: &gpui::Keystroke) -> bool {
     ks.modifiers.alt
         && (ks.modifiers.control
@@ -18432,7 +18449,10 @@ impl Render for Shell {
                             } else {
                                 family.clone()
                             })
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 let result = if east_asian {
                                     s.doc.borrow_mut().set_east_asian_font_family(&name)
                                 } else {
@@ -18511,7 +18531,10 @@ impl Render for Shell {
                                 .cursor_pointer()
                                 .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                                 .child(label)
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
                                     let result = s.doc.borrow_mut().set_font_size(size);
                                     s.apply_font(result, true);
                                     window.focus(&s.focus, cx);
@@ -18559,7 +18582,10 @@ impl Render for Shell {
                                 } else {
                                     name.to_string()
                                 })
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, ev, window, cx| {
+                                    if modified_control_click(ev) {
+                                        return;
+                                    }
                                     let result = s.doc.borrow_mut().set_font_color(color);
                                     s.apply_font(result, true);
                                     window.focus(&s.focus, cx);
@@ -18624,7 +18650,10 @@ impl Render for Shell {
                                     cx.notify();
                                 }
                             }))
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 let result = s.doc.borrow_mut().insert_table(row, col);
                                 s.apply_table(result, true);
                                 window.focus(&s.focus, cx);
@@ -18687,7 +18716,10 @@ impl Render for Shell {
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            action("Row Above").on_click(cx.listener(|s, _, window, cx| {
+                            action("Row Above").on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().insert_row_above();
                                     s.apply_table(result, false);
@@ -18697,7 +18729,10 @@ impl Render for Shell {
                             })),
                         )
                         .child(
-                            action("Row Below").on_click(cx.listener(|s, _, window, cx| {
+                            action("Row Below").on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().insert_row_below();
                                     s.apply_table(result, false);
@@ -18707,7 +18742,10 @@ impl Render for Shell {
                             })),
                         )
                         .child(
-                            action("Column Left").on_click(cx.listener(|s, _, window, cx| {
+                            action("Column Left").on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().insert_column_left();
                                     s.apply_table(result, false);
@@ -18717,7 +18755,10 @@ impl Render for Shell {
                             })),
                         )
                         .child(
-                            action("Column Right").on_click(cx.listener(|s, _, window, cx| {
+                            action("Column Right").on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().insert_column_right();
                                     s.apply_table(result, false);
@@ -18727,7 +18768,10 @@ impl Render for Shell {
                             })),
                         )
                         .child(
-                            action("Delete Row").on_click(cx.listener(|s, _, window, cx| {
+                            action("Delete Row").on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().delete_row();
                                     s.apply_table(result, false);
@@ -18737,7 +18781,10 @@ impl Render for Shell {
                             })),
                         )
                         .child(action("Delete Column").on_click(cx.listener(
-                            |s, _, window, cx| {
+                            |s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().delete_column();
                                     s.apply_table(result, false);
@@ -18754,7 +18801,10 @@ impl Render for Shell {
                         .flex_wrap()
                         .gap_2()
                         .child(
-                            action("Select Cell").on_click(cx.listener(|s, _, window, cx| {
+                            action("Select Cell").on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().select_cell();
                                     s.apply_table(result, false);
@@ -18764,7 +18814,10 @@ impl Render for Shell {
                             })),
                         )
                         .child(
-                            action("Select Row").on_click(cx.listener(|s, _, window, cx| {
+                            action("Select Row").on_click(cx.listener(|s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().select_row();
                                     s.apply_table(result, false);
@@ -18773,26 +18826,32 @@ impl Render for Shell {
                                 cx.notify();
                             })),
                         )
-                        .child(
-                            action("Select Column").on_click(cx.listener(|s, _, window, cx| {
+                        .child(action("Select Column").on_click(cx.listener(
+                            |s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().select_column();
                                     s.apply_table(result, false);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
-                            })),
-                        )
-                        .child(
-                            action("Select Table").on_click(cx.listener(|s, _, window, cx| {
+                            },
+                        )))
+                        .child(action("Select Table").on_click(cx.listener(
+                            |s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if s.doc.borrow().table_state().is_some() {
                                     let result = s.doc.borrow_mut().select_table();
                                     s.apply_table(result, false);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
-                            })),
-                        ),
+                            },
+                        ))),
                 );
             Some(
                 div()
@@ -18885,7 +18944,10 @@ impl Render for Shell {
                         format!("Proofing language {name}"),
                         active,
                     )
-                    .on_click(cx.listener(move |s, _, window, cx| {
+                    .on_click(cx.listener(move |s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         let result = s.doc.borrow_mut().set_proofing_language(tag);
                         s.apply_proofing(result);
                         window.focus(&s.focus, cx);
@@ -18901,7 +18963,10 @@ impl Render for Shell {
                         "Do not check spelling or grammar for the selection".to_string(),
                         proofing.no_proof,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         let current = s.doc.borrow_mut().proofing_state().no_proof;
                         let result = s.doc.borrow_mut().set_no_proof(!current);
                         s.apply_proofing(result);
@@ -18982,7 +19047,10 @@ impl Render for Shell {
                             suggestion.clone(),
                             format!("Replace {:?} with {suggestion:?}", issue.text),
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.apply_suggestion_click(&expected, &suggestion);
                             window.focus(&s.focus, cx);
                             cx.notify();
@@ -19000,7 +19068,10 @@ impl Render for Shell {
                                 issue.text
                             ),
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.ignore_all_click(&expected);
                             window.focus(&s.focus, cx);
                             cx.notify();
@@ -19013,7 +19084,10 @@ impl Render for Shell {
                             "Add to Dictionary".to_string(),
                             format!("Add {:?} to the custom dictionary", issue.text),
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.add_to_dictionary_click(&expected);
                             window.focus(&s.focus, cx);
                             cx.notify();
@@ -19153,7 +19227,10 @@ impl Render for Shell {
                         "find-query",
                         224.0,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if let Some(bar) = &mut s.find_bar {
                             bar.field = FindField::Query;
                         }
@@ -19168,21 +19245,30 @@ impl Render for Shell {
                         .child(count_label),
                 )
                 .child(
-                    find_button("Prev", false).on_click(cx.listener(|s, _, window, cx| {
+                    find_button("Prev", false).on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.find_step(false);
                         window.focus(&s.find_focus, cx);
                         cx.notify();
                     })),
                 )
                 .child(
-                    find_button("Next", false).on_click(cx.listener(|s, _, window, cx| {
+                    find_button("Next", false).on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.find_step(true);
                         window.focus(&s.find_focus, cx);
                         cx.notify();
                     })),
                 )
                 .child(find_button("Aa", bar.match_case).on_click(cx.listener(
-                    |s, _, window, cx| {
+                    |s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if let Some(bar) = &mut s.find_bar {
                             bar.match_case = !bar.match_case;
                         }
@@ -19201,7 +19287,10 @@ impl Render for Shell {
                             "find-replacement",
                             224.0,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             if let Some(bar) = &mut s.find_bar {
                                 bar.field = FindField::Replace;
                             }
@@ -19210,14 +19299,20 @@ impl Render for Shell {
                         })),
                     )
                     .child(find_button("Replace", false).on_click(cx.listener(
-                        |s, _, window, cx| {
+                        |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.find_replace_one();
                             window.focus(&s.find_focus, cx);
                             cx.notify();
                         },
                     )))
                     .child(
-                        find_button("All", false).on_click(cx.listener(|s, _, window, cx| {
+                        find_button("All", false).on_click(cx.listener(|s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.find_replace_all();
                             window.focus(&s.find_focus, cx);
                             cx.notify();
@@ -19225,7 +19320,10 @@ impl Render for Shell {
                     );
             } else {
                 row = row.child(find_button("Replace…", false).on_click(cx.listener(
-                    |s, _, window, cx| {
+                    |s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.open_find_bar(true, window, cx);
                     },
                 )));
@@ -19239,7 +19337,10 @@ impl Render for Shell {
                 );
             }
             row.child(
-                find_button("Close", false).on_click(cx.listener(|s, _, window, cx| {
+                find_button("Close", false).on_click(cx.listener(|s, ev, window, cx| {
+                    if modified_control_click(ev) {
+                        return;
+                    }
                     s.close_find_bar(window, cx);
                 })),
             )
@@ -19315,7 +19416,10 @@ impl Render for Shell {
                         format!("{percent:.0}%"),
                         format!("Resize picture to {percent:.0}% of its current size"),
                     )
-                    .on_click(cx.listener(move |s, _, window, cx| {
+                    .on_click(cx.listener(move |s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
                             s.picture_scale_click(percent);
                         }
@@ -19331,7 +19435,10 @@ impl Render for Shell {
                         "Original size".to_string(),
                         "Restore the picture to its original size".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
                             s.picture_original_click();
                         }
@@ -19347,7 +19454,10 @@ impl Render for Shell {
                         "picture-width-field",
                         224.0,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if let Some(panel) = &mut s.picture_panel {
                             panel.field = PictureField::Width;
                         }
@@ -19369,7 +19479,10 @@ impl Render for Shell {
                             panel.format.unit.label().to_lowercase()
                         ),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
                             s.picture_width_apply();
                         }
@@ -19385,7 +19498,10 @@ impl Render for Shell {
                         "picture-alt-field",
                         224.0,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if let Some(panel) = &mut s.picture_panel {
                             panel.field = PictureField::Alt;
                         }
@@ -19399,7 +19515,10 @@ impl Render for Shell {
                         "Set alt text".to_string(),
                         "Set the picture alt text".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         if s.picture_panel.as_ref().is_some_and(|p| p.state.is_some()) {
                             s.picture_alt_apply();
                         }
@@ -19507,7 +19626,10 @@ impl Render for Shell {
                         ),
                         state.margin_preset() == Some(preset),
                     )
-                    .on_click(cx.listener(move |s, _, window, cx| {
+                    .on_click(cx.listener(move |s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.margin_preset_click(preset);
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19527,7 +19649,10 @@ impl Render for Shell {
                     .child(div().text_color(rgb(palette::TEXT_DIM)).child(label))
                     .child(
                         field_el(field, aria, panel.field == kind, selector, 72.0).on_click(
-                            cx.listener(move |s, _, window, cx| {
+                            cx.listener(move |s, ev, window, cx| {
+                                if modified_control_click(ev) {
+                                    return;
+                                }
                                 if let Some(panel) = &mut s.page_setup_panel {
                                     panel.field = kind;
                                 }
@@ -19586,7 +19711,10 @@ impl Render for Shell {
                         ),
                         false,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.margins_apply();
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19606,7 +19734,10 @@ impl Render for Shell {
                         "Portrait orientation".to_string(),
                         !state.landscape,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.orientation_click(false);
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19619,7 +19750,10 @@ impl Render for Shell {
                         "Landscape orientation".to_string(),
                         state.landscape,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.orientation_click(true);
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19634,7 +19768,10 @@ impl Render for Shell {
                         format!("{label} equal column{}", if count == 1 { "" } else { "s" }),
                         state.columns == count && !state.columns_unequal,
                     )
-                    .on_click(cx.listener(move |s, _, window, cx| {
+                    .on_click(cx.listener(move |s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.columns_click(count);
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19649,7 +19786,10 @@ impl Render for Shell {
                         "Two columns, narrow left".to_string(),
                         state.columns_unequal && state.columns_narrow_left == Some(true),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.columns_unequal_click(true);
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19662,7 +19802,10 @@ impl Render for Shell {
                         "Two columns, narrow right".to_string(),
                         state.columns_unequal && state.columns_narrow_left == Some(false),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.columns_unequal_click(false);
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19675,7 +19818,10 @@ impl Render for Shell {
                         "Line between columns".to_string(),
                         state.column_separator,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.column_separator_click();
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19703,7 +19849,10 @@ impl Render for Shell {
                         ),
                         false,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.column_space_apply();
                         window.focus(&s.page_setup_focus, cx);
                         cx.notify();
@@ -19789,7 +19938,10 @@ impl Render for Shell {
                         "Previous".to_string(),
                         "Previous comment".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.comment_navigate_click(false);
                         window.focus(&s.comments_focus, cx);
                         cx.notify();
@@ -19801,7 +19953,10 @@ impl Render for Shell {
                         "Next".to_string(),
                         "Next comment".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.comment_navigate_click(true);
                         window.focus(&s.comments_focus, cx);
                         cx.notify();
@@ -19835,7 +19990,10 @@ impl Render for Shell {
                             "Reply".to_string(),
                             format!("Reply to comment {id}"),
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.comment_mode_click(CommentFieldMode::Reply(id));
                             window.focus(&s.comments_focus, cx);
                             cx.notify();
@@ -19847,7 +20005,10 @@ impl Render for Shell {
                             "Edit".to_string(),
                             format!("Edit comment {id}"),
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.comment_mode_click(CommentFieldMode::Edit(id));
                             window.focus(&s.comments_focus, cx);
                             cx.notify();
@@ -19869,7 +20030,10 @@ impl Render for Shell {
                             comment_toggle_label(comment).to_string(),
                             format!("{} comment thread {id}", comment_toggle_label(comment)),
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.comment_resolve_click(id);
                             window.focus(&s.comments_focus, cx);
                             cx.notify();
@@ -19881,7 +20045,10 @@ impl Render for Shell {
                             "Delete".to_string(),
                             format!("Delete comment {id} with its replies"),
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.comment_delete_click(id);
                             window.focus(&s.comments_focus, cx);
                             cx.notify();
@@ -19913,7 +20080,10 @@ impl Render for Shell {
                         "comment-field",
                         420.0,
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         window.focus(&s.comments_focus, cx);
                         cx.notify();
                     })),
@@ -19924,7 +20094,10 @@ impl Render for Shell {
                         panel.mode.apply_label().to_string(),
                         format!("{} (Enter)", panel.mode.apply_label()),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.comment_field_apply();
                         window.focus(&s.comments_focus, cx);
                         cx.notify();
@@ -19937,7 +20110,10 @@ impl Render for Shell {
                             "Cancel".to_string(),
                             "Cancel reply/edit, back to a new comment".to_string(),
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| {
+                            if modified_control_click(ev) {
+                                return;
+                            }
                             s.comment_mode_click(CommentFieldMode::Add);
                             window.focus(&s.comments_focus, cx);
                             cx.notify();
@@ -20032,7 +20208,10 @@ impl Render for Shell {
                         "Previous".to_string(),
                         "Previous tracked change".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.change_navigate_click(false);
                         window.focus(&s.changes_focus, cx);
                         cx.notify();
@@ -20044,7 +20223,10 @@ impl Render for Shell {
                         "Next".to_string(),
                         "Next tracked change".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.change_navigate_click(true);
                         window.focus(&s.changes_focus, cx);
                         cx.notify();
@@ -20056,7 +20238,10 @@ impl Render for Shell {
                         "Accept".to_string(),
                         "Accept this change and move to the next".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.change_resolve_click(true, false);
                         window.focus(&s.changes_focus, cx);
                         cx.notify();
@@ -20068,7 +20253,10 @@ impl Render for Shell {
                         "Reject".to_string(),
                         "Reject this change and move to the next".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.change_resolve_click(false, false);
                         window.focus(&s.changes_focus, cx);
                         cx.notify();
@@ -20080,7 +20268,10 @@ impl Render for Shell {
                         "Accept all".to_string(),
                         "Accept all tracked changes in the document".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.change_resolve_click(true, true);
                         window.focus(&s.changes_focus, cx);
                         cx.notify();
@@ -20092,7 +20283,10 @@ impl Render for Shell {
                         "Reject all".to_string(),
                         "Reject all tracked changes in the document".to_string(),
                     )
-                    .on_click(cx.listener(|s, _, window, cx| {
+                    .on_click(cx.listener(|s, ev, window, cx| {
+                        if modified_control_click(ev) {
+                            return;
+                        }
                         s.change_resolve_click(false, true);
                         window.focus(&s.changes_focus, cx);
                         cx.notify();
@@ -20246,7 +20440,7 @@ impl Render for Shell {
                                 260.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::Text;
                                     }
@@ -20264,7 +20458,7 @@ impl Render for Shell {
                                 340.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::Address;
                                     }
@@ -20281,7 +20475,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.link_apply_click(None);
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20296,7 +20490,7 @@ impl Render for Shell {
                                 panel.link_state != LinkState::None,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.link_remove_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20318,7 +20512,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.link_apply_click(Some(LinkDestination::Top));
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20344,7 +20538,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.link_apply_click(Some(LinkDestination::Heading(
                                                 block,
                                             )));
@@ -20373,7 +20567,7 @@ impl Render for Shell {
                                     true,
                                 )
                                 .on_click(cx.listener(
-                                    move |s, _, window, cx| {
+                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.link_apply_click(Some(LinkDestination::Bookmark(
                                             target.clone(),
                                         )));
@@ -20414,7 +20608,7 @@ impl Render for Shell {
                                 300.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::Name;
                                     }
@@ -20431,7 +20625,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.bookmark_add_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20477,7 +20671,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.bookmark_goto_click(&go_name);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -20492,7 +20686,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.bookmark_delete_click(&delete_name);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -20531,7 +20725,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.levels = level;
                                     }
@@ -20563,7 +20757,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.toc_insert_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20578,7 +20772,7 @@ impl Render for Shell {
                                 panel.has_toc,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.toc_update_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20593,7 +20787,7 @@ impl Render for Shell {
                                 panel.has_toc,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.toc_remove_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20648,7 +20842,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.caption_label = choice.clone();
                                         panel.caption_custom_label = false;
@@ -20678,7 +20872,7 @@ impl Render for Shell {
                             "Caption label of your own, typed in the field below".to_string(),
                             true,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.caption_custom_label = true;
                                 panel.field = LinksField::Name;
@@ -20702,7 +20896,7 @@ impl Render for Shell {
                                 180.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.caption_custom_label = true;
                                         panel.field = LinksField::Name;
@@ -20721,7 +20915,7 @@ impl Render for Shell {
                                 340.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::Text;
                                     }
@@ -20738,7 +20932,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.caption_insert_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20754,7 +20948,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.update_fields_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -20787,7 +20981,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.caption_above = above;
                                     }
@@ -20810,7 +21004,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.caption_exclude_label = !panel.caption_exclude_label;
                                     }
@@ -20835,7 +21029,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.caption_format = format;
                                     }
@@ -20871,7 +21065,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.caption_chapter = level;
                                     }
@@ -20899,7 +21093,7 @@ impl Render for Shell {
                                     true,
                                 )
                                 .on_click(cx.listener(
-                                    move |s, _, window, cx| {
+                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         if let Some(panel) = &mut s.links_panel {
                                             panel.caption_separator = choice.clone();
                                         }
@@ -20964,7 +21158,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     let targets = s.doc.borrow().cross_ref_targets(&choice);
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.xref_kind = choice.clone();
@@ -21035,7 +21229,7 @@ impl Render for Shell {
                                 enabled,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if enabled && let Some(panel) = &mut s.links_panel {
                                         panel.xref_show = show;
                                     }
@@ -21053,7 +21247,7 @@ impl Render for Shell {
                                 .to_string(),
                             true,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             s.update_fields_click();
                             window.focus(&s.links_focus, cx);
                             cx.notify();
@@ -21096,7 +21290,7 @@ impl Render for Shell {
                                     !ambiguous,
                                 )
                                 .on_click(cx.listener(
-                                    move |s, _, window, cx| {
+                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.xref_insert_click(&choice);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -21163,7 +21357,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.figures_label = choice.clone();
                                         panel.figures_custom_label = false;
@@ -21194,7 +21388,7 @@ impl Render for Shell {
                                 .to_string(),
                             true,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.figures_custom_label = true;
                                 panel.field = LinksField::Name;
@@ -21218,7 +21412,7 @@ impl Render for Shell {
                                 180.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.figures_custom_label = true;
                                         panel.field = LinksField::Name;
@@ -21236,7 +21430,7 @@ impl Render for Shell {
                                 !blocked,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.figures_insert_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -21251,7 +21445,7 @@ impl Render for Shell {
                                 !blocked && !panel.figures_state.labels.is_empty(),
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.figures_update_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -21280,7 +21474,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.figures_include_label = !panel.figures_include_label;
                                     }
@@ -21301,7 +21495,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.figures_page_numbers = !panel.figures_page_numbers;
                                     }
@@ -21322,7 +21516,7 @@ impl Render for Shell {
                                 panel.figures_page_numbers,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel
                                         && panel.figures_page_numbers
                                     {
@@ -21350,7 +21544,7 @@ impl Render for Shell {
                                 enabled,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel
                                         && panel.figures_page_numbers
                                         && panel.figures_right_align
@@ -21400,7 +21594,7 @@ impl Render for Shell {
                                 200.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::Text;
                                     }
@@ -21418,7 +21612,7 @@ impl Render for Shell {
                                 180.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::Address;
                                     }
@@ -21436,7 +21630,7 @@ impl Render for Shell {
                                 200.0,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::Name;
                                     }
@@ -21453,7 +21647,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.index_mark_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -21479,7 +21673,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.index_bookmark = None;
                                     }
@@ -21504,7 +21698,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.index_bookmark = Some(choice.clone());
                                     }
@@ -21557,7 +21751,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         match toggle {
                                             0 => panel.index_bold = !panel.index_bold,
@@ -21598,7 +21792,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.index_kind = kind;
                                     }
@@ -21623,7 +21817,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.index_columns = columns;
                                     }
@@ -21646,7 +21840,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.index_headings = !panel.index_headings;
                                     }
@@ -21667,7 +21861,7 @@ impl Render for Shell {
                                 true,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.index_right_align = !panel.index_right_align;
                                     }
@@ -21692,7 +21886,7 @@ impl Render for Shell {
                                 panel.index_right_align,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel
                                         && panel.index_right_align
                                     {
@@ -21727,7 +21921,7 @@ impl Render for Shell {
                                 !blocked,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.index_insert_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -21742,7 +21936,7 @@ impl Render for Shell {
                                 !blocked && panel.index_state.present,
                             )
                             .on_click(cx.listener(
-                                |s, _, window, cx| {
+                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.index_update_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -21788,7 +21982,7 @@ impl Render for Shell {
                                 "authorities-entry-field",
                                 340.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::Text;
                                 }
@@ -21803,7 +21997,7 @@ impl Render for Shell {
                                 "Mark this citation at the selection (Enter)".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.authority_mark_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -21860,7 +22054,7 @@ impl Render for Shell {
                                 "Insert a table of authorities at the caret".to_string(),
                                 !blocked,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.authorities_insert_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -21874,7 +22068,7 @@ impl Render for Shell {
                                     .to_string(),
                                 !blocked && panel.auth_state.present > 0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.authorities_update_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -21924,7 +22118,7 @@ impl Render for Shell {
                                 "equations-field",
                                 340.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::Text;
                                 }
@@ -21940,7 +22134,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.equation_insert_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -21954,7 +22148,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at_caret.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.equation_replace_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -21983,7 +22177,7 @@ impl Render for Shell {
                                 format!("Read the field as {label}"),
                                 !active,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.eq_format = format;
                                 }
@@ -22010,7 +22204,7 @@ impl Render for Shell {
                                 aria.to_string(),
                                 !active,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.eq_display = choice;
                                 }
@@ -22034,7 +22228,7 @@ impl Render for Shell {
                                 format!("Insert built-in equation: {label}"),
                                 true,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.equation_builtin_click(id);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22061,7 +22255,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at_caret.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.equation_display_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22080,7 +22274,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at_caret.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.equation_number_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22099,7 +22293,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at_caret.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.equation_convert_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22154,7 +22348,7 @@ impl Render for Shell {
                                 format!("Start mail merge: {}", kind.label()),
                                 !active,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_kind_click(kind);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22169,7 +22363,7 @@ impl Render for Shell {
                                 .to_string(),
                             true,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             s.merge_recipients_dialog(cx);
                             window.focus(&s.links_focus, cx);
                             cx.notify();
@@ -22194,7 +22388,7 @@ impl Render for Shell {
                                     format!("Load recipients from sheet {sheet}"),
                                     true,
                                 )
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.merge_sheet_click(&sheet);
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -22222,7 +22416,7 @@ impl Render for Shell {
                                 "merge-field",
                                 300.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::Text;
                                 }
@@ -22238,7 +22432,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_insert_field_click(None);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22252,7 +22446,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_find_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22281,7 +22475,7 @@ impl Render for Shell {
                                 format!("Insert merge field {field} at the caret"),
                                 true,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_insert_field_click(Some(&field));
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22307,7 +22501,7 @@ impl Render for Shell {
                                 "Insert the address block at the caret".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_address_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22320,7 +22514,7 @@ impl Render for Shell {
                                 "Insert the greeting line at the caret".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_greeting_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22333,7 +22527,7 @@ impl Render for Shell {
                                 "Fields after this use the next record".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_rule_click(MailMergeRule::Next);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22347,7 +22541,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_rule_click(MailMergeRule::MergeRec);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22371,7 +22565,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_preview_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22384,7 +22578,7 @@ impl Render for Shell {
                                 "Preview the first record".to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_record_click(1);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22397,7 +22591,7 @@ impl Render for Shell {
                                 "Preview the previous record".to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_record_click(
                                     state.record.saturating_sub(1).max(1),
                                 );
@@ -22417,7 +22611,7 @@ impl Render for Shell {
                                 "Preview the next record".to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_record_click(state.record + 1);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22430,7 +22624,7 @@ impl Render for Shell {
                                 "Preview the last record".to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_record_click(state.records);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22450,7 +22644,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_check_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22464,7 +22658,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_finish_dialog(false, cx);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22478,7 +22672,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_records,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.merge_finish_dialog(true, cx);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22548,7 +22742,7 @@ impl Render for Shell {
                                 format!("Print: {label}"),
                                 !active,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_range_click(range);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22569,7 +22763,7 @@ impl Render for Shell {
                                 "print-pages",
                                 300.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::Text;
                                     panel.print_settings.range = PrintRange::Custom;
@@ -22608,7 +22802,7 @@ impl Render for Shell {
                                 format!("Print {} pages", parity.label()),
                                 !active,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_parity_click(parity);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22629,7 +22823,7 @@ impl Render for Shell {
                                 "One fewer copy (1–999)".to_string(),
                                 settings.copies > 1,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_copies_click(-1);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22643,7 +22837,7 @@ impl Render for Shell {
                                 "One more copy (1–999)".to_string(),
                                 settings.copies < 999,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_copies_click(1);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22660,7 +22854,7 @@ impl Render for Shell {
                                 "Collated: 1,2,3 1,2,3 — off: 1,1,2,2,3,3".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_collate_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22698,7 +22892,7 @@ impl Render for Shell {
                                 format!("Impose: {}", per_sheet.label()),
                                 !active,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_per_sheet_click(per_sheet);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22723,7 +22917,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_paper_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22741,7 +22935,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_markup_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22755,7 +22949,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.print_dialog(cx);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22810,7 +23004,7 @@ impl Render for Shell {
                                 ),
                                 true,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_insert_click(Some(kind));
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22831,7 +23025,7 @@ impl Render for Shell {
                                 "fields-code",
                                 300.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::Text;
                                 }
@@ -22846,7 +23040,7 @@ impl Render for Shell {
                                 "Insert the typed field code at the caret".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_insert_click(None);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22860,7 +23054,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_selected,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_set_code_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22879,7 +23073,7 @@ impl Render for Shell {
                                 "Select the previous field (Alt+Shift+F1)".to_string(),
                                 state.body_fields > 0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_go_click(false);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22892,7 +23086,7 @@ impl Render for Shell {
                                 "Select the next field (Alt+F1)".to_string(),
                                 state.body_fields > 0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_go_click(true);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22905,7 +23099,7 @@ impl Render for Shell {
                                 "Update every field result (F9)".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.update_fields_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22919,7 +23113,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_selected,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_toggle_code_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22937,7 +23131,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_codes_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22960,7 +23154,7 @@ impl Render for Shell {
                                 },
                                 has_selected,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_lock_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -22974,7 +23168,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_selected,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.field_unlink_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23027,7 +23221,7 @@ impl Render for Shell {
                                 ),
                                 true,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.form_insert_click(kind);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23054,7 +23248,7 @@ impl Render for Shell {
                             "forms-title",
                             220.0,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.field = LinksField::FormTitle;
                             }
@@ -23069,7 +23263,7 @@ impl Render for Shell {
                             "forms-tag",
                             180.0,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.field = LinksField::FormTag;
                             }
@@ -23086,7 +23280,7 @@ impl Render for Shell {
                             "forms-items",
                             320.0,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.field = LinksField::FormItems;
                             }
@@ -23101,7 +23295,7 @@ impl Render for Shell {
                             "forms-date",
                             220.0,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.field = LinksField::FormDate;
                             }
@@ -23118,7 +23312,7 @@ impl Render for Shell {
                             "forms-placeholder",
                             300.0,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.field = LinksField::FormPlaceholder;
                             }
@@ -23133,7 +23327,7 @@ impl Render for Shell {
                             "forms-format",
                             200.0,
                         )
-                        .on_click(cx.listener(|s, _, window, cx| {
+                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                             if let Some(panel) = &mut s.links_panel {
                                 panel.field = LinksField::FormFormat;
                             }
@@ -23169,7 +23363,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.form_properties_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23183,7 +23377,7 @@ impl Render for Shell {
                                 "Choice: the control cannot be deleted (Apply properties runs it)",
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.form_lock_delete = !panel.form_lock_delete;
                                 }
@@ -23199,7 +23393,7 @@ impl Render for Shell {
                                 "Choice: the contents cannot be edited (Apply properties runs it)",
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.form_lock_edit = !panel.form_lock_edit;
                                 }
@@ -23216,7 +23410,7 @@ impl Render for Shell {
                                  (Apply properties runs it)",
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.form_temporary = !panel.form_temporary;
                                 }
@@ -23232,7 +23426,7 @@ impl Render for Shell {
                                 "Choice: plain text may hold several lines (Apply properties runs it)",
                                 at_kind == Some(FormControlKind::PlainText),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.form_multi_line = !panel.form_multi_line;
                                 }
@@ -23249,7 +23443,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at_kind.is_some_and(|kind| kind.is_list()),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.form_items_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23272,7 +23466,7 @@ impl Render for Shell {
                                 "Tick or untick the check box at the caret".to_string(),
                                 at_kind == Some(FormControlKind::CheckBox),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.form_toggle_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23286,7 +23480,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at_kind == Some(FormControlKind::DatePicker),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.form_date_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23301,7 +23495,7 @@ impl Render for Shell {
                                     .to_string(),
                                 at.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.form_remove_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23315,7 +23509,7 @@ impl Render for Shell {
                                 "Frame the body's content controls (view only)",
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.form_design_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23352,7 +23546,7 @@ impl Render for Shell {
                                     format!("Choose “{}”", item.display),
                                     true,
                                 )
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.form_choose_click(index);
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -23468,7 +23662,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.nav_heading_click(&heading, &label);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -23493,7 +23687,7 @@ impl Render for Shell {
                                         "Previous page of headings".to_string(),
                                         page > 0,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.nav_page_click("headings", -1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23514,7 +23708,7 @@ impl Render for Shell {
                                         "Next page of headings".to_string(),
                                         page + 1 < nav_page_count(panel.targets.headings.len(), NAV_PAGE_ROWS),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.nav_page_click("headings", 1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23550,7 +23744,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.bookmark_goto_click(&target);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -23575,7 +23769,7 @@ impl Render for Shell {
                                         "Previous page of bookmarks".to_string(),
                                         page > 0,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.nav_page_click("bookmarks", -1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23596,7 +23790,7 @@ impl Render for Shell {
                                         "Next page of bookmarks".to_string(),
                                         page + 1 < nav_page_count(panel.targets.bookmarks.len(), NAV_PAGE_ROWS),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.nav_page_click("bookmarks", 1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23629,7 +23823,7 @@ impl Render for Shell {
                                             .to_string(),
                                         true,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.a11y_recheck_click();
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23681,7 +23875,7 @@ impl Render for Shell {
                                     issue.navigable,
                                 )
                                 .on_click(cx.listener(
-                                    move |s, _, window, cx| {
+                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.a11y_goto_click(index);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23697,7 +23891,7 @@ impl Render for Shell {
                                     true,
                                 )
                                 .on_click(cx.listener(
-                                    move |s, _, window, cx| {
+                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.a11y_fix_click(index);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23730,7 +23924,7 @@ impl Render for Shell {
                                         "Previous page of findings (PageUp / PageDown)".to_string(),
                                         page > 0,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.nav_page_click("findings", -1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23751,7 +23945,7 @@ impl Render for Shell {
                                         "Next page of findings (PageUp / PageDown)".to_string(),
                                         page + 1 < nav_page_count(state.total(), A11Y_PAGE_ROWS),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.nav_page_click("findings", 1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -23811,7 +24005,7 @@ impl Render for Shell {
                                 "props-title-field",
                                 260.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropTitle;
                                 }
@@ -23829,7 +24023,7 @@ impl Render for Shell {
                                 "props-subject-field",
                                 220.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropSubject;
                                 }
@@ -23852,7 +24046,7 @@ impl Render for Shell {
                                 "props-author-field",
                                 220.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropAuthor;
                                 }
@@ -23870,7 +24064,7 @@ impl Render for Shell {
                                 "props-keywords-field",
                                 260.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropKeywords;
                                 }
@@ -23893,7 +24087,7 @@ impl Render for Shell {
                                 "props-comments-field",
                                 320.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropComments;
                                 }
@@ -23911,7 +24105,7 @@ impl Render for Shell {
                                 "props-category-field",
                                 180.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropCategory;
                                 }
@@ -23934,7 +24128,7 @@ impl Render for Shell {
                                 "props-custom-name-field",
                                 200.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropCustomName;
                                 }
@@ -23950,7 +24144,7 @@ impl Render for Shell {
                                 "props-custom-value-field",
                                 260.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::PropCustomValue;
                                 }
@@ -23966,7 +24160,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.props_custom_set_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23985,7 +24179,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.props_apply_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -23999,7 +24193,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.props_reload_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -24076,7 +24270,7 @@ impl Render for Shell {
                                         prop.is_text(),
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.props_custom_edit_click(index);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -24091,7 +24285,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.props_custom_delete_click(index);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -24122,7 +24316,7 @@ impl Render for Shell {
                                             .to_string(),
                                         page > 0,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.props_custom_page_click(-1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -24148,7 +24342,7 @@ impl Render for Shell {
                                                 PROPS_CUSTOM_PAGE_ROWS,
                                             ),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.props_custom_page_click(1);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -24258,7 +24452,7 @@ impl Render for Shell {
                                                 true,
                                             )
                                             .on_click(cx.listener(
-                                                |s, _, window, cx| {
+                                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.stats_include_click();
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -24274,7 +24468,7 @@ impl Render for Shell {
                                                 true,
                                             )
                                             .on_click(cx.listener(
-                                                |s, _, window, cx| {
+                                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.stats_recount_click();
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -24293,7 +24487,7 @@ impl Render for Shell {
                                         "Try the count again (Enter)".to_string(),
                                         true,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.stats_recount_click();
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -24363,7 +24557,7 @@ impl Render for Shell {
                                             true,
                                         )
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.thesaurus_apply_click(
                                                     word.clone(),
                                                     synonym.clone(),
@@ -24397,7 +24591,7 @@ impl Render for Shell {
                                         .to_string(),
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.thesaurus_recheck_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -24486,7 +24680,7 @@ impl Render for Shell {
                                 row = row.child(
                                     entry(format!("themes-{index}"), label, aria, true)
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.themes_apply_click(name.clone());
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -24538,7 +24732,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_colors_click(name.clone());
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -24597,7 +24791,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_fonts_click(
                                                 heading.clone(),
                                                 body_font.clone(),
@@ -24639,7 +24833,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_style_set_click(
                                                 id.clone(),
                                                 label.clone(),
@@ -24691,7 +24885,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_spacing_click(
                                                 id.clone(),
                                                 shown.clone(),
@@ -24741,7 +24935,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_font_scale_click(
                                                 delta,
                                                 shown.clone(),
@@ -24802,7 +24996,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_color_click(
                                                 None,
                                                 "No Color".to_string(),
@@ -24841,7 +25035,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_color_click(
                                                 Some(rgb),
                                                 shown.clone(),
@@ -24916,7 +25110,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_borders_click(box_);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -25003,7 +25197,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_borders_section_click(box_);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -25112,7 +25306,7 @@ impl Render for Shell {
                                         enabled,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             // A disabled
                                             // side is a
                                             // true no-op,
@@ -25293,7 +25487,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_border_style_section_click(
                                                 shown.clone(),
                                                 shown_label.clone(),
@@ -25366,7 +25560,7 @@ impl Render for Shell {
                                         enabled,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             // A disabled
                                             // width is a
                                             // true no-op:
@@ -25467,7 +25661,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_border_color_section_click(
                                                 None,
                                                 "Automatic".to_string(),
@@ -25512,7 +25706,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_border_color_section_click(
                                                 Some(rgb),
                                                 shown.clone(),
@@ -25608,7 +25802,7 @@ impl Render for Shell {
                                         enabled,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             if enabled {
                                                 s.themes_page_border_distance_section_click(
                                                     pt,
@@ -25788,7 +25982,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_border_style_click(
                                                 shown.clone(),
                                                 shown_label.clone(),
@@ -25861,7 +26055,7 @@ impl Render for Shell {
                                         enabled,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             // A disabled
                                             // width is a
                                             // true no-op
@@ -25962,7 +26156,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_border_color_click(
                                                 None,
                                                 "Automatic".to_string(),
@@ -26006,7 +26200,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_page_border_color_click(
                                                 Some(rgb),
                                                 shown.clone(),
@@ -26097,7 +26291,7 @@ impl Render for Shell {
                                         enabled,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             if enabled {
                                                 s.themes_page_border_distance_click(
                                                     pt,
@@ -26220,7 +26414,7 @@ impl Render for Shell {
                                         enabled,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             // A disabled
                                             // side is a
                                             // true no-op,
@@ -26344,7 +26538,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_watermark_click(Some(
                                                 shown.clone(),
                                             ));
@@ -26370,7 +26564,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_watermark_click(None);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -26438,7 +26632,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_watermark_layout_click(
                                                 diagonal,
                                             );
@@ -26478,7 +26672,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.themes_watermark_color_click(
                                                 rgb,
                                                 shown.clone(),
@@ -26516,7 +26710,7 @@ impl Render for Shell {
                                         .to_string(),
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.themes_reload_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -26579,7 +26773,7 @@ impl Render for Shell {
                                 "template-path-field",
                                 340.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::TemplatePath;
                                 }
@@ -26595,7 +26789,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, _, cx| {
+                            .on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                                 s.template_browse_dialog(cx);
                                 cx.notify();
                             })),
@@ -26608,7 +26802,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.template_attach_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -26622,7 +26816,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.template_list_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -26648,7 +26842,7 @@ impl Render for Shell {
                                 ),
                                 state.is_some(),
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.template_link_click(link_on);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -26669,7 +26863,7 @@ impl Render for Shell {
                                 },
                                 attached.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.template_update_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -26683,7 +26877,7 @@ impl Render for Shell {
                                     .to_string(),
                                 attached.is_some() || link_on,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.template_detach_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -26697,7 +26891,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.templates_reload_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -26761,7 +26955,7 @@ impl Render for Shell {
                                                 true,
                                             )
                                             .on_click(cx.listener(
-                                                move |s, _, window, cx| {
+                                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.template_copy_click(
                                                         listed.clone(),
                                                         row.clone(),
@@ -26793,7 +26987,7 @@ impl Render for Shell {
                                                 page > 0,
                                             )
                                             .on_click(cx.listener(
-                                                |s, _, window, cx| {
+                                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.templates_page_click(true, -1);
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -26823,7 +27017,7 @@ impl Render for Shell {
                                                     ),
                                             )
                                             .on_click(cx.listener(
-                                                |s, _, window, cx| {
+                                                |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.templates_page_click(true, 1);
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -26893,7 +27087,7 @@ impl Render for Shell {
                                         true,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.template_select_click(chosen.clone());
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -26923,7 +27117,7 @@ impl Render for Shell {
                                                 .to_string(),
                                             page > 0,
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.templates_page_click(false, -1);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -26952,7 +27146,7 @@ impl Render for Shell {
                                                     ORGANIZER_PAGE_ROWS,
                                                 ),
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.templates_page_click(false, 1);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -26981,7 +27175,7 @@ impl Render for Shell {
                                 "style-name-field",
                                 220.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::StyleName;
                                 }
@@ -26997,7 +27191,7 @@ impl Render for Shell {
                                     .to_string(),
                                 selected.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.template_rename_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27011,7 +27205,7 @@ impl Render for Shell {
                                     .to_string(),
                                 selected.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.template_delete_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27077,7 +27271,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.blocks_gallery_click(BuildingBlockGallery::QuickParts);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27098,7 +27292,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.blocks_gallery_click(BuildingBlockGallery::AutoText);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27112,7 +27306,7 @@ impl Render for Shell {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.blocks_reload_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27134,7 +27328,7 @@ impl Render for Shell {
                                 "block-name-field",
                                 240.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::BlockName;
                                 }
@@ -27152,7 +27346,7 @@ impl Render for Shell {
                                 ),
                                 has_selection,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.block_save_click(true);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27166,7 +27360,7 @@ impl Render for Shell {
                                     .to_string(),
                                 has_selection,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.block_save_click(false);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27252,7 +27446,7 @@ impl Render for Shell {
                                             true,
                                         )
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.block_insert_click(insert_row.clone());
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -27276,7 +27470,7 @@ impl Render for Shell {
                                             true,
                                         )
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.block_delete_click(delete_row.clone());
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -27310,7 +27504,7 @@ impl Render for Shell {
                                             page > 0,
                                         )
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.blocks_page_click(session, -1);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -27342,7 +27536,7 @@ impl Render for Shell {
                                                 < nav_page_count(rows.len(), BLOCKS_PAGE_ROWS),
                                         )
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.blocks_page_click(session, 1);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -27414,7 +27608,7 @@ LinksMode::AutoCorrect => {
                                         .to_string(),
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.autocorrect_reload_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -27450,7 +27644,7 @@ LinksMode::AutoCorrect => {
                                 format!("Show the AutoCorrect {name} section"),
                                 true,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.autocorrect_section_click(value);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -27526,7 +27720,7 @@ LinksMode::AutoCorrect => {
                                     ),
                                     state.is_some(),
                                 )
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.autocorrect_option_click(option);
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -27556,7 +27750,7 @@ LinksMode::AutoCorrect => {
                                     "autocorrect-from-field",
                                     180.0,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::AcFrom;
                                     }
@@ -27573,7 +27767,7 @@ LinksMode::AutoCorrect => {
                                     "autocorrect-to-field",
                                     240.0,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::AcTo;
                                     }
@@ -27589,7 +27783,7 @@ LinksMode::AutoCorrect => {
                                         .to_string(),
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.autocorrect_entry_add_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -27656,7 +27850,7 @@ LinksMode::AutoCorrect => {
                                             true,
                                         )
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.autocorrect_entry_delete_click(
                                                     delete_row.clone(),
                                                 );
@@ -27684,7 +27878,7 @@ LinksMode::AutoCorrect => {
                                                 .to_string(),
                                             page > 0,
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.autocorrect_page_click("entries", -1);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -27710,7 +27904,7 @@ LinksMode::AutoCorrect => {
                                                     AUTOCORRECT_PAGE_ROWS,
                                                 ),
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.autocorrect_page_click("entries", 1);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -27741,7 +27935,7 @@ LinksMode::AutoCorrect => {
                                     "autocorrect-exception-field",
                                     220.0,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::AcException;
                                     }
@@ -27757,7 +27951,7 @@ LinksMode::AutoCorrect => {
                                         .to_string(),
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.autocorrect_exception_add_click(
                                         AutoCorrectExceptionKind::FirstLetter,
                                     );
@@ -27773,7 +27967,7 @@ LinksMode::AutoCorrect => {
                                         .to_string(),
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.autocorrect_exception_add_click(
                                         AutoCorrectExceptionKind::InitialCaps,
                                     );
@@ -27862,7 +28056,7 @@ LinksMode::AutoCorrect => {
                                             true,
                                         )
                                         .on_click(cx.listener(
-                                            move |s, _, window, cx| {
+                                            move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.autocorrect_exception_delete_click(
                                                     delete_row.clone(),
                                                 );
@@ -27891,7 +28085,7 @@ LinksMode::AutoCorrect => {
                                                 page > 0,
                                             )
                                             .on_click(cx.listener(
-                                                move |s, _, window, cx| {
+                                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.autocorrect_page_click(list_name, -1);
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -27921,7 +28115,7 @@ LinksMode::AutoCorrect => {
                                                     ),
                                             )
                                             .on_click(cx.listener(
-                                                move |s, _, window, cx| {
+                                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.autocorrect_page_click(list_name, 1);
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -27994,7 +28188,7 @@ LinksMode::AutoCorrect => {
                                         .to_string(),
                                     true,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.options_reload_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -28034,7 +28228,7 @@ LinksMode::AutoCorrect => {
                                 format!("Show the {name} options section"),
                                 true,
                             )
-                            .on_click(cx.listener(move |s, _, window, cx| {
+                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.options_section_click(value);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -28114,7 +28308,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                    .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_paper_click(choice);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28141,7 +28335,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                    .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_smoothing_click(choice);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28169,7 +28363,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                    .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_mark_click(mark);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28203,7 +28397,7 @@ LinksMode::AutoCorrect => {
                                     ),
                                     state.is_some(),
                                 )
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.options_units_click(None);
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -28227,7 +28421,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                    .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_units_click(Some(unit));
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28269,7 +28463,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                    .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_region_click(choice.clone());
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28291,7 +28485,7 @@ LinksMode::AutoCorrect => {
                                             "Show the previous page of regions".to_string(),
                                             page > 0,
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.options_region_page_click(-1);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -28313,7 +28507,7 @@ LinksMode::AutoCorrect => {
                                             "Show the next page of regions".to_string(),
                                             last < region_choice_rows(state).len(),
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.options_region_page_click(1);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -28354,7 +28548,7 @@ LinksMode::AutoCorrect => {
                                         format!("Show the tracking {name} page"),
                                         true,
                                     )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                    .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_tracking_page_click(value);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28436,7 +28630,7 @@ LinksMode::AutoCorrect => {
                                                     state.is_some(),
                                                 )
                                                 .on_click(cx.listener(
-                                                    move |s, _, window, cx| {
+                                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                         s.options_markup_colour_click(
                                                             target, colour,
                                                         );
@@ -28473,7 +28667,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_move_from_mark_click(choice);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28504,7 +28698,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_move_to_mark_click(choice);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28549,7 +28743,7 @@ LinksMode::AutoCorrect => {
                                                     state.is_some(),
                                                 )
                                                 .on_click(cx.listener(
-                                                    move |s, _, window, cx| {
+                                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                         s.options_markup_colour_click(
                                                             target, colour,
                                                         );
@@ -28600,7 +28794,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_tracking_click(toggle);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28628,7 +28822,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_tracking_click(toggle);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28673,7 +28867,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_balloons_click(choice);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28703,7 +28897,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_insert_mark_click(choice);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28733,7 +28927,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_delete_mark_click(choice);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28763,7 +28957,7 @@ LinksMode::AutoCorrect => {
                                                 ),
                                                 state.is_some(),
                                             )
-                                            .on_click(cx.listener(move |s, _, window, cx| {
+                                            .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.options_changed_lines_click(choice);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -28843,7 +29037,7 @@ LinksMode::AutoCorrect => {
                                         "options-save-folder-field",
                                         340.0,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         if let Some(panel) = &mut s.links_panel {
                                             panel.field = LinksField::SaveFolder;
                                         }
@@ -28859,7 +29053,7 @@ LinksMode::AutoCorrect => {
                                             .to_string(),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(|s, _, _, cx| {
+                                    .on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                                         s.options_save_folder_browse_dialog(cx);
                                         cx.notify();
                                     })),
@@ -28874,7 +29068,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_save_folder_click();
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28890,7 +29084,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         standing.is_some(),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_save_folder_clear_click();
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28928,7 +29122,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         state.is_some(),
                                     )
-                                    .on_click(cx.listener(move |s, _, window, cx| {
+                                    .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.options_toggle_click(toggle);
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -28980,7 +29174,7 @@ LinksMode::AutoCorrect => {
                                             "options-dictionary-field",
                                             220.0,
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             if let Some(panel) = &mut s.links_panel {
                                                 panel.field = LinksField::DictionaryWord;
                                             }
@@ -28995,7 +29189,7 @@ LinksMode::AutoCorrect => {
                                             "Add the typed word to the custom dictionary — proofing accepts it in every language".to_string(),
                                             state.is_some(),
                                         )
-                                        .on_click(cx.listener(|s, _, window, cx| {
+                                        .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.options_dictionary_add_click();
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -29044,7 +29238,7 @@ LinksMode::AutoCorrect => {
                                                     state.is_some(),
                                                 )
                                                 .on_click(cx.listener(
-                                                    move |s, _, window, cx| {
+                                                    move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                         s.options_dictionary_remove_click(
                                                             &remove_word,
                                                         );
@@ -29073,7 +29267,7 @@ LinksMode::AutoCorrect => {
                                                     "Show the previous page of custom dictionary words".to_string(),
                                                     page > 0,
                                                 )
-                                                .on_click(cx.listener(|s, _, window, cx| {
+                                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.options_dictionary_page_click(-1);
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -29094,7 +29288,7 @@ LinksMode::AutoCorrect => {
                                                     "Show the next page of custom dictionary words".to_string(),
                                                     last < total,
                                                 )
-                                                .on_click(cx.listener(|s, _, window, cx| {
+                                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.options_dictionary_page_click(1);
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -29219,7 +29413,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.macros_section_click(0);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -29240,7 +29434,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.macros_section_click(1);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -29254,7 +29448,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.macros_reload_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -29288,7 +29482,7 @@ LinksMode::AutoCorrect => {
                                         ),
                                         true,
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.macro_record_stop_click();
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -29363,7 +29557,7 @@ LinksMode::AutoCorrect => {
                                                     && recording.is_none(),
                                             )
                                             .on_click(cx.listener(
-                                                move |s, _, window, cx| {
+                                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.macro_run_click(run_row.clone());
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -29381,7 +29575,7 @@ LinksMode::AutoCorrect => {
                                                 true,
                                             )
                                             .on_click(cx.listener(
-                                                move |s, _, window, cx| {
+                                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.macro_delete_click(
                                                         delete_row.clone(),
                                                     );
@@ -29412,7 +29606,7 @@ LinksMode::AutoCorrect => {
                                                     .to_string(),
                                                 page > 0,
                                             )
-                                            .on_click(cx.listener(|s, _, window, cx| {
+                                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.macros_page_click(-1);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -29443,7 +29637,7 @@ LinksMode::AutoCorrect => {
                                                         MACROS_PAGE_ROWS,
                                                     ),
                                             )
-                                            .on_click(cx.listener(|s, _, window, cx| {
+                                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.macros_page_click(1);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -29469,7 +29663,7 @@ LinksMode::AutoCorrect => {
                                     "macro-name-field",
                                     240.0,
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.field = LinksField::MacroName;
                                     }
@@ -29485,7 +29679,7 @@ LinksMode::AutoCorrect => {
                                         .to_string(),
                                     recording.is_none(),
                                 )
-                                .on_click(cx.listener(|s, _, window, cx| {
+                                .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.macro_record_start_click();
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -29513,7 +29707,7 @@ LinksMode::AutoCorrect => {
                                     ),
                                     true,
                                 )
-                                .on_click(cx.listener(move |s, _, window, cx| {
+                                .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.macro_preset_click(preset);
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -29552,7 +29746,7 @@ LinksMode::AutoCorrect => {
                                         "Clear the preset steps".to_string(),
                                         !panel.macro_draft.is_empty(),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.macro_draft_clear_click();
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -29566,7 +29760,7 @@ LinksMode::AutoCorrect => {
                                             .to_string(),
                                         !panel.macro_draft.is_empty(),
                                     )
-                                    .on_click(cx.listener(|s, _, window, cx| {
+                                    .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                         s.macro_define_click();
                                         window.focus(&s.links_focus, cx);
                                         cx.notify();
@@ -29631,7 +29825,7 @@ LinksMode::AutoCorrect => {
                                 "version-label-field",
                                 260.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::VersionLabel;
                                 }
@@ -29647,7 +29841,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.version_save_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -29661,7 +29855,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.compare_reload_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -29715,7 +29909,7 @@ LinksMode::AutoCorrect => {
                                                 true,
                                             )
                                             .on_click(cx.listener(
-                                                move |s, _, window, cx| {
+                                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                     s.version_restore_click(row.clone());
                                                     window.focus(&s.links_focus, cx);
                                                     cx.notify();
@@ -29741,7 +29935,7 @@ LinksMode::AutoCorrect => {
                                                     .to_string(),
                                                 page > 0,
                                             )
-                                            .on_click(cx.listener(|s, _, window, cx| {
+                                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.versions_page_click(-1);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -29770,7 +29964,7 @@ LinksMode::AutoCorrect => {
                                                         VERSIONS_PAGE_ROWS,
                                                     ),
                                             )
-                                            .on_click(cx.listener(|s, _, window, cx| {
+                                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                                 s.versions_page_click(1);
                                                 window.focus(&s.links_focus, cx);
                                                 cx.notify();
@@ -29801,7 +29995,7 @@ LinksMode::AutoCorrect => {
                                 "compare-path-field",
                                 340.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::ComparePath;
                                 }
@@ -29817,7 +30011,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, _, cx| {
+                            .on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                                 s.compare_browse_dialog(cx);
                                 cx.notify();
                             })),
@@ -29830,7 +30024,7 @@ LinksMode::AutoCorrect => {
                                 "compare-author-field",
                                 180.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::CompareAuthor;
                                 }
@@ -29846,7 +30040,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.compare_run_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -29866,7 +30060,7 @@ LinksMode::AutoCorrect => {
                             ),
                             true,
                         )
-                        .on_click(cx.listener(move |s, _, window, cx| {
+                        .on_click(cx.listener(move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                             s.compare_setting_click(setting);
                             window.focus(&s.links_focus, cx);
                             cx.notify();
@@ -29936,7 +30130,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.compare_show_in_click(CompareShowIn::New);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -29957,7 +30151,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.compare_show_in_click(CompareShowIn::Original);
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -30030,7 +30224,7 @@ LinksMode::AutoCorrect => {
                                 !active && !refresh_blocked,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     s.citation_style_click(style);
                                     window.focus(&s.links_focus, cx);
                                     cx.notify();
@@ -30109,7 +30303,7 @@ LinksMode::AutoCorrect => {
                                         !cite_blocked,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.source_cite_click(&cite_tag);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -30124,7 +30318,7 @@ LinksMode::AutoCorrect => {
                                         !duplicate,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.source_edit_click(index);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -30145,7 +30339,7 @@ LinksMode::AutoCorrect => {
                                         !remove_blocked,
                                     )
                                     .on_click(cx.listener(
-                                        move |s, _, window, cx| {
+                                        move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                             s.source_remove_click(&remove_tag);
                                             window.focus(&s.links_focus, cx);
                                             cx.notify();
@@ -30201,7 +30395,7 @@ LinksMode::AutoCorrect => {
                                 true,
                             )
                             .on_click(cx.listener(
-                                move |s, _, window, cx| {
+                                move |s, ev, window, cx| { if modified_control_click(ev) { return; }
                                     if let Some(panel) = &mut s.links_panel {
                                         panel.src_kind = Some(kind);
                                     }
@@ -30225,7 +30419,7 @@ LinksMode::AutoCorrect => {
                                 "sources-author-field",
                                 240.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::SrcAuthor;
                                 }
@@ -30241,7 +30435,7 @@ LinksMode::AutoCorrect => {
                                 "sources-title-field",
                                 240.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::SrcTitle;
                                 }
@@ -30257,7 +30451,7 @@ LinksMode::AutoCorrect => {
                                 "sources-year-field",
                                 80.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::SrcYear;
                                 }
@@ -30273,7 +30467,7 @@ LinksMode::AutoCorrect => {
                                 "sources-publisher-field",
                                 160.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::SrcPublisher;
                                 }
@@ -30289,7 +30483,7 @@ LinksMode::AutoCorrect => {
                                 "sources-journal-field",
                                 160.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::SrcJournal;
                                 }
@@ -30305,7 +30499,7 @@ LinksMode::AutoCorrect => {
                                 "sources-url-field",
                                 200.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::SrcUrl;
                                 }
@@ -30324,7 +30518,7 @@ LinksMode::AutoCorrect => {
                                 "Save this source (Enter)".to_string(),
                                 true,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.source_save_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -30337,7 +30531,7 @@ LinksMode::AutoCorrect => {
                                 "Clear the form for a new source".to_string(),
                                 panel.src_editing.is_some(),
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.source_new_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -30362,7 +30556,7 @@ LinksMode::AutoCorrect => {
                                 "sources-pages-field",
                                 130.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::CitePages;
                                 }
@@ -30378,7 +30572,7 @@ LinksMode::AutoCorrect => {
                                 "sources-bib-title-field",
                                 270.0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 if let Some(panel) = &mut s.links_panel {
                                     panel.field = LinksField::BibTitle;
                                 }
@@ -30393,7 +30587,7 @@ LinksMode::AutoCorrect => {
                                 "Insert a bibliography at the caret".to_string(),
                                 !refresh_blocked,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.bibliography_insert_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -30407,7 +30601,7 @@ LinksMode::AutoCorrect => {
                                     .to_string(),
                                 !refresh_blocked && state.present > 0,
                             )
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.bibliography_update_click();
                                 window.focus(&s.links_focus, cx);
                                 cx.notify();
@@ -30501,13 +30695,13 @@ LinksMode::AutoCorrect => {
                             window.focus(&s.focus, cx);
                         }),
                     )
-                    .child(button("Open").on_click(cx.listener(|s, _, _, cx| s.open_dialog(cx))))
-                    .child(button("Save").on_click(cx.listener(|s, _, _, cx| s.save(cx))))
-                    .child(button("Save As").on_click(cx.listener(|s, _, _, cx| s.save_as_dialog(cx))))
-                    .child(button("Export PDF").on_click(cx.listener(|s, _, _, cx| s.export_pdf_dialog(cx))))
-                    .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
-                    .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
-                    .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
+                    .child(button("Open").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.open_dialog(cx) } })))
+                    .child(button("Save").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.save(cx) } })))
+                    .child(button("Save As").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.save_as_dialog(cx) } })))
+                    .child(button("Export PDF").on_click(cx.listener(|s, ev, _, cx| { if !modified_control_click(ev) { s.export_pdf_dialog(cx) } })))
+                    .child(toggle("B", fmt.bold, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().toggle_bold(); cx.notify(); })))
+                    .child(toggle("I", fmt.italic, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().toggle_italic(); cx.notify(); })))
+                    .child(toggle("U", fmt.underline, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().toggle_underline(); cx.notify(); })))
                     .child(
                         div()
                             .id("FontFamily")
@@ -30535,7 +30729,7 @@ LinksMode::AutoCorrect => {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(format!("{} ▾", font_family_label(&font)))
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.toggle_font_menu(FontMenu::Family, window, cx);
                             })),
                     )
@@ -30566,7 +30760,7 @@ LinksMode::AutoCorrect => {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(format!("{} ▾", east_asian_family_label(&font)))
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.toggle_font_menu(FontMenu::EastAsianFamily, window, cx);
                             })),
                     )
@@ -30597,7 +30791,7 @@ LinksMode::AutoCorrect => {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(format!("{} ▾", font_size_button_label(&font)))
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.toggle_font_menu(FontMenu::Size, window, cx);
                             })),
                     )
@@ -30623,7 +30817,7 @@ LinksMode::AutoCorrect => {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child("A−")
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 let result = s.doc.borrow_mut().shrink_font();
                                 s.apply_font(result, false);
                                 window.focus(&s.focus, cx);
@@ -30652,7 +30846,7 @@ LinksMode::AutoCorrect => {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child("A+")
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 let result = s.doc.borrow_mut().grow_font();
                                 s.apply_font(result, false);
                                 window.focus(&s.focus, cx);
@@ -30700,151 +30894,151 @@ LinksMode::AutoCorrect => {
                                     ),
                             )
                             .child("▾")
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.toggle_font_menu(FontMenu::Color, window, cx);
                             })),
                     )
-                    .child(toggle("Left", align == Alignment::Left, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Left); cx.notify(); })))
-                    .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Center); cx.notify(); })))
-                    .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Right); cx.notify(); })))
-                    .child(toggle("Justify", align == Alignment::Justify, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_alignment(Alignment::Justify); cx.notify(); })))
-                    .child(toggle("Normal", para_style == ParaStyle::Normal, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Normal); cx.notify(); })))
-                    .child(toggle("H1", para_style == ParaStyle::Heading1, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading1); cx.notify(); })))
-                    .child(toggle("H2", para_style == ParaStyle::Heading2, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading2); cx.notify(); })))
-                    .child(toggle("H3", para_style == ParaStyle::Heading3, true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading3); cx.notify(); })))
-                    .child(toggle("Bullets", list_kind == Some(ListKind::Bullet), true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_list(ListKind::Bullet); cx.notify(); })))
-                    .child(toggle("Numbered", list_kind == Some(ListKind::Numbered), true).on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().toggle_list(ListKind::Numbered); cx.notify(); })))
-                    .child(button("Indent").on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().indent(); cx.notify(); })))
-                    .child(button("Outdent").on_click(cx.listener(|s, _, _, cx| { let _ = s.doc.borrow_mut().outdent(); cx.notify(); })))
-                    .child(toggle("Table", self.table_menu, true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Left", align == Alignment::Left, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_alignment(Alignment::Left); cx.notify(); })))
+                    .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_alignment(Alignment::Center); cx.notify(); })))
+                    .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_alignment(Alignment::Right); cx.notify(); })))
+                    .child(toggle("Justify", align == Alignment::Justify, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_alignment(Alignment::Justify); cx.notify(); })))
+                    .child(toggle("Normal", para_style == ParaStyle::Normal, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Normal); cx.notify(); })))
+                    .child(toggle("H1", para_style == ParaStyle::Heading1, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading1); cx.notify(); })))
+                    .child(toggle("H2", para_style == ParaStyle::Heading2, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading2); cx.notify(); })))
+                    .child(toggle("H3", para_style == ParaStyle::Heading3, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().set_para_style(ParaStyle::Heading3); cx.notify(); })))
+                    .child(toggle("Bullets", list_kind == Some(ListKind::Bullet), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().toggle_list(ListKind::Bullet); cx.notify(); })))
+                    .child(toggle("Numbered", list_kind == Some(ListKind::Numbered), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().toggle_list(ListKind::Numbered); cx.notify(); })))
+                    .child(button("Indent").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().indent(); cx.notify(); })))
+                    .child(button("Outdent").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let _ = s.doc.borrow_mut().outdent(); cx.notify(); })))
+                    .child(toggle("Table", self.table_menu, true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_table_menu(window, cx);
                     })))
-                    .child(button("Image").on_click(cx.listener(|s, _, _, cx| {
+                    .child(button("Image").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         s.insert_image_dialog(cx);
                     })))
-                    .child(toggle("Picture", self.picture_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Picture", self.picture_panel.is_some(), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_picture_panel(window, cx);
                     })))
-                    .child(toggle("Header", hf_kind == Some(HeaderFooterKind::Header), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Header", hf_kind == Some(HeaderFooterKind::Header), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.edit_header_footer_click(HeaderFooterKind::Header, window, cx);
                     })))
-                    .child(toggle("Footer", hf_kind == Some(HeaderFooterKind::Footer), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Footer", hf_kind == Some(HeaderFooterKind::Footer), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.edit_header_footer_click(HeaderFooterKind::Footer, window, cx);
                     })))
-                    .child(toggle("Close H/F", false, hf_kind.is_some()).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Close H/F", false, hf_kind.is_some()).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         if s.doc.borrow().header_footer_kind().is_some() {
                             s.close_header_footer_click(window, cx);
                         }
                     })))
-                    .child(toggle("Page setup", self.page_setup_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Page setup", self.page_setup_panel.is_some(), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_page_setup_panel(window, cx);
                     })))
-                    .child(button("Footnote").on_click(cx.listener(|s, _, window, cx| {
+                    .child(button("Footnote").on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.insert_note_click(NoteKind::Footnote, window, cx);
                     })))
-                    .child(button("Endnote").on_click(cx.listener(|s, _, window, cx| {
+                    .child(button("Endnote").on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.insert_note_click(NoteKind::Endnote, window, cx);
                     })))
-                    .child(toggle("Back to body", false, note_kind.is_some()).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Back to body", false, note_kind.is_some()).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         if s.doc.borrow().note_kind_at_caret().is_some() {
                             s.return_to_body_click(window, cx);
                         }
                     })))
-                    .child(toggle("Comments", self.comments_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Comments", self.comments_panel.is_some(), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_comments_panel(window, cx);
                     })))
-                    .child(toggle("Track changes", track_enabled, true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Track changes", track_enabled, true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_track_changes_click(window, cx);
                     })))
-                    .child(toggle("Changes", self.changes_panel.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Changes", self.changes_panel.is_some(), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_changes_panel(window, cx);
                     })))
-                    .child(toggle("Link", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Link), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Link", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Link), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Link, window, cx);
                     })))
-                    .child(toggle("Bookmark", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Bookmark), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Bookmark", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Bookmark), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Bookmark, window, cx);
                     })))
-                    .child(toggle("TOC", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Toc), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("TOC", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Toc), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Toc, window, cx);
                     })))
-                    .child(toggle("Caption", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Caption), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Caption", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Caption), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Caption, window, cx);
                     })))
-                    .child(toggle("Cross-ref", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Xref), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Cross-ref", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Xref), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Xref, window, cx);
                     })))
-                    .child(toggle("Figures", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Figures), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Figures", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Figures), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Figures, window, cx);
                     })))
-                    .child(toggle("Index", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Index), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Index", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Index), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Index, window, cx);
                     })))
-                    .child(toggle("Sources", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Sources), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Sources", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Sources), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Sources, window, cx);
                     })))
-                    .child(toggle("Authorities", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Authorities), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Authorities", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Authorities), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Authorities, window, cx);
                     })))
-                    .child(toggle("Equation", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Equations), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Equation", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Equations), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Equations, window, cx);
                     })))
-                    .child(toggle("Merge", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::MailMerge), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Merge", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::MailMerge), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::MailMerge, window, cx);
                     })))
-                    .child(toggle("Print", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Print), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Print", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Print), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Print, window, cx);
                     })))
-                    .child(toggle("Fields", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Fields), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Fields", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Fields), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Fields, window, cx);
                     })))
-                    .child(toggle("Forms", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Forms), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Forms", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Forms), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Forms, window, cx);
                     })))
-                    .child(toggle("Navigate", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Navigate), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Navigate", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Navigate), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Navigate, window, cx);
                     })))
-                    .child(toggle("Properties", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Properties), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Properties", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Properties), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Properties, window, cx);
                     })))
-                    .child(toggle("Statistics", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Statistics), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Statistics", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Statistics), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Statistics, window, cx);
                     })))
-                    .child(toggle("Compare", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Compare), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Compare", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Compare), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Compare, window, cx);
                     })))
-                    .child(toggle("Thesaurus", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Thesaurus), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Thesaurus", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Thesaurus), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Thesaurus, window, cx);
                     })))
-                    .child(toggle("Themes", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Themes), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Themes", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Themes), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Themes, window, cx);
                     })))
-                    .child(toggle("Templates", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Templates), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Templates", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Templates), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Templates, window, cx);
                     })))
-                    .child(toggle("Blocks", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Blocks), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Blocks", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Blocks), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Blocks, window, cx);
                     })))
-                    .child(toggle("AutoCorrect", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::AutoCorrect), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("AutoCorrect", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::AutoCorrect), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::AutoCorrect, window, cx);
                     })))
-                    .child(toggle("Macros", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Macros), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Macros", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Macros), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Macros, window, cx);
                     })))
-                    .child(toggle("Options", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Options), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Options", self.links_panel.as_ref().is_some_and(|p| p.mode == LinksMode::Options), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_links_panel(LinksMode::Options, window, cx);
                     })))
-                    .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, _, _, cx| {
+                    .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
                             cx.notify();
                         }
                     })))
-                    .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, _, _, cx| {
+                    .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         if undo_redo_click(&mut s.doc.borrow_mut(), true) {
                             cx.notify();
                         }
                     })))
-                    .child(toggle("Spellcheck", proofing.enabled, true).on_click(cx.listener(|s, _, _, cx| {
+                    .child(toggle("Spellcheck", proofing.enabled, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         // The toolbar toggle is the
                         // same preference the Options
                         // panel sets (batch 44): the
@@ -30900,21 +31094,21 @@ LinksMode::AutoCorrect => {
                             .cursor_pointer()
                             .hover(|s| s.bg(rgb(palette::CONTROL_HOVER_BG)))
                             .child(format!("{} ▾", proofing_language_label(&proofing)))
-                            .on_click(cx.listener(|s, _, window, cx| {
+                            .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 s.toggle_proofing_menu(window, cx);
                             })),
                     )
-                    .child(toggle("Suggestions", self.suggestions_menu, true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Suggestions", self.suggestions_menu, true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_suggestions_menu(window, cx);
                     })))
-                    .child(toggle("Find", self.find_bar.is_some(), true).on_click(cx.listener(|s, _, window, cx| {
+                    .child(toggle("Find", self.find_bar.is_some(), true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         if s.find_bar.is_some() {
                             s.close_find_bar(window, cx);
                         } else {
                             s.open_find_bar(false, window, cx);
                         }
                     })))
-                    .child(button("−").on_click(cx.listener(|s, _, _, cx| {
+                    .child(button("−").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         let current = s.effective_zoom();
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
@@ -30933,7 +31127,7 @@ LinksMode::AutoCorrect => {
                             .text_color(rgb(palette::TEXT))
                             .child(zoom_label.clone()),
                     )
-                    .child(button("+").on_click(cx.listener(|s, _, _, cx| {
+                    .child(button("+").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         let current = s.effective_zoom();
                         s.fit = false;
                         s.zoom = ZOOM_STEPS
@@ -30943,7 +31137,7 @@ LinksMode::AutoCorrect => {
                             .unwrap_or(2.0);
                         cx.notify();
                     })))
-                    .child(button("Fit width").on_click(cx.listener(|s, _, _, cx| {
+                    .child(button("Fit width").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         s.fit = true;
                         cx.notify();
                     })))
@@ -30983,14 +31177,14 @@ LinksMode::AutoCorrect => {
                     .text_color(rgb(palette::ALERT_TEXT))
                     .child(div().w_full().child(pending.warning()))
                     .child(button(pending.confirm_label()).on_click(cx.listener(
-                        |s, _, window, cx| {
+                        |s, ev, window, cx| { if modified_control_click(ev) { return; }
                             s.confirm_pending_lossy();
                             window.focus(&s.focus, cx);
                             cx.notify();
                         },
                     )))
                     .child(button("Cancel lossy write").on_click(cx.listener(
-                        |s, _, window, cx| {
+                        |s, ev, window, cx| { if modified_control_click(ev) { return; }
                             s.cancel_pending_lossy();
                             window.focus(&s.focus, cx);
                             cx.notify();
@@ -31029,7 +31223,7 @@ LinksMode::AutoCorrect => {
                         "Recovery copy found ({}) — recovered content is unsaved until you Save.",
                         recovery.display()
                     ))
-                    .child(button("Recover").on_click(cx.listener(move |s, _, _, cx| {
+                    .child(button("Recover").on_click(cx.listener(move |s, ev, _, cx| { if modified_control_click(ev) { return; }
                         // Recover replaces the active document:
                         // with unsaved edits present, first click
                         // arms confirmation for this exact action,
@@ -31053,7 +31247,7 @@ LinksMode::AutoCorrect => {
                         }
                         cx.notify();
                     })))
-                    .child(button("Discard recovery").on_click(cx.listener(move |s, _, _, cx| {
+                    .child(button("Discard recovery").on_click(cx.listener(move |s, ev, _, cx| { if modified_control_click(ev) { return; }
                         s.discard_candidate(&discard_path);
                         cx.notify();
                     })))
@@ -42548,6 +42742,173 @@ mod tests {
                 "plain Enter edits the document"
             );
         });
+    }
+
+    /// Batch 143: modified clicks on controls
+    /// matched by button alone (declared in batch
+    /// 142). All 433 `on_click` sites ignored the
+    /// ClickEvent, so Ctrl/Alt/Cmd/Shift+click
+    /// toggled, applied, opened, and deleted like
+    /// a plain click. Every site now returns on
+    /// `modified_control_click` (down or up
+    /// modifiers); keyboard/touch activation and
+    /// plain clicks still act.
+    #[test]
+    fn modified_control_click_exact() {
+        let click = |down: gpui::Modifiers, up: gpui::Modifiers| {
+            gpui::ClickEvent::Mouse(gpui::MouseClickEvent {
+                down: MouseDownEvent {
+                    button: MouseButton::Left,
+                    position: point(px(0.0), px(0.0)),
+                    modifiers: down,
+                    click_count: 1,
+                    first_mouse: false,
+                },
+                up: MouseUpEvent {
+                    button: MouseButton::Left,
+                    position: point(px(0.0), px(0.0)),
+                    modifiers: up,
+                    click_count: 1,
+                },
+            })
+        };
+        let plain = gpui::Modifiers::default();
+        assert!(!modified_control_click(&click(plain, plain)));
+        for modifiers in [
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(modified_control_click(&click(modifiers, modifiers)));
+            assert!(
+                modified_control_click(&click(modifiers, plain)),
+                "modified press, plain release still modified"
+            );
+            assert!(
+                modified_control_click(&click(plain, modifiers)),
+                "plain press, modified release still modified"
+            );
+        }
+        assert!(!modified_control_click(&gpui::ClickEvent::Keyboard(
+            gpui::KeyboardClickEvent::default()
+        )));
+        assert!(!modified_control_click(&gpui::ClickEvent::Touch(
+            gpui::TouchClickEvent::default()
+        )));
+    }
+
+    #[gpui::test]
+    fn gpui_dispatch_control_click_exact_modifiers(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("z");
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow_mut().format_state().bold,
+                    shell.page_setup_panel.is_some(),
+                )
+            })
+        };
+        let before = state(cx);
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        for modifiers in [
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ] {
+            cx.simulate_click(bold.center(), modifiers);
+            cx.run_until_parked();
+            assert_eq!(state(cx), before, "modified Bold click toggles nothing");
+        }
+        // Modified press / plain release and the
+        // reverse are modified clicks too.
+        cx.simulate_mouse_down(
+            bold.center(),
+            MouseButton::Left,
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        cx.simulate_mouse_up(bold.center(), MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            before,
+            "Ctrl press, plain release toggles nothing"
+        );
+        cx.simulate_mouse_down(bold.center(), MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(
+            bold.center(),
+            MouseButton::Left,
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            before,
+            "plain press, Shift release toggles nothing"
+        );
+        // Panel-open control likewise.
+        let page_setup = cx
+            .debug_bounds("toolbar-Page setup")
+            .expect("Page setup painted");
+        cx.simulate_click(
+            page_setup.center(),
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "modified Page setup click opens nothing");
+        // Plain clicks still act.
+        cx.simulate_click(bold.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_ne!(state(cx).1, before.1, "plain Bold click still toggles");
+        cx.simulate_click(page_setup.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(state(cx).2, "plain Page setup click still opens");
     }
 
     /// Batch 142: pointer modifiers matched by
