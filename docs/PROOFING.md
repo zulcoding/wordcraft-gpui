@@ -98,6 +98,19 @@ proofing logic is reimplemented in the bridge or shell.
   inserting into the current document/selection
   (Dot PR #35 P3). Undoable, .docx round-trips, and
   the hybrid-raster banner counts it as an image.
+  A picture insert the protected guard refuses asks
+  for that refusal before anything runs (batch 86),
+  so it also leaves the AutoCorrect continuation at
+  the caret standing — the lowercase-`i` reversal
+  behind an auto-capitalised `I ` survives it, and
+  the Backspace after it still restores `i`. The
+  Picture panel's resize (percent and exact width),
+  reset-to-original, and alt-text acts the guard
+  refuses do the same, and a seeded redo stack and
+  pending caret format stand through those refusals
+  untouched, Redo still applying exactly the undone
+  edit and the next typed character keeping its
+  pending style
 - **Screenshot fixture** (batch 18):
   `WC_SHOT=1 WC_DEMO_BATCH18=1` scripts the misspelled
   en-US sentence with a generated BMP picture inserted

@@ -497,3 +497,271 @@ fn header_footer_switch_preserves_page_first_and_default() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Every picture act, refused in a read-only
+/// document (batch 86): each error must name its
+/// own engine command and the protection, so a
+/// refusal learned before anything runs shows the
+/// same reason the guard's own run would. With
+/// `panel` false only the insert runs — the panel
+/// acts need a targeted picture, and at a plain
+/// caret their bridge refusal ("select a picture
+/// first") never reaches the guard, so claiming
+/// them there would pin nothing. A seeded redo
+/// stack is checked after every act, not only at
+/// the end, so no single refusal can clear it
+/// behind the others.
+fn refused_picture_acts(v: &mut DocumentView, bmp: &Path, panel: bool, seeded_redo: bool) {
+    let acts = if panel { 5 } else { 1 };
+    for act in 0..acts {
+        let (command, result) = match act {
+            0 => ("insert.picture", v.insert_image(bmp)),
+            1 => ("picture.size", v.resize_picture_percent(50.0)),
+            2 => ("picture.size", v.resize_picture_width(180.0)),
+            3 => ("picture.size", v.reset_picture_size()),
+            _ => (
+                "picture.altText",
+                v.set_picture_alt("A refused description"),
+            ),
+        };
+        let err = result.unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "{command}: {err}"
+        );
+        if seeded_redo {
+            assert!(v.can_redo(), "refused {command} keeps the seeded redo");
+        }
+    }
+}
+
+#[test]
+fn refused_picture_insert_keeps_autocap_pronoun_continuation() {
+    // Batch 86 (the batch-68 class, beside batch
+    // 84's table structure acts and batch 85's
+    // formatting acts): the AutoCorrect continuation
+    // behind an auto-capitalised `I ` — Backspace
+    // restores the lowercase `i` the user typed — is
+    // engine-private state no snapshot covers. The
+    // picture insert ran straight into the protected
+    // guard, so a refusal that changed nothing ate
+    // the reversal and the Backspace after it left
+    // `I` standing. The guard's refusal is now asked
+    // for at the standing selection before the
+    // insert runs (after the bridge path checks, so
+    // a valid file is what reaches the guard), and
+    // the reversal survives it. The panel acts are
+    // pinned by the seeded-redo and pending-format
+    // cases below: they need a targeted picture,
+    // and a caret with a picture targeted has no
+    // standing `I ` reversal to pin.
+    let dir = std::env::temp_dir().join(format!("wc-pic86-autocap-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bmp = dir.join("gradient.bmp");
+    write_bmp(&bmp);
+
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_picture_acts(&mut v, &bmp, false, false);
+    assert_eq!(v.paragraph_text(), "I Tail", "refusal edits nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusal leaves the caret exact"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+    assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+    assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+    assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+    assert_eq!(v.paint_generation(), paint, "refusal repaints nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusal save-counts nothing");
+    assert_eq!(v.picture_state(), None, "no picture was inserted");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusal"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused picture insert"
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn refused_picture_acts_keep_seeded_redo() {
+    // Batch 86 (the batch-82/83 lesson): the autocap
+    // case above snapshots `can_redo` after fresh
+    // typing, so it stands false throughout — a
+    // refusal that cleared a populated redo stack
+    // would pass it, and it cannot reach the panel
+    // acts at all. Here a picture stands targeted
+    // at the caret, the redo stack is seeded first
+    // (an edit after the picture made and undone,
+    // `can_redo` true), all five refused picture
+    // acts run against it in a read-only document,
+    // and the consumer is Redo itself: it must
+    // still apply exactly the undone edit, whole
+    // body compared against the body captured right
+    // after the original edit, not a substring.
+    let dir = std::env::temp_dir().join(format!("wc-pic86-redo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bmp = dir.join("gradient.bmp");
+    write_bmp(&bmp);
+
+    let mut v = view("Tail");
+    v.insert_image(&bmp).unwrap();
+    let picture = v.picture_state().expect("inserted picture targeted");
+    let unseeded = v.paragraph_text();
+    v.insert_text("Seed ").unwrap();
+    let seeded = v.paragraph_text();
+    assert_ne!(seeded, unseeded, "the seeded edit lands");
+    v.undo().unwrap();
+    assert!(v.can_redo(), "edit undone, redo seeded");
+    assert_eq!(
+        v.paragraph_text(),
+        unseeded,
+        "undo took the seeded edit back, exactly"
+    );
+    assert_eq!(
+        v.picture_state(),
+        Some(picture.clone()),
+        "undo leaves the picture targeted, whole state exact"
+    );
+    let saved = v.save_selection();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_picture_acts(&mut v, &bmp, true, true);
+    assert!(v.can_redo(), "refused picture acts keep the seeded redo");
+    assert_eq!(v.paragraph_text(), unseeded, "refusals edit nothing");
+    assert_eq!(
+        v.picture_state(),
+        Some(picture),
+        "refusals keep the picture's size and alt exact"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Redo still applies exactly the
+    // undone edit, in the body that stood through
+    // the refusals.
+    v.redo().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        seeded,
+        "redo reapplies the seeded edit exactly, whole body, nothing twice"
+    );
+    assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn refused_picture_acts_keep_pending_caret_format() {
+    // Batch 86, the batch-85 Dot P3 lesson applied
+    // up front: the autocap and seeded-redo
+    // fixtures check text and picture state, but a
+    // refusal that cleared pending caret formatting
+    // without touching those would pass them — and
+    // the next typed character would lose its
+    // style. Seed non-default pending formatting at
+    // the caret after a targeted picture, refuse
+    // all five acts read-only, then type: the
+    // inserted run must carry the pending format
+    // exactly, and the text after it keeps its own.
+    let dir = std::env::temp_dir().join(format!("wc-pic86-pending-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let bmp = dir.join("gradient.bmp");
+    write_bmp(&bmp);
+
+    let mut v = view("Tail");
+    let original = v.font_state();
+    v.insert_image(&bmp).unwrap();
+    let picture = v.picture_state().expect("inserted picture targeted");
+    v.toggle_bold().unwrap();
+    v.set_font_family("Georgia").unwrap();
+    v.set_font_size(18.0).unwrap();
+    v.set_font_color(FontColor::Rgb(0xC0_0000)).unwrap();
+    let (format, font, _) = v.toolbar_state();
+    assert!(format.bold && !format.italic && !format.underline);
+    assert_eq!(
+        font,
+        FontState {
+            family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
+            size: Some(18.0),
+            color: Some(FontColor::Rgb(0xC0_0000)),
+        },
+        "pending state seeded at the caret"
+    );
+    let body = v.paragraph_text();
+    let content = v.content_revision();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_picture_acts(&mut v, &bmp, true, false);
+    assert_eq!(v.paragraph_text(), body, "refusals edit nothing");
+    assert_eq!(
+        v.picture_state(),
+        Some(picture),
+        "refusals keep the picture's size and alt exact"
+    );
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    let (format_after, font_after, _) = v.toolbar_state();
+    assert_eq!(format_after, format, "refusals keep pending B/I/U");
+    assert_eq!(font_after, font, "refusals keep pending font state");
+    v.session.doc.settings.protection = None;
+    // The consumer: the next typed character takes
+    // the pending format the refusals stood through.
+    // The picture is one 3-byte object character, so
+    // the typed run is bytes 3..4 and `Tail` 4..8.
+    v.insert_text("X").unwrap();
+    v.set_paragraph_selection_bytes(3, 4);
+    assert_eq!(v.selected_text(), "X", "typed run sits after the picture");
+    let (typed_format, typed_font, _) = v.toolbar_state();
+    assert_eq!(typed_format, format, "typed run keeps pending B/I/U");
+    assert_eq!(typed_font, font, "typed run keeps pending font state");
+    v.set_paragraph_selection_bytes(4, 8);
+    assert_eq!(v.selected_text(), "Tail");
+    assert_eq!(v.font_state(), original, "existing text keeps its format");
+
+    std::fs::remove_dir_all(&dir).ok();
+}

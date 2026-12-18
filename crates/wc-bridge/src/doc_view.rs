@@ -7965,6 +7965,34 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Run one picture command so a refusal changes
+    /// nothing the user can feel (batch 86, the
+    /// batch-68 class, beside batch 84's table
+    /// structure acts and batch 85's formatting
+    /// acts): the guard's refusal is asked for at
+    /// the standing selection before anything runs,
+    /// because running a protected picture insert,
+    /// resize, reset, or alt-text act into the guard
+    /// cleared the AutoCorrect continuation at the
+    /// caret, which no snapshot covers — so the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused
+    /// insert, the Backspace after it still restores
+    /// `i`, and a seeded redo stack and pending
+    /// caret format stand through the panel refusals
+    /// untouched. Bridge validation (path, targeted
+    /// picture, size range, alt length) and the
+    /// no-op checks still refuse or return first,
+    /// before this is reached. A refusal past the
+    /// guard still fails in the engine run as before.
+    fn run_picture(&mut self, command: &str, params: serde_json::Value) -> Result<(), String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        self.run(command, params)?;
+        Ok(())
+    }
+
     /// Insert a picture from a file at the caret (engine
     /// `insert.picture`, batch 18): inline, natural size
     /// at 96 ppi fitted to the text column, replacing
@@ -8004,11 +8032,10 @@ impl DocumentView {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        self.run(
+        self.run_picture(
             "insert.picture",
             serde_json::json!({ "path": path_str, "alt": alt }),
-        )?;
-        Ok(())
+        )
     }
 
     /// The picture the panel may resize / re-describe
@@ -8120,8 +8147,7 @@ impl DocumentView {
         if percent == 100.0 {
             return Ok(());
         }
-        self.run("picture.size", serde_json::json!({ "scale": percent }))?;
-        Ok(())
+        self.run_picture("picture.size", serde_json::json!({ "scale": percent }))
     }
 
     /// Resize the panel picture to `width_pt` points
@@ -8158,8 +8184,7 @@ impl DocumentView {
                 "picture width {width_pt:.1} pt would make its height {height_pt:.1} pt, outside 1–4000 pt"
             ));
         }
-        self.run("picture.size", serde_json::json!({ "width": width_pt }))?;
-        Ok(())
+        self.run_picture("picture.size", serde_json::json!({ "width": width_pt }))
     }
 
     /// Restore the panel picture to its original size
@@ -8173,8 +8198,7 @@ impl DocumentView {
         if self.picture_state().is_none() {
             return Err("select a picture first".into());
         }
-        self.run("picture.size", serde_json::json!({ "original": true }))?;
-        Ok(())
+        self.run_picture("picture.size", serde_json::json!({ "original": true }))
     }
 
     /// Set the panel picture's alt text (engine
@@ -8197,8 +8221,7 @@ impl DocumentView {
         if text == state.alt {
             return Ok(());
         }
-        self.run("picture.altText", serde_json::json!({ "text": text }))?;
-        Ok(())
+        self.run_picture("picture.altText", serde_json::json!({ "text": text }))
     }
 
     /// Which header/footer story the caret is in
