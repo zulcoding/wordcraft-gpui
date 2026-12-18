@@ -42196,6 +42196,16 @@ mod tests {
 
         // --- Page setup panel, focused. ---
         click(cx, "toolbar-Page setup");
+        // A toolbar click's mouse-up refocuses the
+        // document (batch 23); focus the panel to
+        // drive its own handler.
+        let page_setup_focus = view.read_with(cx, |shell, _| shell.page_setup_focus.clone());
+        cx.update(|window, cx| window.focus(&page_setup_focus, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| page_setup_focus.is_focused(window)),
+            "page setup panel holds focus"
+        );
         view.update(cx, |shell, cx| {
             let panel = shell.page_setup_panel.as_mut().expect("page setup open");
             panel.field = PageSetupField::Top;
@@ -42259,6 +42269,13 @@ mod tests {
         });
         cx.run_until_parked();
         click(cx, "toolbar-Picture");
+        let picture_focus = view.read_with(cx, |shell, _| shell.picture_focus.clone());
+        cx.update(|window, cx| window.focus(&picture_focus, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| picture_focus.is_focused(window)),
+            "picture panel holds focus"
+        );
         view.update(cx, |shell, cx| {
             let panel = shell.picture_panel.as_mut().expect("picture open");
             panel.field = PictureField::Alt;
@@ -42309,6 +42326,13 @@ mod tests {
         // Ctrl+Alt+Z/S/E and Alt+Escape must not act
         // by key name; plain Ctrl+Z still undoes. ---
         click(cx, "toolbar-Changes");
+        let changes_focus = view.read_with(cx, |shell, _| shell.changes_focus.clone());
+        cx.update(|window, cx| window.focus(&changes_focus, cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| changes_focus.is_focused(window)),
+            "changes panel holds focus"
+        );
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         cx.run_until_parked();
         for key in ["ctrl-alt-z", "ctrl-alt-s", "ctrl-alt-shift-e", "alt-escape"] {
