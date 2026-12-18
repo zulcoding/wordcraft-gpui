@@ -8260,7 +8260,10 @@ impl Shell {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
-                "backspace" | "delete" | "left" | "right" => {
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.alt => {
                     if let Some(panel) = &mut self.page_setup_panel {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
@@ -8405,7 +8408,10 @@ impl Shell {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
-                "backspace" | "delete" | "left" | "right" => {
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.alt => {
                     if let Some(panel) = &mut self.picture_panel {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
@@ -8961,7 +8967,10 @@ impl Shell {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
-                "backspace" | "delete" | "left" | "right" => {
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.alt => {
                     if let Some(panel) = &mut self.comments_panel {
                         field_word_key(&mut panel.field, &ks.key, extend);
                     }
@@ -15172,7 +15181,10 @@ impl Shell {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                 }
-                "backspace" | "delete" | "left" | "right" => {
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.alt => {
                     if let Some(panel) = &mut self.links_panel
                         && panel.active_field_visible()
                     {
@@ -16114,7 +16126,10 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "backspace" | "delete" | "left" | "right" => {
+                "backspace" | "delete" | "left" | "right"
+                    if ks.modifiers.control
+                        && !ks.modifiers.platform
+                        && !ks.modifiers.alt => {
                     let was_query = self
                         .find_bar
                         .as_ref()
@@ -40203,6 +40218,24 @@ mod tests {
             state: &dyn Fn(&mut gpui::VisualTestContext) -> State,
             held: &dyn Fn(&mut gpui::VisualTestContext, &'static str),
         ) {
+            // Dot PR #148 P2: only plain Ctrl (Shift
+            // may extend) is a word chord. Ctrl+Alt
+            // and platform-only chords, fresh or
+            // held, must leave the draft exact —
+            // they used to enter through the
+            // command-modifier catch-all and delete
+            // a word.
+            cx.simulate_keystrokes("ctrl-alt-backspace");
+            cx.run_until_parked();
+            held(cx, "ctrl-alt-backspace");
+            cx.simulate_keystrokes("cmd-backspace");
+            cx.run_until_parked();
+            held(cx, "cmd-left");
+            assert_eq!(
+                state(cx),
+                ("alpha beta gamma".into(), 16, None, 0),
+                "{name}: rejected modifiers are exact no-ops"
+            );
             cx.simulate_keystrokes("ctrl-left");
             cx.run_until_parked();
             assert_eq!(state(cx).1, 11, "{name}: ctrl-left to word start");
@@ -40264,6 +40297,39 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-f");
         cx.run_until_parked();
+        // Dot PR #148 P3: seed a real match first,
+        // so the word-delete below can only clear
+        // results/highlights if it re-runs search.
+        cx.simulate_keystrokes("s t u d i o");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(bar.query.text, "studio");
+            assert!(bar.status.count > 0, "find: seeded matches");
+            assert!(!shell.doc.borrow().find_match_rects().is_empty());
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(bar.query.text, "", "find: word-delete empties query");
+            assert_eq!(
+                (bar.status.count, bar.status.current, bar.status.total),
+                (0, None, 0),
+                "find: word-delete refresh clears results"
+            );
+            assert!(shell.doc.borrow().find_match_rects().is_empty());
+        });
+        held(cx, "ctrl-backspace");
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(bar.query.text, "");
+            assert_eq!(
+                (bar.status.count, bar.status.current, bar.status.total),
+                (0, None, 0),
+                "find: boundary no-op preserves cleared results"
+            );
+        });
         view.update(cx, |shell, cx| {
             seed(&mut shell.find_bar.as_mut().unwrap().query);
             cx.notify();

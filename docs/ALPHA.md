@@ -192,6 +192,8 @@ limits, no daily-driver claim.
   extends), Ctrl+Backspace/Delete delete a word
   or the selection, held repeats keep acting,
   and at the field boundary they change nothing.
+  Only plain Ctrl is a word chord: Ctrl+Alt and
+  platform-only chords change nothing.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
