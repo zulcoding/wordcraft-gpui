@@ -218,6 +218,81 @@ fn protected_document_refuses_fix_but_still_checks_and_jumps() {
 }
 
 #[test]
+fn refused_fix_keeps_carried_formatting_waiting_at_the_caret() {
+    // Batch 67 (refusal audit): a one-click fix
+    // lands on the finding first — a committed
+    // selection move that drops formatting
+    // Backspace had carried at the caret left
+    // behind — and a protected refusal then
+    // restored only the selection, so a click
+    // that changed nothing silently ate the
+    // waiting style and the next character typed
+    // regular. The refusal now rolls back to
+    // the snapshot taken before the landing,
+    // waiting formatting included; a fix that
+    // runs keeps the landing and the drop.
+    let mut v = fixture();
+    // The plain "Tail" paragraph, clear of the
+    // headings (whose style is bold already) and
+    // of the table the finding stands on.
+    for _ in 0..3 {
+        v.nav("caret.paraDown", false).unwrap();
+    }
+    assert_eq!(v.paragraph_text(), "Tail");
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    assert_eq!(v.paragraph_text(), "Tail");
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "bold waits anchored at the Tail caret"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let text = body_text(&v);
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let state = v.accessibility_state();
+    let index = index_of(&state, "tableHeader");
+    let shown = state.issues[index].clone();
+    assert!(
+        v.fix_accessibility_issue(index, &shown).is_err(),
+        "protected fix refused by the engine guard"
+    );
+    assert!(
+        rules(&v.accessibility_state()).contains(&"tableHeader"),
+        "nothing was fixed behind the refusal"
+    );
+    assert_eq!(body_text(&v), text, "refusal edits nothing");
+    assert_eq!(
+        v.paragraph_text(),
+        "Tail",
+        "refusal leaves the caret where it found it"
+    );
+    assert_eq!(v.paragraph_selection_bytes(), selection);
+    assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+    assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+    assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "the waiting bold survives the refusal"
+    );
+    v.session.doc.settings.protection = None;
+    v.insert_text("X").unwrap();
+    v.nav("caret.left", true).unwrap();
+    assert!(
+        v.format_state().bold,
+        "typed at the Tail caret after the refusal: bold, as carried"
+    );
+    assert_eq!(v.paragraph_text(), "XTail");
+}
+
+#[test]
 fn heading_outline_jump_and_current_heading() {
     let mut v = fixture();
     let targets = v.link_targets();

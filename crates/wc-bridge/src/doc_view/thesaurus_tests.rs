@@ -329,3 +329,61 @@ fn lookup_keeps_carried_formatting_waiting_at_the_caret() {
     );
     assert_eq!(body_text(&v), "a gXood day");
 }
+
+#[test]
+fn refused_synonym_keeps_carried_formatting_waiting_at_the_caret() {
+    // Batch 67 (refusal audit): applying a synonym
+    // selects the word range for the insert, and
+    // the command run drops formatting Backspace
+    // had carried at the caret inside the word
+    // the moment it starts from that selection —
+    // before the protected guard refuses. The
+    // refusal restored only the selection, so a
+    // click that changed nothing silently ate
+    // the waiting style and the next character
+    // typed regular. The refusal now rolls back
+    // to the snapshot taken before the word was
+    // selected, waiting formatting included.
+    let mut v = view("a good day");
+    caret_in(&mut v, 2);
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    assert_eq!(body_text(&v), "a good day");
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "bold waits anchored inside the word"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.apply_synonym("good", "fine").unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert_eq!(body_text(&v), "a good day", "refusal edits nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusal leaves the caret where it found it"
+    );
+    assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+    assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+    assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "the waiting bold survives the refusal"
+    );
+    v.session.doc.settings.protection = None;
+    v.insert_text("X").unwrap();
+    v.nav("caret.left", true).unwrap();
+    assert!(
+        v.format_state().bold,
+        "typed inside the word after the refusal: bold, as carried"
+    );
+    assert_eq!(body_text(&v), "a gXood day");
+}
