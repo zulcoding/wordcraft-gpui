@@ -133,9 +133,11 @@ of dressing a content control up as one.
   and a refused form act — setting entries at
   its list caret included — keeps a seeded redo
   stack standing, so Redo afterwards still
-  applies exactly the undone edit
+  applies exactly the undone edit, checked
+  against the full body and the whole control
+  captured right after the original edit
   (`refused_form_acts_keep_seeded_redo`,
-  batch 82).
+  batches 82–83).
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH32=1` scripts a small form (name
   filled, agree ticked, size chosen), Design Mode

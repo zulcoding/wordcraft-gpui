@@ -605,6 +605,13 @@ fn refused_form_acts_keep_seeded_redo() {
     // its bridge kind check, so the drop-down
     // case beside it carries that act (and a
     // right-kind choose) with its own seeded redo.
+    // Batch 83 (Dot PR #99 P3): Redo is checked
+    // against the full body and the whole control
+    // captured right after the original edit, not
+    // a substring — a corrupt redo inserting
+    // `Seed` twice in one transaction would still
+    // contain `Seed Tail` / `Seed Size:` and leave
+    // no redo entry behind.
     let mut v = view("Tail");
     v.set_paragraph_selection_bytes(0, 4);
     let control = v
@@ -612,18 +619,26 @@ fn refused_form_acts_keep_seeded_redo() {
         .unwrap();
     assert_eq!(control.kind, FormControlKind::RichText);
     v.nav("caret.docStart", false).unwrap();
+    let unseeded_body = body_text(&v);
     v.insert_text("Seed ").unwrap();
     assert!(
         body_text(&v).contains("Seed Tail"),
         "the seeded edit lands: {:?}",
         body_text(&v)
     );
+    let seeded_body = body_text(&v);
+    v.nav("caret.docStart", false).unwrap();
+    let seeded_control = v
+        .forms_state()
+        .at_caret
+        .expect("in the control after the seeded edit");
+    assert_eq!(seeded_control.kind, FormControlKind::RichText);
     v.undo().unwrap();
     assert!(v.can_redo(), "edit undone, redo seeded");
-    assert!(
-        !body_text(&v).contains("Seed"),
-        "undo took the seeded edit back: {:?}",
-        body_text(&v)
+    assert_eq!(
+        body_text(&v),
+        unseeded_body,
+        "undo took the seeded edit back, exactly"
     );
     v.nav("caret.docStart", false).unwrap();
     assert_eq!(
@@ -703,13 +718,19 @@ fn refused_form_acts_keep_seeded_redo() {
     // undone edit, inside the control that stood
     // through the refusals.
     v.redo().unwrap();
-    assert!(
-        body_text(&v).contains("Seed Tail"),
-        "the seeded redo survives the refused form acts: {:?}",
-        body_text(&v)
+    assert_eq!(
+        body_text(&v),
+        seeded_body,
+        "redo reapplies the seeded edit exactly, whole body, nothing twice"
     );
     assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
     assert_eq!(v.forms_state().body_controls, 1, "the control still stands");
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(
+        v.forms_state().at_caret.expect("back in the control"),
+        seeded_control,
+        "the rich-text contents after Redo stand exactly as first edited"
+    );
 
     // Setting entries at its own list caret, with
     // a right-kind choose beside it: same seeded
@@ -728,18 +749,27 @@ fn refused_form_acts_keep_seeded_redo() {
         .unwrap();
     assert_eq!(control.kind, FormControlKind::DropDown);
     v.nav("caret.docStart", false).unwrap();
+    let unseeded_body = body_text(&v);
     v.insert_text("Seed ").unwrap();
     assert!(
         body_text(&v).contains("Seed Size:"),
         "the seeded edit lands: {:?}",
         body_text(&v)
     );
+    let seeded_body = body_text(&v);
+    v.nav("caret.docEnd", false).unwrap();
+    v.nav("caret.left", false).unwrap();
+    let seeded_control = v
+        .forms_state()
+        .at_caret
+        .expect("in the list after the seeded edit");
+    assert_eq!(seeded_control.kind, FormControlKind::DropDown);
     v.undo().unwrap();
     assert!(v.can_redo(), "edit undone, redo seeded");
-    assert!(
-        !body_text(&v).contains("Seed"),
-        "undo took the seeded edit back: {:?}",
-        body_text(&v)
+    assert_eq!(
+        body_text(&v),
+        unseeded_body,
+        "undo took the seeded edit back, exactly"
     );
     v.nav("caret.docEnd", false).unwrap();
     v.nav("caret.left", false).unwrap();
@@ -830,24 +860,20 @@ fn refused_form_acts_keep_seeded_redo() {
     v.session.also_selected.clear();
     v.session.doc.settings.protection = None;
     v.redo().unwrap();
-    assert!(
-        body_text(&v).contains("Seed Size:"),
-        "the seeded redo survives the refused form acts: {:?}",
-        body_text(&v)
+    assert_eq!(
+        body_text(&v),
+        seeded_body,
+        "redo reapplies the seeded edit exactly, whole body, nothing twice"
     );
     assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
     assert_eq!(v.forms_state().body_controls, 1, "the list still stands");
     v.nav("caret.docEnd", false).unwrap();
     v.nav("caret.left", false).unwrap();
-    let control = v.forms_state().at_caret.expect("back in the list");
     assert_eq!(
-        control
-            .items
-            .iter()
-            .map(|item| item.display.as_str())
-            .collect::<Vec<_>>(),
-        ["S", "M"],
-        "redo reapplies the seeded edit, not the refused entries"
+        v.forms_state().at_caret.expect("back in the list"),
+        seeded_control,
+        "redo reapplies the seeded edit, not the refused entries: \
+         the whole list stands exactly as first edited"
     );
 }
 
