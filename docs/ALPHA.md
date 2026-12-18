@@ -177,7 +177,8 @@ limits, no daily-driver claim.
   document or moving its selection. Links-panel
   prose fields join pasted lines the same way
   (batch 127): link display text, caption text,
-  source/property prose, and the AutoCorrect With
+  index entries, authorities citations (batch
+  128), source/property prose, and the AutoCorrect With
   phrase keep every line with one space per break,
   while single-value fields (address, name, print
   range, AutoCorrect Replace — a single token)
