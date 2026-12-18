@@ -94,7 +94,9 @@ engine's.
   next Enter re-reads first and applies only with
   its target standing, and only a read proving the
   target gone resets it to Add (that Enter stops;
-  a second explicit Enter adds it as new); unknown
+  a second explicit Enter adds it as new, and a held
+  Enter's key-repeat never counts as that second
+  submit — batch 98, Dot PR #115 P3); unknown
   ids refuse before
   any command (the engine would checkpoint a no-op
   delete); editing to

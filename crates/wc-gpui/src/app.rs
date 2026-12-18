@@ -8377,6 +8377,18 @@ impl Shell {
     /// edit, per the field mode. Success clears the
     /// field back to Add; the list re-pins.
     fn comment_field_apply(&mut self) {
+        self.comment_field_apply_with_read(None);
+    }
+
+    /// [`Self::comment_field_apply`] with the blocked
+    /// draft's re-read as it came back (batch 98, Dot
+    /// PR #115 P3): `None` reads the list from the
+    /// document, as Enter and the apply button do; a
+    /// read handed in is judged exactly, like
+    /// `CommentsPanel::recapture`, so the still-
+    /// unavailable and target-gone outcomes are driven
+    /// through Apply itself, never around it.
+    fn comment_field_apply_with_read(&mut self, read: Option<Result<Vec<CommentEntry>, String>>) {
         if !self.comments_pin_current() {
             return;
         }
@@ -8395,7 +8407,10 @@ impl Shell {
         });
         if blocked {
             if let Some(panel) = &mut self.comments_panel {
-                panel.refresh(&mut self.doc.borrow_mut(), true);
+                match read {
+                    Some(read) => panel.recapture(&self.doc.borrow(), true, read),
+                    None => panel.refresh(&mut self.doc.borrow_mut(), true),
+                }
             }
             let panel = self.comments_panel.as_ref().expect("panel open");
             if let Some(reason) = &panel.unavailable {
@@ -8403,7 +8418,8 @@ impl Shell {
                 return;
             }
             if panel.mode == CommentFieldMode::Add {
-                self.status = "That comment may have been deleted — draft                                kept as a new comment; Enter again to add it"
+                self.status = "That comment may have been deleted — draft kept as a \
+                               new comment; Enter again to add it"
                     .into();
                 return;
             }
@@ -8642,7 +8658,17 @@ impl Shell {
                 return;
             }
             "enter" => {
-                self.comment_field_apply();
+                // A held Enter's repeats are not new
+                // deliberate submits (batch 98, Dot
+                // PR #115 P3): the press that learns a
+                // blocked draft's target is gone stops
+                // with the draft kept as Add, and its
+                // key-repeat must not count as the
+                // second, explicit Enter that adds it
+                // as a new root.
+                if !ev.is_held {
+                    self.comment_field_apply();
+                }
                 cx.notify();
                 return;
             }
@@ -35963,6 +35989,196 @@ mod tests {
             assert_eq!(panel.mode, CommentFieldMode::Add);
             assert_eq!(panel.field.text, "edit draft", "draft text kept");
             cx.notify();
+        });
+    }
+
+    /// Batch 98 (Dot PR #115 P3): the blocked-draft
+    /// outcomes batch 97 only recaptured are driven
+    /// through Apply itself — a second unavailable
+    /// read keeps draft, intent, revision, and the
+    /// exact comment inventory; a read proving the
+    /// target gone stops that Apply with the draft
+    /// kept as Add and adds no root; a held Enter's
+    /// repeat is not the second deliberate submit,
+    /// only a fresh Enter adds the draft as new.
+    #[gpui::test]
+    fn gpui_dispatch_blocked_draft_apply_missing_target_and_second_unavailable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        cx.simulate_keystrokes("root space comment");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 1, "{comments:?}");
+        let id = comments[0].id;
+        click(cx, &format!("comment-reply-{id}"));
+        cx.simulate_keystrokes("standing space reply");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let inventory = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(inventory.len(), 2, "{inventory:?}");
+        assert_eq!(inventory[1].parent, Some(id));
+
+        // Arm a Reply draft and block it on an
+        // unavailable refresh, as batch 97 does.
+        click(cx, &format!("comment-reply-{id}"));
+        cx.simulate_keystrokes("draft space reply");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("panel open");
+            panel.recapture(
+                &shell.doc.borrow(),
+                true,
+                Err("engine comment list was malformed".to_string()),
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Apply re-reads and the list is still
+        // unavailable: draft and intent stand blocked,
+        // exact status, nothing mutates.
+        view.update(cx, |shell, cx| {
+            shell.comment_field_apply_with_read(Some(Err("engine refused again".to_string())));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("panel open");
+            assert_eq!(panel.mode, CommentFieldMode::Reply(id), "intent kept");
+            assert_eq!(panel.field.text, "draft reply", "draft kept");
+            assert_eq!(
+                panel.unavailable.as_deref(),
+                Some("engine refused again"),
+                "second unavailable reason stands"
+            );
+            assert_eq!(
+                shell.status,
+                "Comment list unavailable: engine refused again — draft kept"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "second unavailable Apply bumps nothing"
+            );
+        });
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap()),
+            inventory,
+            "second unavailable Apply changes no comment"
+        );
+
+        // Apply re-reads a list that stands without
+        // the target (the reply row still read): that
+        // Apply stops, draft kept as Add, no root
+        // added by the keystroke that learned it.
+        view.update(cx, |shell, cx| {
+            shell.comment_field_apply_with_read(Some(Ok(vec![inventory[1].clone()])));
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("panel open");
+            assert_eq!(panel.mode, CommentFieldMode::Add, "target gone resets");
+            assert_eq!(panel.field.text, "draft reply", "draft kept");
+            assert_eq!(panel.unavailable, None, "list was read");
+            assert_eq!(
+                panel.entries,
+                vec![inventory[1].clone()],
+                "panel shows the list as read"
+            );
+            assert_eq!(
+                shell.status,
+                "That comment may have been deleted — draft kept as a new \
+                 comment; Enter again to add it"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "missing-target Apply bumps nothing"
+            );
+        });
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap()),
+            inventory,
+            "missing-target Apply adds no new root"
+        );
+
+        // A held Enter repeat is not the second
+        // deliberate submit.
+        click(cx, "comment-field");
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("panel open");
+            assert_eq!(panel.mode, CommentFieldMode::Add);
+            assert_eq!(panel.field.text, "draft reply", "held Enter keeps draft");
+            assert_eq!(
+                shell.status,
+                "That comment may have been deleted — draft kept as a new \
+                 comment; Enter again to add it",
+                "held Enter is not a submit"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "held Enter bumps nothing"
+            );
+        });
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap()),
+            inventory,
+            "held Enter adds no new root"
+        );
+
+        // A fresh, deliberate Enter adds the kept
+        // draft as a new root.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 3, "{comments:?}");
+        assert_eq!(
+            comments.iter().filter(|c| c.parent.is_none()).count(),
+            2,
+            "deliberate Enter adds one new root: {comments:?}"
+        );
+        let added = comments
+            .iter()
+            .find(|c| c.text == "draft reply")
+            .expect("kept draft added");
+        assert_eq!(added.parent, None, "kept draft is a root: {comments:?}");
+        assert!(
+            inventory.iter().all(|c| comments.contains(c)),
+            "standing comments unchanged: {comments:?}"
+        );
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("panel open");
+            assert_eq!(panel.mode, CommentFieldMode::Add);
+            assert_eq!(panel.field.text, "", "applied draft clears");
+            assert_eq!(shell.status, "Comment added");
         });
     }
 
