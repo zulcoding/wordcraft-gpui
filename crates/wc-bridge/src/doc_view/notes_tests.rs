@@ -789,3 +789,171 @@ fn legacy_mixed_thread_effective_status_one_click_reopen() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn comment_reply_fields_refuse_defaulted_or_dropped_values() {
+    // Batch 96: the panel's rows were read with
+    // defaults — a missing or mistyped `resolved`
+    // read unresolved (flipping the Resolve/Reopen
+    // toggle and opening a resolved thread to
+    // replies and edits), a mistyped `parent` read
+    // as a thread root, any non-null `anchor` read
+    // anchored, empty author/date/text were invented
+    // for mistyped ones, and a row with a bad `id`
+    // was dropped, breaking the ancestor walk
+    // `thread_resolved` is judged on. The engine
+    // always sends every field, so anything else is
+    // a malformed reply: no rows at all, never a
+    // partial or guessed thread.
+    let reply = || {
+        serde_json::json!([
+            {
+                "id": 7, "author": "Rizky", "date": "2026-12-18",
+                "resolved": true, "parent": null, "text": "Root.",
+                "anchor": { "story": "body", "path": [0], "off": 3 },
+            },
+            {
+                "id": 8, "author": "Dot", "date": "2026-12-18",
+                "resolved": false, "parent": 7, "text": "Reply.",
+                "anchor": null,
+            },
+            {
+                "id": 9, "author": "", "date": "",
+                "resolved": false, "parent": 8, "text": "",
+                "anchor": null,
+            },
+        ])
+    };
+
+    // Positive controls first, exact: the full
+    // reply — a legacy mixed thread (resolved root,
+    // unresolved reply and nested reply) reads
+    // thread-resolved on every row, the anchored
+    // root and unanchored replies stand as sent —
+    // and the empty author/date/text the engine
+    // itself sends on the nested row, so the
+    // refusals cannot pass by rejecting everything
+    // or by treating empty as absent. An empty
+    // reply is no comments, exactly.
+    let entries = DocumentView::parse_comments(&reply()).expect("full reply parses");
+    assert_eq!(entries.len(), 3);
+    assert_eq!(entries[0].id, 7);
+    assert_eq!(entries[0].author, "Rizky");
+    assert_eq!(entries[0].date, "2026-12-18");
+    assert!(entries[0].resolved && entries[0].anchored);
+    assert_eq!(entries[0].parent, None);
+    assert_eq!(entries[0].text, "Root.");
+    assert_eq!(entries[1].parent, Some(7));
+    assert!(!entries[1].resolved && !entries[1].anchored);
+    assert_eq!(entries[2].parent, Some(8));
+    assert_eq!(entries[2].author, "");
+    assert_eq!(entries[2].date, "");
+    assert_eq!(entries[2].text, "");
+    assert!(
+        entries.iter().all(|entry| entry.thread_resolved),
+        "mixed thread reads resolved on every row: {entries:?}"
+    );
+    assert_eq!(
+        DocumentView::parse_comments(&serde_json::json!([])),
+        Some(Vec::new()),
+        "an empty reply is no comments"
+    );
+
+    // Each field missing or mistyped refuses the
+    // whole reply, one field at a time off the
+    // valid reply, on the root and on a reply
+    // alike — never a shortened list whose
+    // surviving rows judge a different thread.
+    for seat in [0, 1] {
+        for field in [
+            "id", "author", "date", "resolved", "parent", "text", "anchor",
+        ] {
+            let mut missing = reply();
+            missing[seat].as_object_mut().unwrap().remove(field);
+            assert_eq!(
+                DocumentView::parse_comments(&missing),
+                None,
+                "missing {field} on row {seat} is no reply"
+            );
+        }
+    }
+    for (seat, field, bad) in [
+        // A mistyped `resolved` must not read
+        // unresolved on the root (the toggle flip)
+        // or on a reply.
+        (0, "resolved", serde_json::json!("true")),
+        (0, "resolved", serde_json::json!(1)),
+        (1, "resolved", serde_json::Value::Null),
+        // A mistyped `parent` must not dress a
+        // reply up as a root, nor a root as a reply.
+        (1, "parent", serde_json::json!("7")),
+        (1, "parent", serde_json::json!(true)),
+        (1, "parent", serde_json::json!(7.0)),
+        (1, "parent", serde_json::json!(-7)),
+        (0, "parent", serde_json::json!({ "id": 7 })),
+        // A non-position `anchor` must not read
+        // anchored, and a position-shaped object
+        // that is no `Pos` must not either.
+        (0, "anchor", serde_json::json!("body")),
+        (0, "anchor", serde_json::json!(3)),
+        (0, "anchor", serde_json::json!(true)),
+        (0, "anchor", serde_json::json!({ "story": "body" })),
+        (
+            0,
+            "anchor",
+            serde_json::json!({ "story": "body", "path": [0], "off": "3" }),
+        ),
+        (1, "anchor", serde_json::json!([])),
+        // Text fields refuse non-text, never an
+        // invented empty string.
+        (0, "author", serde_json::Value::Null),
+        (0, "date", serde_json::json!(20261218)),
+        (1, "text", serde_json::json!(["Reply."])),
+        // A bad `id` refuses the reply, never a
+        // dropped row: mistyped, fractional,
+        // negative, and past `u32`.
+        (0, "id", serde_json::json!("7")),
+        (1, "id", serde_json::json!(8.5)),
+        (1, "id", serde_json::json!(-8)),
+        (2, "id", serde_json::json!(u64::from(u32::MAX) + 1)),
+        (2, "parent", serde_json::json!(u64::from(u32::MAX) + 1)),
+    ] {
+        let mut mistyped = reply();
+        mistyped[seat][field] = bad;
+        assert_eq!(
+            DocumentView::parse_comments(&mistyped),
+            None,
+            "{field} mistyped on row {seat} is no reply"
+        );
+    }
+
+    // The reply itself and each row must be the
+    // shapes the engine sends: a bare object, a
+    // null, or a non-object row is no reply.
+    for bad in [
+        serde_json::Value::Null,
+        serde_json::json!({ "id": 7 }),
+        serde_json::json!("comments"),
+        serde_json::json!([null]),
+        serde_json::json!([[7, "Root."]]),
+    ] {
+        assert_eq!(
+            DocumentView::parse_comments(&bad),
+            None,
+            "{bad} is no reply"
+        );
+    }
+    // One malformed row among valid ones poisons
+    // the whole reply in any seat — first, middle,
+    // or last — so no surviving partial thread is
+    // ever judged.
+    for seat in [0, 1, 2] {
+        let mut poisoned = reply();
+        poisoned[seat]["resolved"] = serde_json::json!("yes");
+        assert_eq!(
+            DocumentView::parse_comments(&poisoned),
+            None,
+            "malformed row {seat} poisons the reply"
+        );
+    }
+}

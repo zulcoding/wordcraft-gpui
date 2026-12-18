@@ -67,8 +67,21 @@ engine's.
   the document; Enter applies, Esc closes.
 - **Comment honesty**: empty text refuses before any
   command (an accidental Enter never anchors a blank
-  thread); unknown ids refuse before any command (the
-  engine would checkpoint a no-op delete); editing to
+  thread); the `review.comments` reply is held exact
+  (batch 96) — the engine always sends `id`, `author`,
+  `date`, `resolved`, `parent`, `text`, and `anchor`
+  on every row, so a missing or mistyped one (or a
+  dropped row, which would break the ancestor walk
+  the thread status is judged on) is no comments at
+  all, never a defaulted `resolved` flipping the
+  Resolve/Reopen toggle, a reply dressed as a root,
+  or a non-position anchor claiming Previous/Next
+  can land; empty author/date/text, a root's null
+  parent, and an unanchored row's null anchor stand
+  as sent, and every act then refuses its unknown id
+  before any command runs; unknown ids refuse before
+  any command (the engine would checkpoint a no-op
+  delete); editing to
   the same text is a no-op with no checkpoint;
   resolve/reopen toggles the whole thread judged on
   the effective thread status (the row or any
