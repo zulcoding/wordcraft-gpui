@@ -1,4 +1,4 @@
-# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, and 63)
+# Themes (batches 38, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, and 64)
 
 A themes panel in the GPUI frontend: Word's
 Design › Themes, Colors, Fonts, Style Set,
@@ -713,6 +713,75 @@ stands at the click.
   document setting, one mark for
   every section, so no section
   watermark button stands here.
+- **Page border distance, whole
+  document** (batch 64): 0, 6, 12, 18,
+  24, or 31 pt from the page edge, on
+  every section, the chips in the
+  whole-document style/width/colour
+  row itself. One page setup handed a
+  selection spanning sections would
+  replace every section it touches
+  with the handed one, homogenizing
+  setups that differ, so the act hands
+  each section itself — distance alone
+  moved — to `layout.pageSetup` in
+  turn, the caret re-seated in it and
+  the selection the act found restored
+  exactly, spanning sections or in a
+  header or footer alike. Checked
+  where that distance stands on a
+  visible uniform box on every
+  section; an imported distance
+  outside the list stands in the row's
+  own words and matches no button. A
+  distance act keeps the standing
+  style, width, and recorded colour
+  exactly — an imported compound
+  style, an unoffered width inside
+  the check's 0.25–6 pt, and an
+  imported colour included — and each
+  whole section beside the box
+  exactly, differing margins and page
+  setups included. Where the distance
+  could not move alone on every
+  section — no one uniform visible
+  box (none, per-side, inner, mixed,
+  or a recorded line that paints
+  nothing), a section with no block
+  of its own a page setup could move
+  alone, or a section value the
+  engine check would move beside the
+  distance on any section (a 12 pt
+  width it would clamp to 6, a gutter
+  past its range, a lone custom
+  column width it would clear) — the
+  chips stand disabled with the
+  reason in the row and the act
+  refuses with it before any
+  dispatch, nothing changed on any
+  section, never silently
+  canonicalized and never a first
+  section moved beside a later one
+  refused. The standing distance
+  re-clicked is a no-op keeping redo
+  and the imported box whole; a
+  refusal keeps a seeded redo entry
+  standing and reappliable; the
+  sections move as one undo step,
+  Undo restoring the distance and the
+  selection the act found; and the
+  scene lines stand at the inset on
+  every section's pages (pinned
+  localized, presence at the new
+  inset and absence at the old, on
+  both sections' pages, 0 pt at the
+  page edge and 31 pt at the check's
+  far end included). Whole-document
+  distance survives save to `.docx`
+  and reopen, pinned by test. A
+  style, width, or colour act still
+  lays the box back at 24 pt, as
+  those rows state.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is
@@ -805,6 +874,13 @@ stands at the click.
   open with this section (1 of 1)
   Dashed, 3 pt, Red, and 12 pt
   checked in the section
+  style/width/colour/distance row;
+  `WC_DEMO_BATCH64=1` scripts the page
+  border box dashed at 3 pt in red,
+  12 pt from the page edge, on the
+  whole document, themes panel open
+  with Dashed, 3 pt, Red, and 12 pt
+  checked in the whole-document
   style/width/colour/distance row
   (fixture-only harness, same guards
   as every demo flag).
@@ -832,12 +908,14 @@ stands at the click.
   line, and the offered styles, widths,
   colours (or automatic), and
   distances from the page edge for the
-  caret's section alone — a distance
-  there moves a uniform visible box
-  alone, not a per-side or inner
-  record, and no whole-document
-  distance stands — not a custom
-  colour, and the
+  caret's section alone and for the
+  whole document — a distance moves a
+  uniform visible box alone, not a
+  per-side or inner record, and stands
+  unavailable with its reason where a
+  section value the engine page-setup
+  check would move beside it — not a
+  custom colour, and the
   watermark the
   gallery texts
   or Remove with the layout and four colours
