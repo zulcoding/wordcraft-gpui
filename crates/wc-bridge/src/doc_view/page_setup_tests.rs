@@ -1017,14 +1017,36 @@ fn orientation_preflight_uses_rotated_margin_sum_at_boundary() {
 /// own engine command and the protection, so a
 /// refusal learned before anything runs shows the
 /// same reason the guard's own run would. Every
-/// value differs from the standing Normal /
-/// portrait / one-column setup, so no act can
-/// slip past as a no-op that never reaches the
-/// guard. A seeded redo stack is checked after
-/// every act, not only at the end, so no single
-/// refusal can clear it behind the others.
-fn refused_page_setup_acts(v: &mut DocumentView, seeded_redo: bool) {
-    for act in 0..7 {
+/// value differs from the standing setup in each
+/// fixture that uses this, so no act can slip
+/// past as a no-op that never reaches the guard.
+/// A seeded redo stack is checked after every
+/// act, not only at the end, so no single refusal
+/// can clear it behind the others. Batch 88 (Dot
+/// PR #105 P3): the whole `PageSetupState` —
+/// page, margins, gutter, mirror, columns,
+/// space, separator, stored widths, section
+/// position — and every section's raw page and
+/// column geometry stand exact after each act,
+/// not merely the preset classification and an
+/// approximate spacing at the end, so a refusal
+/// shifting a margin a quarter point, moving
+/// the gutter, or rewriting a stored width
+/// fails here instead of passing.
+fn refused_page_setup_acts(v: &mut DocumentView, seeded_redo: bool, acts: &[usize]) {
+    let state = v.page_setup_state();
+    let sections = (
+        page_of(v),
+        columns_of(v),
+        v.session
+            .doc
+            .sections()
+            .iter()
+            .map(|(_, s)| s.gutter)
+            .collect::<Vec<_>>(),
+        v.session.doc.settings.mirror_margins,
+    );
+    for &act in acts {
         let (command, result) = match act {
             0 => ("layout.margins", v.set_margin_preset(MarginPreset::Narrow)),
             1 => ("layout.margins", v.set_margins(36.0, 36.0, 36.0, 36.0)),
@@ -1039,14 +1061,30 @@ fn refused_page_setup_acts(v: &mut DocumentView, seeded_redo: bool) {
             err.contains(command) && err.contains("protected"),
             "{command}: {err}"
         );
+        assert_eq!(
+            v.page_setup_state(),
+            state,
+            "refused {command} keeps the whole PageSetupState exact"
+        );
+        assert_eq!(
+            (
+                page_of(v),
+                columns_of(v),
+                v.session
+                    .doc
+                    .sections()
+                    .iter()
+                    .map(|(_, s)| s.gutter)
+                    .collect::<Vec<_>>(),
+                v.session.doc.settings.mirror_margins,
+            ),
+            sections,
+            "refused {command} keeps every section's geometry exact"
+        );
         if seeded_redo {
             assert!(v.can_redo(), "refused {command} keeps the seeded redo");
         }
     }
-    let state = v.page_setup_state();
-    assert_eq!(state.margin_preset(), Some(MarginPreset::Normal));
-    assert!(!state.landscape && state.columns == 1);
-    assert!(approx(state.column_space_pt, 36.0) && !state.column_separator);
 }
 
 #[test]
@@ -1086,7 +1124,7 @@ fn refused_page_setup_acts_keep_autocap_pronoun_continuation() {
     let edits = v.edits_since_save();
     v.session.also_selected = vec![Pos::body(0, 0)];
     v.session.doc.settings.protection = Some("readOnly".into());
-    refused_page_setup_acts(&mut v, false);
+    refused_page_setup_acts(&mut v, false, &[0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(v.paragraph_text(), "I Tail", "refusals edit nothing");
     assert_eq!(
         v.paragraph_selection_bytes(),
@@ -1152,7 +1190,7 @@ fn refused_page_setup_acts_keep_seeded_redo() {
     let edits = v.edits_since_save();
     v.session.also_selected = vec![Pos::body(0, 0)];
     v.session.doc.settings.protection = Some("readOnly".into());
-    refused_page_setup_acts(&mut v, true);
+    refused_page_setup_acts(&mut v, true, &[0, 1, 2, 3, 4, 5, 6]);
     assert!(v.can_redo(), "refused page-setup acts keep the seeded redo");
     assert_eq!(v.paragraph_text(), unseeded, "refusals edit nothing");
     assert_eq!(v.save_selection(), saved, "saved selection stays exact");
@@ -1216,7 +1254,7 @@ fn refused_page_setup_acts_keep_pending_caret_format() {
     let body = v.paragraph_text();
     let content = v.content_revision();
     v.session.doc.settings.protection = Some("readOnly".into());
-    refused_page_setup_acts(&mut v, false);
+    refused_page_setup_acts(&mut v, false, &[0, 1, 2, 3, 4, 5, 6]);
     assert_eq!(v.paragraph_text(), body, "refusals edit nothing");
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
     let (format_after, font_after, _) = v.toolbar_state();
@@ -1235,4 +1273,192 @@ fn refused_page_setup_acts_keep_pending_caret_format() {
     v.set_paragraph_selection_bytes(1, 5);
     assert_eq!(v.selected_text(), "Tail");
     assert_eq!(v.font_state(), original, "existing text keeps its format");
+}
+
+#[test]
+fn refused_page_setup_acts_keep_exact_distinguishable_geometry() {
+    // Batch 88 (Dot PR #105 P3): the batch-87
+    // oracle read back only the margin-preset
+    // classification, orientation, column count,
+    // approximate space, and separator once at the
+    // end — a refusal shifting a margin a quarter
+    // point, moving the gutter, or rewriting a
+    // stored column width would have passed it.
+    // Here the caret stands in a second section
+    // whose geometry is distinguishable in every
+    // field (fractional margins, a gutter, mirror
+    // margins, custom stored widths), the first
+    // section carries different geometry again,
+    // and the whole `PageSetupState` plus every
+    // section's raw geometry stand exact after
+    // each refusal (the helper above). The
+    // expected state is written out in full, so a
+    // reader that consistently misreports a field
+    // fails too, not only a refusal that moves
+    // one. Every act value differs from the
+    // standing setup and fits it, so each refusal
+    // is the guard's, never a no-op or a fit
+    // refusal in the bridge.
+    let mut v = two_sections();
+    let end = v.session.doc.sections()[0].0;
+    let section = v.session.doc.section_mut(end);
+    section.landscape = true;
+    section.page_w = 792.0;
+    section.page_h = 612.0;
+    section.margin_top = 40.25;
+    section.margin_bottom = 41.5;
+    section.margin_left = 42.75;
+    section.margin_right = 43.25;
+    section.gutter = 6.25;
+    section.columns.count = 2;
+    section.columns.space = 19.25;
+    section.columns.separator = true;
+    section.columns.widths = vec![(150.25, 19.25), (200.5, 0.0)];
+    let end = v.session.doc.sections()[1].0;
+    let section = v.session.doc.section_mut(end);
+    section.margin_top = 54.25;
+    section.margin_bottom = 55.5;
+    section.margin_left = 56.75;
+    section.margin_right = 57.25;
+    section.gutter = 12.5;
+    section.columns.count = 3;
+    section.columns.space = 24.5;
+    section.columns.separator = false;
+    section.columns.widths = vec![(120.25, 24.5), (130.5, 24.5), (140.75, 0.0)];
+    v.session.doc.settings.mirror_margins = true;
+    v.nav("caret.docEnd", false).unwrap();
+    let expected = PageSetupState {
+        page_w_pt: 612.0,
+        page_h_pt: 792.0,
+        landscape: false,
+        margin_top_pt: 54.25,
+        margin_bottom_pt: 55.5,
+        margin_left_pt: 56.75,
+        margin_right_pt: 57.25,
+        gutter_pt: 12.5,
+        mirror_margins: true,
+        columns: 3,
+        column_space_pt: 24.5,
+        column_separator: false,
+        columns_unequal: true,
+        column_widths: vec![[120.25, 24.5], [130.5, 24.5], [140.75, 0.0]],
+        columns_narrow_left: None,
+        section_index: Some(1),
+        section_count: 2,
+        selected_sections: 1,
+    };
+    assert_eq!(
+        v.page_setup_state(),
+        expected,
+        "the distinguishable geometry reads back exact"
+    );
+    let body = v.session.doc.plain_text(StoryRef::Body);
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let redo = v.can_redo();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    // Six acts reach the guard. The seventh,
+    // column space, refuses in the bridge first
+    // while stored widths stand (their gaps are
+    // per column) — pinned as that bridge
+    // refusal below, and as a guard refusal in
+    // the equal-column fixture after it, so
+    // neither wording is claimed for the other.
+    refused_page_setup_acts(&mut v, false, &[0, 1, 2, 3, 4, 5]);
+    let err = v.set_column_space(18.0).unwrap_err();
+    assert!(
+        err.contains("unequal columns keep their own gaps"),
+        "stored widths refuse the space in the bridge: {err}"
+    );
+    assert_eq!(v.page_setup_state(), expected, "bridge refusal exact too");
+    assert_eq!(v.session.doc.plain_text(StoryRef::Body), body);
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    // The consumer: protection lifted, the
+    // separator the guard refused lands on the
+    // geometry that stood through the refusals,
+    // stored widths and all — nothing else moves.
+    v.session.doc.settings.protection = None;
+    v.set_column_separator(true).unwrap();
+    let mut landed = expected.clone();
+    landed.column_separator = true;
+    assert_eq!(
+        v.page_setup_state(),
+        landed,
+        "the refused separator lands exact once allowed"
+    );
+
+    // Equal columns, distinguishable the same way:
+    // now the column-space act reaches the guard
+    // too, and all seven refusals keep the whole
+    // state exact after each one.
+    let mut v = two_sections();
+    let end = v.session.doc.sections()[0].0;
+    let section = v.session.doc.section_mut(end);
+    section.margin_top = 44.5;
+    section.margin_bottom = 45.25;
+    section.margin_left = 46.75;
+    section.margin_right = 47.5;
+    section.gutter = 3.75;
+    section.columns.count = 2;
+    section.columns.space = 21.25;
+    section.columns.separator = true;
+    let end = v.session.doc.sections()[1].0;
+    let section = v.session.doc.section_mut(end);
+    section.margin_top = 50.5;
+    section.margin_bottom = 51.25;
+    section.margin_left = 52.75;
+    section.margin_right = 53.5;
+    section.gutter = 9.25;
+    section.columns.count = 3;
+    section.columns.space = 24.5;
+    section.columns.separator = false;
+    v.nav("caret.docEnd", false).unwrap();
+    let expected = PageSetupState {
+        page_w_pt: 612.0,
+        page_h_pt: 792.0,
+        landscape: false,
+        margin_top_pt: 50.5,
+        margin_bottom_pt: 51.25,
+        margin_left_pt: 52.75,
+        margin_right_pt: 53.5,
+        gutter_pt: 9.25,
+        mirror_margins: false,
+        columns: 3,
+        column_space_pt: 24.5,
+        column_separator: false,
+        columns_unequal: false,
+        column_widths: vec![],
+        columns_narrow_left: None,
+        section_index: Some(1),
+        section_count: 2,
+        selected_sections: 1,
+    };
+    assert_eq!(
+        v.page_setup_state(),
+        expected,
+        "the equal-column geometry reads back exact"
+    );
+    let content = v.content_revision();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_page_setup_acts(&mut v, false, &[0, 1, 2, 3, 4, 5, 6]);
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    // The consumer: the refused space lands exact
+    // once allowed, on the standing geometry.
+    v.session.doc.settings.protection = None;
+    v.set_column_space(18.0).unwrap();
+    let mut landed = expected;
+    landed.column_space_pt = 18.0;
+    assert_eq!(
+        v.page_setup_state(),
+        landed,
+        "the refused space lands exact once allowed"
+    );
 }
