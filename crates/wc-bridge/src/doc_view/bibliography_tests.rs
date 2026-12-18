@@ -1162,3 +1162,155 @@ fn bibliography_cite_caret_survives_refresh_above() {
         "nothing typed after the identical citation in Alpha"
     );
 }
+
+#[test]
+fn refused_bibliography_acts_keep_autocap_pronoun_continuation() {
+    // Batch 73 (the batch-68 class, the bibliography
+    // acts batch 72 named): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected source add or edit,
+    // source removal, citation insert, style change,
+    // bibliography insert, or bibliography update into
+    // the guard and rolling back cleared it (the
+    // bibliography insert also collapsed the selection
+    // first), so a refusal that changed nothing ate
+    // the reversal and the Backspace after it left `I`
+    // standing. The guard's refusal is now asked for
+    // at the selection each act would run from — every
+    // command in its chain, in order — before anything
+    // commits: no command runs, no collapse stands, no
+    // snapshot restores, and the reversal survives all
+    // seven.
+    let mut v = view("Tail");
+    let rivera = v
+        .save_source(&source("Rivera, Alex", "Shared Spaces", "2021"))
+        .unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(
+        v.insert_bibliography("").unwrap(),
+        0,
+        "bibliography inserted"
+    );
+    assert_eq!(v.bibliography_state().present, 1, "bibliography stands");
+    assert!(
+        body_text(&v).contains("Shared Spaces"),
+        "the uncited source is listed: {:?}",
+        body_text(&v)
+    );
+    v.nav("caret.docStart", false).unwrap();
+    // Typed as the keyboard types it, letter then
+    // space: the space is the trigger AutoCorrect
+    // answers.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    let mut edited = v.bibliography_state().sources[0].options();
+    edited.title = "Other Spaces".to_string();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v
+        .save_source(&source("Adams, Kim", "Quiet Rooms", "2019"))
+        .unwrap_err();
+    assert!(
+        err.contains("references.sources") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.save_source(&edited).unwrap_err();
+    assert!(
+        err.contains("references.sources") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.remove_source(&rivera).unwrap_err();
+    assert!(
+        err.contains("references.sources") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_citation(&rivera, "").unwrap_err();
+    assert!(
+        err.contains("references.citation") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.set_citation_style(CitationStyle::Mla).unwrap_err();
+    assert!(
+        err.contains("references.citationStyle") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_bibliography("").unwrap_err();
+    assert!(
+        err.contains("references.bibliography") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.update_bibliography().unwrap_err();
+    assert!(
+        err.contains("references.citationStyle") && err.contains("protected"),
+        "{err}"
+    );
+    assert_eq!(
+        v.bibliography_state().present,
+        1,
+        "the bibliography still stands, no second one inserted"
+    );
+    assert_eq!(
+        v.bibliography_state().sources.len(),
+        1,
+        "no source added or removed"
+    );
+    assert_eq!(
+        v.bibliography_state().sources[0].title,
+        "Shared Spaces",
+        "the edit did not land"
+    );
+    assert_eq!(
+        v.bibliography_state().sources[0].citations,
+        0,
+        "no citation landed"
+    );
+    assert_eq!(
+        v.bibliography_state().style,
+        CitationStyle::Apa,
+        "the style did not change"
+    );
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused bibliography acts"
+    );
+}
