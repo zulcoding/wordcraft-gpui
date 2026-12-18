@@ -15904,6 +15904,13 @@ impl Shell {
     }
 
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Batch 142: a Ctrl/Alt/Cmd click is not a
+        // plain click — it must not steal focus,
+        // close panels (losing drafts), move the
+        // caret, or arm a drag. Shift extends.
+        if ev.modifiers.control || ev.modifiers.alt || ev.modifiers.platform {
+            return;
+        }
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
         // or table panel.
@@ -15951,6 +15958,14 @@ impl Shell {
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.selecting {
+            return;
+        }
+        // Batch 142: pressing Ctrl/Alt/Cmd mid-drag
+        // ends the gesture like an unseen release;
+        // it never extends the selection.
+        if ev.modifiers.control || ev.modifiers.alt || ev.modifiers.platform {
+            self.cancel_gesture();
+            cx.notify();
             return;
         }
         if ev.pressed_button != Some(MouseButton::Left) {
@@ -16457,7 +16472,7 @@ impl Shell {
         let comments_focused = self.comments_focus.is_focused(window);
         let changes_focused = self.changes_focus.is_focused(window);
         let links_focused = self.links_focus.is_focused(window);
-        if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt {
+        if ks.key == "f6" && !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform {
             if ks.modifiers.shift {
                 window.focus_prev(cx);
             } else {
@@ -16562,7 +16577,7 @@ impl Shell {
                     && !ks.modifiers.alt => {}
                 // F7 next issue / Shift+F10 suggestions
                 // (batch 18) are panel keys, not edits.
-                "f7" if !ks.modifiers.control && !ks.modifiers.alt => {}
+                "f7" if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {}
                 // Ctrl+K link / Ctrl+Shift+F5 bookmark
                 // (batch 23) open panels, not edits.
                 "k" if (ks.modifiers.control || ks.modifiers.platform)
@@ -16610,7 +16625,11 @@ impl Shell {
                     && !ks.modifiers.shift
                     && !ks.modifiers.control
                     && !ks.modifiers.platform => {}
-                "f10" if ks.modifiers.shift && !ks.modifiers.control && !ks.modifiers.alt => {}
+                "f10"
+                    if ks.modifiers.shift
+                        && !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform => {}
                 _ => return,
             }
         }
@@ -31054,6 +31073,15 @@ LinksMode::AutoCorrect => {
                     )
                     .on_scroll(cx.listener(
                         move |s, ev: &ScrollEvent, _, cx| {
+                            // Batch 142: Ctrl/Alt/Cmd scroll
+                            // is not document scroll (zoom
+                            // is the keyboard chord).
+                            if ev.modifiers.control
+                                || ev.modifiers.alt
+                                || ev.modifiers.platform
+                            {
+                                return;
+                            }
                             s.scroll_y -= f32::from(ev.delta.pixel_delta(px(20.0)).y);
                             cx.notify();
                         },
@@ -42509,6 +42537,196 @@ mod tests {
                 "plain Enter edits the document"
             );
         });
+    }
+
+    /// Batch 142: pointer modifiers matched by
+    /// button alone. A Ctrl/Alt/Cmd canvas click
+    /// stole focus, closed every panel (losing
+    /// drafts), moved the caret, and armed a drag
+    /// exactly like a plain click; pressing
+    /// Ctrl/Alt/Cmd mid-drag kept extending the
+    /// selection; Ctrl/Alt/Cmd scroll scrolled the
+    /// document instead of waiting for the zoom
+    /// chord. Modified pointer input now acts
+    /// nowhere on the canvas; plain click, Shift
+    /// extend, plain drag, and plain scroll act.
+    /// Cmd+F6 likewise no longer cycles focus.
+    #[gpui::test]
+    fn gpui_dispatch_pointer_exact_modifiers(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        // Comments draft stands open behind the
+        // modified clicks: none may close it.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.selecting,
+                    shell.scroll_y,
+                )
+            })
+        };
+        let before = doc_state(cx);
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
+        for modifiers in [
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                control: true,
+                shift: true,
+                ..Default::default()
+            },
+        ] {
+            cx.simulate_click(press, modifiers);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .comments_panel
+                    .as_ref()
+                    .expect("modified click keeps the comments panel open");
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "modified click leaves the draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "modified click acts on nothing");
+            });
+            assert!(
+                cx.update(|window, _| comments_focus.is_focused(window)),
+                "modified click steals no focus"
+            );
+            assert_eq!(doc_state(cx), before, "modified click moves no caret");
+        }
+        // Plain click still closes the panel and
+        // places the caret (batch 23 behavior).
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.comments_panel.is_none(),
+                "plain click still dismisses the panel"
+            );
+        });
+
+        // Mid-drag Ctrl ends the gesture.
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let drag = point(press.x + px(120.0), press.y);
+        cx.simulate_mouse_move(drag, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let selected = view.read_with(cx, |shell, _| {
+            assert!(shell.selecting, "plain drag armed");
+            shell.doc.borrow().selected_text()
+        });
+        assert!(!selected.is_empty(), "plain drag selects: {selected:?}");
+        cx.simulate_mouse_move(
+            point(drag.x + px(120.0), drag.y),
+            Some(MouseButton::Left),
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+        );
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.selecting, "Ctrl mid-drag ends the gesture");
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                selected,
+                "Ctrl mid-drag extends no selection"
+            );
+        });
+        cx.simulate_mouse_up(drag, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        // Modified scroll does not scroll; plain does.
+        let scroll = |cx: &mut gpui::VisualTestContext, modifiers: gpui::Modifiers| {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: press,
+                delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-40.0))),
+                modifiers,
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::default(),
+            });
+            cx.run_until_parked();
+        };
+        let before = doc_state(cx);
+        for modifiers in [
+            gpui::Modifiers {
+                control: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                alt: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                platform: true,
+                ..Default::default()
+            },
+        ] {
+            scroll(cx, modifiers);
+            assert_eq!(doc_state(cx), before, "modified scroll scrolls nothing");
+        }
+        scroll(cx, gpui::Modifiers::default());
+        assert_ne!(
+            doc_state(cx).4,
+            before.4,
+            "plain scroll still scrolls the document"
+        );
+
+        // Cmd+F6 cycles no focus; plain F6 does.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("cmd-f6");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "Cmd+F6 keeps document focus"
+        );
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        assert!(
+            !cx.update(|window, _| doc_focus.is_focused(window)),
+            "plain F6 still moves focus to the toolbar"
+        );
     }
 
     /// Batch 141: named keys matched by key name
