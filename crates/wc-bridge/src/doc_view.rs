@@ -8634,7 +8634,10 @@ impl DocumentView {
     /// comment is not a thing Word offers); the
     /// protected guard is the engine's — a document
     /// protected for comments still accepts them, a
-    /// read-only one refuses.
+    /// read-only one refuses, its refusal asked for
+    /// before anything runs (batch 79, the batch-68
+    /// class), so the AutoCorrect continuation at
+    /// the caret stands through it.
     pub fn add_comment(&mut self, text: &str) -> Result<u32, String> {
         use wordcraft_engine::doc::PartKind;
         if let StoryRef::Part(id) = self.session.sel.focus.story
@@ -8648,6 +8651,9 @@ impl DocumentView {
             return Err("the caret is inside a comment — reply to it instead".into());
         }
         let text = Self::comment_text(text)?;
+        if let Some(refusal) = self.refusal_at("review.newComment", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let value = self.run("review.newComment", serde_json::json!({ "text": text }))?;
         value
             .get("id")
@@ -8696,7 +8702,11 @@ impl DocumentView {
     /// refuses before any command runs and changes
     /// nothing, the same policy as editing a resolved
     /// comment. Reopen first, then reply; the panel
-    /// keeps the typed field across the reopen.
+    /// keeps the typed field across the reopen. The
+    /// guard's refusal is asked for before the reply
+    /// runs (batch 79, the batch-68 class), so a
+    /// protected reply also leaves the AutoCorrect
+    /// continuation at the caret standing.
     pub fn reply_comment(&mut self, id: u32, text: &str) -> Result<u32, String> {
         let text = Self::comment_text(text)?;
         let entries = self.comments();
@@ -8705,6 +8715,9 @@ impl DocumentView {
         };
         if target.thread_resolved {
             return Err("comment thread is resolved — reopen it before replying".into());
+        }
+        if let Some(refusal) = self.refusal_at("review.reply", self.session.sel.clone()) {
+            return Err(refusal);
         }
         let value = self.run(
             "review.reply",
@@ -8725,7 +8738,11 @@ impl DocumentView {
     /// text. An unknown id refuses before any command,
     /// and a resolved thread refuses edits until it is
     /// reopened, the same policy as replies (see
-    /// [`Self::reply_comment`]).
+    /// [`Self::reply_comment`]). The guard's refusal
+    /// is asked for before the edit runs (batch 79,
+    /// the batch-68 class), so a protected edit also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing.
     pub fn edit_comment(&mut self, id: u32, text: &str) -> Result<(), String> {
         let text = Self::comment_text(text)?;
         let entries = self.comments();
@@ -8738,6 +8755,9 @@ impl DocumentView {
         }
         if current.thread_resolved {
             return Err("comment thread is resolved — reopen it before editing".into());
+        }
+        if let Some(refusal) = self.refusal_at("review.editComment", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run(
             "review.editComment",
@@ -8753,9 +8773,17 @@ impl DocumentView {
     /// sub-thread. An unknown id refuses before any
     /// command — the engine would delete nothing and
     /// still checkpoint, so the bridge checks first.
+    /// The guard's refusal is asked for before the
+    /// delete runs (batch 79, the batch-68 class),
+    /// so a protected delete also leaves the
+    /// AutoCorrect continuation at the caret
+    /// standing.
     pub fn delete_comment(&mut self, id: u32) -> Result<(), String> {
         if !self.comments().iter().any(|entry| entry.id == id) {
             return Err(format!("no comment {id} — it may have been deleted"));
+        }
+        if let Some(refusal) = self.refusal_at("review.deleteComment", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run("review.deleteComment", serde_json::json!({ "id": id }))?;
         Ok(())
@@ -8772,7 +8800,11 @@ impl DocumentView {
     /// thread so reply/edit work again — judging the
     /// row alone would first re-resolve the thread and
     /// need a second click. An unknown id refuses
-    /// before any command.
+    /// before any command. The guard's refusal is
+    /// asked for before the toggle runs (batch 79,
+    /// the batch-68 class), so a protected resolve
+    /// or reopen also leaves the AutoCorrect
+    /// continuation at the caret standing.
     pub fn toggle_comment_resolved(&mut self, id: u32) -> Result<bool, String> {
         let current = self
             .comments()
@@ -8780,6 +8812,9 @@ impl DocumentView {
             .find(|entry| entry.id == id)
             .ok_or_else(|| format!("no comment {id} — it may have been deleted"))?;
         let resolved = !current.thread_resolved;
+        if let Some(refusal) = self.refusal_at("review.resolveComment", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.run(
             "review.resolveComment",
             serde_json::json!({ "id": id, "value": resolved }),
