@@ -14829,6 +14829,18 @@ impl Shell {
                 return;
             }
             "enter" => {
+                // A held Enter's repeats are not new
+                // deliberate submits (batch 99, as in
+                // the comments panel, batch 98): most
+                // modes here insert — a caption, an
+                // index mark, an equation, a merge
+                // field — so key-repeat would stack
+                // duplicates the user never asked for.
+                // One press, one submit, in every mode.
+                if ev.is_held {
+                    cx.notify();
+                    return;
+                }
                 match self.links_panel.as_ref().map(|panel| panel.mode) {
                     Some(LinksMode::Link) => self.link_apply_click(None),
                     Some(LinksMode::Bookmark) => self.bookmark_add_click(),
@@ -36179,6 +36191,149 @@ mod tests {
             assert_eq!(panel.mode, CommentFieldMode::Add);
             assert_eq!(panel.field.text, "", "applied draft clears");
             assert_eq!(shell.status, "Comment added");
+        });
+    }
+
+    /// Batch 99: a held Enter in the links panel is
+    /// not a second deliberate submit — in Caption
+    /// mode its key-repeat inserts no second caption,
+    /// and in Index mode it marks no second entry;
+    /// revision, status, and the standing inventory
+    /// stay exact, and a fresh Enter still submits.
+    #[gpui::test]
+    fn gpui_dispatch_links_held_enter_inserts_no_duplicate(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
+            let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held_enter = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        // Caption: one deliberate Enter inserts one
+        // numbered caption.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Caption");
+        cx.simulate_keystrokes("kiln");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Caption inserted: Figure 1: kiln");
+        });
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .cross_ref_targets(&CrossRefKind::Caption("Figure".to_string()))),
+            ["Figure 1: kiln"],
+            "one caption stands"
+        );
+
+        // Its held repeat inserts nothing: revision,
+        // status, and caption inventory exact.
+        held_enter(cx);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Caption inserted: Figure 1: kiln",
+                "held Enter is not a submit"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "held Enter bumps nothing"
+            );
+        });
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .cross_ref_targets(&CrossRefKind::Caption("Figure".to_string()))),
+            ["Figure 1: kiln"],
+            "held Enter adds no second caption"
+        );
+
+        // A fresh Enter still submits: the next
+        // caption is Figure 2, never Figure 3.
+        cx.simulate_keystrokes("shed");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Caption inserted: Figure 2: shed");
+        });
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .cross_ref_targets(&CrossRefKind::Caption("Figure".to_string()))),
+            ["Figure 1: kiln", "Figure 2: shed"],
+            "deliberate Enter adds exactly the second caption"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Index: one deliberate Enter marks one entry;
+        // its held repeat marks no second.
+        click(cx, "toolbar-Index");
+        cx.simulate_keystrokes("studio");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Index entry marked: studio");
+            assert_eq!(shell.doc.borrow().index_state().marked, 1, "one mark");
+        });
+        held_enter(cx);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Index entry marked: studio",
+                "held Enter is not a submit"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "held Enter bumps nothing"
+            );
+            assert_eq!(
+                shell.doc.borrow().index_state().marked,
+                1,
+                "held Enter marks no second entry"
+            );
+        });
+
+        // A fresh Enter still marks: a second entry
+        // stands beside the first.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("garden");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Index entry marked: garden");
+            assert_eq!(
+                shell.doc.borrow().index_state().marked,
+                2,
+                "deliberate Enter marks exactly the second entry"
+            );
         });
     }
 
