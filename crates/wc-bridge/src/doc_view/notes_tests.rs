@@ -337,6 +337,75 @@ fn notes_and_comments_protected_honesty() {
 }
 
 #[test]
+fn refused_note_keeps_autocap_pronoun_continuation() {
+    // Batch 69 (the batch-68 class): the
+    // AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace
+    // restores the lowercase `i` the user
+    // typed — is engine-private state no
+    // snapshot covers. Collapsing the
+    // selection, running the insert into the
+    // protected guard, and rolling back
+    // cleared it, so a refused footnote or
+    // endnote that changed nothing ate the
+    // reversal and the Backspace after it
+    // left `I` standing. The guard's refusal
+    // is now asked for at the collapsed caret
+    // before the insert runs: no command
+    // runs, no snapshot restores, and the
+    // reversal survives.
+    let mut v = view("Tail");
+    // Typed as the keyboard types it, letter
+    // then space: the space is the trigger
+    // AutoCorrect answers.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_note(NoteKind::Footnote).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    let err = v.insert_note(NoteKind::Endnote).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert!(v.notes().is_empty(), "nothing was inserted");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space
+    // after `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused notes"
+    );
+}
+
+#[test]
 fn resolved_thread_refuses_reply_and_edit_until_reopened() {
     // Dot PR #38 P2: replying to a resolved thread
     // used to add an unresolved reply under a resolved
