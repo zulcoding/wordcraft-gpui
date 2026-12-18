@@ -26804,12 +26804,57 @@ impl DocumentView {
         out
     }
 
+    /// One count from a replace command's answer, held
+    /// exact (batch 94, the batch-93 class): the engine
+    /// always sends the count as a non-negative integer,
+    /// so a missing or mistyped one is a malformed
+    /// reply, not a zero to invent — a defaulted
+    /// `replaced: 0` would report nothing changed and
+    /// skip the mutation booking (revision, dirty,
+    /// autosave) for an act that may have landed. The
+    /// error says so, never "nothing changed". A real
+    /// zero the engine sends stands.
+    fn parse_replace_count(
+        out: &serde_json::Value,
+        command: &str,
+        field: &str,
+    ) -> Result<usize, String> {
+        out.get(field)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| {
+                format!(
+                    "the engine's {command} answer named no usable {field:?} count — \
+                     the act may have landed; check the document before replacing again"
+                )
+            })
+    }
+
+    /// Collapse the selection to a valid caret at its
+    /// start, clamped to its paragraph: after a
+    /// Replace All the old selection positions point
+    /// into changed text, and a stale range must never
+    /// paint.
+    fn collapse_to_clamped_caret(&mut self) {
+        let (a, _) = self.session.sel.ordered();
+        let len = self.session.doc.para_at(&a).map(|p| p.len()).unwrap_or(0);
+        let caret = Pos {
+            off: a.off.min(len),
+            ..a
+        };
+        self.session.sel = Selection::caret(caret);
+    }
+
     /// Replace the selected match and select the next one
     /// (engine `edit.replace`). When the selection is not a
     /// match, nothing is replaced and the next match is
     /// selected instead (`replaced: 0`, Word behavior). A
     /// protected document refuses through the engine guard
-    /// and the document is left exactly as it was.
+    /// and the document is left exactly as it was. The
+    /// answer's counts are held exact (batch 94): a
+    /// malformed count is an error that says the act may
+    /// have landed, with the mutation booked
+    /// conservatively, never a reported zero.
     pub fn replace_one(&mut self, with: &str) -> Result<ReplaceStatus, String> {
         if self.find_query.is_empty() {
             return Err("enter text to find first".into());
@@ -26837,8 +26882,30 @@ impl DocumentView {
             .session
             .run("edit.replace", &params)
             .map_err(|e| e.to_string())?;
-        let replaced = out.get("replaced").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let remaining = out.get("remaining").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let counts =
+            Self::parse_replace_count(&out, "edit.replace", "replaced").and_then(|replaced| {
+                Self::parse_replace_count(&out, "edit.replace", "remaining")
+                    .map(|remaining| (replaced, remaining))
+            });
+        let (replaced, remaining) = match counts {
+            Ok(counts) => counts,
+            Err(e) => {
+                // The act ran and its report did not
+                // stand: book the mutation
+                // conservatively (the bridge only
+                // reaches the engine with a match
+                // selected) and fence the matches
+                // behind the bumped revision, rather
+                // than report an invented zero over
+                // a change that may have landed.
+                self.finish_mutation();
+                if let Some((page, _)) = self.caret_rect() {
+                    self.session.page_hint = page;
+                }
+                let _ = self.find_refresh_matches();
+                return Err(e);
+            }
+        };
         if replaced > 0 {
             self.finish_mutation();
         } else {
@@ -26861,6 +26928,11 @@ impl DocumentView {
     /// In a protected document only editable regions change;
     /// the returned count is what actually changed, so the
     /// shell can say so when it is fewer than that total.
+    /// The answer's count is held exact (batch 94): a
+    /// malformed count is an error that says the act may
+    /// have landed, with the mutation booked
+    /// conservatively and the selection collapsed off
+    /// the changed text, never a reported zero.
     pub fn replace_all(&mut self, with: &str) -> Result<usize, String> {
         if self.find_query.is_empty() {
             return Err("enter text to find first".into());
@@ -26871,20 +26943,26 @@ impl DocumentView {
             .session
             .run("edit.replaceAll", &params)
             .map_err(|e| e.to_string())?;
-        let replaced = out.get("replaced").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let replaced = match Self::parse_replace_count(&out, "edit.replaceAll", "replaced") {
+            Ok(replaced) => replaced,
+            Err(e) => {
+                // As in `replace_one`: the act ran
+                // and its report did not stand, so
+                // book conservatively rather than
+                // report an invented zero. Booking
+                // when nothing in fact changed only
+                // marks the document dirty; not
+                // booking a landed batch would lose
+                // its revision, dirty, and autosave.
+                self.finish_mutation();
+                self.collapse_to_clamped_caret();
+                let _ = self.find_refresh_matches();
+                return Err(e);
+            }
+        };
         if replaced > 0 {
             self.finish_mutation();
-            // Replace All leaves the old selection positions
-            // pointing into changed text; collapse to a valid
-            // caret at the selection start, clamped to its
-            // paragraph, instead of painting a stale range.
-            let (a, _) = self.session.sel.ordered();
-            let len = self.session.doc.para_at(&a).map(|p| p.len()).unwrap_or(0);
-            let caret = Pos {
-                off: a.off.min(len),
-                ..a
-            };
-            self.session.sel = Selection::caret(caret);
+            self.collapse_to_clamped_caret();
         }
         self.find_refresh_matches()?;
         Ok(replaced)
