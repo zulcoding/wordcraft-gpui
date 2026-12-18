@@ -37797,6 +37797,147 @@ mod tests {
         assert_eq!(after.4, before.4, "fresh F9 keeps the panel fields");
     }
 
+    /// Batch 113: copy/cut with a collapsed caret —
+    /// fresh or held repeat — never clears the system
+    /// clipboard a deliberate copy/cut just filled, and
+    /// bumps no revision. A held Ctrl+X after a fresh
+    /// cut is the sharp case: the selection is gone, so
+    /// the repeat must refuse, not overwrite the cut
+    /// text with emptiness.
+    #[gpui::test]
+    fn gpui_dispatch_collapsed_copy_cut_preserve_clipboard(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha beta gamma"),
+                "batch113".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(0, 5);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.paragraph_text(),
+                    doc.selected_text(),
+                    doc.content_revision(),
+                    doc.dirty(),
+                    doc.can_undo(),
+                    doc.can_redo(),
+                    shell.status.clone(),
+                )
+            })
+        };
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+
+        // Fresh copy fills the clipboard, keeps selection.
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("alpha"),
+            "fresh Ctrl+C copies"
+        );
+        assert_eq!(state(cx).1, "alpha", "copy keeps the selection");
+
+        // Collapse the caret: held and fresh copy both
+        // refuse and preserve clipboard + state exact.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = state(cx);
+        assert_eq!(before.1, "", "caret collapsed");
+        held(cx, "ctrl-c");
+        assert_eq!(state(cx), before, "held Ctrl+C collapsed changes nothing");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("alpha"),
+            "held Ctrl+C keeps clipboard"
+        );
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "fresh Ctrl+C collapsed changes nothing");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("alpha"),
+            "fresh Ctrl+C keeps clipboard"
+        );
+
+        // Fresh cut removes beta and fills the clipboard.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx).as_deref(), Some("beta"), "fresh Ctrl+X cuts");
+        let before = state(cx);
+        assert_eq!(before.0, "alpha  gamma", "cut removed beta");
+        assert_eq!(before.1, "", "cut collapsed the selection");
+
+        // Held and fresh cut repeats refuse: the cut
+        // text survives on the clipboard, state exact.
+        held(cx, "ctrl-x");
+        assert_eq!(state(cx), before, "held Ctrl+X repeat changes nothing");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("beta"),
+            "held Ctrl+X keeps clipboard"
+        );
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "fresh Ctrl+X collapsed changes nothing");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("beta"),
+            "fresh Ctrl+X keeps clipboard"
+        );
+
+        // Undo restores text + selection; copy works again.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, "alpha beta gamma", "undo restores the cut");
+        assert_eq!(state(cx).1, "beta", "undo restores the selection");
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        assert_eq!(clipboard(cx).as_deref(), Some("beta"), "copy after undo");
+    }
+
     /// Batch 21 notes/comments through real GPUI
     /// dispatch: insert a footnote from the toolbar,
     /// type it, Esc back to the body; then the comments
