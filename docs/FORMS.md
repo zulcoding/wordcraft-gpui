@@ -124,7 +124,12 @@ of dressing a content control up as one.
   a forms-protected document run, as in Word —
   while inserting, applying properties, setting
   entries, and removing refuse through the engine
-  guard, with the reason in the status bar.
+  guard, with the reason in the status bar. Each
+  act is pinned at its own caret by
+  `protected_forms_fill_but_do_not_rebuild`
+  (batch 81), and a refused form act leaves the
+  AutoCorrect continuation at the caret standing
+  (`refused_form_acts_keep_autocap_pronoun_continuation`).
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH32=1` scripts a small form (name
   filled, agree ticked, size chosen), Design Mode

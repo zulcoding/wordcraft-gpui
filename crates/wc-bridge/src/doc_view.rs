@@ -28071,6 +28071,14 @@ impl DocumentView {
         if let Some(blocker) = self.form_control_boundary_blocker() {
             return Err(blocker);
         }
+        // The guard's refusal is asked for before
+        // the insert runs (batch 81, the batch-68
+        // class), so a protected insert also leaves
+        // the AutoCorrect continuation at the caret
+        // standing.
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let mut params = serde_json::json!({});
         if !title.is_empty() {
             params["title"] = serde_json::json!(title);
@@ -28137,6 +28145,13 @@ impl DocumentView {
                 ));
             }
         }
+        // Batch 81 (the batch-68 class): ask the
+        // guard before the properties run, so a
+        // protected refusal leaves the AutoCorrect
+        // continuation at the caret standing.
+        if let Some(refusal) = self.refusal_at("developer.properties", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let mut params = serde_json::json!({
             "title": properties.title,
             "tag": properties.tag,
@@ -28181,6 +28196,13 @@ impl DocumentView {
             }
             None => return Err("the caret is not in a content control".into()),
         }
+        // Batch 81 (the batch-68 class): ask the
+        // guard before the entries run, so a
+        // protected refusal leaves the AutoCorrect
+        // continuation at the caret standing.
+        if let Some(refusal) = self.refusal_at("developer.properties", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let out = self.run(
             "developer.properties",
             serde_json::json!({ "items": items }),
@@ -28197,6 +28219,15 @@ impl DocumentView {
     /// Undoable; filling a form in a protected
     /// document still ticks, as in Word.
     pub fn toggle_form_check_box(&mut self) -> Result<bool, String> {
+        // Batch 81 (the batch-68 class): ask the
+        // guard before the tick runs — filling a
+        // forms-protected document still ticks, a
+        // read-only refusal leaves the AutoCorrect
+        // continuation at the caret standing.
+        if let Some(refusal) = self.refusal_at("developer.toggleCheckBox", self.session.sel.clone())
+        {
+            return Err(refusal);
+        }
         let out = self.run("developer.toggleCheckBox", serde_json::json!({}))?;
         Ok(out
             .get("checked")
@@ -28213,6 +28244,13 @@ impl DocumentView {
     /// editing refuse with the engine's reason.
     /// Undoable; form filling under protection works.
     pub fn choose_form_item(&mut self, index: usize) -> Result<FormItem, String> {
+        // Batch 81 (the batch-68 class): ask the
+        // guard before the choice runs, so a
+        // read-only refusal leaves the AutoCorrect
+        // continuation at the caret standing.
+        if let Some(refusal) = self.refusal_at("developer.chooseItem", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let out = self.run(
             "developer.chooseItem",
             serde_json::json!({ "index": index }),
@@ -28241,6 +28279,13 @@ impl DocumentView {
     /// form filling under protection works.
     pub fn set_form_date(&mut self, date: &str) -> Result<String, String> {
         Self::form_date(date)?;
+        // Batch 81 (the batch-68 class): ask the
+        // guard before the date runs, so a
+        // read-only refusal leaves the AutoCorrect
+        // continuation at the caret standing.
+        if let Some(refusal) = self.refusal_at("developer.setDate", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let out = self.run("developer.setDate", serde_json::json!({ "date": date }))?;
         Ok(out
             .get("text")
@@ -28262,6 +28307,14 @@ impl DocumentView {
             .forms_state()
             .at_caret
             .ok_or_else(|| "the caret is not in a content control".to_string())?;
+        // Batch 81 (the batch-68 class): ask the
+        // guard before the removal runs, so a
+        // protected refusal leaves the AutoCorrect
+        // continuation at the caret standing.
+        if let Some(refusal) = self.refusal_at("developer.removeControl", self.session.sel.clone())
+        {
+            return Err(refusal);
+        }
         self.run("developer.removeControl", serde_json::json!({}))?;
         Ok(at)
     }
