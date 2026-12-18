@@ -197,6 +197,9 @@ limits, no daily-driver claim.
   A boundary word-delete in Find does not re-run
   the search or reset the current match (batches
   131-132, sentinel-pinned refresh boundary).
+  Word chords also route to the links field while
+  the panel is open but the document holds focus
+  (batch 133), never editing behind it.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
