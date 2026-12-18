@@ -1070,10 +1070,14 @@ fn refused_outside_picture_acts_keep_media_and_object_inventory_exact() {
     // Inside picture: natural 45×30, its own bytes.
     v.insert_image(&inside_bmp).unwrap();
     v.set_picture_alt("Inside picture").unwrap();
-    // Outside picture: natural 180×120, other bytes.
+    // Outside picture: other bytes, resized off its
+    // natural 180×120 to 150×100 so reset-to-original
+    // is a real change the post-check must refuse,
+    // not a no-op it waves through.
     v.nav("caret.paraDown", false).unwrap();
     v.set_paragraph_selection_bytes(0, 0);
     v.insert_image(&outside_bmp).unwrap();
+    v.resize_picture_width(150.0).unwrap();
     v.set_picture_alt("Outside picture").unwrap();
     // A neighbouring drawing that is not a picture.
     v.nav("caret.paraDown", false).unwrap();
@@ -1157,7 +1161,7 @@ fn refused_outside_picture_acts_keep_media_and_object_inventory_exact() {
     v.set_paragraph_selection_bytes(3, 3);
     let outside = v.picture_state().expect("outside picture targeted");
     assert!(
-        approx(outside.width_pt, 180.0) && approx(outside.height_pt, 120.0),
+        approx(outside.width_pt, 150.0) && approx(outside.height_pt, 100.0),
         "{outside:?}"
     );
     assert_eq!(outside.alt, "Outside picture");
