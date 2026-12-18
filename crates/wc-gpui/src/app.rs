@@ -7966,8 +7966,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8099,8 +8099,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8632,8 +8632,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8970,8 +8970,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 // Track Changes itself acts with the panel
                 // open (re-pinned), as the document handler
                 // already allows; the panel holding focus
@@ -14767,8 +14767,8 @@ impl Shell {
         }
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "k" if !extend && !ks.modifiers.alt => {
                     self.open_links_panel(LinksMode::Link, window, cx);
                     return;
@@ -15673,11 +15673,14 @@ impl Shell {
                     self.open_find_bar(true, window, cx);
                     return;
                 }
-                "s" if extend => {
+                // Save is deliberate (batch 106): a held
+                // chord's repeat would rewrite the file
+                // (or stack Save As dialogs) per repeat.
+                "s" if extend && !ev.is_held => {
                     self.save_as_dialog(cx);
                     return;
                 }
-                "s" => {
+                "s" if !extend && !ev.is_held => {
                     self.save(cx);
                     return;
                 }
@@ -16233,11 +16236,14 @@ impl Shell {
                     self.open_find_bar(true, window, cx);
                     return;
                 }
-                "s" if extend => {
+                // Save is deliberate (batch 106): a held
+                // chord's repeat would rewrite the file
+                // (or stack Save As dialogs) per repeat.
+                "s" if extend && !ev.is_held => {
                     self.save_as_dialog(cx);
                     return;
                 }
-                "s" => {
+                "s" if !extend && !ev.is_held => {
                     self.save(cx);
                     return;
                 }
@@ -37283,6 +37289,85 @@ mod tests {
         cx.simulate_keystrokes("ctrl-alt-d");
         cx.run_until_parked();
         assert_eq!(notes(cx), (2, 2), "fresh Ctrl+Alt+D inserts again");
+    }
+
+    /// Batch 106 held save chord: deliberate Ctrl+S
+    /// writes the file, its held repeat rewrites
+    /// nothing, a fresh press writes again.
+    #[gpui::test]
+    fn gpui_dispatch_held_save_chord_writes_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let dir = std::env::temp_dir().join(format!("wc-held-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held-save.docx");
+        view.update(cx, |shell, _| shell.request_save_as(path.clone()));
+        cx.run_until_parked();
+        // Focus the document canvas, as a user would.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            std::fs::read(&path).unwrap().starts_with(b"PK"),
+            "saved docx"
+        );
+        // Sentinel: any rewrite replaces these bytes.
+        std::fs::write(&path, b"sentinel").unwrap();
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("ctrl-s").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"sentinel",
+            "held Ctrl+S rewrites nothing"
+        );
+        assert_eq!(view.read_with(cx, |shell, _| shell.status.clone()), status);
+        // Panel route (Dot PR #124 P2): held Ctrl+S
+        // with the comments panel focused rewrites
+        // nothing either.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.comments_panel.is_some()),
+            "comments panel open"
+        );
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("ctrl-s").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"sentinel",
+            "held Ctrl+S in panel rewrites nothing"
+        );
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert!(
+            std::fs::read(&path).unwrap().starts_with(b"PK"),
+            "fresh Ctrl+S writes again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Batch 21 notes/comments through real GPUI
