@@ -38394,7 +38394,11 @@ mod tests {
     /// the clipboard, and the panel/document extra
     /// state exact, while a real selection still cuts
     /// exactly and its held repeat preserves the cut
-    /// text on the clipboard.
+    /// text on the clipboard. Batch 120 (Dot PR #137
+    /// P3): the find seed really matches, and its real
+    /// query cut must also clear the results, current
+    /// match, and highlight rects without editing the
+    /// document or moving its selection.
     #[gpui::test]
     fn gpui_dispatch_panel_collapsed_cut_eats_nothing(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -38432,7 +38436,7 @@ mod tests {
                 .and_then(|item| item.text().map(|t| t.to_string()))
         };
         let seed = |field: &mut TextField| {
-            field.text = "garden".into();
+            field.text = "studio".into();
             field.cursor = 3;
             field.anchor = None;
             field.edit_generation = 0;
@@ -38446,76 +38450,82 @@ mod tests {
             )
         };
         type FieldTuple = (String, usize, Option<usize>, u64);
-        let exercise =
-            |cx: &mut gpui::VisualTestContext,
-             name: &str,
-             state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
-             extra: &dyn Fn(&mut gpui::VisualTestContext) -> String| {
-                cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
-                let before = state(cx);
-                assert_eq!(
-                    before,
-                    ("garden".to_string(), 3, None, 0),
-                    "{name}: seeded collapsed mid-field caret"
-                );
-                let extra_before = extra(cx);
-                for chord in ["ctrl-x", "ctrl-c"] {
-                    cx.simulate_keystrokes(chord);
-                    cx.run_until_parked();
-                    assert_eq!(state(cx), before, "{name}: fresh {chord} collapsed");
-                    assert_eq!(
-                        clipboard(cx).as_deref(),
-                        Some("SENTINEL"),
-                        "{name}: fresh {chord} keeps clipboard"
-                    );
-                    held(cx, chord);
-                    assert_eq!(state(cx), before, "{name}: held {chord} collapsed");
-                    assert_eq!(
-                        clipboard(cx).as_deref(),
-                        Some("SENTINEL"),
-                        "{name}: held {chord} keeps clipboard"
-                    );
-                }
-                assert_eq!(
-                    extra(cx),
-                    extra_before,
-                    "{name}: collapsed chords act nowhere"
-                );
-                // A real selection still cuts exactly, and
-                // its held repeat preserves the cut text.
-                cx.simulate_keystrokes("ctrl-a");
+        let exercise = |cx: &mut gpui::VisualTestContext,
+                        name: &str,
+                        state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
+                        extra: &dyn Fn(&mut gpui::VisualTestContext) -> String,
+                        after_cut: &dyn Fn(&mut gpui::VisualTestContext)| {
+            cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+            let before = state(cx);
+            assert_eq!(
+                before,
+                ("studio".to_string(), 3, None, 0),
+                "{name}: seeded collapsed mid-field caret"
+            );
+            let extra_before = extra(cx);
+            for chord in ["ctrl-x", "ctrl-c"] {
+                cx.simulate_keystrokes(chord);
                 cx.run_until_parked();
-                assert_eq!(
-                    state(cx),
-                    ("garden".to_string(), 6, Some(0), 0),
-                    "{name}: Ctrl+A selects the field exact"
-                );
-                cx.simulate_keystrokes("ctrl-x");
-                cx.run_until_parked();
-                assert_eq!(
-                    state(cx),
-                    (String::new(), 0, None, 1),
-                    "{name}: fresh Ctrl+X cuts the selection exact"
-                );
+                assert_eq!(state(cx), before, "{name}: fresh {chord} collapsed");
                 assert_eq!(
                     clipboard(cx).as_deref(),
-                    Some("garden"),
-                    "{name}: cut fills the clipboard"
+                    Some("SENTINEL"),
+                    "{name}: fresh {chord} keeps clipboard"
                 );
-                held(cx, "ctrl-x");
-                assert_eq!(
-                    state(cx),
-                    (String::new(), 0, None, 1),
-                    "{name}: held Ctrl+X repeat cuts nothing more"
-                );
+                held(cx, chord);
+                assert_eq!(state(cx), before, "{name}: held {chord} collapsed");
                 assert_eq!(
                     clipboard(cx).as_deref(),
-                    Some("garden"),
-                    "{name}: held Ctrl+X keeps the cut text"
+                    Some("SENTINEL"),
+                    "{name}: held {chord} keeps clipboard"
                 );
-                cx.simulate_keystrokes("escape");
-                cx.run_until_parked();
-            };
+            }
+            assert_eq!(
+                extra(cx),
+                extra_before,
+                "{name}: collapsed chords act nowhere"
+            );
+            // A real selection still cuts exactly, and
+            // its held repeat preserves the cut text.
+            cx.simulate_keystrokes("ctrl-a");
+            cx.run_until_parked();
+            assert_eq!(
+                state(cx),
+                ("studio".to_string(), 6, Some(0), 0),
+                "{name}: Ctrl+A selects the field exact"
+            );
+            cx.simulate_keystrokes("ctrl-x");
+            cx.run_until_parked();
+            assert_eq!(
+                state(cx),
+                (String::new(), 0, None, 1),
+                "{name}: fresh Ctrl+X cuts the selection exact"
+            );
+            assert_eq!(
+                clipboard(cx).as_deref(),
+                Some("studio"),
+                "{name}: cut fills the clipboard"
+            );
+            held(cx, "ctrl-x");
+            assert_eq!(
+                state(cx),
+                (String::new(), 0, None, 1),
+                "{name}: held Ctrl+X repeat cuts nothing more"
+            );
+            assert_eq!(
+                clipboard(cx).as_deref(),
+                Some("studio"),
+                "{name}: held Ctrl+X keeps the cut text"
+            );
+            // Panel-specific positive-cut state (find:
+            // results/current/highlights cleared). Run
+            // after the held repeat: a refused repeat
+            // cannot clear anything, so a cleared state
+            // here proves the fresh cut cleared it.
+            after_cut(cx);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        };
         let doc_extra = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
                 format!(
@@ -38527,9 +38537,16 @@ mod tests {
 
         // Find bar: typed query, then the caret parked
         // collapsed mid-query; a refused cut must not
-        // re-run the search either.
+        // re-run the search either. Batch 120 (Dot PR
+        // #137 P3): the query is "studio", which really
+        // matches the sample document, so the positive
+        // cut below is not vacuous — the seeded results,
+        // current match, and highlight rects are
+        // confirmed nonempty first, and the real cut
+        // must clear all three (empty query), not just
+        // empty the field and fill the clipboard.
         cx.simulate_keystrokes("ctrl-f");
-        cx.simulate_keystrokes("g a r d e n");
+        cx.simulate_keystrokes("s t u d i o");
         cx.run_until_parked();
         view.update(cx, |shell, cx| {
             let bar = shell.find_bar.as_mut().unwrap();
@@ -38547,20 +38564,105 @@ mod tests {
         let find_extra = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
                 let bar = shell.find_bar.as_ref().unwrap();
+                let doc = shell.doc.borrow();
+                let rects = doc.find_match_rects();
                 format!(
                     "{:?}",
                     (
-                        bar.status.count,
-                        bar.status.current,
+                        bar.status,
+                        doc.find_status(),
+                        rects.len(),
+                        rects.iter().filter(|(_, _, current)| *current).count(),
                         bar.message.clone(),
-                        shell.doc.borrow().paragraph_selection_bytes(),
-                        shell.doc.borrow().content_revision(),
+                        doc.paragraph_selection_bytes(),
+                        doc.content_revision(),
                         shell.status.clone(),
                     )
                 )
             })
         };
-        exercise(cx, "find", &find_state, &find_extra);
+        // Confirmed nonempty seed: shell status and the
+        // bridge status agree, a current match is
+        // selected in the document, and highlight rects
+        // paint with a current one among them.
+        let (find_revision, find_selection) = view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
+            assert!(
+                bar.status.count > 1,
+                "find: seeded studio matches: {:?}",
+                bar.status
+            );
+            assert!(
+                bar.status.current.is_some(),
+                "find: seeded current match: {:?}",
+                bar.status
+            );
+            assert!(
+                bar.status.total >= bar.status.count,
+                "find: seeded total covers body: {:?}",
+                bar.status
+            );
+            assert_eq!(
+                doc.find_status(),
+                bar.status,
+                "find: bridge and shell status agree seeded"
+            );
+            let rects = doc.find_match_rects();
+            assert!(!rects.is_empty(), "find: seeded highlights paint");
+            assert!(
+                rects.iter().any(|(_, _, current)| *current),
+                "find: seeded current highlight paints"
+            );
+            assert!(
+                doc.selected_text().eq_ignore_ascii_case("studio"),
+                "find: seeded current match selected: {:?}",
+                doc.selected_text()
+            );
+            assert!(!doc.dirty(), "find: seeding never edits the document");
+            (doc.content_revision(), doc.paragraph_selection_bytes())
+        });
+        let find_after_cut = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let bar = shell.find_bar.as_ref().unwrap();
+                let doc = shell.doc.borrow();
+                // The real query cut re-ran the search on
+                // the empty query: results, current, and
+                // total clear in shell and bridge alike,
+                // and no highlight rect (current or not)
+                // survives.
+                assert_eq!(
+                    (bar.status.count, bar.status.current, bar.status.total),
+                    (0, None, 0),
+                    "find: cut clears shell results/current/total"
+                );
+                assert_eq!(
+                    doc.find_status(),
+                    bar.status,
+                    "find: cut clears bridge results/current/total"
+                );
+                assert!(
+                    doc.find_match_rects().is_empty(),
+                    "find: cut clears every highlight rect"
+                );
+                assert_eq!(bar.message, None, "find: cut leaves no message");
+                // Clearing is not a document edit: revision
+                // and dirty stand, and the selection the
+                // current match occupied is left alone.
+                assert_eq!(
+                    doc.content_revision(),
+                    find_revision,
+                    "find: cut bumps no document revision"
+                );
+                assert!(!doc.dirty(), "find: cut never edits the document");
+                assert_eq!(
+                    doc.paragraph_selection_bytes(),
+                    find_selection,
+                    "find: cut leaves the document selection exact"
+                );
+            })
+        };
+        exercise(cx, "find", &find_state, &find_extra, &find_after_cut);
 
         // Comments panel field.
         click(cx, "toolbar-Comments");
@@ -38575,7 +38677,7 @@ mod tests {
                 tuple(&shell.comments_panel.as_ref().unwrap().field)
             })
         };
-        exercise(cx, "comments", &comments_state, &doc_extra);
+        exercise(cx, "comments", &comments_state, &doc_extra, &|_| {});
 
         // Links panel (Ctrl+K) text field.
         cx.simulate_keystrokes("ctrl-k");
@@ -38592,7 +38694,7 @@ mod tests {
                 tuple(&shell.links_panel.as_ref().unwrap().text)
             })
         };
-        exercise(cx, "links", &links_state, &doc_extra);
+        exercise(cx, "links", &links_state, &doc_extra, &|_| {});
 
         // Page-setup top-margin field.
         click(cx, "toolbar-Page setup");
@@ -38607,7 +38709,7 @@ mod tests {
                 tuple(&shell.page_setup_panel.as_ref().unwrap().top)
             })
         };
-        exercise(cx, "page setup", &page_state, &doc_extra);
+        exercise(cx, "page setup", &page_state, &doc_extra, &|_| {});
 
         // Picture alt field.
         let image = fixture_image_path().expect("fixture bmp");
@@ -38630,7 +38732,7 @@ mod tests {
                 tuple(&shell.picture_panel.as_ref().unwrap().alt)
             })
         };
-        exercise(cx, "picture", &picture_state, &doc_extra);
+        exercise(cx, "picture", &picture_state, &doc_extra, &|_| {});
     }
 
     /// Batch 21 notes/comments through real GPUI
