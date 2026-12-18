@@ -77,6 +77,19 @@ change, and `.docx` round-trip are the engine's.
   header/footer, state and applies target the section
   the engine resolves for the shown story; the heading
   does not claim a section index the bridge cannot know.
+- **Refusals change nothing the user can feel**
+  (batch 87): in a protected (read-only) document
+  every apply — margin preset, exact margins,
+  orientation, equal/unequal columns, separator,
+  column space — asks for the guard's refusal at
+  the standing selection before any command runs,
+  so a refusal that changed nothing also leaves
+  the AutoCorrect continuation at the caret (the
+  lowercase-`i` reversal behind an
+  auto-capitalised `I `), a seeded redo stack,
+  and pending caret format standing. Bridge
+  validation and no-op checks still refuse or
+  return first.
 - **No-ops checkpoint nothing**: re-applying the current
   preset (mirror setting included), exact margins,
   orientation, column count/shape (exact Left/Right
