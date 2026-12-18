@@ -224,6 +224,14 @@ limits, no daily-driver claim.
   instead of switching to comments and losing
   them; it still refocuses comments and
   switches from the draft-free changes panel.
+  The picture and page-setup panels likewise
+  route typing and field chords to their fields
+  while open with the document focused, and
+  share the exact-modifier guard (batch 137):
+  Ctrl+Alt+F clears neither panel and inserts
+  no footnote, Ctrl+Alt+M waits for Esc over
+  their unapplied fields, and no edit lands
+  behind either pin.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and

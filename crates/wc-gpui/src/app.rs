@@ -16579,6 +16579,69 @@ impl Shell {
                 return;
             }
         }
+        // Batch 137: the picture and page-setup
+        // panels were the last field panels with
+        // neither routing nor a guard — open with
+        // the document focused (a toolbar click's
+        // mouse-up refocuses the document after the
+        // panel opens), typing and field chords
+        // edited the document behind the panel and
+        // staled its pin instead of writing the
+        // width/alt or margin fields. Route them
+        // exactly as the comments draft (batch
+        // 135): exact modifiers only, Tab cycles
+        // the panel's fields, and the F9/Alt+F1
+        // field keys are swallowed by the panel
+        // handler instead of refreshing fields
+        // behind the pin. Other command chords
+        // meet the exact-modifier guard below.
+        let field_panel_key = if cmd_mod {
+            !ks.modifiers.alt
+                && matches!(
+                    ks.key.as_str(),
+                    "a" | "c"
+                        | "x"
+                        | "v"
+                        | "s"
+                        | "z"
+                        | "y"
+                        | "backspace"
+                        | "delete"
+                        | "left"
+                        | "right"
+                )
+        } else {
+            ordinary_key_text(
+                &ks.key,
+                ks.key_char.as_deref(),
+                ks.modifiers.control,
+                ks.modifiers.platform,
+                ks.modifiers.alt,
+                ev.prefer_character_input,
+            )
+            .is_some()
+                || matches!(
+                    ks.key.as_str(),
+                    "backspace"
+                        | "delete"
+                        | "enter"
+                        | "tab"
+                        | "left"
+                        | "right"
+                        | "home"
+                        | "end"
+                        | "f9"
+                        | "f1"
+                )
+        };
+        if field_panel_key && self.picture_panel.is_some() && !picture_focused {
+            self.picture_panel_key(ev, window, cx);
+            return;
+        }
+        if field_panel_key && self.page_setup_panel.is_some() && !page_setup_focused {
+            self.page_setup_panel_key(ev, window, cx);
+            return;
+        }
         // Batch 18 proofing keys (Word): F7 selects the
         // next issue and opens suggestions over it;
         // Shift+F10 opens suggestions for the caret word.
@@ -16644,6 +16707,10 @@ impl Shell {
             && !ks.modifiers.alt
             && doc_focused
             && self.links_panel.is_none()
+            && self.comments_panel.is_none()
+            && self.changes_panel.is_none()
+            && self.picture_panel.is_none()
+            && self.page_setup_panel.is_none()
         {
             let outcome = self.doc.borrow_mut().toggle_overtype_insert_key();
             match outcome {
@@ -16717,19 +16784,20 @@ impl Shell {
             // comment chord is exactly Ctrl+Alt+M
             // (refocuses comments; from changes,
             // which holds no draft, it switches
-            // panels). From links it waits for
-            // Esc: opening comments drops the
-            // links panel, so switching would
-            // silently lose unapplied field edits
-            // (Dot PR #154). Field chords were
-            // routed above.
+            // panels). From a panel holding
+            // unapplied fields (links, picture,
+            // page setup) it waits for Esc:
+            // opening comments drops that panel,
+            // so switching would silently lose
+            // the edits (Dot PR #154). Field
+            // chords were routed above.
             let panel_allowed = match ks.key.as_str() {
                 "f" | "0" => !extend && !ks.modifiers.alt,
                 "=" | "+" | "-" => !ks.modifiers.alt,
                 "m" => ks.modifiers.alt && !extend,
                 _ => false,
             };
-            let links_allowed = panel_allowed && ks.key != "m";
+            let draft_panel_allowed = panel_allowed && ks.key != "m";
             // Changes keeps its own extras (batch
             // 22), exact likewise: Save / Save As,
             // undo/redo (the pin then reads stale,
@@ -16748,13 +16816,29 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            if self.links_panel.is_some() && !links_allowed {
+            if self.links_panel.is_some() && !draft_panel_allowed {
                 self.status = "Links panel open — Esc closes it, then edit".into();
                 cx.notify();
                 return;
             }
             if self.comments_panel.is_some() && !panel_allowed {
                 self.status = "Comments panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
+            // Batch 137: picture and page setup
+            // join the same guard — their field
+            // chords were routed above, so what
+            // reaches here is an edit chord (or an
+            // inexact Alt variant) that waits for
+            // Esc, pin and fields intact.
+            if self.picture_panel.is_some() && !draft_panel_allowed {
+                self.status = "Picture panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
+            if self.page_setup_panel.is_some() && !draft_panel_allowed {
+                self.status = "Page setup panel open — Esc closes it, then edit".into();
                 cx.notify();
                 return;
             }
@@ -41368,6 +41452,306 @@ mod tests {
             assert_eq!(shell.doc.borrow().paragraph_text(), doc_text);
             assert_eq!(shell.doc.borrow().content_revision(), revision);
             assert_eq!(shell.doc.borrow().dirty(), dirty_before);
+        });
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
+            notes_before,
+            "plain Ctrl+F inserts no note"
+        );
+    }
+
+    /// Batch 137: the picture and page-setup panels
+    /// were the last field panels with neither
+    /// unfocused routing nor a command guard — open
+    /// with the document focused, typing and field
+    /// chords edited the document behind the panel
+    /// and staled its pin, and Ctrl+Alt+F reached
+    /// the footnote branch, clearing the panel.
+    /// Typing/Tab/field chords now route to the
+    /// panel (batch 135 model), inexact command
+    /// chords wait for Esc with panel fields,
+    /// document, notes, zoom, and fit exact, and
+    /// the exact Find/zoom chords still act and
+    /// Ctrl+Alt+M waits for Esc over the fields.
+    #[gpui::test]
+    fn gpui_dispatch_picture_pagesetup_unfocused_guard(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.doc.borrow().dirty(),
+                    shell.zoom,
+                    shell.fit,
+                )
+            })
+        };
+
+        // --- Page setup panel, document focused. ---
+        click(cx, "toolbar-Page setup");
+        view.update(cx, |shell, cx| {
+            let panel = shell.page_setup_panel.as_mut().expect("page setup open");
+            panel.field = PageSetupField::Top;
+            panel.top.text = "2".into();
+            panel.top.cursor = 1;
+            panel.top.anchor = None;
+            panel.top.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        let notes_before = view.update(cx, |shell, _| shell.doc.borrow_mut().notes());
+        cx.simulate_keystrokes("5");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.page_setup_panel.as_ref().expect("panel stands");
+            assert_eq!(
+                (panel.top.text.as_str(), panel.top.cursor),
+                ("25", 2),
+                "typing writes the margin field, not the document"
+            );
+        });
+        assert_eq!(doc_state(cx), before, "typing edits no document");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.page_setup_panel.as_ref().unwrap().field,
+                PageSetupField::Bottom,
+                "Tab cycles the panel fields"
+            );
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        // Cycling back selects the field text, so
+        // backspace clears it; retype the margin.
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.page_setup_panel.as_ref().unwrap();
+            assert_eq!(panel.field, PageSetupField::Top);
+            assert_eq!(
+                (panel.top.text.as_str(), panel.top.cursor),
+                ("", 0),
+                "backspace edits the field"
+            );
+        });
+        cx.simulate_keystrokes("2");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.page_setup_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.top.text.as_str(), panel.top.cursor),
+                ("2", 1),
+                "typing restores the margin field"
+            );
+        });
+        assert_eq!(doc_state(cx), before, "field keys edit no document");
+        for key in [
+            "ctrl-alt-f",
+            "ctrl-shift-f",
+            "ctrl-alt-=",
+            "ctrl-shift-0",
+            "ctrl-alt-shift-m",
+            "ctrl-m",
+            // Exact comment chord waits for Esc
+            // over unapplied fields (batch 136).
+            "ctrl-alt-m",
+            "ctrl-b",
+            "ctrl-alt-x",
+            "ctrl-alt-z",
+        ] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .page_setup_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the page setup panel open"));
+                assert_eq!(
+                    (panel.top.text.as_str(), panel.top.cursor, panel.field),
+                    ("2", 1, PageSetupField::Top),
+                    "{key} leaves the field exact"
+                );
+                assert_eq!(
+                    shell.status, "Page setup panel open — Esc closes it, then edit",
+                    "{key} waits for Esc"
+                );
+                assert!(shell.find_bar.is_none(), "{key} opens no Find");
+                assert!(shell.comments_panel.is_none(), "{key} opens no comments");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
+            notes_before,
+            "Ctrl+Alt+F inserts no footnote behind page setup"
+        );
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("f9");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.page_setup_panel.is_some(), "F9 keeps the panel");
+            assert_eq!(shell.status, "sentinel", "F9 is swallowed by the panel");
+        });
+        assert_eq!(doc_state(cx), before, "F9 updates no fields behind the pin");
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.status.starts_with("Zoom "), "Ctrl+= still zooms");
+            assert!(shell.page_setup_panel.is_some(), "zoom keeps the panel");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.page_setup_panel.is_none(),
+                "Esc closes page setup explicitly"
+            );
+        });
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "Ctrl+Alt+M focuses the comments panel it opens"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "Ctrl+Alt+M opens comments");
+            assert!(
+                shell.page_setup_panel.is_none(),
+                "comments replaces page setup"
+            );
+        });
+        click(cx, "toolbar-Page setup");
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_some(), "plain Ctrl+F opens Find");
+            assert!(shell.page_setup_panel.is_none(), "Find closes the panel");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Picture panel, document focused. ---
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        view.update(cx, |shell, cx| {
+            let panel = shell.picture_panel.as_mut().expect("picture open");
+            panel.field = PictureField::Alt;
+            panel.alt.text = "teal".into();
+            panel.alt.cursor = 4;
+            panel.alt.anchor = None;
+            panel.alt.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        let notes_before = view.update(cx, |shell, _| shell.doc.borrow_mut().notes());
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.picture_panel.as_ref().expect("panel stands");
+            assert_eq!(
+                (panel.alt.text.as_str(), panel.alt.cursor),
+                ("tealx", 5),
+                "typing writes the alt field, not the document"
+            );
+        });
+        assert_eq!(doc_state(cx), before, "typing edits no document");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.picture_panel.as_ref().unwrap().field,
+                PictureField::Width,
+                "Tab cycles the panel fields"
+            );
+        });
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        for key in [
+            "ctrl-alt-f",
+            "ctrl-shift-f",
+            "ctrl-alt-=",
+            "ctrl-shift-0",
+            "ctrl-alt-shift-m",
+            "ctrl-m",
+            "ctrl-alt-m",
+            "ctrl-b",
+            "ctrl-alt-x",
+            "ctrl-alt-z",
+        ] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .picture_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the picture panel open"));
+                assert_eq!(
+                    (panel.alt.text.as_str(), panel.alt.cursor, panel.field),
+                    ("tealx", 5, PictureField::Alt),
+                    "{key} leaves the alt draft exact"
+                );
+                assert_eq!(
+                    shell.status, "Picture panel open — Esc closes it, then edit",
+                    "{key} waits for Esc"
+                );
+                assert!(shell.find_bar.is_none(), "{key} opens no Find");
+                assert!(shell.comments_panel.is_none(), "{key} opens no comments");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
+            notes_before,
+            "Ctrl+Alt+F inserts no footnote behind picture"
+        );
+        cx.simulate_keystrokes("ctrl--");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.status.starts_with("Zoom "), "Ctrl+- still zooms");
+            assert!(shell.picture_panel.is_some(), "zoom keeps the panel");
+        });
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_some(), "plain Ctrl+F opens Find");
+            assert!(shell.picture_panel.is_none(), "Find closes the panel");
         });
         assert_eq!(
             view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
