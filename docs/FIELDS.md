@@ -104,7 +104,16 @@ field up as a form.
   lock, and unlink outside editable regions through
   the engine guard, with the reason in the status
   bar; walking the fields and the code view still
-  work there.
+  work there. Update Fields refuses the same way,
+  its guard refusal asked for before shared TOC
+  text is split or anything runs (batch 75), so it
+  also leaves the AutoCorrect continuation at the
+  caret standing: the lowercase-`i` reversal
+  behind an auto-capitalised `I ` survives it, and
+  the Backspace after it still restores `i`. A
+  refusal past the guard still rolls back to the
+  snapshot, and the engine clears the continuation
+  there.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH31=1` scripts a line with author,
   page, and page-count fields, the author field

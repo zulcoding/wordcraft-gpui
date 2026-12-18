@@ -7833,9 +7833,32 @@ impl DocumentView {
     /// its own undo step, never joined to the previous
     /// cell's. No bridge revision bump: the document and
     /// its scenes did not change, only the selection.
+    /// The protected guard's refusal is asked for at the
+    /// standing selection before anything runs (batch 75,
+    /// the batch-68 class): running a refused Tab /
+    /// Shift+Tab into the guard and rolling back cleared
+    /// the AutoCorrect continuation at the caret, which
+    /// no snapshot covers, so the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` in the cell
+    /// survives the refusal and the Backspace after it
+    /// still restores `i`. A refusal past the guard
+    /// still rolls back to the snapshot, view state
+    /// stood back after it, and the engine clears the
+    /// continuation there.
     fn navigate_table(&mut self, command: &str) -> Result<(), String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.drag = None;
         let snapshot = self.session.edit_snapshot();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         match self.session.run(command, &serde_json::json!({})) {
             Ok(_) => {
                 let selection = self.session.sel.clone();
@@ -7864,6 +7887,14 @@ impl DocumentView {
             }
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 Err(e.to_string())
             }
         }
@@ -9095,16 +9126,41 @@ impl DocumentView {
     /// selected next; one that did not is rolled back —
     /// keeping only a genuine navigation onto a change
     /// and the target it armed, and restoring the exact
-    /// prior state when it did not even navigate.
+    /// prior state when it did not even navigate. The
+    /// guard's refusal is asked for at the standing
+    /// selection before anything runs (batch 75, the
+    /// batch-68 class): a tracked-changes-protected
+    /// Accept/Reject (or a read-only Accept All) running
+    /// into the guard cleared the AutoCorrect
+    /// continuation at the caret, which no snapshot
+    /// covers, so the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives the refusal and
+    /// the Backspace after it still restores `i`. A
+    /// refusal past the guard still fails in the engine
+    /// run, and the engine clears the continuation
+    /// there; a run that resolves nothing still rolls
+    /// back to the snapshot, view state stood back
+    /// after it on the exact NoChange exit.
     fn resolve_tracked(
         &mut self,
         command: &str,
         params: serde_json::Value,
         next: Option<bool>,
     ) -> Result<TrackedResolve, String> {
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let list = self.tracked_changes();
         let prior_target = self.valid_change_target(&list);
         let snapshot = self.session.edit_snapshot();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         let before_doc = self.session.doc.clone();
         let before_sel = self.session.sel.clone();
         // Direct session run, not `run`: whether this is
@@ -9197,6 +9253,22 @@ impl DocumentView {
         // and bridge target makes NoChange exact.
         self.session.restore(snapshot);
         let Some(landed) = landed else {
+            // NoChange is exact (Dot PR #84 P2
+            // pattern): `restore` clears the
+            // secondary selection and the picked
+            // group member, so the view state
+            // stands back after the rollback. A
+            // genuine move below is a committed
+            // selection move and keeps the
+            // clearing a move makes.
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             return Ok(TrackedResolve::NoChange);
         };
         // The destination is a committed user move,
@@ -10030,15 +10102,54 @@ impl DocumentView {
     /// or citation side effect is doubled. The
     /// split, the table, and the fields are one
     /// undo step, with layout/revision bookkeeping
-    /// once, on the final state.
+    /// once, on the final state. The guard's refusal
+    /// is asked for at the standing selection before
+    /// shared text is split or anything runs (batch 75,
+    /// the batch-68 class) — of `references.updateToc`
+    /// where a table stands and runs first, of
+    /// `references.updateFields` where none does — so
+    /// a protected update splits nothing and also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing: the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives it,
+    /// and the Backspace after it still restores `i`;
+    /// the guard's wording therefore precedes a
+    /// shared-text refusal, as on [`Self::remove_toc`].
+    /// A refusal past the guard still rolls back to
+    /// the snapshot, view state stood back after it,
+    /// and the engine clears the continuation there.
     pub fn update_fields(&mut self) -> Result<(), String> {
+        let first_command = if self.has_toc() {
+            "references.updateToc"
+        } else {
+            "references.updateFields"
+        };
+        if let Some(refusal) = self.refusal_at(first_command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         let preserved =
             match self.preserve_shared_toc_text(Some("Update Fields"), TocAction::Update) {
                 Ok(preserved) => preserved,
                 Err(e) => {
                     self.session.restore(snapshot);
+                    self.session.also_selected = also_selected;
+                    self.session.member = member;
+                    self.session.column = column;
+                    self.session.column_mode = column_mode;
+                    self.session.goal_x = goal_x;
+                    self.session.hf_return = hf_return;
+                    self.session.last_command = last_command;
+                    self.session.recording = recording;
                     self.change_target = change_target;
                     return Err(e);
                 }
@@ -10104,6 +10215,14 @@ impl DocumentView {
         })();
         if let Err(e) = result {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -18282,7 +18401,22 @@ impl DocumentView {
     /// A real change forgets the navigated
     /// tracked change, as `run` does for a
     /// mutating non-navigation command; a no-op
-    /// keeps it.
+    /// keeps it. The guard's refusal is asked for
+    /// at the standing selection before anything
+    /// runs (batch 75, the batch-68 class): a
+    /// protected theme, colours, fonts, style set,
+    /// spacing, page colour or borders, watermark,
+    /// font scale, or section page-border distance
+    /// running into the guard cleared the
+    /// AutoCorrect continuation at the caret, which
+    /// no snapshot covers, so the lowercase-`i`
+    /// reversal behind an auto-capitalised `I `
+    /// survives the refusal and the Backspace after
+    /// it still restores `i`. A refusal past the
+    /// guard still fails in the engine run, and the
+    /// engine clears the continuation there; the
+    /// no-op restore below stands the view state
+    /// back after it.
     ///
     /// Shaded legibility (Dot PR #67 P2): the
     /// engine's style-set overlay shades
@@ -18331,6 +18465,9 @@ impl DocumentView {
     }
 
     fn design_act(&mut self, id: &str, params: serde_json::Value) -> Result<bool, String> {
+        if let Some(refusal) = self.refusal_at(id, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.note_merge_preview_history();
         let before_doc = self.session.doc.clone();
         let before_sel = self.session.sel.clone();
@@ -18357,6 +18494,14 @@ impl DocumentView {
         // undo/redo/dirty exactly — never leave
         // a visually empty undo step or eat redo.
         let snapshot = self.session.edit_snapshot();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         if let Err(e) = self.session.run(id, &params) {
             if self.session.sel != before_sel {
                 self.change_target = None;
@@ -18390,6 +18535,14 @@ impl DocumentView {
             // the navigated change target stands
             // too, as on the current-theme no-op.
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = before_target;
             return Ok(false);
         }
@@ -19715,8 +19868,17 @@ impl DocumentView {
     /// left, or the whole attempt is
     /// restored and refused; a
     /// protected document refuses
-    /// through the engine guard with
-    /// the same restoration. The layout
+    /// through the engine guard, its
+    /// refusal asked for before the
+    /// checkpoint or any caret re-seat
+    /// (batch 75, the batch-68 class),
+    /// so it also leaves the
+    /// AutoCorrect continuation at the
+    /// caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives
+    /// it, and the Backspace after it
+    /// still restores `i`. The layout
     /// draws the box at the distance
     /// on every page, so the scene
     /// lines stand at that inset
@@ -19797,6 +19959,20 @@ impl DocumentView {
             .map(serde_json::to_value)
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("a section could not be handed to page setup: {e}"))?;
+        // The guard's refusal before the
+        // checkpoint or any caret re-seat
+        // (batch 75): checkpointing,
+        // re-seating, running into the
+        // guard, and rolling back cleared
+        // the AutoCorrect continuation at
+        // the caret, which no snapshot
+        // covers. The offered-distance,
+        // standing-distance, reason, and
+        // section-clean refusals above
+        // still come first, unchanged.
+        if let Some(refusal) = self.refusal_at("layout.pageSetup", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         // The edit state as found, so a
         // refusal mid-way — the protected
         // guard, an engine answer the
@@ -19832,9 +20008,15 @@ impl DocumentView {
         // target is forgotten as any
         // mutating edit forgets it, and
         // the autocapitalised-pronoun
-        // state is the engine's alone,
-        // dropped at the synthetic caret
-        // — a stated limit. Rollback
+        // state is the engine's alone:
+        // a guard refusal is asked for
+        // above, before any re-seat, so
+        // it survives that refusal
+        // (batch 75); a successful act
+        // or a refusal past the guard
+        // still drops it at the
+        // synthetic caret — a stated
+        // limit. Rollback
         // exits restore pending and its
         // anchor exact from the
         // snapshot.
@@ -20903,18 +21085,61 @@ impl DocumentView {
     /// whole — rename or delete the conflicting
     /// style first — keeps the report honest.
     /// A standing copy is one undo step, booked
-    /// once on its final state.
+    /// once on its final state. The guard's
+    /// refusal is asked for at the standing
+    /// selection before anything runs (batch 75,
+    /// the batch-68 class), and a
+    /// formatting-limited document's refusal is
+    /// asked for beside it in the engine's own
+    /// order and wording — both commands stand
+    /// in its direct-formatting list, which its
+    /// grey-out judgement does not read — so a
+    /// protected copy or update also leaves the
+    /// AutoCorrect continuation at the caret
+    /// standing: the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives
+    /// it, and the Backspace after it still
+    /// restores `i`. A refusal past the guard
+    /// still rolls back to the snapshot, view
+    /// state stood back after it, and the engine
+    /// clears the continuation there.
     fn run_style_copy(
         &mut self,
         id: &str,
         params: serde_json::Value,
     ) -> Result<StyleCopyReport, String> {
+        if let Some(refusal) = self.refusal_at(id, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        if self.session.doc.settings.protection.is_some()
+            && self.session.doc.settings.protect_formatting
+        {
+            return Err(format!(
+                "{id}: formatting is limited to the document's styles"
+            ));
+        }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         let value = match self.session.run(id, &params) {
             Ok(value) => value,
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 return Err(e.to_string());
             }
@@ -20923,12 +21148,28 @@ impl DocumentView {
             Ok(report) => report,
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 return Err(e);
             }
         };
         if let Some(conflict) = self.base_kind_conflict(&report) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(conflict);
         }
@@ -25605,7 +25846,26 @@ impl DocumentView {
     /// style-only numbering included. A refused command
     /// restores the pre-command snapshot, so neither
     /// normalization nor a cleared redo stack leaks out of a
-    /// failed edit.
+    /// failed edit. The guard's refusal is asked for at
+    /// the standing selection before anything runs
+    /// (batch 75, the batch-68 class) — on the plain
+    /// path beside a formatting-limited document's
+    /// refusal in the engine's own order and wording
+    /// (every list command is `para.*` direct
+    /// formatting, which its grey-out judgement does
+    /// not read), and on the normalization path after
+    /// the normalization guard above, whose wording
+    /// precedence stands — so a protected toggle,
+    /// indent, or outdent also leaves the AutoCorrect
+    /// continuation at the caret standing: the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`. The
+    /// total no-op at a defined boundary still returns
+    /// first. A refusal past the guard still rolls
+    /// back to the snapshot, view state stood back
+    /// after it, and the engine clears the
+    /// continuation there.
     ///
     /// `shift` is the indent/outdent level step (`None` for a
     /// list toggle). A list item may only move to a level its
@@ -25737,6 +25997,16 @@ impl DocumentView {
             .map(|p| (p.path.clone(), p.direct, p.indents))
             .collect();
         if normalize.is_empty() && blocked.is_empty() {
+            if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+                return Err(refusal);
+            }
+            if self.session.doc.settings.protection.is_some()
+                && self.session.doc.settings.protect_formatting
+            {
+                return Err(format!(
+                    "{command}: formatting is limited to the document's styles"
+                ));
+            }
             self.run(command, serde_json::json!({}))?;
             return Ok(());
         }
@@ -25745,8 +26015,19 @@ impl DocumentView {
         // the first normalization write: a refusal here has
         // mutated nothing, undo/redo included.
         self.check_normalization_allowed(command, story, &normalize)?;
+        if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
 
         let snapshot = self.session.edit_snapshot();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         self.session.checkpoint(label);
         for (path, numbering) in &normalize {
             if let Ok(para) = self.session.doc.para_mut(story, path) {
@@ -25807,6 +26088,14 @@ impl DocumentView {
                 // Refused (protected document, …): the
                 // normalization must not survive the failure.
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 Err(e)
             }
         }

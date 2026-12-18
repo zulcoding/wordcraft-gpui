@@ -800,3 +800,76 @@ fn table_merged_cell_reports_grid_column_and_span() {
     );
     assert!(!v.dirty() && !v.can_undo(), "navigation recorded nothing");
 }
+
+#[test]
+fn refused_table_navigation_keeps_autocap_pronoun_continuation() {
+    // Batch 75 (the batch-68 class): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected Tab / Shift+Tab
+    // into the guard and rolling back cleared it, so
+    // a refusal that changed nothing ate the reversal
+    // and the Backspace after it left `I` standing in
+    // the cell. The guard's refusal is now asked for
+    // at the standing selection before anything runs,
+    // so no command runs, no snapshot restores, and
+    // the reversal survives both.
+    let mut v = view("Tail");
+    v.insert_table(2, 2).unwrap();
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "caret in the first cell"
+    );
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(grid(&v)[0][0], "I ", "AutoCorrect capitalised the pronoun");
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.tab().unwrap_err();
+    assert!(
+        err.contains("text.tab") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.back_tab().unwrap_err();
+    assert!(
+        err.contains("text.backTab") && err.contains("protected"),
+        "{err}"
+    );
+    assert_eq!(grid(&v)[0][0], "I ", "refusals edit nothing");
+    assert_eq!(
+        v.table_state().map(|s| (s.row, s.col)),
+        Some((0, 0)),
+        "refusals leave the caret in its cell"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        grid(&v)[0][0],
+        "i",
+        "the lowercase-i reversal survives the refused navigation"
+    );
+}

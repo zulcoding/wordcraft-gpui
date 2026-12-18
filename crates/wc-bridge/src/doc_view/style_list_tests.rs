@@ -1478,3 +1478,144 @@ fn protected_exception_inside_normalization_still_works() {
     v.redo().unwrap();
     assert_eq!(v.list_level(), Some(3), "redo indent inside exception");
 }
+
+#[test]
+fn refused_list_acts_keep_autocap_pronoun_continuation() {
+    // Batch 75 (the batch-68 class): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected bullet/numbered
+    // toggle, indent, or outdent into the guard (and,
+    // on the normalization path, rolling back)
+    // cleared it, so a refusal that changed nothing
+    // ate the reversal and the Backspace after it
+    // left `I` standing. The guard's refusal is now
+    // asked for at the standing selection before
+    // anything runs — on the plain path beside a
+    // formatting-limited document's refusal in the
+    // engine's own order and wording, on the
+    // normalization path after the normalization
+    // guard — so no command runs, no snapshot
+    // restores, and the reversal survives every act.
+    let mut v = view("Tail");
+    nav(&mut v, "caret.docStart", false);
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    for (command, err) in [
+        ("para.bullets", v.toggle_list(ListKind::Bullet).unwrap_err()),
+        (
+            "para.numbering",
+            v.toggle_list(ListKind::Numbered).unwrap_err(),
+        ),
+        ("para.indent", v.indent().unwrap_err()),
+        ("para.outdent", v.outdent().unwrap_err()),
+    ] {
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "{command}: {err}"
+        );
+    }
+    // Formatting limited to the document's styles:
+    // every list act is `para.*` direct formatting
+    // the engine refuses, in its wording, before it
+    // runs.
+    v.session.doc.settings.protection = Some("none".into());
+    v.session.doc.settings.protect_formatting = true;
+    for (command, err) in [
+        ("para.bullets", v.toggle_list(ListKind::Bullet).unwrap_err()),
+        (
+            "para.numbering",
+            v.toggle_list(ListKind::Numbered).unwrap_err(),
+        ),
+        ("para.indent", v.indent().unwrap_err()),
+        ("para.outdent", v.outdent().unwrap_err()),
+    ] {
+        assert!(
+            err.contains(command) && err.contains("formatting is limited to the document's styles"),
+            "{command}: {err}"
+        );
+    }
+    assert_eq!(v.list_kind(), None, "no list landed");
+    assert_eq!(v.paragraph_text(), "I Tail", "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    v.session.doc.settings.protect_formatting = false;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused list acts"
+    );
+
+    // The style-only normalization path refuses the
+    // same way: the normalization guard names the
+    // editable regions before any direct numbering
+    // is written, and the reversal survives it too.
+    let mut v = style_only_view(2, "decimal");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(v.paragraph_text(), "I nested one");
+    assert_eq!(direct_numbering(&v), None, "fixture is style-only");
+    let content = v.content_revision();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    for err in [
+        v.indent().unwrap_err(),
+        v.outdent().unwrap_err(),
+        v.toggle_list(ListKind::Bullet).unwrap_err(),
+        v.toggle_list(ListKind::Numbered).unwrap_err(),
+    ] {
+        assert!(
+            err.contains("only the editable regions"),
+            "refusal names the protection: {err}"
+        );
+    }
+    assert_eq!(direct_numbering(&v), None, "no normalization leaked");
+    assert_eq!(
+        (v.list_kind(), v.list_level()),
+        (Some(ListKind::Numbered), Some(2)),
+        "the style list stands"
+    );
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    v.session.doc.settings.protection = None;
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "inested one",
+        "the reversal survives the refused normalization acts"
+    );
+}

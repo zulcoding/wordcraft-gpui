@@ -147,7 +147,18 @@ that listing stands on.
   deleting a style, while the template
   reference, the flag, and a rename still
   stand as the engine allows. Both are pinned
-  by test.
+  by test. A refused copy or update asks for
+  the guard's refusal — and a
+  formatting-limited document's, in the
+  engine's own order and wording — before
+  anything runs (batch 75), so it also leaves
+  the AutoCorrect continuation at the caret
+  standing: the lowercase-`i` reversal behind
+  an auto-capitalised `I ` survives it, and
+  the Backspace after it still restores `i`.
+  A refusal past the guard still rolls back to
+  the snapshot, and the engine clears the
+  continuation there.
 - Copy and update replace style definitions
   wholesale, locked flags included, as the
   engine copies them; direct run formatting

@@ -7195,3 +7195,197 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
         "redo still reapplies after the no-op"
     );
 }
+
+#[test]
+fn refused_design_acts_keep_autocap_pronoun_continuation() {
+    // Batch 75 (the batch-68 class): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected design act (theme,
+    // colours, fonts, style set, spacing, page colour
+    // or borders whole or on the caret section,
+    // watermark, font scale, section distance) into
+    // the guard cleared it, and the whole-document
+    // page-border distance checkpointed, re-seated
+    // the caret per section, ran into the guard, and
+    // rolled back over it. The guard's refusal is now
+    // asked for at the standing selection before
+    // anything runs — centrally in `design_act`, and
+    // in the whole-document distance before its
+    // checkpoint — so no command runs, no caret
+    // re-seats, no snapshot restores, and the
+    // reversal survives every act.
+    let mut v = view("Tail");
+    assert!(v.apply_page_borders(true).unwrap(), "box stands");
+    assert!(
+        v.apply_watermark(Some("CONFIDENTIAL")).unwrap(),
+        "watermark stands"
+    );
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    for (command, err) in [
+        ("design.theme", v.apply_theme("Studio").unwrap_err()),
+        (
+            "design.themeColors",
+            v.apply_theme_colors("Studio").unwrap_err(),
+        ),
+        (
+            "design.themeFonts",
+            v.apply_theme_fonts("Georgia", "Georgia").unwrap_err(),
+        ),
+        (
+            "design.styleSet",
+            v.apply_style_set("centered").unwrap_err(),
+        ),
+        (
+            "design.paragraphSpacing",
+            v.apply_paragraph_spacing("double").unwrap_err(),
+        ),
+        (
+            "design.pageColor",
+            v.apply_page_color(Some(0xFF_F2CC)).unwrap_err(),
+        ),
+        ("design.pageColor", v.apply_page_color(None).unwrap_err()),
+        (
+            "design.pageBorders",
+            v.apply_page_borders(true).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_borders(false).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_style("dashed").unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_width(24).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_color(Some(0xC0_0000)).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_color(None).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_side("top").unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_borders_section(true).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_borders_section(false).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_side_section("top").unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_style_section("dashed").unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_width_section(24).unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_color_section(Some(0xC0_0000))
+                .unwrap_err(),
+        ),
+        (
+            "design.pageBorders",
+            v.apply_page_border_color_section(None).unwrap_err(),
+        ),
+        (
+            "layout.pageSetup",
+            v.apply_page_border_distance(12).unwrap_err(),
+        ),
+        (
+            "layout.pageSetup",
+            v.apply_page_border_distance_section(12).unwrap_err(),
+        ),
+        (
+            "design.watermark",
+            v.apply_watermark(Some("DRAFT")).unwrap_err(),
+        ),
+        ("design.watermark", v.apply_watermark(None).unwrap_err()),
+        (
+            "design.watermark",
+            v.apply_watermark_layout(false).unwrap_err(),
+        ),
+        (
+            "design.watermark",
+            v.apply_watermark_color(0x2E_75B6).unwrap_err(),
+        ),
+        ("design.scaleFontSizes", v.apply_font_scale(2).unwrap_err()),
+        ("design.scaleFontSizes", v.apply_font_scale(-1).unwrap_err()),
+    ] {
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "{command}: {err}"
+        );
+    }
+    let state = v.themes().unwrap();
+    assert_eq!(state.current, "Craft", "theme unmoved");
+    assert_eq!(state.accent, Some(0x156082), "accent unmoved");
+    let standing = state.border_standing.expect("box still stands");
+    assert_eq!(standing.style, "single");
+    assert_eq!(standing.width, 1.0);
+    assert_eq!(standing.color, None);
+    assert_eq!(standing.space, 24.0, "distance unmoved on every section");
+    let watermark = state.watermark.expect("watermark still stands");
+    assert_eq!(watermark.text, "CONFIDENTIAL");
+    assert!(watermark.diagonal, "watermark layout unmoved");
+    assert_eq!(v.paragraph_text(), "I Tail", "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused design acts"
+    );
+}

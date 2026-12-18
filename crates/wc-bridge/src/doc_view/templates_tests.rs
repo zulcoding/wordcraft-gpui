@@ -668,3 +668,118 @@ fn organizer_listing_refuses_oversize_and_non_regular_files() {
     assert!(!v.can_undo());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn refused_style_copy_keeps_autocap_pronoun_continuation() {
+    // Batch 75 (the batch-68 class): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected style copy or
+    // template style update into the guard and
+    // rolling back cleared it, so a refusal that
+    // changed nothing ate the reversal and the
+    // Backspace after it left `I` standing. The
+    // guard's refusal is now asked for at the
+    // standing selection before anything runs, and a
+    // formatting-limited document's refusal beside it
+    // in the engine's own order and wording, so no
+    // command runs, no snapshot restores, and the
+    // reversal survives both refusals of both acts.
+    let path = template_file("autocap");
+    let path = path.to_string_lossy().into_owned();
+    let mut v = view("Tail");
+    assert!(v.attach_template(&path).unwrap());
+    let file = v.organizer_file(&path).unwrap();
+    let heading = row(&file.styles, "Heading 1").clone();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let heading_size = v
+        .session
+        .doc
+        .styles
+        .get("Heading1")
+        .and_then(|style| style.chr.size);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(
+        err.contains("tools.updateStyles") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.copy_style_from(&file, &heading).unwrap_err();
+    assert!(
+        err.contains("styles.copyFrom") && err.contains("protected"),
+        "{err}"
+    );
+    // Formatting limited to the document's styles:
+    // both acts are direct formatting the engine
+    // refuses, in its wording, before either runs.
+    v.session.doc.settings.protection = Some("none".into());
+    v.session.doc.settings.protect_formatting = true;
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(
+        err.contains("tools.updateStyles")
+            && err.contains("formatting is limited to the document's styles"),
+        "{err}"
+    );
+    let err = v.copy_style_from(&file, &heading).unwrap_err();
+    assert!(
+        err.contains("styles.copyFrom")
+            && err.contains("formatting is limited to the document's styles"),
+        "{err}"
+    );
+    assert_eq!(
+        v.session
+            .doc
+            .styles
+            .get("Heading1")
+            .and_then(|style| style.chr.size),
+        heading_size,
+        "no template style copied in"
+    );
+    assert_eq!(v.paragraph_text(), "I Tail", "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    v.session.doc.settings.protect_formatting = false;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused style copies"
+    );
+    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
+}
