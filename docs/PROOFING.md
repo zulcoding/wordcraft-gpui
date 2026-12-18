@@ -61,6 +61,27 @@ proofing logic is reimplemented in the bridge or shell.
   so a stale panel can never type into the document.
   **F7** selects the next issue and opens the panel
   over it; a clean document reports the check complete.
+  A mutating proofing act the protected guard refuses
+  — language pick, do-not-check, or applying a
+  suggestion — asks for that refusal before anything
+  runs (batch 90), so it also leaves the AutoCorrect
+  continuation at the caret standing: the lowercase-`i`
+  reversal behind an auto-capitalised `I ` survives a
+  refused language pick, and the Backspace after it
+  still restores `i`. A seeded redo stack and pending
+  caret format stand through those refusals untouched,
+  Redo still applying exactly the undone edit and the
+  next typed character keeping its pending style. In a
+  protected document with an editable exception, all
+  three acts land on a flagged word inside the
+  exception and refuse on one outside it with the
+  post-check wording ("only the editable regions"),
+  the outside word, its language/do-not-check state,
+  squiggle, body, selection, and history exact after
+  each refusal; the refused suggestion then lands on
+  that same word once protection lifts. Ignore All /
+  Add to Dictionary stay paint-only session/dictionary
+  acts and are no bar in a protected document.
 - **Ignore All / Add to Dictionary** (batch 18,
   spelling only): Ignore All (`review.ignoreAll`) is
   session-wide and unsaved, as in Word. Add to

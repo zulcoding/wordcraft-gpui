@@ -559,3 +559,481 @@ fn next_proofing_issue_selects_each_issue() {
     let mut clean = view("The quick brown fox.");
     assert_eq!(clean.next_proofing_issue().unwrap(), None, "check complete");
 }
+
+/// Every mutating proofing act, refused in a
+/// read-only document (batch 90): each error must
+/// name its own engine command and the protection,
+/// so a refusal learned before anything runs shows
+/// the same reason the guard's own run would. With
+/// `suggestion` absent only the language and
+/// do-not-check acts run — applying a suggestion
+/// needs the caret on a flagged word, and at a
+/// plain caret its bridge refusal ("no issue")
+/// never reaches the guard, so claiming it there
+/// would pin nothing. A seeded redo stack is
+/// checked after every act, not only at the end,
+/// so no single refusal can clear it behind the
+/// others.
+fn refused_proofing_acts(v: &mut DocumentView, suggestion: Option<&str>, seeded_redo: bool) {
+    let acts = if suggestion.is_some() { 3 } else { 2 };
+    for act in 0..acts {
+        let (command, result) = match act {
+            0 => ("review.language", v.set_proofing_language("en-GB")),
+            1 => ("review.language", v.set_no_proof(true)),
+            _ => (
+                "review.applySuggestion",
+                v.apply_suggestion("quik", suggestion.expect("suggestion act")),
+            ),
+        };
+        let err = result.unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "{command}: {err}"
+        );
+        if seeded_redo {
+            assert!(v.can_redo(), "refused {command} keeps the seeded redo");
+        }
+    }
+}
+
+#[test]
+fn refused_proofing_acts_keep_autocap_pronoun_continuation() {
+    // Batch 90 (the batch-68 class, beside batch
+    // 85's formatting acts and batch 86's picture
+    // acts): the AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores
+    // the lowercase `i` the user typed — is
+    // engine-private state no snapshot covers. The
+    // proofing language and do-not-check acts ran
+    // straight into the protected guard, so a
+    // refusal that changed nothing ate the reversal
+    // and the Backspace after it left `I` standing.
+    // The guard's refusal is now asked for at the
+    // standing selection before either runs, and
+    // the reversal survives both. Applying a
+    // suggestion is pinned by the seeded-redo and
+    // mixed-exception cases below: it needs the
+    // caret on a flagged word, and a caret standing
+    // behind `I ` has no issue to apply.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let proofing = v.proofing_state();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_proofing_acts(&mut v, None, false);
+    assert_eq!(v.paragraph_text(), "I Tail", "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret exact"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.proofing_state(),
+        proofing,
+        "refusals keep language and do-not-check exact"
+    );
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused proofing acts"
+    );
+}
+
+#[test]
+fn refused_proofing_acts_keep_seeded_redo() {
+    // Batch 90 (the batch-82/83 lesson): the
+    // autocap case above snapshots `can_redo` after
+    // fresh typing, so it stands false throughout —
+    // a refusal that cleared a populated redo stack
+    // would pass it, and it cannot reach the
+    // suggestion act at all. Here the caret stands
+    // on the flagged word, the redo stack is seeded
+    // first (an edit made and undone, `can_redo`
+    // true), all three refused proofing acts run
+    // against it in a read-only document, and the
+    // consumers are Redo itself and then the
+    // refused suggestion: Redo must still apply
+    // exactly the undone edit, whole body compared
+    // against the body captured right after the
+    // original edit, not a substring, and the
+    // suggestion then lands on the same word.
+    let mut v = view("The quik brown fox.");
+    v.set_paragraph_selection_bytes(5, 5);
+    let issue = v.proofing_issue().unwrap().expect("quik is an issue");
+    assert_eq!(issue.text, "quik");
+    let suggestion = issue.suggestions[0].clone();
+    v.set_paragraph_selection_bytes(0, 0);
+    let unseeded = v.paragraph_text();
+    v.insert_text("Seed ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "Seed The quik brown fox.",
+        "the seeded edit lands"
+    );
+    let seeded = v.paragraph_text();
+    v.undo().unwrap();
+    assert!(v.can_redo(), "edit undone, redo seeded");
+    assert_eq!(
+        v.paragraph_text(),
+        unseeded,
+        "undo took the seeded edit back, exactly"
+    );
+    // Back onto the flagged word for the acts.
+    v.set_paragraph_selection_bytes(5, 5);
+    assert!(v.can_redo(), "moving the caret keeps the seeded redo");
+    let saved = v.save_selection();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let proofing = v.proofing_state();
+    let flagged = squiggles(&mut v);
+    assert!(flagged >= 1, "quik flagged before the refusals");
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_proofing_acts(&mut v, Some(&suggestion), true);
+    assert!(v.can_redo(), "refused proofing acts keep the seeded redo");
+    assert_eq!(v.paragraph_text(), unseeded, "refusals edit nothing");
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.proofing_state(),
+        proofing,
+        "refusals keep language and do-not-check exact"
+    );
+    assert_eq!(
+        squiggles(&mut v),
+        flagged,
+        "the flagged word still squiggles exactly as before"
+    );
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Redo still applies exactly the
+    // undone edit, in the body that stood through
+    // the refusals.
+    v.redo().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        seeded,
+        "redo reapplies the seeded edit exactly, whole body, nothing twice"
+    );
+    assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+    // And the refused suggestion lands on the same
+    // word once protection lifts (quik now stands
+    // at bytes 9..13, behind the seeded prefix).
+    v.set_paragraph_selection_bytes(10, 10);
+    v.apply_suggestion("quik", &suggestion).unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        format!("Seed The {suggestion} brown fox."),
+        "the refused suggestion lands exactly after the refusals"
+    );
+    assert_eq!(squiggles(&mut v), 0, "fixed word no longer flagged");
+}
+
+#[test]
+fn refused_proofing_acts_keep_pending_caret_format() {
+    // Batch 90, the batch-85 Dot P3 lesson applied
+    // up front: the autocap and seeded-redo
+    // fixtures check text and proofing state, but a
+    // refusal that cleared pending caret formatting
+    // without touching those would pass them — and
+    // the next typed character would lose its
+    // style. Seed non-default pending formatting at
+    // a collapsed caret, refuse the language and
+    // do-not-check acts read-only (the suggestion
+    // act needs a flagged word at the caret, which
+    // a pending-format caret between words has not
+    // got), then type: the inserted run must carry
+    // the pending format exactly, and the text
+    // after it keeps its own.
+    let mut v = view("Tail");
+    let original = v.font_state();
+    v.toggle_bold().unwrap();
+    v.set_font_family("Georgia").unwrap();
+    v.set_font_size(18.0).unwrap();
+    v.set_font_color(FontColor::Rgb(0xC0_0000)).unwrap();
+    assert_eq!(v.paragraph_text(), "Tail", "pending edits no text");
+    let (format, font, proofing) = v.toolbar_state();
+    assert!(format.bold && !format.italic && !format.underline);
+    assert_eq!(
+        font,
+        FontState {
+            family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
+            size: Some(18.0),
+            color: Some(FontColor::Rgb(0xC0_0000)),
+        },
+        "pending state seeded at the caret"
+    );
+    let content = v.content_revision();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_proofing_acts(&mut v, None, false);
+    assert_eq!(v.paragraph_text(), "Tail", "refusals edit nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    let (format_after, font_after, proofing_after) = v.toolbar_state();
+    assert_eq!(format_after, format, "refusals keep pending B/I/U");
+    assert_eq!(font_after, font, "refusals keep pending font state");
+    assert_eq!(
+        proofing_after, proofing,
+        "refusals keep pending language and do-not-check exact"
+    );
+    v.session.doc.settings.protection = None;
+    // The consumer: the next typed character takes
+    // the pending format the refusals stood through.
+    v.insert_text("X").unwrap();
+    assert_eq!(v.paragraph_text(), "XTail");
+    v.set_paragraph_selection_bytes(0, 1);
+    assert_eq!(v.selected_text(), "X");
+    let (typed_format, typed_font, _) = v.toolbar_state();
+    assert_eq!(typed_format, format, "typed run keeps pending B/I/U");
+    assert_eq!(typed_font, font, "typed run keeps pending font state");
+    v.set_paragraph_selection_bytes(1, 5);
+    assert_eq!(v.selected_text(), "Tail");
+    assert_eq!(v.font_state(), original, "existing text keeps its format");
+}
+
+#[test]
+fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
+    // Batch 90 (the batch-88 lesson): the fixtures
+    // above pin a blanket read-only refusal and
+    // unprotected success, so a preflight that
+    // rejected every proofing command in a
+    // protected document — editable exception or
+    // not — would pass them, and the
+    // outside-exception path (the probe lets the
+    // act through because an exception the author
+    // may edit stands, the engine run changes the
+    // word, and the protected post-check refuses
+    // it late) was never read back. Here one
+    // flagged word stands inside an editable
+    // exception and one outside it: all three acts
+    // land inside with exact readback, all three
+    // refuse outside with the post-check wording
+    // and exact readback after each one, and the
+    // inside word is still editable after the
+    // outside refusals.
+    let mut v = view("The quik fox.\nThe quik hare.");
+
+    // The first paragraph stays editable for
+    // everyone; the second stands outside.
+    v.session.sel = Selection {
+        anchor: Pos::body(0, 0),
+        focus: Pos::body(1, 0),
+    };
+    v.run("review.restrict", serde_json::json!({ "exception": "add" }))
+        .unwrap();
+    v.run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+        .unwrap();
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("readOnly"),
+        "mixed protection stands"
+    );
+
+    // Inside the exception every act lands. The
+    // exception's start marker is one 3-byte object
+    // character before "The", so the flagged word
+    // stands at bytes 7..11 and byte 8 is inside it.
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(8, 8);
+    let issue = v.proofing_issue().unwrap().expect("inside quik flagged");
+    assert_eq!(issue.text, "quik");
+    let suggestion = issue.suggestions[0].clone();
+    let mut content = v.content_revision();
+    v.set_proofing_language("en-GB").unwrap();
+    assert!(v.content_revision() > content, "language pick lands inside");
+    content = v.content_revision();
+    assert_eq!(
+        v.proofing_state().language.as_deref(),
+        Some("en-GB"),
+        "inside word carries the picked language"
+    );
+    assert!(!v.proofing_state().no_proof);
+    v.set_no_proof(true).unwrap();
+    assert!(v.content_revision() > content, "do-not-check lands inside");
+    content = v.content_revision();
+    assert!(v.proofing_state().no_proof, "inside word not checked");
+    assert_eq!(
+        v.proofing_state().language.as_deref(),
+        Some("en-GB"),
+        "do-not-check leaves the language standing"
+    );
+    v.set_proofing_language("en-US").unwrap();
+    assert!(
+        v.content_revision() > content,
+        "second language pick lands inside"
+    );
+    content = v.content_revision();
+    assert_eq!(v.proofing_state().language.as_deref(), Some("en-US"));
+    assert!(
+        !v.proofing_state().no_proof,
+        "language pick clears do-not-check inside"
+    );
+    v.apply_suggestion("quik", &suggestion).unwrap();
+    assert!(v.content_revision() > content, "suggestion lands inside");
+    assert_eq!(
+        v.paragraph_text(),
+        format!("The {suggestion} fox."),
+        "inside word fixed exactly"
+    );
+    assert!(squiggles(&mut v) >= 1, "the outside word still squiggles");
+
+    // Outside the exception every act refuses
+    // late, with the post-check wording — never
+    // the blanket protected wording, which would
+    // mean the exception was ignored — and the
+    // word, body, selection, proofing state, and
+    // history stand exact after each refusal.
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(5, 5);
+    assert_eq!(v.paragraph_text(), "The quik hare.");
+    let body = v.session.doc.plain_text(StoryRef::Body);
+    let paragraph = v.paragraph_text();
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let redo = v.can_redo();
+    let proofing = v.proofing_state();
+    assert_eq!(proofing.language, None, "outside word carries no language");
+    assert!(!proofing.no_proof, "outside word is checked");
+    let flagged = squiggles(&mut v);
+    assert!(flagged >= 1, "outside quik flagged before the refusals");
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    for act in 0..3 {
+        let (command, result) = match act {
+            0 => ("review.language", v.set_proofing_language("en-GB")),
+            1 => ("review.language", v.set_no_proof(true)),
+            _ => (
+                "review.applySuggestion",
+                v.apply_suggestion("quik", &suggestion),
+            ),
+        };
+        let err = result.unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("only the editable regions"),
+            "{command}: {err}"
+        );
+        assert_eq!(
+            v.session.doc.plain_text(StoryRef::Body),
+            body,
+            "refused {command} edits nothing"
+        );
+        assert_eq!(v.paragraph_text(), paragraph);
+        assert_eq!(
+            v.paragraph_selection_bytes(),
+            selection,
+            "refused {command} leaves the caret exact"
+        );
+        assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        assert_eq!(v.paint_generation(), paint, "refusal repaints nothing");
+        assert_eq!(v.edits_since_save(), edits, "refusal save-counts nothing");
+        assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
+        assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+        assert_eq!(v.can_redo(), redo, "refusal keeps redo");
+        assert_eq!(
+            v.proofing_state(),
+            proofing,
+            "refused {command} keeps language and do-not-check exact"
+        );
+        assert_eq!(
+            squiggles(&mut v),
+            flagged,
+            "refused {command} keeps the squiggle exact"
+        );
+        assert_eq!(
+            v.session.also_selected,
+            vec![Pos::body(0, 0)],
+            "the secondary selection stands through the refusal"
+        );
+    }
+    v.session.also_selected.clear();
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("readOnly"),
+        "the outside refusals lift no protection"
+    );
+
+    // The consumer: the inside word kept its fix
+    // through the outside refusals and is still
+    // editable — the exception survived them. The
+    // marker and "The " precede it, so byte 8
+    // stands inside the fixed word.
+    v.nav("caret.docStart", false).unwrap();
+    v.set_paragraph_selection_bytes(8, 8);
+    assert_eq!(
+        v.paragraph_text(),
+        format!("The {suggestion} fox."),
+        "inside fix stands exact through the outside refusals"
+    );
+    v.set_no_proof(true).unwrap();
+    assert!(
+        v.proofing_state().no_proof,
+        "inside word still editable after the outside refusals"
+    );
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_paragraph_selection_bytes(5, 5);
+    assert_eq!(
+        v.paragraph_text(),
+        "The quik hare.",
+        "the outside word stands exact through it all"
+    );
+    assert_eq!(v.proofing_state(), proofing);
+    // Once protection lifts, the refused suggestion
+    // lands on that same outside word.
+    v.session.doc.settings.protection = None;
+    v.apply_suggestion("quik", &suggestion).unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        format!("The {suggestion} hare."),
+        "the refused suggestion lands outside once protection lifts"
+    );
+    assert_eq!(squiggles(&mut v), 0, "no flagged word remains");
+}
