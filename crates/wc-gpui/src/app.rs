@@ -38146,6 +38146,153 @@ mod tests {
         );
     }
 
+    /// Batch 117: navigation repeats still repeat
+    /// while held (the ALPHA claim batch 111 stated
+    /// but never pinned): arrows walk/extend per
+    /// repeat, F7 steps issue to issue, Alt+F1 walks
+    /// field to field, and F3 steps match to match
+    /// in the find bar — a blanket is_held guard
+    /// added for deliberate chords must not swallow
+    /// any of them. Exact ranges/status each step;
+    /// revision never moves (navigation only).
+    #[gpui::test]
+    fn gpui_dispatch_held_navigation_repeats_still_step(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new(
+                DocumentView::from_document(
+                    Document::from_text("zxqonezz alpha zxqtwozz beta"),
+                    "batch117".into(),
+                ),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_text(" ").unwrap();
+            doc.insert_field(FieldKind::Author).unwrap();
+            doc.insert_text(" ").unwrap();
+            doc.insert_field(FieldKind::Page).unwrap();
+            doc.nav("caret.docStart", false).unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.paragraph_selection_bytes(),
+                    doc.selected_text(),
+                    doc.content_revision(),
+                    shell.status.clone(),
+                    shell.suggestions_menu,
+                )
+            })
+        };
+        let revision = state(cx).2;
+
+        // Arrows: fresh Right walks one, held Right
+        // walks again, held Shift+Right extends twice.
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, (1, 1), "fresh Right walks one");
+        held(cx, "right");
+        assert_eq!(state(cx).0, (2, 2), "held Right walks again");
+        held(cx, "shift-right");
+        assert_eq!(state(cx).0, (2, 3), "held Shift+Right extends");
+        held(cx, "shift-right");
+        assert_eq!(state(cx).0, (2, 4), "held Shift+Right extends again");
+        assert_eq!(state(cx).2, revision, "arrows bump no revision");
+
+        // F7: fresh selects the first misspelling,
+        // held steps to the second, exact word+range.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f7");
+        cx.run_until_parked();
+        let first = state(cx);
+        assert_eq!(first.1, "zxqonezz", "fresh F7 first issue: {first:?}");
+        assert_eq!(first.0, (0, 8), "fresh F7 exact range");
+        assert!(first.4, "fresh F7 opens suggestions");
+        held(cx, "f7");
+        let second = state(cx);
+        assert_eq!(second.1, "zxqtwozz", "held F7 second issue: {second:?}");
+        assert_eq!(second.0, (15, 23), "held F7 exact range");
+        assert_eq!(second.2, revision, "F7 bumps no revision");
+
+        // Alt+F1: fresh walks to the AUTHOR field,
+        // held walks on to the PAGE field.
+        view.update(cx, |shell, cx| {
+            shell.suggestions_menu = false;
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-f1");
+        cx.run_until_parked();
+        assert!(
+            state(cx).3.contains("AUTHOR"),
+            "fresh Alt+F1 AUTHOR field: {:?}",
+            state(cx).3
+        );
+        held(cx, "alt-f1");
+        assert!(
+            state(cx).3.contains("PAGE") && !state(cx).3.contains("AUTHOR"),
+            "held Alt+F1 PAGE field: {:?}",
+            state(cx).3
+        );
+        assert_eq!(state(cx).2, revision, "Alt+F1 bumps no revision");
+
+        // F3 in the find bar: query "zxq" matches at
+        // 0..3 and 15..18; fresh F3 steps to the
+        // second, held F3 wraps to the first, held
+        // Shift+F3 steps back to the second.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("z x q");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, (0, 3), "query lands on first match");
+        cx.simulate_keystrokes("f3");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, (15, 18), "fresh F3 second match");
+        held(cx, "f3");
+        assert_eq!(state(cx).0, (0, 3), "held F3 wraps to first match");
+        held(cx, "shift-f3");
+        assert_eq!(state(cx).0, (15, 18), "held Shift+F3 back to second");
+        assert_eq!(state(cx).2, revision, "F3 bumps no revision");
+    }
+
     /// Batch 21 notes/comments through real GPUI
     /// dispatch: insert a footnote from the toolbar,
     /// type it, Esc back to the body; then the comments
