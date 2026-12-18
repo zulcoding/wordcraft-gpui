@@ -2611,7 +2611,15 @@ fn ordinary_key_text(
 /// carries its exact modifiers, as the toolbar
 /// allowlist already did. Assigned Shift chords
 /// (Ctrl+Shift+S/Z, bullets, Track Changes)
-/// keep acting.
+/// keep acting. Batch 141: named keys likewise
+/// — document Backspace/Delete/Enter match
+/// plain only, Tab keeps Shift, Escape plain
+/// only in document, toolbar gate, and every
+/// panel, Shift+Backspace/Delete edit no field,
+/// links PageUp/PageDown page plain only, and
+/// document navigation takes exactly its
+/// assigned modifiers (Ctrl or Alt word,
+/// Ctrl paragraph/document, plain line/page).
 /// Ordinary Alt character input is untouched: a
 /// key with no command modifier and no named field
 /// key still reaches `ordinary_key_text`, which
@@ -8342,7 +8350,7 @@ impl Shell {
             return;
         }
         match ks.key.as_str() {
-            "escape" => {
+            "escape" if !extend => {
                 self.close_page_setup_panel(window, cx);
                 return;
             }
@@ -8391,10 +8399,10 @@ impl Shell {
                 if let Some(panel) = &mut self.page_setup_panel {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => {
+                        "backspace" if !extend => {
                             let _ = field.backspace();
                         }
-                        "delete" => {
+                        "delete" if !extend => {
                             let _ = field.delete();
                         }
                         "left" => field.move_left(extend),
@@ -8404,6 +8412,8 @@ impl Shell {
                             let len = field.text.len();
                             field.move_cursor(len, extend);
                         }
+                        // Shift+Backspace/Delete act nowhere (batch 141).
+                        "backspace" | "delete" => {}
                         _ => unreachable!(),
                     }
                 }
@@ -8516,7 +8526,7 @@ impl Shell {
             return;
         }
         match ks.key.as_str() {
-            "escape" => {
+            "escape" if !extend => {
                 self.close_picture_panel(window, cx);
                 return;
             }
@@ -8566,10 +8576,10 @@ impl Shell {
                 if let Some(panel) = &mut self.picture_panel {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => {
+                        "backspace" if !extend => {
                             let _ = field.backspace();
                         }
-                        "delete" => {
+                        "delete" if !extend => {
                             let _ = field.delete();
                         }
                         "left" => field.move_left(extend),
@@ -8579,6 +8589,8 @@ impl Shell {
                             let len = field.text.len();
                             field.move_cursor(len, extend);
                         }
+                        // Shift+Backspace/Delete act nowhere (batch 141).
+                        "backspace" | "delete" => {}
                         _ => unreachable!(),
                     }
                 }
@@ -9082,7 +9094,7 @@ impl Shell {
             return;
         }
         match ks.key.as_str() {
-            "escape" => {
+            "escape" if !extend => {
                 self.close_comments_panel(window, cx);
                 return;
             }
@@ -9115,10 +9127,10 @@ impl Shell {
                 if let Some(panel) = &mut self.comments_panel {
                     let field = &mut panel.field;
                     match ks.key.as_str() {
-                        "backspace" => {
+                        "backspace" if !extend => {
                             let _ = field.backspace();
                         }
-                        "delete" => {
+                        "delete" if !extend => {
                             let _ = field.delete();
                         }
                         "left" => field.move_left(extend),
@@ -9128,6 +9140,8 @@ impl Shell {
                             let len = field.text.len();
                             field.move_cursor(len, extend);
                         }
+                        // Shift+Backspace/Delete act nowhere (batch 141).
+                        "backspace" | "delete" => {}
                         _ => unreachable!(),
                     }
                 }
@@ -9415,7 +9429,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        if ks.key == "escape" {
+        if ks.key == "escape" && !extend {
             self.close_changes_panel(window, cx);
             return;
         }
@@ -15353,7 +15367,7 @@ impl Shell {
             return;
         }
         match ks.key.as_str() {
-            "escape" => {
+            "escape" if !extend => {
                 self.close_links_panel(window, cx);
                 return;
             }
@@ -15715,10 +15729,12 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self
-                    .links_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.mode == LinksMode::Compare) =>
+                if !extend
+                    && !ks.modifiers.alt
+                    && self
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Compare) =>
             {
                 // Page the version list (batch 36):
                 // PageDown reaches version 9 and past
@@ -15728,10 +15744,12 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self
-                    .links_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.mode == LinksMode::Templates) =>
+                if !extend
+                    && !ks.modifiers.alt
+                    && self
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Templates) =>
             {
                 // Page the document style list
                 // (batch 39): PageDown reaches style
@@ -15743,10 +15761,12 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self
-                    .links_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.mode == LinksMode::Blocks) =>
+                if !extend
+                    && !ks.modifiers.alt
+                    && self
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Blocks) =>
             {
                 // Page the document block list
                 // (batch 40): PageDown reaches entry
@@ -15758,9 +15778,11 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self.links_panel.as_ref().is_some_and(|panel| {
-                    panel.mode == LinksMode::AutoCorrect && panel.autocorrect_section == 1
-                }) =>
+                if !extend
+                    && !ks.modifiers.alt
+                    && self.links_panel.as_ref().is_some_and(|panel| {
+                        panel.mode == LinksMode::AutoCorrect && panel.autocorrect_section == 1
+                    }) =>
             {
                 // Page the entry list (batch 41),
                 // in the Entries section that
@@ -15774,9 +15796,11 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self.links_panel.as_ref().is_some_and(|panel| {
-                    panel.mode == LinksMode::Macros && panel.macros_section == 0
-                }) =>
+                if !extend
+                    && !ks.modifiers.alt
+                    && self.links_panel.as_ref().is_some_and(|panel| {
+                        panel.mode == LinksMode::Macros && panel.macros_section == 0
+                    }) =>
             {
                 // Page the macro list (batch 43),
                 // in the list section that paints
@@ -15788,10 +15812,12 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self
-                    .links_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.mode == LinksMode::Properties) =>
+                if !extend
+                    && !ks.modifiers.alt
+                    && self
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Properties) =>
             {
                 // Page the custom list (batch 34):
                 // PageDown reaches property 11 and
@@ -15801,10 +15827,12 @@ impl Shell {
                 return;
             }
             "pageup" | "pagedown"
-                if self
-                    .links_panel
-                    .as_ref()
-                    .is_some_and(|panel| panel.mode == LinksMode::Navigate) =>
+                if !extend
+                    && !ks.modifiers.alt
+                    && self
+                        .links_panel
+                        .as_ref()
+                        .is_some_and(|panel| panel.mode == LinksMode::Navigate) =>
             {
                 // Page the findings list (batch 33):
                 // PageDown reaches finding 31 and past
@@ -15821,10 +15849,10 @@ impl Shell {
                 {
                     let field = panel.active_field();
                     match ks.key.as_str() {
-                        "backspace" => {
+                        "backspace" if !extend => {
                             let _ = field.backspace();
                         }
-                        "delete" => {
+                        "delete" if !extend => {
                             let _ = field.delete();
                         }
                         "left" => field.move_left(extend),
@@ -15834,6 +15862,8 @@ impl Shell {
                             let len = field.text.len();
                             field.move_cursor(len, extend);
                         }
+                        // Shift+Backspace/Delete act nowhere (batch 141).
+                        "backspace" | "delete" => {}
                         _ => unreachable!(),
                     }
                 }
@@ -16303,7 +16333,7 @@ impl Shell {
             }
         }
         match ks.key.as_str() {
-            "escape" => {
+            "escape" if !extend => {
                 self.close_find_bar(window, cx);
                 return;
             }
@@ -16361,8 +16391,8 @@ impl Shell {
                     let was_query = bar.field == FindField::Query;
                     let field = bar.active_field();
                     let changed = match ks.key.as_str() {
-                        "backspace" => field.backspace(),
-                        "delete" => field.delete(),
+                        "backspace" => !extend && field.backspace(),
+                        "delete" => !extend && field.delete(),
                         "left" => {
                             field.move_left(extend);
                             false
@@ -16445,17 +16475,27 @@ impl Shell {
             && !links_focused
         {
             match ks.key.as_str() {
-                "tab" if ks.modifiers.shift => {
+                "tab"
+                    if ks.modifiers.shift
+                        && !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform =>
+                {
                     window.focus_prev(cx);
                     cx.notify();
                     return;
                 }
-                "tab" => {
+                "tab" if !ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
                     window.focus_next(cx);
                     cx.notify();
                     return;
                 }
-                "escape" => {
+                "escape"
+                    if !ks.modifiers.shift
+                        && !ks.modifiers.control
+                        && !ks.modifiers.alt
+                        && !ks.modifiers.platform =>
+                {
                     // Close an open panel first, like document
                     // Esc; otherwise return focus to the page.
                     if self.font_menu.is_some() {
@@ -17270,25 +17310,25 @@ impl Shell {
             return;
         }
         match ks.key.as_str() {
-            "backspace" => {
+            "backspace" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 let _ = self.doc.borrow_mut().backspace();
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
-            "delete" => {
+            "delete" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 let _ = self.doc.borrow_mut().delete_forward();
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
-            "enter" => {
+            "enter" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 let _ = self.doc.borrow_mut().new_paragraph();
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
-            "tab" => {
+            "tab" if !cmd_mod && !ks.modifiers.alt => {
                 // In a table, Tab moves to the next cell
                 // (selecting its content, adding a row after
                 // the last cell) and Shift+Tab to the
@@ -17328,7 +17368,7 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            "escape" => {
+            "escape" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 // An open font menu or table panel closes
                 // first; then the find bar (open but document
                 // focused after a page click: Esc still
@@ -17397,20 +17437,32 @@ impl Shell {
             return;
         }
         let cmd = match ks.key.as_str() {
-            "left" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordLeft"),
-            "right" if ks.modifiers.control || ks.modifiers.alt => Some("caret.wordRight"),
-            "left" => Some("caret.left"),
-            "right" => Some("caret.right"),
-            "up" if ks.modifiers.control => Some("caret.paraUp"),
-            "down" if ks.modifiers.control => Some("caret.paraDown"),
-            "up" => Some("caret.up"),
-            "down" => Some("caret.down"),
-            "home" if ks.modifiers.control => Some("caret.docStart"),
-            "end" if ks.modifiers.control => Some("caret.docEnd"),
-            "home" => Some("caret.home"),
-            "end" => Some("caret.end"),
-            "pageup" => Some("caret.pageUp"),
-            "pagedown" => Some("caret.pageDown"),
+            "left" if (ks.modifiers.control ^ ks.modifiers.alt) && !ks.modifiers.platform => {
+                Some("caret.wordLeft")
+            }
+            "right" if (ks.modifiers.control ^ ks.modifiers.alt) && !ks.modifiers.platform => {
+                Some("caret.wordRight")
+            }
+            "left" if !cmd_mod && !ks.modifiers.alt => Some("caret.left"),
+            "right" if !cmd_mod && !ks.modifiers.alt => Some("caret.right"),
+            "up" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+                Some("caret.paraUp")
+            }
+            "down" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+                Some("caret.paraDown")
+            }
+            "up" if !cmd_mod && !ks.modifiers.alt => Some("caret.up"),
+            "down" if !cmd_mod && !ks.modifiers.alt => Some("caret.down"),
+            "home" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+                Some("caret.docStart")
+            }
+            "end" if ks.modifiers.control && !ks.modifiers.alt && !ks.modifiers.platform => {
+                Some("caret.docEnd")
+            }
+            "home" if !cmd_mod && !ks.modifiers.alt => Some("caret.home"),
+            "end" if !cmd_mod && !ks.modifiers.alt => Some("caret.end"),
+            "pageup" if !cmd_mod && !ks.modifiers.alt => Some("caret.pageUp"),
+            "pagedown" if !cmd_mod && !ks.modifiers.alt => Some("caret.pageDown"),
             _ => None,
         };
         if let Some(cmd) = cmd {
@@ -42456,6 +42508,392 @@ mod tests {
                 before.0,
                 "plain Enter edits the document"
             );
+        });
+    }
+
+    /// Batch 141: named keys matched by key name
+    /// alone (declared out of scope in batch 140).
+    /// Ctrl/Alt/Shift+Backspace, Delete, and Enter
+    /// edited the document as the plain key,
+    /// Ctrl/Alt+Tab inserted a tab or table step,
+    /// Shift+Escape closed every panel and the
+    /// find bar, Shift+Backspace/Delete edited
+    /// panel fields, and document navigation took
+    /// unassigned modifiers (Alt+Home/End/Page,
+    /// Ctrl+Alt+arrows, Cmd+arrows) as plain or
+    /// word/paragraph movement. Named keys now
+    /// carry exact modifiers everywhere; assigned
+    /// Shift keys (Tab cycle, selection extend,
+    /// word chords) and plain keys still act.
+    #[gpui::test]
+    fn gpui_dispatch_named_keys_exact_modifiers(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("z");
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.doc.borrow().dirty(),
+                )
+            })
+        };
+
+        // --- Document editing named keys. ---
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let before = doc_state(cx);
+        for key in [
+            "ctrl-backspace",
+            "alt-backspace",
+            "shift-backspace",
+            "ctrl-delete",
+            "alt-delete",
+            "shift-delete",
+            "ctrl-enter",
+            "alt-enter",
+            "shift-enter",
+            "ctrl-tab",
+            "alt-tab",
+            "cmd-backspace",
+            "cmd-enter",
+            "cmd-tab",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(doc_state(cx), before, "{key} edits no document");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+        }
+        // --- Document navigation named keys. ---
+        for key in [
+            "alt-up",
+            "alt-down",
+            "alt-home",
+            "alt-end",
+            "alt-pageup",
+            "alt-pagedown",
+            "ctrl-alt-left",
+            "ctrl-alt-right",
+            "ctrl-alt-up",
+            "ctrl-alt-down",
+            "ctrl-alt-home",
+            "ctrl-alt-end",
+            "ctrl-pageup",
+            "ctrl-pagedown",
+            "cmd-left",
+            "cmd-up",
+            "cmd-home",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(doc_state(cx), before, "{key} moves no caret");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+        }
+        // Assigned navigation and plain keys act.
+        cx.simulate_keystrokes("ctrl-left");
+        cx.run_until_parked();
+        assert_ne!(doc_state(cx).1, before.1, "Ctrl+Left still moves by word");
+        let word = doc_state(cx);
+        cx.simulate_keystrokes("alt-right");
+        cx.run_until_parked();
+        assert_ne!(doc_state(cx).1, word.1, "Alt+Right still moves by word");
+        let before = doc_state(cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_ne!(doc_state(cx), before, "plain Backspace still deletes");
+        let before = doc_state(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_ne!(doc_state(cx), before, "plain Enter still breaks paragraph");
+        let before = doc_state(cx);
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_ne!(doc_state(cx), before, "plain Tab still acts");
+
+        // --- Escape exactness over the find bar,
+        // document focused. ---
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        for key in ["shift-escape", "ctrl-escape", "alt-escape", "cmd-escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(shell.find_bar.is_some(), "{key} closes no find bar");
+            });
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_none(), "plain Esc still closes find");
+        });
+
+        // --- Comments panel, focused. ---
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .comments_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the comments panel open"));
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.comments_panel.as_ref().unwrap().field.text,
+                " beta",
+                "plain Backspace still deletes the selection"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Links panel, focused. ---
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("links open");
+            panel.field = LinksField::Text;
+            panel.text.text = "alpha beta".into();
+            panel.text.cursor = 5;
+            panel.text.anchor = Some(0);
+            panel.text.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .links_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the links panel open"));
+                assert_eq!(
+                    (
+                        panel.text.text.as_str(),
+                        panel.text.cursor,
+                        panel.text.anchor,
+                        panel.text.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the field exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Page setup panel, focused. ---
+        click(cx, "toolbar-Page setup");
+        let page_setup_focus = view.read_with(cx, |shell, _| shell.page_setup_focus.clone());
+        cx.update(|window, cx| window.focus(&page_setup_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.page_setup_panel.as_mut().expect("page setup open");
+            panel.field = PageSetupField::Top;
+            panel.top.text = "36pt".into();
+            panel.top.cursor = 2;
+            panel.top.anchor = Some(0);
+            panel.top.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .page_setup_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps page setup open"));
+                assert_eq!(
+                    (
+                        panel.top.text.as_str(),
+                        panel.top.cursor,
+                        panel.top.anchor,
+                        panel.top.edit_generation
+                    ),
+                    ("36pt", 2, Some(0), 0),
+                    "{key} leaves the margin exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Picture panel, focused. ---
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        let picture_focus = view.read_with(cx, |shell, _| shell.picture_focus.clone());
+        cx.update(|window, cx| window.focus(&picture_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.picture_panel.as_mut().expect("picture open");
+            panel.field = PictureField::Alt;
+            panel.alt.text = "teal".into();
+            panel.alt.cursor = 2;
+            panel.alt.anchor = Some(0);
+            panel.alt.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .picture_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the picture panel open"));
+                assert_eq!(
+                    (
+                        panel.alt.text.as_str(),
+                        panel.alt.cursor,
+                        panel.alt.anchor,
+                        panel.alt.edit_generation
+                    ),
+                    ("teal", 2, Some(0), 0),
+                    "{key} leaves the alt draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Changes panel, focused. ---
+        click(cx, "toolbar-Changes");
+        let changes_focus = view.read_with(cx, |shell, _| shell.changes_focus.clone());
+        cx.update(|window, cx| window.focus(&changes_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("shift-escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.changes_panel.is_some(),
+                "Shift+Esc keeps changes open"
+            );
+            assert_eq!(shell.status, "sentinel", "Shift+Esc acts on nothing");
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.changes_panel.is_none(), "plain Esc closes changes");
+        });
+
+        // --- Find bar, focused. ---
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("s t u d i o");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().expect("find open");
+            bar.query.cursor = 5;
+            bar.query.anchor = Some(0);
+            bar.query.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = doc_state(cx);
+        for key in ["shift-backspace", "shift-delete", "shift-escape"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let bar = shell
+                    .find_bar
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the find bar open"));
+                assert_eq!(
+                    (
+                        bar.query.text.as_str(),
+                        bar.query.cursor,
+                        bar.query.anchor,
+                        bar.query.edit_generation
+                    ),
+                    ("studio", 5, Some(0), 0),
+                    "{key} leaves the query exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_none(), "plain Esc closes find");
         });
     }
 
