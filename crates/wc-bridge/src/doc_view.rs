@@ -127,6 +127,15 @@ pub enum ProofingIssueKind {
 /// `None` from [`DocumentView::proofing_issue`] means the
 /// caret is not on an issue — never an empty issue
 /// dressed up as one.
+///
+/// `start`/`end` (batch 91) are the flagged range itself,
+/// exactly as the engine reports it — the same range the
+/// layout underlines and F7 selects — not the caret that
+/// happened to ask: two occurrences of one flagged word
+/// carry identical text and suggestions and differ only
+/// here, so a consumer (or a refusal test) can tell which
+/// occurrence stands, and a moved underline cannot hide
+/// behind an unchanged first suggestion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProofingIssue {
     pub text: String,
@@ -134,6 +143,8 @@ pub struct ProofingIssue {
     pub message: String,
     pub suggestions: Vec<String>,
     pub language: String,
+    pub start: Pos,
+    pub end: Pos,
 }
 
 /// The thesaurus entry for the word at the caret
@@ -16990,6 +17001,17 @@ impl DocumentView {
             Some("grammar") => ProofingIssueKind::Grammar,
             _ => return None,
         };
+        // The flagged range (batch 91) is part of the
+        // issue, not decoration: a reply without a sane
+        // one — missing, unparseable, reversed, or
+        // spanning paragraphs the flagged text cannot
+        // span — is no issue at all, never an issue with
+        // a guessed range dressed up as the engine's.
+        let start: Pos = serde_json::from_value(out.get("start")?.clone()).ok()?;
+        let end: Pos = serde_json::from_value(out.get("end")?.clone()).ok()?;
+        if start.story != end.story || start.path != end.path || start.off > end.off {
+            return None;
+        }
         Some(ProofingIssue {
             text,
             kind,
@@ -17012,6 +17034,8 @@ impl DocumentView {
                 .and_then(|v| v.as_str())
                 .unwrap_or_default()
                 .to_string(),
+            start,
+            end,
         })
     }
 

@@ -560,6 +560,91 @@ fn next_proofing_issue_selects_each_issue() {
     assert_eq!(clean.next_proofing_issue().unwrap(), None, "check complete");
 }
 
+#[test]
+fn proofing_issue_range_names_the_occurrence_not_the_caret() {
+    // Batch 91: the bridge used to drop the engine's
+    // flagged range, so two occurrences of one word
+    // were indistinguishable and a moved underline
+    // hid behind unchanged text. The range now rides
+    // on the issue: identical text and ordered
+    // suggestions, different ranges per occurrence,
+    // and the range stands wherever inside the word
+    // the caret asks from.
+    let mut v = view("quik and quik.");
+    v.set_paragraph_selection_bytes(1, 1);
+    let first = v.proofing_issue().unwrap().expect("first quik flagged");
+    assert_eq!(
+        (first.start.clone(), first.end.clone()),
+        (Pos::body(0, 0), Pos::body(0, 4)),
+        "first occurrence range exact"
+    );
+    assert!(
+        first.suggestions.len() >= 2,
+        "a secondary suggestion stands: {:?}",
+        first.suggestions
+    );
+    v.set_paragraph_selection_bytes(11, 11);
+    let second = v.proofing_issue().unwrap().expect("second quik flagged");
+    assert_eq!(
+        (second.start.clone(), second.end.clone()),
+        (Pos::body(0, 9), Pos::body(0, 13)),
+        "second occurrence range exact"
+    );
+    assert_eq!(second.text, first.text);
+    assert_eq!(
+        second.suggestions, first.suggestions,
+        "same word, same ordered suggestions; only the range tells them apart"
+    );
+    // Asking from another caret inside the same word
+    // reports the same whole issue, range included —
+    // the range is the word's, never the caret's.
+    v.set_paragraph_selection_bytes(9, 9);
+    assert_eq!(v.proofing_issue().unwrap(), Some(second.clone()));
+    v.set_paragraph_selection_bytes(13, 13);
+    assert_eq!(v.proofing_issue().unwrap(), Some(second));
+    // F7 selects exactly the range the issue names.
+    v.set_paragraph_selection_bytes(0, 0);
+    let selected = v.next_proofing_issue().unwrap().expect("F7 finds quik");
+    assert_eq!(selected, first);
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (selected.start.off, selected.end.off),
+        "the F7 selection is the flagged range"
+    );
+
+    // A reply without a sane range is no issue at
+    // all: missing, reversed, and paragraph-spanning
+    // ranges refuse rather than dress a guessed range
+    // up as the engine's.
+    let reply = |start: serde_json::Value, end: serde_json::Value| {
+        serde_json::json!({
+            "text": "quik", "kind": "spelling", "message": "",
+            "suggestions": ["quick"], "lang": "en-US",
+            "start": start, "end": end,
+        })
+    };
+    let pos =
+        |block: u64, off: u64| serde_json::json!({ "story": "body", "path": [block], "off": off });
+    assert!(DocumentView::parse_proofing_issue(&reply(pos(0, 0), pos(0, 4))).is_some());
+    assert_eq!(
+        DocumentView::parse_proofing_issue(&serde_json::json!({
+            "text": "quik", "kind": "spelling", "suggestions": ["quick"],
+        })),
+        None,
+        "no range, no issue"
+    );
+    assert_eq!(
+        DocumentView::parse_proofing_issue(&reply(pos(0, 4), pos(0, 0))),
+        None,
+        "reversed range refused"
+    );
+    assert_eq!(
+        DocumentView::parse_proofing_issue(&reply(pos(0, 0), pos(1, 4))),
+        None,
+        "paragraph-spanning range refused"
+    );
+}
+
 /// Every mutating proofing act, refused in a
 /// read-only document (batch 90): each error must
 /// name its own engine command and the protection,
@@ -881,6 +966,11 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     v.set_paragraph_selection_bytes(8, 8);
     let issue = v.proofing_issue().unwrap().expect("inside quik flagged");
     assert_eq!(issue.text, "quik");
+    assert_eq!(
+        (issue.start.clone(), issue.end.clone()),
+        (Pos::body(0, 7), Pos::body(0, 11)),
+        "inside flagged range exact, marker included in the offsets"
+    );
     assert!(!issue.suggestions.is_empty(), "suggestions offered inside");
     let mut content = v.content_revision();
     v.set_proofing_language("en-US").unwrap();
@@ -971,6 +1061,26 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     assert!(!proofing.no_proof, "outside word is checked");
     let issue = v.proofing_issue().unwrap().expect("outside quik flagged");
     assert_eq!(issue.text, "quik");
+    // Batch 91 (the batch-90 Dot P3): the squiggle
+    // count alone cannot see a refusal that moves
+    // the underline or drops a secondary suggestion
+    // while keeping the first, so the whole issue —
+    // flagged range and the ordered suggestion list
+    // included — is pinned here and re-read exact
+    // after every refusal below. At least two
+    // suggestions must stand, or dropping the
+    // secondary one would pin nothing.
+    assert_eq!(
+        (issue.start.clone(), issue.end.clone()),
+        (Pos::body(1, 7), Pos::body(1, 11)),
+        "outside flagged range exact, end marker included in the offsets"
+    );
+    assert!(
+        issue.suggestions.len() >= 2,
+        "a secondary suggestion stands to be dropped: {:?}",
+        issue.suggestions
+    );
+    let outside_issue = issue.clone();
     let outside_suggestion = issue.suggestions[0].clone();
     let flagged = squiggles(&mut v);
     assert!(flagged >= 1, "outside quik flagged before the refusals");
@@ -1018,6 +1128,12 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
             "refused {command} keeps the squiggle exact"
         );
         assert_eq!(
+            v.proofing_issue().unwrap(),
+            Some(outside_issue.clone()),
+            "refused {command} keeps the flagged range and the ordered \
+             suggestions exact, not only the first suggestion"
+        );
+        assert_eq!(
             v.session.also_selected,
             vec![Pos::body(0, 0)],
             "the secondary selection stands through the refusal"
@@ -1055,6 +1171,11 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
         "the outside word stands exact through it all"
     );
     assert_eq!(v.proofing_state(), proofing);
+    assert_eq!(
+        v.proofing_issue().unwrap(),
+        Some(outside_issue),
+        "the outside range and ordered suggestions stand through the inside edit too"
+    );
     // Once protection lifts, the refused suggestion
     // lands on that same outside word.
     v.session.doc.settings.protection = None;
