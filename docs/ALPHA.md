@@ -211,7 +211,19 @@ limits, no daily-driver claim.
   Find (plain Ctrl+F), zoom, and comment
   (Ctrl+Alt+M) chords act past the open panel —
   Ctrl+Alt+F inserts no footnote behind it and
-  the draft stands.
+  the draft stands. The changes and links
+  panels share that exact-modifier guard while
+  the document holds focus (batch 136):
+  Ctrl+Alt+F clears neither panel and inserts
+  no footnote, the changes panel's Save,
+  undo/redo, copy, and Track Changes extras
+  take no Alt, and Alt variants of the field
+  chords route nowhere — they wait for Esc.
+  Ctrl+Alt+M likewise waits for Esc while the
+  links panel holds unapplied field edits,
+  instead of switching to comments and losing
+  them; it still refocuses comments and
+  switches from the draft-free changes panel.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
