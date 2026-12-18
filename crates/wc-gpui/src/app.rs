@@ -40494,6 +40494,13 @@ mod tests {
     fn gpui_dispatch_links_unfocused_word_chords(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
         cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-k");
         cx.run_until_parked();
         view.update(cx, |shell, cx| {
