@@ -16116,6 +16116,23 @@ impl DocumentView {
         // anchored at, before any guard can refuse.
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2): `restore` clears the
+        // secondary selection and the picked group
+        // member, so they — and the column, goal,
+        // header-return, Repeat, and recording
+        // state a refused run could move, as the
+        // whole-document distance act saves them —
+        // stand back after the rollback, never
+        // before it.
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         self.session.sel = Selection {
             anchor: a,
             focus: b,
@@ -16142,6 +16159,14 @@ impl DocumentView {
             Ok(_) => Ok(applied),
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 Err(e)
             }
@@ -27089,6 +27114,23 @@ impl DocumentView {
         let change_target = self.change_target.clone();
         let drag = self.drag.clone();
         let page_hint = self.session.page_hint;
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2): `restore` clears the
+        // secondary selection and the picked group
+        // member, so they — and the column, goal,
+        // header-return, Repeat, and recording
+        // state a refused run could move, as the
+        // whole-document distance act saves them —
+        // stand back after the rollback, never
+        // before it.
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         // A landing that cannot stand (a malformed
         // or whole-document finding) refuses before
         // the selection moves, as it always has;
@@ -27096,6 +27138,14 @@ impl DocumentView {
         self.a11y_land(&issue)?;
         if let Err(e) = self.run(command, params) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             self.drag = drag;
             self.session.page_hint = page_hint;

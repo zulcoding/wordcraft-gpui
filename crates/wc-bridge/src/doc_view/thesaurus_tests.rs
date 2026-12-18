@@ -360,6 +360,13 @@ fn refused_synonym_keeps_carried_formatting_waiting_at_the_caret() {
     let redo = v.can_redo();
     let dirty = v.dirty();
     let undo = v.can_undo();
+    // A secondary selection stands beside the
+    // primary one (Dot PR #84 P2): the snapshot
+    // rollback clears it (and the picked group
+    // member, saved on the same lines), so the
+    // refusal must stand it back after the
+    // rollback, not before.
+    v.session.also_selected = vec![Pos::body(0, 0)];
     v.session.doc.settings.protection = Some("readOnly".into());
     let err = v.apply_synonym("good", "fine").unwrap_err();
     assert!(err.contains("protected"), "{err}");
@@ -372,12 +379,18 @@ fn refused_synonym_keeps_carried_formatting_waiting_at_the_caret() {
     assert_eq!(v.can_redo(), redo, "refusal keeps redo");
     assert_eq!(v.dirty(), dirty, "refusal keeps dirty");
     assert_eq!(v.can_undo(), undo, "refusal keeps undo");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusal"
+    );
     assert!(
         v.session
             .waiting()
             .is_some_and(|props| props.bold == Some(true)),
         "the waiting bold survives the refusal"
     );
+    v.session.also_selected.clear();
     v.session.doc.settings.protection = None;
     v.insert_text("X").unwrap();
     v.nav("caret.left", true).unwrap();
