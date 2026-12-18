@@ -7843,7 +7843,19 @@ impl DocumentView {
                 if self.session.sel != selection {
                     self.change_target = None;
                 }
-                self.session.sel = selection;
+                // The destination is a
+                // committed user move, so it
+                // lands through the engine's
+                // front-end selection move
+                // (batch 65, Dot PR #82 P2):
+                // the snapshot restore put
+                // back any carried formatting
+                // anchored in the cell left,
+                // and a raw assignment would
+                // resurrect it on Shift+Tab
+                // back. Error rollback above
+                // stays exact.
+                self.session.set_selection(selection);
                 self.session.close_typing();
                 if let Some((page, _)) = self.caret_rect() {
                     self.session.page_hint = page;
@@ -8392,7 +8404,12 @@ impl DocumentView {
             off: 0,
         });
         let before = self.session.sel.clone();
-        self.session.sel = Selection::caret(target);
+        // Committed user landing through
+        // the front-end selection move
+        // (batch 65): carried formatting
+        // left behind drops, never
+        // resurrects on return.
+        self.session.set_selection(Selection::caret(target));
         if self.session.sel != before {
             self.change_target = None;
         }
@@ -25020,10 +25037,13 @@ impl DocumentView {
                 .unwrap_or(0);
             let (a, b) = self.find_matches[idx].clone();
             let before = self.session.sel.clone();
-            self.session.sel = Selection {
+            // Committed Find landing through
+            // the front-end selection move
+            // (batch 65).
+            self.session.set_selection(Selection {
                 anchor: a.clone(),
                 focus: b,
-            };
+            });
             if self.session.sel != before {
                 self.change_target = None;
             }
@@ -26918,18 +26938,22 @@ impl DocumentView {
                     .ok_or("the finding's selection is malformed")?,
             )
             .map_err(|_| "the finding's selection is malformed".to_string())?;
-            self.session.sel = Selection {
+            // Committed landing through the
+            // front-end selection move
+            // (batch 65).
+            let selection = Selection {
                 anchor: self.session.doc.clamp(&anchor),
                 focus: self.session.doc.clamp(&focus),
             };
+            self.session.set_selection(selection);
         } else if let Some(pos) = issue.raw.get("pos") {
             let pos: Pos = serde_json::from_value(pos.clone())
                 .map_err(|_| "the finding's position is malformed".to_string())?;
             let pos = self.session.doc.clamp(&pos);
-            self.session.sel = Selection {
+            self.session.set_selection(Selection {
                 anchor: pos.clone(),
                 focus: pos,
-            };
+            });
         } else {
             return Err(
                 "this finding is about the whole document — there is nowhere to jump to".into(),
@@ -27294,10 +27318,13 @@ impl DocumentView {
             off: 0,
         };
         let before = self.session.sel.clone();
-        self.session.sel = Selection {
+        // Committed outline landing
+        // through the front-end selection
+        // move (batch 65).
+        self.session.set_selection(Selection {
             anchor: pos.clone(),
             focus: pos,
-        };
+        });
         let moved = self.session.sel != before;
         if moved {
             self.drag = None;

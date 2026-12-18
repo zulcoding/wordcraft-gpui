@@ -42,7 +42,10 @@ limits, no daily-driver claim.
   (adding a row after the last cell) and Shift+Tab to
   the previous cell, winning over the list rule inside
   a cell; pure cell navigation adds no undo step and
-  does not clear redo. Tab/Shift+Tab and every table
+  does not clear redo, and Tab away and Shift+Tab back
+  does not resurrect formatting Backspace carried in
+  the cell left (batch 65, pinned by typed style).
+  Tab/Shift+Tab and every table
   panel action scroll the caret into view, so a table
   pages away never leaves its result off-screen.
   Whole-cell selections shade the picked cells (empty

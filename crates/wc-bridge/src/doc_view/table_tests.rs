@@ -249,6 +249,63 @@ fn table_tab_shift_tab_navigation_and_add_row_at_end() {
 }
 
 #[test]
+fn table_tab_shift_tab_drops_carried_formatting() {
+    // Batch 65 (Dot PR #82 P2): cell
+    // navigation runs under a snapshot
+    // and restores it, pending carried
+    // formatting included — landing the
+    // destination by raw assignment
+    // resurrected bold Backspace had
+    // carried in the cell left, so
+    // Tab to the next cell and
+    // Shift+Tab back typed bold at the
+    // first cell's start again. The
+    // destination is a committed user
+    // move and lands through the
+    // engine's front-end selection
+    // move, which drops the carry.
+    let mut v = filled(1, 2, &["Alpha", "Beta"]);
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 0)));
+    assert_eq!(v.paragraph_selection_bytes(), (0, 0));
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "bold waits anchored at the first cell's start"
+    );
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    v.tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 1)));
+    assert_eq!(v.selected_text(), "Beta", "Tab selects the next cell");
+    assert!(
+        v.session.waiting().is_none(),
+        "Tab away dropped the carried bold"
+    );
+    v.back_tab().unwrap();
+    assert_eq!(v.table_state().map(|s| (s.row, s.col)), Some((0, 0)));
+    assert_eq!(v.paragraph_selection_bytes(), (0, 0));
+    assert!(
+        v.session.waiting().is_none(),
+        "Shift+Tab back does not resurrect the carried bold"
+    );
+    assert_eq!(v.can_redo(), redo, "navigation keeps the redo state");
+    assert_eq!(v.dirty(), dirty, "navigation keeps the dirty state");
+    assert_eq!(grid(&v), vec![vec!["Alpha", "Beta"]]);
+    v.insert_text("X").unwrap();
+    v.nav("caret.left", true).unwrap();
+    assert!(
+        !v.format_state().bold,
+        "typed at the first cell's start after Tab and Shift+Tab: regular"
+    );
+    assert_eq!(grid(&v), vec![vec!["XAlpha", "Beta"]]);
+}
+
+#[test]
 fn table_add_delete_row_column_undo_redo() {
     let mut v = filled(2, 2, &["a1", "a2", "b1", "b2"]);
     // Caret back to a1 (first cell).
