@@ -59,7 +59,11 @@ of figures here.
   Update table of figures rebuilds entries and page
   numbers wherever the caret is, and is disabled with
   no table (the bridge guards it as an exact no-op
-  besides).
+  besides). A protected refusal of the update is
+  asked for at the standing selection before it runs
+  (batch 71), so the AutoCorrect continuation at the
+  caret survives it as above, pinned by the same
+  Backspace reversal.
 - **Index panel** (toolbar Index, Alt+Shift+X — Word's
   Mark Entry shortcut), the seventh mode: Main entry
   (prefilled from a one-line selection, as Word's
@@ -98,7 +102,12 @@ of figures here.
   at the caret survives it as above.
   Update index rebuilds entries and page numbers
   wherever the caret is, disabled with no index (exact
-  no-op in the bridge besides). The heading counts the
+  no-op in the bridge besides). A protected refusal
+  of the update, and of marking an entry, is asked
+  for at the standing selection before either runs
+  (batch 71), so the AutoCorrect continuation at the
+  caret survives both as above, pinned by the same
+  Backspace reversal. The heading counts the
   `XE` marks in the body.
 - **Generated-list honesty** (both modes): every insert
   and update here rebuilds *every* generated list in
