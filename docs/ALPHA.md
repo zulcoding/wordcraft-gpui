@@ -219,6 +219,11 @@ limits, no daily-driver claim.
   undo/redo, copy, and Track Changes extras
   take no Alt, and Alt variants of the field
   chords route nowhere — they wait for Esc.
+  Ctrl+Alt+M likewise waits for Esc while the
+  links panel holds unapplied field edits,
+  instead of switching to comments and losing
+  them; it still refocuses comments and
+  switches from the draft-free changes panel.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and

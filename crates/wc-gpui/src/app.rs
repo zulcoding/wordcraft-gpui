@@ -16715,15 +16715,21 @@ impl Shell {
             // Ctrl+- step with Shift either way,
             // Ctrl+0 fits only unshifted), and the
             // comment chord is exactly Ctrl+Alt+M
-            // (refocuses comments; from changes or
-            // links it switches panels, as Find
-            // does). Field chords were routed above.
+            // (refocuses comments; from changes,
+            // which holds no draft, it switches
+            // panels). From links it waits for
+            // Esc: opening comments drops the
+            // links panel, so switching would
+            // silently lose unapplied field edits
+            // (Dot PR #154). Field chords were
+            // routed above.
             let panel_allowed = match ks.key.as_str() {
                 "f" | "0" => !extend && !ks.modifiers.alt,
                 "=" | "+" | "-" => !ks.modifiers.alt,
                 "m" => ks.modifiers.alt && !extend,
                 _ => false,
             };
+            let links_allowed = panel_allowed && ks.key != "m";
             // Changes keeps its own extras (batch
             // 22), exact likewise: Save / Save As,
             // undo/redo (the pin then reads stale,
@@ -16742,7 +16748,7 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            if self.links_panel.is_some() && !panel_allowed {
+            if self.links_panel.is_some() && !links_allowed {
                 self.status = "Links panel open — Esc closes it, then edit".into();
                 cx.notify();
                 return;
@@ -41206,10 +41212,29 @@ mod tests {
         view.update(cx, |shell, cx| {
             let panel = shell.links_panel.as_mut().expect("links panel open");
             panel.field = LinksField::Text;
-            panel.text.text = "alpha beta".into();
-            panel.text.cursor = 10;
-            panel.text.anchor = Some(6);
+            panel.text.text = "alpha bet".into();
+            panel.text.cursor = 9;
+            panel.text.anchor = None;
             panel.text.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // A real typed edit, unapplied: the draft
+        // the guard must retain (Dot PR #154).
+        cx.simulate_keystrokes("a");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("links panel open");
+            assert_eq!(
+                (
+                    panel.text.text.as_str(),
+                    panel.text.cursor,
+                    panel.text.edit_generation
+                ),
+                ("alpha beta", 10, 1),
+                "typed edit lands in the links draft"
+            );
+            panel.text.anchor = Some(6);
             cx.notify();
         });
         cx.run_until_parked();
@@ -41233,6 +41258,10 @@ mod tests {
             "ctrl-alt-shift-m",
             "ctrl-m",
             "ctrl-shift-m",
+            // Exact comment chord, but switching
+            // would drop the unapplied draft
+            // (Dot PR #154): waits for Esc.
+            "ctrl-alt-m",
             "ctrl-alt-x",
             "ctrl-alt-z",
             "ctrl-alt-s",
@@ -41255,7 +41284,7 @@ mod tests {
                         panel.text.anchor,
                         panel.text.edit_generation
                     ),
-                    ("alpha beta", 10, Some(6), 0),
+                    ("alpha beta", 10, Some(6), 1),
                     "{key} leaves the nonempty draft exact"
                 );
                 assert_eq!(
@@ -41285,9 +41314,9 @@ mod tests {
             "Ctrl+Alt+F inserts no footnote behind the links panel"
         );
         // Positive controls: exact zoom acts with
-        // the panel and draft standing, Ctrl+Alt+M
-        // switches to comments, plain Ctrl+F is
-        // Find.
+        // the panel and draft standing; after Esc
+        // discards the draft explicitly, Ctrl+Alt+M
+        // opens comments; plain Ctrl+F is Find.
         cx.simulate_keystrokes("ctrl--");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
@@ -41304,11 +41333,16 @@ mod tests {
                     panel.text.anchor,
                     panel.text.edit_generation
                 ),
-                ("alpha beta", 10, Some(6), 0),
+                ("alpha beta", 10, Some(6), 1),
                 "zoom leaves the draft exact"
             );
             assert_eq!(shell.doc.borrow().content_revision(), revision);
             assert_eq!(shell.doc.borrow().dirty(), dirty_before);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "Esc closes links explicitly");
         });
         cx.simulate_keystrokes("ctrl-alt-m");
         cx.run_until_parked();
