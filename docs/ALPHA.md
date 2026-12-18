@@ -131,7 +131,7 @@ limits, no daily-driver claim.
   caret, in the note or back in the body (batch 105).
   Save chords are deliberate too (batch 106): held
   Ctrl+S rewrites nothing, held Ctrl+Shift+S stacks
-  no Save As dialogs (prompt-count pinned, batch 107).
+  no Save As dialogs (prompt-count pinned, batch 107). Held alignment/style set chords apply once (batch 108).
   Esc closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had

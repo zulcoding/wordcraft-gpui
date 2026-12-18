@@ -16329,22 +16329,22 @@ impl Shell {
                 }
                 // Headings (Word: Ctrl+Alt+1/2/3) and Normal
                 // (Ctrl+Shift+N). Plain Ctrl+1/2/3 stay unbound.
-                "1" if ks.modifiers.alt && !extend => {
+                "1" if ks.modifiers.alt && !extend && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Heading1);
                     cx.notify();
                     return;
                 }
-                "2" if ks.modifiers.alt && !extend => {
+                "2" if ks.modifiers.alt && !extend && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Heading2);
                     cx.notify();
                     return;
                 }
-                "3" if ks.modifiers.alt && !extend => {
+                "3" if ks.modifiers.alt && !extend && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Heading3);
                     cx.notify();
                     return;
                 }
-                "n" if extend && !ks.modifiers.alt => {
+                "n" if extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_para_style(ParaStyle::Normal);
                     cx.notify();
                     return;
@@ -16428,22 +16428,22 @@ impl Shell {
                 // Alignment (Word: Ctrl+L/E/R/J). Shifted
                 // variants are not alignment (Ctrl+Shift+L is
                 // Bullets above).
-                "l" if !extend => {
+                "l" if !extend && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Left);
                     cx.notify();
                     return;
                 }
-                "e" if !extend => {
+                "e" if !extend && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Center);
                     cx.notify();
                     return;
                 }
-                "r" if !extend => {
+                "r" if !extend && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Right);
                     cx.notify();
                     return;
                 }
-                "j" if !extend => {
+                "j" if !extend && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Justify);
                     cx.notify();
                     return;
@@ -37399,6 +37399,46 @@ mod tests {
             "fresh Ctrl+Shift+S requests one prompt"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 108: held alignment/style set chords are
+    /// deliberate; repeats add no revision/undo churn.
+    #[gpui::test]
+    fn gpui_dispatch_held_set_chords_apply_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_keystrokes("ctrl-e");
+        cx.run_until_parked();
+        let rev = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("ctrl-e").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
+            rev,
+            "held Ctrl+E adds no revision"
+        );
+        cx.simulate_keystrokes("ctrl-r");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()) > rev,
+            "fresh Ctrl+R applies"
+        );
     }
 
     /// Batch 21 notes/comments through real GPUI
