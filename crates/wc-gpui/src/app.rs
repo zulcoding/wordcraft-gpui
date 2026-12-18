@@ -15909,6 +15909,22 @@ impl Shell {
         // close panels (losing drafts), move the
         // caret, or arm a drag. Shift extends.
         if ev.modifiers.control || ev.modifiers.alt || ev.modifiers.platform {
+            // GPUI focus-on-click already moved focus
+            // to the root; hand it back to the open
+            // panel/find bar so typing stays there.
+            if self.comments_panel.is_some() {
+                window.focus(&self.comments_focus, cx);
+            } else if self.links_panel.is_some() {
+                window.focus(&self.links_focus, cx);
+            } else if self.picture_panel.is_some() {
+                window.focus(&self.picture_focus, cx);
+            } else if self.page_setup_panel.is_some() {
+                window.focus(&self.page_setup_focus, cx);
+            } else if self.changes_panel.is_some() {
+                window.focus(&self.changes_focus, cx);
+            } else if self.find_bar.is_some() {
+                window.focus(&self.find_focus, cx);
+            }
             return;
         }
         window.focus(&self.focus, cx);
