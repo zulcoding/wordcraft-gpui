@@ -232,7 +232,10 @@ limits, no daily-driver claim.
   no footnote, Ctrl+Alt+M waits for Esc over
   their unapplied fields, and no edit lands
   behind either pin. Only plain Enter applies
-  a field — Alt+Enter commits nothing. Plain
+  a field — Alt+Enter and Shift+Enter commit
+  nothing (batch 138 pins the exact applied
+  margin/alt values read back from the model).
+  Plain
   Ctrl+Z/Y in a panel is document undo/redo by
   design, not field undo, and can stale the pin.
 - Atomic save (tmp + fsync + format-magic check + rename),

@@ -41593,13 +41593,13 @@ mod tests {
                 "backspace edits the field"
             );
         });
-        cx.simulate_keystrokes("2");
+        cx.simulate_keystrokes("36pt");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let panel = shell.page_setup_panel.as_ref().unwrap();
             assert_eq!(
                 (panel.top.text.as_str(), panel.top.cursor),
-                ("2", 1),
+                ("36pt", 4),
                 "typing restores the margin field"
             );
         });
@@ -41628,7 +41628,7 @@ mod tests {
                     .unwrap_or_else(|| panic!("{key} keeps the page setup panel open"));
                 assert_eq!(
                     (panel.top.text.as_str(), panel.top.cursor, panel.field),
-                    ("2", 1, PageSetupField::Top),
+                    ("36pt", 4, PageSetupField::Top),
                     "{key} leaves the field exact"
                 );
                 assert_eq!(
@@ -41653,8 +41653,18 @@ mod tests {
             assert_eq!(shell.status, "sentinel", "F9 is swallowed by the panel");
         });
         assert_eq!(doc_state(cx), before, "F9 updates no fields behind the pin");
-        // Alt+Enter commits nothing (Dot PR
-        // #155); plain Enter applies the margin.
+        let margins_before = view.update(cx, |shell, _| {
+            let state = shell.doc.borrow_mut().page_setup_state();
+            (
+                state.margin_top_pt,
+                state.margin_bottom_pt,
+                state.margin_left_pt,
+                state.margin_right_pt,
+            )
+        });
+        assert_ne!(margins_before.0, 36.0, "seed top margin differs");
+        // Alt+Enter and Shift+Enter commit nothing
+        // (Dot PR #155); plain Enter applies the margin.
         view.update(cx, |shell, _| shell.status = "sentinel".into());
         cx.simulate_keystrokes("alt-enter");
         cx.run_until_parked();
@@ -41662,12 +41672,25 @@ mod tests {
             let panel = shell.page_setup_panel.as_ref().expect("panel stands");
             assert_eq!(
                 (panel.top.text.as_str(), panel.top.cursor),
-                ("2", 1),
+                ("36pt", 4),
                 "Alt+Enter leaves the margin draft exact"
             );
             assert_eq!(shell.status, "sentinel", "Alt+Enter applies nothing");
         });
         assert_eq!(doc_state(cx), before, "Alt+Enter changes no document");
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.page_setup_panel.as_ref().expect("panel stands");
+            assert_eq!(
+                (panel.top.text.as_str(), panel.top.cursor),
+                ("36pt", 4),
+                "Shift+Enter leaves the margin draft exact"
+            );
+            assert_eq!(shell.status, "sentinel", "Shift+Enter applies nothing");
+        });
+        assert_eq!(doc_state(cx), before, "Shift+Enter changes no document");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
@@ -41675,6 +41698,21 @@ mod tests {
                 shell.status.starts_with("Margins set to"),
                 "plain Enter applies margins: {}",
                 shell.status
+            );
+            // Batch 138 (Dot PR #155 P3): read the
+            // persisted-in-model margins back exact —
+            // top is the typed 36pt, the other sides
+            // keep their seeded values.
+            let state = shell.doc.borrow_mut().page_setup_state();
+            assert_eq!(
+                (
+                    state.margin_top_pt,
+                    state.margin_bottom_pt,
+                    state.margin_left_pt,
+                    state.margin_right_pt,
+                ),
+                (36.0, margins_before.1, margins_before.2, margins_before.3,),
+                "apply persists the exact margins"
             );
             assert!(shell.page_setup_panel.is_some(), "apply keeps the panel");
             assert_ne!(
@@ -41820,12 +41858,33 @@ mod tests {
             assert_eq!(shell.status, "sentinel", "Alt+Enter applies nothing");
         });
         assert_eq!(doc_state(cx), before, "Alt+Enter changes no document");
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.picture_panel.as_ref().expect("panel stands");
+            assert_eq!(
+                (panel.alt.text.as_str(), panel.alt.cursor),
+                ("tealx", 5),
+                "Shift+Enter leaves the alt draft exact"
+            );
+            assert_eq!(shell.status, "sentinel", "Shift+Enter applies nothing");
+        });
+        assert_eq!(doc_state(cx), before, "Shift+Enter changes no document");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             assert_eq!(
                 shell.status, "Picture alt text updated",
                 "plain Enter applies alt text"
+            );
+            // Batch 138 (Dot PR #155 P3): the model
+            // holds the exact typed alt, not just a
+            // success status.
+            assert_eq!(
+                shell.doc.borrow().picture_state().expect("picture").alt,
+                "tealx",
+                "apply persists the exact alt text"
             );
             assert!(shell.picture_panel.is_some(), "apply keeps the panel");
             assert_ne!(
