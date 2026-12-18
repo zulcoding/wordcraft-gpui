@@ -101,19 +101,22 @@ field up as a form.
   in the same selection are not unlinked on the way
   to the refusal.
 - **Protected documents** refuse insert, set code,
-  lock, and unlink outside editable regions through
-  the engine guard, with the reason in the status
-  bar; walking the fields and the code view still
-  work there. Update Fields refuses the same way,
-  its guard refusal asked for before shared TOC
-  text is split or anything runs (batch 75), so it
+  toggle code, lock, unlock, and unlink outside
+  editable regions through the engine guard, with
+  the reason in the status bar; walking the fields
+  and the code view still work there. Each act's
+  guard refusal is asked for at the standing
+  selection before anything runs (batch 78), so it
   also leaves the AutoCorrect continuation at the
   caret standing: the lowercase-`i` reversal
   behind an auto-capitalised `I ` survives it, and
-  the Backspace after it still restores `i`. A
-  refusal past the guard still rolls back to the
-  snapshot, and the engine clears the continuation
-  there.
+  the Backspace after it still restores `i`.
+  Update Fields refuses the same way, its guard
+  refusal asked for before shared TOC text is
+  split or anything runs (batch 75). A refusal
+  past the guard still fails in the run (or rolls
+  back to the snapshot, for Update Fields), and
+  the engine clears the continuation there.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH31=1` scripts a line with author,
   page, and page-count fields, the author field

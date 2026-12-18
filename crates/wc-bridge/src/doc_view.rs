@@ -27508,14 +27508,27 @@ impl DocumentView {
     /// or a selection crossing one, refuses — the next
     /// rebuild would delete the field with the old
     /// entries. Undoable; a protected document refuses
-    /// through the engine guard.
+    /// through the engine guard, its refusal asked for
+    /// before anything runs (batch 78, the batch-68
+    /// class), so the AutoCorrect continuation at the
+    /// caret stands through it.
     pub fn insert_field(&mut self, kind: FieldKind) -> Result<String, String> {
         self.insert_field_code(kind.instr())
     }
 
     /// Insert a typed field code (batch 31): the custom
     /// half of [`Self::insert_field`], validated by
-    /// [`Self::field_code`] before anything runs.
+    /// [`Self::field_code`] before anything runs. The
+    /// guard's refusal is asked for at the standing
+    /// selection before the command runs (batch 78,
+    /// the batch-68 class): a failed run clears the
+    /// AutoCorrect continuation at the caret, which no
+    /// snapshot covers, so a protected insert also
+    /// leaves the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` standing, and the
+    /// Backspace after it still restores `i`. A
+    /// refusal past the guard still fails in the run,
+    /// and the engine clears the continuation there.
     pub fn insert_field_code(&mut self, code: &str) -> Result<String, String> {
         let code = Self::field_code(code)?;
         if let Some(blocker) = self.generated_span_blocker("insert a field") {
@@ -27523,6 +27536,9 @@ impl DocumentView {
         }
         if let Some(blocker) = self.generated_replace_blocker("insert a field") {
             return Err(blocker);
+        }
+        if let Some(refusal) = self.refusal_at("insert.field", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run("insert.field", serde_json::json!({ "instr": code }))?;
         Ok(code)
@@ -27544,7 +27560,14 @@ impl DocumentView {
     /// against the engine's own selected field before
     /// anything runs, so it changes nothing. No field
     /// in the selection refuses with the engine's
-    /// reason. Undoable; protected guard applies.
+    /// reason. Undoable; protected guard applies, its
+    /// refusal asked for at the standing selection
+    /// before the command runs (batch 78, the batch-68
+    /// class), so a protected re-code also leaves the
+    /// AutoCorrect continuation at the caret standing
+    /// — the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`.
     pub fn set_field_code(&mut self, code: &str) -> Result<String, String> {
         let code = Self::field_code(code)?;
         if let Some(field) = wordcraft_engine::cmd::fields::selected(&self.session).first() {
@@ -27564,6 +27587,9 @@ impl DocumentView {
                 );
             }
         }
+        if let Some(refusal) = self.refusal_at("fields.setCode", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.run("fields.setCode", serde_json::json!({ "code": code }))?;
         Ok(code)
     }
@@ -27578,8 +27604,21 @@ impl DocumentView {
     /// never carries, but the engine records the flip
     /// as an undo step, and so does this bridge — undo
     /// brings the result view back. Returns how many
-    /// fields flipped.
+    /// fields flipped. The guard's refusal is asked
+    /// for at the standing selection before the
+    /// command runs (batch 78, the batch-68 class),
+    /// so a protected flip also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`. A
+    /// refusal past the guard (no simple field in the
+    /// selection) still fails in the run, and the
+    /// engine clears the continuation there.
     pub fn toggle_selected_field_code(&mut self) -> Result<usize, String> {
+        if let Some(refusal) = self.refusal_at("fields.toggleCode", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let out = self.run("fields.toggleCode", serde_json::json!({}))?;
         Ok(out
             .get("fields")
@@ -27591,13 +27630,23 @@ impl DocumentView {
     /// (batch 31, engine `fields.lock` / `unlock`): a
     /// locked field keeps its result when fields
     /// update. Returns how many fields the engine
-    /// acted on. Undoable; protected guard applies.
+    /// acted on. Undoable; protected guard applies,
+    /// its refusal asked for at the standing selection
+    /// before the command runs (batch 78, the batch-68
+    /// class), so a protected lock or unlock also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing — the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives it,
+    /// and the Backspace after it still restores `i`.
     pub fn set_selected_fields_locked(&mut self, locked: bool) -> Result<usize, String> {
         let id = if locked {
             "fields.lock"
         } else {
             "fields.unlock"
         };
+        if let Some(refusal) = self.refusal_at(id, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let out = self.run(id, serde_json::json!({}))?;
         Ok(out
             .get("fields")
@@ -27619,7 +27668,14 @@ impl DocumentView {
     /// holds: every selected field is checked before
     /// the engine runs, so the refusal is atomic and
     /// nothing changes. Returns how many fields
-    /// unlinked. Undoable; protected guard applies.
+    /// unlinked. Undoable; protected guard applies,
+    /// its refusal asked for at the standing selection
+    /// before the command runs (batch 78, the batch-68
+    /// class), so a protected unlink also leaves the
+    /// AutoCorrect continuation at the caret standing
+    /// — the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`.
     pub fn unlink_selected_fields(&mut self) -> Result<usize, String> {
         let selected = wordcraft_engine::cmd::fields::selected(&self.session);
         if selected
@@ -27643,6 +27699,9 @@ impl DocumentView {
                  here; nothing was unlinked"
                     .into(),
             );
+        }
+        if let Some(refusal) = self.refusal_at("fields.unlink", self.session.sel.clone()) {
+            return Err(refusal);
         }
         let out = self.run("fields.unlink", serde_json::json!({}))?;
         Ok(out
