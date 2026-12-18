@@ -37452,6 +37452,9 @@ mod tests {
             ("ctrl-l", Alignment::Left),
             ("ctrl-r", Alignment::Right),
             ("ctrl-j", Alignment::Justify),
+            // Batch 110: held Ctrl+E from a confirmed
+            // non-center alignment (Dot #127 P3).
+            ("ctrl-e", Alignment::Center),
         ] {
             let before = state(cx);
             held(cx, chord);
