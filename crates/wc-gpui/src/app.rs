@@ -8976,7 +8976,9 @@ impl Shell {
                 // open (re-pinned), as the document handler
                 // already allows; the panel holding focus
                 // must not swallow its chord (Dot PR #39).
-                "e" if extend && !ks.modifiers.alt => self.toggle_track_changes_click(window, cx),
+                "e" if extend && !ks.modifiers.alt && !ev.is_held => {
+                    self.toggle_track_changes_click(window, cx)
+                }
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -14748,9 +14750,9 @@ impl Shell {
         // Shift+F9 flips the selected field's, Alt+F1 /
         // Alt+Shift+F1 walk the fields.
         if ks.key == "f9" && !cmd_mod {
-            if ks.modifiers.alt && !extend {
+            if ks.modifiers.alt && !extend && !ev.is_held {
                 self.field_codes_click();
-            } else if extend && !ks.modifiers.alt {
+            } else if extend && !ks.modifiers.alt && !ev.is_held {
                 self.field_toggle_code_click();
             } else if !extend && !ks.modifiers.alt {
                 self.update_fields_click();
@@ -16102,6 +16104,7 @@ impl Shell {
         // status states the mode and whether
         // it persisted.
         if ks.key == "insert"
+            && !ev.is_held
             && !extend
             && !cmd_mod
             && !ks.modifiers.alt
@@ -16134,9 +16137,9 @@ impl Shell {
         // Alt+Shift+F1 walk the fields. Ctrl+F9 below
         // opens the fields panel.
         if ks.key == "f9" && !cmd_mod {
-            if ks.modifiers.alt && !extend {
+            if ks.modifiers.alt && !extend && !ev.is_held {
                 self.field_codes_click();
-            } else if extend && !ks.modifiers.alt {
+            } else if extend && !ks.modifiers.alt && !ev.is_held {
                 self.field_toggle_code_click();
             } else if !extend && !ks.modifiers.alt {
                 self.update_fields_click();
@@ -16272,17 +16275,30 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "b" => {
+                // Toggle chords flip once per deliberate
+                // press (batch 103, the batch 98-102
+                // deliberate-submit rule): a held chord's
+                // key-repeat would flip the state back
+                // and forth, leaving the outcome to
+                // repeat-rate parity and stacking undo
+                // steps. The same guard stands on
+                // Ctrl+Shift+L/E below, the changes
+                // panel's Ctrl+Shift+E, Insert overtype,
+                // and Alt/Shift+F9 field-code toggles.
+                // Repeat-by-design chords (typing, paste,
+                // undo/redo, zoom, indent, font-size
+                // step) are untouched.
+                "b" if !ev.is_held => {
                     let _ = self.doc.borrow_mut().toggle_bold();
                     cx.notify();
                     return;
                 }
-                "i" => {
+                "i" if !ev.is_held => {
                     let _ = self.doc.borrow_mut().toggle_italic();
                     cx.notify();
                     return;
                 }
-                "u" => {
+                "u" if !ev.is_held => {
                     let _ = self.doc.borrow_mut().toggle_underline();
                     cx.notify();
                     return;
@@ -16325,7 +16341,7 @@ impl Shell {
                 }
                 // Bullets (Word: Ctrl+Shift+L); plain Ctrl+L
                 // below stays Align Left.
-                "l" if extend && !ks.modifiers.alt => {
+                "l" if extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().toggle_list(ListKind::Bullet);
                     cx.notify();
                     return;
@@ -16388,7 +16404,7 @@ impl Shell {
                 }
                 // Track Changes (Word: Ctrl+Shift+E); plain
                 // Ctrl+E below stays Align Center.
-                "e" if extend && !ks.modifiers.alt => {
+                "e" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.toggle_track_changes_click(window, cx);
                     return;
                 }
@@ -36750,6 +36766,296 @@ mod tests {
                 "stale refusal bumps nothing"
             );
         });
+    }
+
+    /// Batch 103: a held toggle chord flips once, not
+    /// once per key-repeat — Ctrl+B/I/U, Ctrl+Shift+L
+    /// bullets, and Ctrl+Shift+E track changes (in the
+    /// document and in the changes panel), the Insert
+    /// overtype switch, and the Alt/Shift+F9 field-code
+    /// toggles (in the document and in the fields
+    /// panel). A repeat would flip the state back,
+    /// leaving the outcome to repeat-rate parity; the
+    /// standing state, revision, and status stay exact
+    /// through the held repeat, and a fresh press still
+    /// flips. Repeat-by-design chords are untouched.
+    #[gpui::test]
+    fn gpui_dispatch_held_toggle_chords_flip_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, keys: &'static str| {
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse(keys).unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        // Focus the document canvas, as a user would,
+        // then stand a selection the toggles act on and
+        // arm the Insert-key overtype preference.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(0, 4);
+            doc.set_options_toggle(OptionsToggle::InsertKeyOvertype, true)
+                .unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let fmt = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let state = shell.doc.borrow_mut().format_state();
+                (state.bold, state.italic, state.underline)
+            })
+        };
+        let standing = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (shell.doc.borrow().content_revision(), shell.status.clone())
+            })
+        };
+
+        // Ctrl+B/I/U: one deliberate press flips exactly
+        // that component, its held repeat flips nothing
+        // back, and a fresh press flips it again.
+        let initial = fmt(cx);
+        for (keys, flipped) in [
+            ("ctrl-b", (!initial.0, initial.1, initial.2)),
+            ("ctrl-i", (initial.0, !initial.1, initial.2)),
+            ("ctrl-u", (initial.0, initial.1, !initial.2)),
+        ] {
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(fmt(cx), flipped, "deliberate {keys} flips once");
+            let (content, status) = standing(cx);
+            held(cx, keys);
+            assert_eq!(fmt(cx), flipped, "held {keys} flips nothing back");
+            assert_eq!(
+                standing(cx),
+                (content, status),
+                "held {keys} bumps no revision and keeps the status"
+            );
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            assert_eq!(fmt(cx), initial, "fresh {keys} flips again");
+        }
+
+        // Ctrl+Shift+L bullets, the same way.
+        cx.simulate_keystrokes("ctrl-shift-l");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_kind()),
+            Some(ListKind::Bullet),
+            "deliberate Ctrl+Shift+L starts bullets"
+        );
+        let (content, status) = standing(cx);
+        held(cx, "ctrl-shift-l");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_kind()),
+            Some(ListKind::Bullet),
+            "held Ctrl+Shift+L keeps bullets"
+        );
+        assert_eq!(standing(cx), (content, status), "held bullets exact");
+        cx.simulate_keystrokes("ctrl-shift-l");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_kind()),
+            None,
+            "fresh Ctrl+Shift+L ends bullets"
+        );
+
+        // Ctrl+Shift+E track changes in the document.
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "tracking starts off"
+        );
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow().track_changes_enabled(), "tracking on");
+            assert_eq!(
+                shell.status,
+                "Track Changes on — edits are recorded as changes"
+            );
+        });
+        held(cx, "ctrl-shift-e");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.doc.borrow().track_changes_enabled(),
+                "held Ctrl+Shift+E keeps tracking on"
+            );
+            assert_eq!(
+                shell.status, "Track Changes on — edits are recorded as changes",
+                "held Ctrl+Shift+E keeps the status"
+            );
+        });
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.doc.borrow().track_changes_enabled(), "tracking off");
+            assert_eq!(shell.status, "Track Changes off — edits apply directly");
+        });
+
+        // The same chord with the changes panel holding
+        // focus flips once per deliberate press too.
+        click(cx, "toolbar-Changes");
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "panel Ctrl+Shift+E turns tracking on"
+        );
+        held(cx, "ctrl-shift-e");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.doc.borrow().track_changes_enabled(),
+                "held panel Ctrl+Shift+E keeps tracking on"
+            );
+            assert_eq!(
+                shell.status,
+                "Track Changes on — edits are recorded as changes"
+            );
+            assert!(shell.changes_panel.is_some(), "panel stands open");
+        });
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        assert!(
+            !view.read_with(cx, |shell, _| shell.doc.borrow().track_changes_enabled()),
+            "fresh panel Ctrl+Shift+E turns tracking off"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Insert overtype: one flip per deliberate press,
+        // state and status exact through the repeat.
+        let overtype = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow()
+                    .options_state()
+                    .unwrap()
+                    .is_on(OptionsToggle::Overtype)
+            })
+        };
+        assert!(!overtype(cx), "overtype starts off");
+        cx.simulate_keystrokes("insert");
+        cx.run_until_parked();
+        assert!(overtype(cx), "deliberate Insert switches overtype on");
+        let (_, status) = standing(cx);
+        assert!(status.starts_with("Overtype mode on"), "{status}");
+        held(cx, "insert");
+        assert!(overtype(cx), "held Insert keeps overtype on");
+        assert_eq!(standing(cx).1, status, "held Insert keeps the status");
+        cx.simulate_keystrokes("insert");
+        cx.run_until_parked();
+        assert!(!overtype(cx), "fresh Insert switches overtype off");
+
+        // Field-code toggles over one inserted field,
+        // selected whole: Shift+F9 flips that field's
+        // code view, Alt+F9 every field's.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_field(FieldKind::Page).unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        let field_code = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let state = shell.doc.borrow_mut().fields_state();
+                assert_eq!(state.selected.len(), 1, "one field selected");
+                (state.selected[0].code, state.field_codes)
+            })
+        };
+        assert_eq!(field_code(cx), (false, false), "results stand");
+        cx.simulate_keystrokes("shift-f9");
+        cx.run_until_parked();
+        assert_eq!(field_code(cx), (true, false), "Shift+F9 shows the code");
+        let (_, status) = standing(cx);
+        assert_eq!(status, "Toggled code view for 1 selected field (Shift+F9)");
+        held(cx, "shift-f9");
+        assert_eq!(
+            field_code(cx),
+            (true, false),
+            "held Shift+F9 keeps the code"
+        );
+        assert_eq!(standing(cx).1, status, "held Shift+F9 keeps the status");
+        cx.simulate_keystrokes("shift-f9");
+        cx.run_until_parked();
+        assert_eq!(field_code(cx), (false, false), "fresh Shift+F9 flips back");
+
+        cx.simulate_keystrokes("alt-f9");
+        cx.run_until_parked();
+        assert_eq!(field_code(cx), (false, true), "Alt+F9 shows every code");
+        let (_, status) = standing(cx);
+        assert_eq!(status, "Field codes shown (Alt+F9)");
+        held(cx, "alt-f9");
+        assert_eq!(
+            field_code(cx),
+            (false, true),
+            "held Alt+F9 keeps codes shown"
+        );
+        assert_eq!(standing(cx).1, status, "held Alt+F9 keeps the status");
+        cx.simulate_keystrokes("alt-f9");
+        cx.run_until_parked();
+        assert_eq!(field_code(cx), (false, false), "fresh Alt+F9 flips back");
+
+        // The same field keys with the fields panel
+        // holding focus flip once per deliberate press.
+        click(cx, "toolbar-Fields");
+        cx.simulate_keystrokes("alt-f9");
+        cx.run_until_parked();
+        assert_eq!(
+            field_code(cx),
+            (false, true),
+            "panel Alt+F9 shows every code"
+        );
+        held(cx, "alt-f9");
+        assert_eq!(
+            field_code(cx),
+            (false, true),
+            "held panel Alt+F9 keeps codes shown"
+        );
+        cx.simulate_keystrokes("shift-f9");
+        cx.run_until_parked();
+        assert_eq!(
+            field_code(cx),
+            (true, true),
+            "panel Shift+F9 shows the selected code"
+        );
+        held(cx, "shift-f9");
+        assert_eq!(
+            field_code(cx),
+            (true, true),
+            "held panel Shift+F9 keeps the code"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
     }
 
     /// Batch 21 notes/comments through real GPUI

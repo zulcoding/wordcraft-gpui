@@ -115,7 +115,16 @@ limits, no daily-driver claim.
   and page-setup panels submit the same way (batch
   102): a held Enter there re-applies no width, alt
   text, margins, or column space — one deliberate
-  press, one submit, in every panel field. Esc
+  press, one submit, in every panel field. Toggle
+  chords flip the same way (batch 103): Ctrl+B/I/U,
+  Ctrl+Shift+L bullets, Ctrl+Shift+E track changes
+  (document and changes panel), the Insert overtype
+  switch, and Alt/Shift+F9 field-code view (document
+  and fields panel) flip once per deliberate press —
+  a held chord's key-repeat never flips the state
+  back, so the outcome never rests on repeat-rate
+  parity; typing, paste, undo/redo, zoom, and indent
+  still repeat while held, as in Word. Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had
