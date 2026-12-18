@@ -16455,7 +16455,20 @@ impl Shell {
             let panel_key = if cmd_mod {
                 matches!(
                     ks.key.as_str(),
-                    "a" | "c" | "x" | "v" | "k" | "p" | "f5" | "f9" | "s" | "z" | "y"
+                    "a" | "c"
+                        | "x"
+                        | "v"
+                        | "k"
+                        | "p"
+                        | "f5"
+                        | "f9"
+                        | "s"
+                        | "z"
+                        | "y"
+                        | "backspace"
+                        | "delete"
+                        | "left"
+                        | "right"
                 )
             } else {
                 ordinary_key_text(
@@ -40468,6 +40481,75 @@ mod tests {
             })
         };
         exercise(cx, "picture", &picture_state, &held);
+    }
+
+    /// Batch 133: links panel open but document
+    /// focused (toolbar click refocuses document):
+    /// word chords route to the panel field like
+    /// typing/copy/paste already did. They were
+    /// missing from the unfocused panel-key list,
+    /// so Ctrl+Backspace edited the document word
+    /// behind the open panel instead.
+    #[gpui::test]
+    fn gpui_dispatch_links_unfocused_word_chords(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.field = LinksField::Text;
+            panel.text.text = "alpha beta".into();
+            panel.text.cursor = 10;
+            panel.text.anchor = None;
+            panel.text.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        // Toolbar mouse-up refocuses the document
+        // while the panel stays open (batch 23);
+        // a canvas click would close it instead.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_some(), "panel stays open");
+            shell.doc.borrow().content_revision()
+        });
+        cx.simulate_keystrokes("ctrl-alt-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(panel.text.text, "alpha beta");
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (
+                    panel.text.text.as_str(),
+                    panel.text.cursor,
+                    panel.text.edit_generation
+                ),
+                ("alpha ", 6, 1),
+                "word-delete acts on panel field"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "document behind panel untouched"
+            );
+            assert!(!shell.doc.borrow().dirty());
+        });
     }
 
     /// Batch 119: collapsed copy/cut in a panel field
