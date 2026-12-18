@@ -207,7 +207,11 @@ limits, no daily-driver claim.
   document holds focus; Tab and the F9/Alt+F1
   field keys are swallowed by the panel instead
   of editing behind it, and other editing chords
-  wait for Esc (batch 135).
+  wait for Esc (batch 135). Only the exact
+  Find (plain Ctrl+F), zoom, and comment
+  (Ctrl+Alt+M) chords act past the open panel —
+  Ctrl+Alt+F inserts no footnote behind it and
+  the draft stands.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
