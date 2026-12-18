@@ -40300,9 +40300,53 @@ mod tests {
         view.read_with(cx, |shell, _| {
             let bar = shell.find_bar.as_ref().unwrap();
             assert_eq!(bar.query.text, "studio");
-            assert!(bar.status.count > 0, "find: seeded matches");
+            assert!(bar.status.count > 1, "find: seeded matches");
             assert!(!shell.doc.borrow().find_match_rects().is_empty());
         });
+        // Batch 131 (Dot PR #148 P3 partial): step
+        // to a non-default current match, park the
+        // field caret at the start, then fresh and
+        // held Ctrl+Backspace are boundary no-ops.
+        // They must not re-run search: current
+        // index, document selection, highlights,
+        // and the field tuple stand exact. An
+        // unconditional refresh would reset current.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        let find_snapshot = view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
+            assert!(bar.status.current.is_some());
+            (
+                bar.status,
+                doc.paragraph_selection_bytes(),
+                doc.find_match_rects(),
+                tuple(&bar.query),
+                doc.content_revision(),
+            )
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        held(cx, "ctrl-backspace");
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                (
+                    bar.status,
+                    doc.paragraph_selection_bytes(),
+                    doc.find_match_rects(),
+                    tuple(&bar.query),
+                    doc.content_revision(),
+                ),
+                find_snapshot,
+                "find: boundary word-delete preserves search exact"
+            );
+        });
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-backspace");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
