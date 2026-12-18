@@ -39104,8 +39104,12 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 
-        // Links: the text field painted, active, and
-        // visible, collapsed mid-field caret seeded.
+        // Links: the address field painted, active,
+        // and visible, collapsed mid-field caret
+        // seeded. Address is a single value, so it
+        // keeps the first line (batch 127: the
+        // display-text field beside it is prose and
+        // joins lines instead).
         cx.simulate_keystrokes("ctrl-k");
         cx.run_until_parked();
         assert!(
@@ -39115,11 +39119,11 @@ mod tests {
         view.update(cx, |shell, cx| {
             let panel = shell.links_panel.as_mut().unwrap();
             assert_eq!(panel.mode, LinksMode::Link);
-            panel.field = LinksField::Text;
-            panel.text.text = "studio".into();
-            panel.text.cursor = 3;
-            panel.text.anchor = None;
-            panel.text.edit_generation = 0;
+            panel.field = LinksField::Address;
+            panel.address.text = "studio".into();
+            panel.address.cursor = 3;
+            panel.address.anchor = None;
+            panel.address.edit_generation = 0;
             assert!(panel.active_field_visible(), "link field visible");
             cx.notify();
         });
@@ -39133,10 +39137,10 @@ mod tests {
                         panel.mode,
                         panel.field,
                         panel.active_field_visible(),
-                        panel.text.text.clone(),
-                        panel.text.cursor,
-                        panel.text.anchor,
-                        panel.text.edit_generation,
+                        panel.address.text.clone(),
+                        panel.address.cursor,
+                        panel.address.anchor,
+                        panel.address.edit_generation,
                         shell.doc.borrow().content_revision(),
                         shell.status.clone(),
                     )
@@ -39168,10 +39172,10 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let panel = shell.links_panel.as_ref().unwrap();
-            assert_eq!(panel.text.text, "stuXdio");
-            assert_eq!(panel.text.cursor, 4);
-            assert_eq!(panel.text.anchor, None);
-            assert_eq!(panel.text.edit_generation, 1);
+            assert_eq!(panel.address.text, "stuXdio");
+            assert_eq!(panel.address.cursor, 4);
+            assert_eq!(panel.address.anchor, None);
+            assert_eq!(panel.address.edit_generation, 1);
             assert_eq!(shell.doc.borrow().content_revision(), revision);
             assert!(!shell.doc.borrow().dirty());
         });
