@@ -14722,31 +14722,61 @@ impl Shell {
         // already there with a stale pin, it
         // re-looks-up the word at the caret.
         if ks.key == "f7" && extend && !cmd_mod && !ks.modifiers.alt {
-            self.open_links_panel(LinksMode::Thesaurus, window, cx);
+            // Panel-open chords are deliberate
+            // (batch 111): a held repeat never
+            // re-captures the panel over typed
+            // fields or a stale pin.
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Thesaurus, window, cx);
+            }
             return;
         }
         // Mark Entry (Word: Alt+Shift+X) switches to the
         // index mode, like Ctrl+K / Ctrl+Shift+F5.
         if ks.key == "x" && ks.modifiers.alt && extend && !cmd_mod {
-            self.open_links_panel(LinksMode::Index, window, cx);
+            // Panel-open chords are deliberate
+            // (batch 111): a held repeat never
+            // re-captures the panel over typed
+            // fields or a stale pin.
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Index, window, cx);
+            }
             return;
         }
         // Mark Citation (Word: Alt+Shift+I) switches to
         // the authorities mode likewise.
         if ks.key == "i" && ks.modifiers.alt && extend && !cmd_mod {
-            self.open_links_panel(LinksMode::Authorities, window, cx);
+            // Panel-open chords are deliberate
+            // (batch 111): a held repeat never
+            // re-captures the panel over typed
+            // fields or a stale pin.
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Authorities, window, cx);
+            }
             return;
         }
         // Equation (Word: Alt+=) switches to the
         // equations mode likewise.
         if ks.key == "=" && ks.modifiers.alt && !extend && !cmd_mod {
-            self.open_links_panel(LinksMode::Equations, window, cx);
+            // Panel-open chords are deliberate
+            // (batch 111): a held repeat never
+            // re-captures the panel over typed
+            // fields or a stale pin.
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Equations, window, cx);
+            }
             return;
         }
         // Macros (Word: Alt+F8, batch 43)
         // switches to the macros mode likewise.
         if ks.key == "f8" && ks.modifiers.alt && !extend && !cmd_mod {
-            self.open_links_panel(LinksMode::Macros, window, cx);
+            // Panel-open chords are deliberate
+            // (batch 111): a held repeat never
+            // re-captures the panel over typed
+            // fields or a stale pin.
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Macros, window, cx);
+            }
             return;
         }
         // Field keys (Word, batch 31) act in the panel
@@ -14758,7 +14788,10 @@ impl Shell {
                 self.field_codes_click();
             } else if extend && !ks.modifiers.alt && !ev.is_held {
                 self.field_toggle_code_click();
-            } else if !extend && !ks.modifiers.alt {
+            } else if !extend && !ks.modifiers.alt && !ev.is_held {
+                // F9 update is deliberate (batch
+                // 111): each run bumps revision and
+                // autosave counters even unchanged.
                 self.update_fields_click();
             }
             cx.notify();
@@ -14773,28 +14806,28 @@ impl Shell {
             match ks.key.as_str() {
                 "s" if extend && !ev.is_held => self.save_as_dialog(cx),
                 "s" if !extend && !ev.is_held => self.save(cx),
-                "k" if !extend && !ks.modifiers.alt => {
+                "k" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Link, window, cx);
                     return;
                 }
-                "p" if !extend && !ks.modifiers.alt => {
+                "p" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Print, window, cx);
                     return;
                 }
                 // Field (Word: Ctrl+F9, batch 31) switches
                 // to the fields mode likewise.
-                "f9" if !extend && !ks.modifiers.alt => {
+                "f9" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Fields, window, cx);
                     return;
                 }
-                "f5" if extend && !ks.modifiers.alt => {
+                "f5" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Bookmark, window, cx);
                     return;
                 }
                 // Word Count (Word: Ctrl+Shift+G,
                 // batch 35) switches to the
                 // statistics mode likewise.
-                "g" if extend && !ks.modifiers.alt => {
+                "g" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Statistics, window, cx);
                     return;
                 }
@@ -15669,11 +15702,11 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "f" => {
+                "f" if !ev.is_held => {
                     self.open_find_bar(false, window, cx);
                     return;
                 }
-                "h" => {
+                "h" if !ev.is_held => {
                     self.open_find_bar(true, window, cx);
                     return;
                 }
@@ -16069,7 +16102,9 @@ impl Shell {
         // panel opens over the word at the caret.
         if ks.key == "f7" && !cmd_mod && !ks.modifiers.alt {
             if extend {
-                self.open_links_panel(LinksMode::Thesaurus, window, cx);
+                if !ev.is_held {
+                    self.open_links_panel(LinksMode::Thesaurus, window, cx);
+                }
             } else {
                 self.next_issue(window, cx);
             }
@@ -16078,25 +16113,33 @@ impl Shell {
         // Mark Entry (Word: Alt+Shift+X, batch 25) opens
         // the index panel over the selection.
         if ks.key == "x" && extend && ks.modifiers.alt && !cmd_mod {
-            self.open_links_panel(LinksMode::Index, window, cx);
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Index, window, cx);
+            }
             return;
         }
         // Mark Citation (Word: Alt+Shift+I, batch 27)
         // opens the authorities panel over the selection.
         if ks.key == "i" && extend && ks.modifiers.alt && !cmd_mod {
-            self.open_links_panel(LinksMode::Authorities, window, cx);
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Authorities, window, cx);
+            }
             return;
         }
         // Equation (Word: Alt+=, batch 28) opens the
         // equations panel over the selection.
         if ks.key == "=" && !extend && ks.modifiers.alt && !cmd_mod {
-            self.open_links_panel(LinksMode::Equations, window, cx);
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Equations, window, cx);
+            }
             return;
         }
         // Macros (Word: Alt+F8, batch 43) opens
         // the macros panel.
         if ks.key == "f8" && !extend && ks.modifiers.alt && !cmd_mod {
-            self.open_links_panel(LinksMode::Macros, window, cx);
+            if !ev.is_held {
+                self.open_links_panel(LinksMode::Macros, window, cx);
+            }
             return;
         }
         // Insert (batch 44): switch overtype,
@@ -16148,7 +16191,7 @@ impl Shell {
                 self.field_codes_click();
             } else if extend && !ks.modifiers.alt && !ev.is_held {
                 self.field_toggle_code_click();
-            } else if !extend && !ks.modifiers.alt {
+            } else if !extend && !ks.modifiers.alt && !ev.is_held {
                 self.update_fields_click();
             }
             cx.notify();
@@ -16232,11 +16275,11 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "f" if !extend && !ks.modifiers.alt => {
+                "f" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_find_bar(false, window, cx);
                     return;
                 }
-                "h" if !extend && !ks.modifiers.alt => {
+                "h" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_find_bar(true, window, cx);
                     return;
                 }
@@ -16377,8 +16420,9 @@ impl Shell {
                 // key-repeat would stack another note at
                 // the caret per repeat, so only the
                 // deliberate press inserts. Opening the
-                // comments panel is idempotent and its
-                // repeat stays harmless.
+                // comments panel open is deliberate
+                // too (batch 111): a held repeat never
+                // steals focus or closes other panels.
                 "f" if ks.modifiers.alt && !extend && !ev.is_held => {
                     self.insert_note_click(NoteKind::Footnote, window, cx);
                     return;
@@ -16387,35 +16431,35 @@ impl Shell {
                     self.insert_note_click(NoteKind::Endnote, window, cx);
                     return;
                 }
-                "m" if ks.modifiers.alt && !extend => {
+                "m" if ks.modifiers.alt && !extend && !ev.is_held => {
                     self.open_comments_panel(window, cx);
                     return;
                 }
                 // Link (Word: Ctrl+K) and Bookmark
                 // (Ctrl+Shift+F5) panels (batch 23).
-                "k" if !extend && !ks.modifiers.alt => {
+                "k" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Link, window, cx);
                     return;
                 }
-                "f5" if extend && !ks.modifiers.alt => {
+                "f5" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Bookmark, window, cx);
                     return;
                 }
                 // Word Count (Word: Ctrl+Shift+G,
                 // batch 35) switches to the
                 // statistics mode likewise.
-                "g" if extend && !ks.modifiers.alt => {
+                "g" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Statistics, window, cx);
                     return;
                 }
                 // Print panel (Word: Ctrl+P, batch 30):
                 // print to PDF, no printer wired yet.
-                "p" if !extend && !ks.modifiers.alt => {
+                "p" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Print, window, cx);
                     return;
                 }
                 // Fields panel (Word: Ctrl+F9, batch 31).
-                "f9" if !extend && !ks.modifiers.alt => {
+                "f9" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.open_links_panel(LinksMode::Fields, window, cx);
                     return;
                 }
@@ -37477,6 +37521,137 @@ mod tests {
             cx.run_until_parked();
             assert_eq!(state(cx).1, want, "fresh {chord} applies {want:?}");
         }
+    }
+
+    /// Batch 111: panel-open / mode-switch chords and
+    /// F9 Update Fields are deliberate; a held repeat
+    /// opens nothing, switches no mode, resets no find
+    /// field, and bumps no revision. Fresh presses act.
+    #[gpui::test]
+    fn gpui_dispatch_held_panel_open_chords_apply_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let mode = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.links_panel.as_ref().map(|p| p.mode))
+        };
+        let revision = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision())
+        };
+        // Held open chords from the document open nothing.
+        for chord in ["ctrl-k", "shift-f7", "alt-shift-x", "ctrl-alt-m", "ctrl-f"] {
+            held(cx, chord);
+            assert_eq!(mode(cx), None, "held {chord} opens no links panel");
+            assert!(
+                view.read_with(cx, |shell, _| shell.comments_panel.is_none()
+                    && shell.find_bar.is_none()),
+                "held {chord} opens no comments/find"
+            );
+        }
+        // Fresh Ctrl+K opens Link; typing stands in the
+        // address field (focus starts on text, Tab to
+        // address is mode-dependent, so type and read
+        // whichever field took it via address+text).
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        assert_eq!(mode(cx), Some(LinksMode::Link), "fresh Ctrl+K opens Link");
+        cx.simulate_keystrokes("draft");
+        cx.run_until_parked();
+        let typed = view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().expect("panel");
+            (panel.text.text.clone(), panel.address.text.clone())
+        });
+        assert!(
+            typed.0.contains("draft") || typed.1.contains("draft"),
+            "typed draft stands: {typed:?}"
+        );
+        // Held mode switches keep mode + typed draft.
+        for chord in ["ctrl-p", "alt-shift-x", "shift-f7", "ctrl-f9"] {
+            held(cx, chord);
+            assert_eq!(
+                mode(cx),
+                Some(LinksMode::Link),
+                "held {chord} switches nothing"
+            );
+            assert_eq!(
+                view.read_with(cx, |shell, _| {
+                    let panel = shell.links_panel.as_ref().expect("panel");
+                    (panel.text.text.clone(), panel.address.text.clone())
+                }),
+                typed,
+                "held {chord} keeps the typed draft"
+            );
+        }
+        cx.simulate_keystrokes("ctrl-p");
+        cx.run_until_parked();
+        assert_eq!(mode(cx), Some(LinksMode::Print), "fresh Ctrl+P switches");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(mode(cx), None, "Esc closes");
+        // Find: held Ctrl+F in replace field resets nothing.
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("repl");
+        cx.run_until_parked();
+        let find_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .find_bar
+                    .as_ref()
+                    .map(|bar| (bar.replace_mode, bar.field, bar.replacement.text.clone()))
+            })
+        };
+        let before = find_state(cx);
+        assert_eq!(
+            before,
+            Some((true, FindField::Replace, "repl".to_string())),
+            "replace field stands"
+        );
+        held(cx, "ctrl-f");
+        assert_eq!(find_state(cx), before, "held Ctrl+F resets nothing");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        assert_eq!(
+            find_state(cx).map(|s| (s.0, s.1)),
+            Some((false, FindField::Query)),
+            "fresh Ctrl+F switches to find"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        // F9: held bumps no revision, fresh updates once.
+        let rev = revision(cx);
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        held(cx, "f9");
+        assert_eq!(revision(cx), rev, "held F9 bumps no revision");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            status,
+            "held F9 re-asserts no status"
+        );
+        cx.simulate_keystrokes("f9");
+        cx.run_until_parked();
+        assert_eq!(revision(cx), rev + 1, "fresh F9 updates once");
     }
 
     /// Batch 21 notes/comments through real GPUI

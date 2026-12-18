@@ -131,7 +131,7 @@ limits, no daily-driver claim.
   caret, in the note or back in the body (batch 105).
   Save chords are deliberate too (batch 106): held
   Ctrl+S rewrites nothing, held Ctrl+Shift+S stacks
-  no Save As dialogs (prompt-count pinned, batch 107). Held alignment/style set chords apply once (batch 108, exact-value oracle batches 109-110).
+  no Save As dialogs (prompt-count pinned, batch 107). Held alignment/style set chords apply once (batch 108, exact-value oracle batches 109-110). Panel-open and mode-switch chords are deliberate too (batch 111): a held Ctrl+K/P/F9, Shift+F7, Alt+Shift+X/I, Alt+=, Alt+F8, Ctrl+Shift+F5/G, Ctrl+Alt+M, or Ctrl+F/H opens nothing, switches no mode, re-captures no panel over typed fields, and resets no find field; F9 Update Fields likewise runs once per deliberate press, so a held repeat bumps no revision or autosave counter. Navigation repeats (F7 next issue, Alt+F1 field walk, F3, arrows) still repeat while held.
   Esc closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had
