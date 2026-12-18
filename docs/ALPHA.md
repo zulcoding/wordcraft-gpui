@@ -202,6 +202,10 @@ limits, no daily-driver claim.
   (batches 133-134), never editing behind it.
   Ctrl+Right from a word start lands on the next
   word, never past the field end (batch 134).
+  Typing and field chords likewise route to the
+  comments draft while its panel is open but the
+  document holds focus, and other editing chords
+  wait for Esc (batch 135).
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and

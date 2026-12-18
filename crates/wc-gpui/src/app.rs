@@ -16448,6 +16448,48 @@ impl Shell {
         }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // Batch 135: same rule for the comments
+        // panel, which only links had — a toolbar
+        // click's mouse-up refocuses the document
+        // after the panel opens, and typing / field
+        // chords then edited the document behind the
+        // open panel (staling its pin) instead of
+        // writing the comment draft.
+        if self.comments_panel.is_some() && !comments_focused {
+            let panel_key = if cmd_mod {
+                matches!(
+                    ks.key.as_str(),
+                    "a" | "c"
+                        | "x"
+                        | "v"
+                        | "s"
+                        | "z"
+                        | "y"
+                        | "backspace"
+                        | "delete"
+                        | "left"
+                        | "right"
+                )
+            } else {
+                ordinary_key_text(
+                    &ks.key,
+                    ks.key_char.as_deref(),
+                    ks.modifiers.control,
+                    ks.modifiers.platform,
+                    ks.modifiers.alt,
+                    ev.prefer_character_input,
+                )
+                .is_some()
+                    || matches!(
+                        ks.key.as_str(),
+                        "backspace" | "delete" | "enter" | "left" | "right" | "home" | "end"
+                    )
+            };
+            if panel_key {
+                self.comments_panel_key(ev, window, cx);
+                return;
+            }
+        }
         // While the links panel is open its fields own
         // typing and field chords even when focus sits
         // on the document (a toolbar click's mouse-up
@@ -16645,6 +16687,19 @@ impl Shell {
             if self.links_panel.is_some() && !matches!(ks.key.as_str(), "f" | "=" | "+" | "-" | "0")
             {
                 self.status = "Links panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
+            // Same rule for comments (batch 135):
+            // field chords were routed above; Find
+            // and zoom act, formatting and the rest
+            // wait for Esc instead of editing behind
+            // the panel and staling its pin.
+            if self.comments_panel.is_some()
+                && !matches!(ks.key.as_str(), "f" | "=" | "+" | "-" | "0")
+                && !(ks.key == "m" && ks.modifiers.alt && !extend)
+            {
+                self.status = "Comments panel open — Esc closes it, then edit".into();
                 cx.notify();
                 return;
             }
@@ -40623,6 +40678,94 @@ mod tests {
                 shell.doc.borrow().content_revision(),
                 revision,
                 "document behind panel untouched"
+            );
+            assert!(!shell.doc.borrow().dirty());
+        });
+    }
+
+    /// Batch 135: comments panel open but document
+    /// focused (toolbar mouse-up refocus, batch 23
+    /// links rule): typing and field chords write
+    /// the comment draft, and other editing chords
+    /// wait for Esc — none edits the document
+    /// behind the panel or stales its pin.
+    #[gpui::test]
+    fn gpui_dispatch_comments_unfocused_keys_route_to_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().unwrap();
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 10;
+            panel.field.anchor = None;
+            panel.field.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let (revision, doc_selection) = view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "panel stays open");
+            (
+                shell.doc.borrow().content_revision(),
+                shell.doc.borrow().paragraph_selection_bytes(),
+            )
+        });
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().unwrap();
+            assert_eq!(
+                (
+                    panel.field.text.as_str(),
+                    panel.field.cursor,
+                    panel.field.edit_generation
+                ),
+                ("alpha betax", 11, 1),
+                "typing writes the draft, not the document"
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().unwrap();
+            assert_eq!(
+                (
+                    panel.field.text.as_str(),
+                    panel.field.cursor,
+                    panel.field.edit_generation
+                ),
+                ("alpha ", 6, 2),
+                "word-delete acts on the draft"
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Comments panel open — Esc closes it, then edit",
+                "formatting waits for Esc"
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
             );
             assert!(!shell.doc.borrow().dirty());
         });
