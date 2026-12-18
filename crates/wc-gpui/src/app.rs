@@ -4061,9 +4061,12 @@ fn first_line_paste_text(text: &str) -> &str {
 /// (`single_line_paste_text`, batch 127) instead of
 /// keeping the first line only. The panel reuses
 /// the Text/Name fields across modes — Text is the
-/// link's display text and the caption text
+/// link's display text, the caption text, the
+/// index main entry, and the authorities citation
 /// (prose), but also the print page range and the
-/// field instruction (single values) — so the
+/// field instruction (single values); Address/Name
+/// are the index subentry/cross-reference phrases
+/// in Index mode only — so the
 /// classification is by (mode, field), never field
 /// alone. Dedicated prose fields (source
 /// author/title/publisher/journal, bibliography
@@ -4080,7 +4083,19 @@ fn first_line_paste_text(text: &str) -> &str {
 /// different value.
 fn links_paste_is_prose(mode: LinksMode, field: LinksField) -> bool {
     match field {
-        LinksField::Text => matches!(mode, LinksMode::Link | LinksMode::Caption),
+        // Text is also the index main entry and
+        // the authorities long-form citation
+        // (batch 128, Dot PR #145 note) — both
+        // phrases the bridge accepts with spaces.
+        LinksField::Text => matches!(
+            mode,
+            LinksMode::Link | LinksMode::Caption | LinksMode::Index | LinksMode::Authorities
+        ),
+        // Address/Name are the index subentry
+        // and cross-reference in Index mode
+        // (phrases); everywhere else they are
+        // a URL / a single name.
+        LinksField::Address | LinksField::Name => mode == LinksMode::Index,
         LinksField::SrcAuthor
         | LinksField::SrcTitle
         | LinksField::SrcPublisher
@@ -39741,6 +39756,107 @@ mod tests {
                     .any(|row| row.from == "wcqzx" && row.to == "word craft notes"),
                 "Enter saves the pasted mapping exactly"
             );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Authorities long-form citation (same
+        // Text field, batch 128): prose joins,
+        // breaks-only is a no-op.
+        click(cx, "toolbar-Authorities");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Authorities);
+            panel.field = LinksField::Text;
+            panel.text.text = "Smith v".into();
+            panel.text.cursor = 7;
+            panel.text.anchor = None;
+            panel.text.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("\r\n".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.links_panel.as_ref().unwrap().text;
+            assert_eq!(field.text, "Smith v", "citation: breaks-only no-op");
+            assert_eq!(field.edit_generation, 0);
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string(" Jones\r\n2026".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.links_panel.as_ref().unwrap().text;
+            assert_eq!(
+                field.text, "Smith v Jones 2026",
+                "citation: lines joined, none dropped"
+            );
+            assert_eq!(field.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Index entries (batch 128): main entry
+        // (Text), subentry (Address), and
+        // cross-reference (Name) are phrases and
+        // join; the same Address/Name fields in
+        // other modes stay single-value (pinned
+        // by the Address lone-CR case above).
+        click(cx, "toolbar-Index");
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Index);
+            panel.field = LinksField::Text;
+            panel.text.text = String::new();
+            panel.text.cursor = 0;
+            panel.text.anchor = None;
+            panel.text.edit_generation = 0;
+            panel.address.text = String::new();
+            panel.address.cursor = 0;
+            panel.address.anchor = None;
+            panel.address.edit_generation = 0;
+            panel.name.text = String::new();
+            panel.name.cursor = 0;
+            panel.name.anchor = None;
+            panel.name.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("word\r\ncraft".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.text.text, "word craft", "index main entry joins");
+            panel.field = LinksField::Address;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("native\r\nglyphs".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(
+                panel.address.text, "native glyphs",
+                "index subentry joins"
+            );
+            panel.field = LinksField::Name;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("see\r\nalso".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(panel.name.text, "see also", "index cross-reference joins");
+            assert_eq!(panel.text.edit_generation, 1);
+            assert_eq!(panel.address.edit_generation, 1);
+            assert_eq!(panel.name.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
         });
     }
 
