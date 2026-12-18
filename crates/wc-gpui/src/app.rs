@@ -4031,13 +4031,16 @@ impl TextField {
     /// Start of the next word after the caret
     /// (batch 130): skip the word, then whitespace.
     fn word_right_pos(&self) -> usize {
-        let mut pos = self.cursor;
-        for (i, c) in self.text[pos..].char_indices() {
+        // Batch 134: relative index must anchor at
+        // the caret, not at a running end-of-text —
+        // "alpha beta" from 0 computed pos 15 and
+        // panicked slicing past the field.
+        let mut pos = self.text.len();
+        for (i, c) in self.text[self.cursor..].char_indices() {
             if c.is_whitespace() {
-                pos += i;
+                pos = self.cursor + i;
                 break;
             }
-            pos = self.text.len();
         }
         for (i, c) in self.text[pos..].char_indices() {
             if !c.is_whitespace() {
@@ -40530,7 +40533,57 @@ mod tests {
             assert_eq!(panel.text.text, "alpha beta");
             assert_eq!(shell.doc.borrow().content_revision(), revision);
         });
-        cx.simulate_keystrokes("ctrl-backspace");
+        // Batch 134 (Dot PR #151 P3): every routed
+        // key positive, not only backspace —
+        // removing delete/left/right from the
+        // matcher must fail here, with document
+        // selection exact throughout.
+        let doc_selection = view.read_with(cx, |shell, _| {
+            shell.doc.borrow().paragraph_selection_bytes()
+        });
+        cx.simulate_keystrokes("ctrl-left");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.text.cursor, panel.text.anchor),
+                (6, None),
+                "ctrl-left acts on panel field"
+            );
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
+        });
+        cx.simulate_keystrokes("ctrl-shift-left");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.text.cursor, panel.text.anchor),
+                (0, Some(6)),
+                "ctrl-shift-left extends panel selection"
+            );
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
+        });
+        cx.simulate_keystrokes("ctrl-right");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.text.cursor, panel.text.anchor),
+                (6, None),
+                "ctrl-right acts on panel field"
+            );
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
+        });
+        cx.simulate_keystrokes("ctrl-delete");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let panel = shell.links_panel.as_ref().unwrap();
@@ -40541,7 +40594,30 @@ mod tests {
                     panel.text.edit_generation
                 ),
                 ("alpha ", 6, 1),
+                "ctrl-delete acts on panel field"
+            );
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("ctrl-backspace");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (
+                    panel.text.text.as_str(),
+                    panel.text.cursor,
+                    panel.text.edit_generation
+                ),
+                ("", 0, 2),
                 "word-delete acts on panel field"
+            );
+            assert_eq!(
+                shell.doc.borrow().paragraph_selection_bytes(),
+                doc_selection
             );
             assert_eq!(
                 shell.doc.borrow().content_revision(),
