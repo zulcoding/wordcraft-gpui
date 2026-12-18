@@ -8017,10 +8017,25 @@ impl Shell {
                 return;
             }
             "enter" => {
-                match self.page_setup_panel.as_ref().map(|panel| panel.field) {
-                    Some(PageSetupField::Space) => self.column_space_apply(),
-                    Some(_) => self.margins_apply(),
-                    None => {}
+                // A held Enter's repeats are not new
+                // deliberate submits (batch 102, as in
+                // the comments, links, and find panels,
+                // batches 98-100): the bridge no-ops a
+                // same-value re-apply, but the submit
+                // path still re-pins the panel and
+                // re-asserts its status, and a repeat
+                // arriving after another panel act
+                // (orientation preserves the typed
+                // margin fields while rotating the
+                // section's margins) would re-apply
+                // that preserved text over the act.
+                // One press, one submit.
+                if !ev.is_held {
+                    match self.page_setup_panel.as_ref().map(|panel| panel.field) {
+                        Some(PageSetupField::Space) => self.column_space_apply(),
+                        Some(_) => self.margins_apply(),
+                        None => {}
+                    }
                 }
                 cx.notify();
                 return;
@@ -8135,10 +8150,23 @@ impl Shell {
                 return;
             }
             "enter" => {
-                match self.picture_panel.as_ref().map(|panel| panel.field) {
-                    Some(PictureField::Width) => self.picture_width_apply(),
-                    Some(PictureField::Alt) => self.picture_alt_apply(),
-                    None => {}
+                // A held Enter's repeats are not new
+                // deliberate submits (batch 102, as in
+                // the comments, links, and find panels,
+                // batches 98-100): the bridge no-ops a
+                // same-value re-apply, but the submit
+                // path still re-pins the panel and
+                // re-asserts its status — and a repeat
+                // arriving after the pin went stale
+                // would clobber the standing status
+                // with a refusal the user never asked
+                // for. One press, one submit.
+                if !ev.is_held {
+                    match self.picture_panel.as_ref().map(|panel| panel.field) {
+                        Some(PictureField::Width) => self.picture_width_apply(),
+                        Some(PictureField::Alt) => self.picture_alt_apply(),
+                        None => {}
+                    }
                 }
                 cx.notify();
                 return;
@@ -36491,6 +36519,235 @@ mod tests {
                 shell.doc.borrow().index_state().marked,
                 2,
                 "deliberate Enter marks exactly the second entry"
+            );
+        });
+    }
+
+    /// Batch 102: a held Enter in the picture and
+    /// page-setup panels is not a second deliberate
+    /// submit — the last two Enter-submit panels
+    /// without the batch 98-100 guard. The bridge
+    /// no-ops a same-value re-apply, so the pin is
+    /// where a repeat would still act: after
+    /// Landscape rotates the section's margins while
+    /// preserving the typed margin fields, a held
+    /// repeat must not re-apply that preserved text
+    /// over the rotation; and after the picture pin
+    /// goes stale, a held repeat must not clobber
+    /// the standing status with a refusal. A fresh
+    /// Enter still submits in both panels.
+    #[gpui::test]
+    fn gpui_dispatch_picture_page_setup_held_enter_no_resubmit(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held_enter = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let margins = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let state = shell.doc.borrow_mut().page_setup_state();
+                (
+                    state.margin_top_pt,
+                    state.margin_bottom_pt,
+                    state.margin_left_pt,
+                    state.margin_right_pt,
+                    state.landscape,
+                )
+            })
+        };
+
+        // Page setup: one deliberate Enter applies the
+        // typed top margin exactly.
+        click(cx, "toolbar-Page setup");
+        click(cx, "page-margin-top-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("54.5pt");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let applied = margins(cx);
+        assert!(
+            (applied.0 - 54.5).abs() < 0.01 && !applied.4,
+            "deliberate Enter applies the top margin: {applied:?}"
+        );
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(status.starts_with("Margins set to"), "{status}");
+
+        // Its held repeat submits nothing again:
+        // margins, revision, and status exact.
+        held_enter(cx);
+        assert_eq!(margins(cx), applied, "held Enter keeps the margins");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, status, "held Enter is not a submit");
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "held Enter bumps nothing"
+            );
+        });
+
+        // Landscape rotates the section's margins and
+        // preserves the typed margin fields. A held
+        // repeat arriving now must not re-apply that
+        // preserved pre-rotation text over the
+        // rotation: margins, revision, status, and
+        // field text all stand exact.
+        click(cx, "page-orientation-landscape");
+        let rotated = margins(cx);
+        assert!(rotated.4, "landscape stands: {rotated:?}");
+        assert!(
+            (rotated.0 - 54.5).abs() > 0.01,
+            "rotation moved the typed top margin: {rotated:?}"
+        );
+        let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        click(cx, "page-margin-top-field");
+        let field = view.read_with(cx, |shell, _| {
+            shell.page_setup_panel.as_ref().unwrap().top.text.clone()
+        });
+        held_enter(cx);
+        assert_eq!(
+            margins(cx),
+            rotated,
+            "held Enter does not re-apply preserved margins"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Orientation: landscape",
+                "held Enter is not a submit"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "held Enter bumps nothing"
+            );
+            assert_eq!(
+                shell.page_setup_panel.as_ref().unwrap().top.text,
+                field,
+                "held Enter keeps the field text"
+            );
+        });
+
+        // A fresh Enter still submits the preserved
+        // fields deliberately.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let reapplied = margins(cx);
+        assert!(
+            (reapplied.0 - 54.5).abs() < 0.6 && reapplied.4,
+            "fresh Enter re-applies the preserved top margin: {reapplied:?}"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Margins set to"),
+                "fresh Enter submits: {}",
+                shell.status
+            );
+            assert_ne!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "fresh Enter is a real apply"
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Picture: one deliberate Enter applies the
+        // typed alt text exactly.
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        click(cx, "picture-alt-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("gradient");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let (width, content) = view.read_with(cx, |shell, _| {
+            let state = shell.doc.borrow().picture_state().unwrap();
+            assert_eq!(state.alt, "gradient", "deliberate Enter applies alt");
+            assert_eq!(shell.status, "Picture alt text updated");
+            (state.width_pt, shell.doc.borrow().content_revision())
+        });
+
+        // Its held repeat submits nothing again: alt,
+        // width, revision, status, and field exact.
+        held_enter(cx);
+        view.read_with(cx, |shell, _| {
+            let state = shell.doc.borrow().picture_state().unwrap();
+            assert_eq!(state.alt, "gradient", "held Enter keeps the alt");
+            assert_eq!(state.width_pt, width, "held Enter keeps the width");
+            assert_eq!(
+                shell.status, "Picture alt text updated",
+                "held Enter is not a submit"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "held Enter bumps nothing"
+            );
+            assert_eq!(
+                shell.picture_panel.as_ref().unwrap().alt.text,
+                "gradient",
+                "held Enter keeps the field text"
+            );
+        });
+
+        // The pin goes stale (caret moves): a held
+        // repeat still submits nothing, so the
+        // standing status is not clobbered by a
+        // refusal; a fresh Enter submits and earns
+        // that refusal exactly.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        held_enter(cx);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status, "Picture alt text updated",
+                "held Enter earns no stale refusal"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "held Enter bumps nothing"
+            );
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Picture changed since the panel opened — close and reopen the Picture panel",
+                "fresh Enter submits and is refused stale"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                content,
+                "stale refusal bumps nothing"
             );
         });
     }

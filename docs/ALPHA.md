@@ -111,7 +111,11 @@ limits, no daily-driver claim.
   selection range asserted before/after the held repeat,
   the fresh press's replaced occurrence read back in
   place); Enter in the query field only steps to the
-  next match, so its repeat still steps. Esc
+  next match, so its repeat still steps. The picture
+  and page-setup panels submit the same way (batch
+  102): a held Enter there re-applies no width, alt
+  text, margins, or column space — one deliberate
+  press, one submit, in every panel field. Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had
