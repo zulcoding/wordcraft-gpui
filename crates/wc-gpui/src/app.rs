@@ -42826,11 +42826,9 @@ mod tests {
         cx.run_until_parked();
         let state = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
-                (
-                    shell.doc.borrow().content_revision(),
-                    shell.doc.borrow_mut().format_state().bold,
-                    shell.page_setup_panel.is_some(),
-                )
+                let revision = shell.doc.borrow().content_revision();
+                let bold = shell.doc.borrow_mut().format_state().bold;
+                (revision, bold, shell.page_setup_panel.is_some())
             })
         };
         let before = state(cx);
