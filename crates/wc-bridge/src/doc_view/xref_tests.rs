@@ -1086,3 +1086,84 @@ fn update_fields_preserves_each_field_lock_identity() {
     assert!(text.contains("A Baru"), "{text:?}");
     assert!(text.contains("B Lama"), "{text:?}");
 }
+
+#[test]
+fn refused_caption_cross_reference_keep_autocap_pronoun_continuation() {
+    // Batch 76 (the batch-68 class, the direct-run
+    // acts): the AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores the
+    // lowercase `i` the user typed — is engine-private
+    // state a failed command run clears. Running a
+    // protected caption or cross-reference insert
+    // into the guard cleared it, so a refusal the
+    // docs call mutating nothing ate the reversal and
+    // the Backspace after it left `I` standing. The
+    // guard's refusal is now asked for at the
+    // standing selection before any command runs, so
+    // no command runs and the reversal survives both.
+    let mut v = view("Tail\nKilns");
+    v.nav("caret.paraDown", false).unwrap();
+    v.set_para_style(ParaStyle::Heading1).unwrap();
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert!(
+        body_text(&v).starts_with("I Tail"),
+        "AutoCorrect capitalised the pronoun: {:?}",
+        body_text(&v)
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v
+        .insert_caption(&caption("Figure", "The kiln"))
+        .unwrap_err();
+    assert!(
+        err.contains("references.caption") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v
+        .insert_cross_reference(&CrossRefKind::Heading, "Kilns", CrossRefShow::Text)
+        .unwrap_err();
+    assert!(
+        err.contains("insert.crossReference") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.caption_labels().is_empty(), "no caption landed");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert!(
+        body_text(&v).starts_with("iTail"),
+        "the lowercase-i reversal survives the refused caption/cross-reference: {:?}",
+        body_text(&v)
+    );
+}
