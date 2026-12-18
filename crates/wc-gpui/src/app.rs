@@ -42110,7 +42110,8 @@ mod tests {
             });
             assert_eq!(doc_state(cx), before, "{key} changes no document");
             assert_eq!(
-                cx.read_from_clipboard().and_then(|item| item.text().map(str::to_string)),
+                cx.read_from_clipboard()
+                    .and_then(|item| item.text().map(str::to_string)),
                 Some("SENTINEL".to_string()),
                 "{key} leaves the clipboard exact"
             );
@@ -42411,7 +42412,9 @@ mod tests {
         view.read_with(cx, |shell, _| {
             let bar = shell.find_bar.as_ref().unwrap();
             assert!(
-                bar.message.as_deref().is_some_and(|m| m.starts_with("Replaced")),
+                bar.message
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("Replaced")),
                 "plain Enter still replaces one: {:?}",
                 bar.message
             );
