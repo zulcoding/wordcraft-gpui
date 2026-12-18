@@ -40322,8 +40322,7 @@ mod tests {
         // on a boundary no-op would erase it even
         // when every result value stands.
         view.update(cx, |shell, cx| {
-            shell.find_bar.as_mut().unwrap().message =
-                Some("batch132-sentinel".into());
+            shell.find_bar.as_mut().unwrap().message = Some("batch132-sentinel".into());
             cx.notify();
         });
         cx.run_until_parked();
