@@ -8321,8 +8321,15 @@ impl DocumentView {
     /// collapsed for the insert is restored exactly,
     /// backward selections included (Dot PR #38 P2:
     /// collapsing first and then refusing silently ate
-    /// the user's selection). Undoable; the protected
-    /// guard applies.
+    /// the user's selection). The guard's refusal is
+    /// asked for at the collapsed caret before the
+    /// insert runs (batch 69, the batch-68 class), so
+    /// it also leaves the AutoCorrect continuation at
+    /// the caret standing — the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives a
+    /// refused footnote/endnote, and the Backspace
+    /// after it still restores `i`. Undoable; the
+    /// protected guard applies.
     pub fn insert_note(&mut self, kind: NoteKind) -> Result<(), String> {
         if self.session.sel.focus.story != StoryRef::Body {
             return Err(format!(
@@ -8330,19 +8337,55 @@ impl DocumentView {
                 kind.label()
             ));
         }
-        // Snapshot before collapsing: a refused insert
-        // restores document, history, dirty flag, and
-        // the exact selection (anchor and focus, so a
-        // backward selection stays backward).
-        let snapshot = self.session.edit_snapshot();
-        let (_, end) = self.session.sel.ordered();
-        self.session.sel = Selection::caret(end);
         let command = match kind {
             NoteKind::Footnote => "references.footnote",
             NoteKind::Endnote => "references.endnote",
         };
+        let (_, end) = self.session.sel.ordered();
+        // A refusal the guard would give at the
+        // collapsed caret the insert would run
+        // from is returned before anything
+        // commits (batch 69): collapsing, running,
+        // and rolling back cleared the AutoCorrect
+        // continuation at the caret, which no
+        // snapshot covers.
+        if let Some(refusal) = self.refusal_at(command, Selection::caret(end.clone())) {
+            return Err(refusal);
+        }
+        // Snapshot before collapsing: a refused insert
+        // restores document, history, dirty flag, and
+        // the exact selection (anchor and focus, so a
+        // backward selection stays backward). View
+        // state the snapshot does not cover (Dot
+        // PR #84 P2) stands beside it: `restore`
+        // clears the secondary selection and the
+        // picked group member, so they — and the
+        // column, goal, header-return, Repeat, and
+        // recording state a refused run could
+        // move — stand back after the rollback,
+        // never before it.
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
+        self.session.sel = Selection::caret(end);
         if let Err(e) = self.run(command, serde_json::json!({})) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
+            self.change_target = change_target;
             return Err(e);
         }
         if let Some((page, _)) = self.caret_rect() {

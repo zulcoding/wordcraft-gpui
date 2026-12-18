@@ -30,7 +30,14 @@ engine's.
   status bar. A protected refusal also changes
   nothing: the selection collapsed for the insert is
   restored exactly, backward selections included
-  (Dot PR #38 P2).
+  (Dot PR #38 P2), and the AutoCorrect continuation
+  at the caret stands — the guard's refusal is asked
+  for at the collapsed caret before the insert runs
+  (batch 69), so the lowercase-`i` reversal behind
+  an auto-capitalised `I ` survives a refused
+  footnote/endnote and the Backspace after it still
+  restores `i` (pinned by
+  `refused_note_keeps_autocap_pronoun_continuation`).
 - **Back to body** (toolbar, enabled in a note; Esc
   does the same): the caret lands just after this
   note's reference mark in the body, found by scanning
