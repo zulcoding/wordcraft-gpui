@@ -36165,8 +36165,15 @@ mod tests {
             2,
             "deliberate Enter adds one new root: {comments:?}"
         );
-        assert_eq!(comments[2].parent, None);
-        assert_eq!(comments[2].text, "draft reply");
+        let added = comments
+            .iter()
+            .find(|c| c.text == "draft reply")
+            .expect("kept draft added");
+        assert_eq!(added.parent, None, "kept draft is a root: {comments:?}");
+        assert!(
+            inventory.iter().all(|c| comments.contains(c)),
+            "standing comments unchanged: {comments:?}"
+        );
         view.read_with(cx, |shell, _| {
             let panel = shell.comments_panel.as_ref().expect("panel open");
             assert_eq!(panel.mode, CommentFieldMode::Add);
