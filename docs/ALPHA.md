@@ -59,7 +59,12 @@ limits, no daily-driver claim.
   leaves the AutoCorrect continuation in the cell
   standing — the lowercase-`i` reversal behind an
   auto-capitalised `I ` survives it, and the
-  Backspace after it still restores `i`
+  Backspace after it still restores `i`. The table
+  insert and the Row/Column insert/delete acts the
+  guard refuses do the same (batch 84), and a
+  seeded redo stack stands through those refusals
+  untouched, Redo still applying exactly the
+  undone cell edit
 - Heading styles (Normal, H1–H3) and bullet/numbered lists
   with indent/outdent levels from the toolbar and keyboard
   (Ctrl+Alt+1/2/3, Ctrl+Shift+N/L, Ctrl+M / Ctrl+Shift+M);
