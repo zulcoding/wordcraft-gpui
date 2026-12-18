@@ -40188,7 +40188,8 @@ mod tests {
             field.anchor = None;
             field.edit_generation = 0;
         }
-        fn tuple(field: &TextField) -> (String, usize, Option<usize>, u64) {
+        type State = (String, usize, Option<usize>, u64);
+        fn tuple(field: &TextField) -> State {
             (
                 field.text.clone(),
                 field.cursor,
@@ -40198,7 +40199,7 @@ mod tests {
         }
         let exercise = |cx: &mut gpui::VisualTestContext,
                         name: &str,
-                        state: &dyn Fn(&mut gpui::VisualTestContext) -> (String, usize, Option<usize>, u64)| {
+                        state: &dyn Fn(&mut gpui::VisualTestContext) -> State| {
             cx.simulate_keystrokes("ctrl-left");
             cx.run_until_parked();
             assert_eq!(state(cx).1, 11, "{name}: ctrl-left to word start");
@@ -40278,9 +40279,7 @@ mod tests {
         });
         cx.run_until_parked();
         let comments_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.comments_panel.as_ref().unwrap().field)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.comments_panel.as_ref().unwrap().field))
         };
         exercise(cx, "comments", &comments_state);
 
@@ -40294,9 +40293,7 @@ mod tests {
         });
         cx.run_until_parked();
         let links_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.links_panel.as_ref().unwrap().text)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.links_panel.as_ref().unwrap().text))
         };
         exercise(cx, "links", &links_state);
 
@@ -40308,9 +40305,7 @@ mod tests {
         });
         cx.run_until_parked();
         let page_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.page_setup_panel.as_ref().unwrap().top)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.page_setup_panel.as_ref().unwrap().top))
         };
         exercise(cx, "page setup", &page_state);
 
@@ -40330,9 +40325,7 @@ mod tests {
         });
         cx.run_until_parked();
         let picture_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.picture_panel.as_ref().unwrap().alt)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.picture_panel.as_ref().unwrap().alt))
         };
         exercise(cx, "picture", &picture_state);
     }
@@ -40631,9 +40624,7 @@ mod tests {
         });
         cx.run_until_parked();
         let comments_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.comments_panel.as_ref().unwrap().field)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.comments_panel.as_ref().unwrap().field))
         };
         exercise(cx, "comments", &comments_state, &doc_extra, &|_| {});
 
@@ -40648,9 +40639,7 @@ mod tests {
         });
         cx.run_until_parked();
         let links_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.links_panel.as_ref().unwrap().text)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.links_panel.as_ref().unwrap().text))
         };
         exercise(cx, "links", &links_state, &doc_extra, &|_| {});
 
@@ -40663,9 +40652,7 @@ mod tests {
         });
         cx.run_until_parked();
         let page_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.page_setup_panel.as_ref().unwrap().top)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.page_setup_panel.as_ref().unwrap().top))
         };
         exercise(cx, "page setup", &page_state, &doc_extra, &|_| {});
 
@@ -40686,9 +40673,7 @@ mod tests {
         });
         cx.run_until_parked();
         let picture_state = |cx: &mut gpui::VisualTestContext| {
-            view.read_with(cx, |shell, _| {
-                tuple(&shell.picture_panel.as_ref().unwrap().alt)
-            })
+            view.read_with(cx, |shell, _| tuple(&shell.picture_panel.as_ref().unwrap().alt))
         };
         exercise(cx, "picture", &picture_state, &doc_extra, &|_| {});
     }
