@@ -40530,6 +40530,62 @@ mod tests {
             assert_eq!(panel.text.text, "alpha beta");
             assert_eq!(shell.doc.borrow().content_revision(), revision);
         });
+        // Batch 134 (Dot PR #151 P3): every routed
+        // key positive, not only backspace —
+        // removing delete/left/right from the
+        // matcher must fail here, with document
+        // selection exact throughout.
+        let doc_selection =
+            view.read_with(cx, |shell, _| shell.doc.borrow().paragraph_selection_bytes());
+        cx.simulate_keystrokes("ctrl-left");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.text.cursor, panel.text.anchor),
+                (6, None),
+                "ctrl-left acts on panel field"
+            );
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+        });
+        cx.simulate_keystrokes("ctrl-shift-left");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.text.cursor, panel.text.anchor),
+                (0, Some(6)),
+                "ctrl-shift-left extends panel selection"
+            );
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+        });
+        cx.simulate_keystrokes("ctrl-right");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (panel.text.cursor, panel.text.anchor),
+                (5, None),
+                "ctrl-right acts on panel field"
+            );
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+        });
+        cx.simulate_keystrokes("ctrl-delete");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(
+                (
+                    panel.text.text.as_str(),
+                    panel.text.cursor,
+                    panel.text.edit_generation
+                ),
+                ("alpha", 5, 1),
+                "ctrl-delete acts on panel field"
+            );
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
         cx.simulate_keystrokes("ctrl-backspace");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
@@ -40540,9 +40596,10 @@ mod tests {
                     panel.text.cursor,
                     panel.text.edit_generation
                 ),
-                ("alpha ", 6, 1),
+                ("", 0, 2),
                 "word-delete acts on panel field"
             );
+            assert_eq!(shell.doc.borrow().paragraph_selection_bytes(), doc_selection);
             assert_eq!(
                 shell.doc.borrow().content_revision(),
                 revision,
