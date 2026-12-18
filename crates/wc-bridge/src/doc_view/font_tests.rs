@@ -814,6 +814,7 @@ fn refused_formatting_acts_keep_seeded_redo() {
     let edits = v.edits_since_save();
     let alignment = v.alignment();
     let para_style = v.para_style();
+    let font = v.font_state();
     v.session.also_selected = vec![Pos::body(0, 0)];
     v.session.doc.settings.protection = Some("readOnly".into());
     refused_formatting_acts(&mut v, true);
@@ -827,6 +828,7 @@ fn refused_formatting_acts_keep_seeded_redo() {
     assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
     assert_eq!(v.alignment(), alignment, "refusals keep alignment");
     assert_eq!(v.para_style(), para_style, "refusals keep paragraph style");
+    assert_eq!(v.font_state(), font, "refusals keep inline font state");
     assert_eq!(
         v.session.also_selected,
         vec![Pos::body(0, 0)],
@@ -844,4 +846,58 @@ fn refused_formatting_acts_keep_seeded_redo() {
         "redo reapplies the seeded edit exactly, whole body, nothing twice"
     );
     assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+}
+
+#[test]
+fn refused_formatting_acts_keep_pending_caret_format() {
+    // Batch 85, Dot PR #102 P3: the autocap and
+    // seeded-redo fixtures check text, alignment,
+    // and paragraph style, but a refusal that
+    // cleared pending caret formatting without
+    // touching those would pass them — and the next
+    // typed character would lose its style. Seed
+    // non-default pending formatting at a collapsed
+    // caret, refuse all eleven acts read-only, then
+    // type: the inserted run must carry the pending
+    // format exactly, and the text after it keeps
+    // its own.
+    let mut v = view("Tail");
+    let original = v.font_state();
+    v.toggle_bold().unwrap();
+    v.set_font_family("Georgia").unwrap();
+    v.set_font_size(18.0).unwrap();
+    v.set_font_color(FontColor::Rgb(0xC0_0000)).unwrap();
+    assert_eq!(v.paragraph_text(), "Tail", "pending edits no text");
+    let (format, font, _) = v.toolbar_state();
+    assert!(format.bold && !format.italic && !format.underline);
+    assert_eq!(
+        font,
+        FontState {
+            family: Some("Georgia".into()),
+            east_asian_family: None,
+            east_asian_named: false,
+            size: Some(18.0),
+            color: Some(FontColor::Rgb(0xC0_0000)),
+        },
+        "pending state seeded at the caret"
+    );
+    let content = v.content_revision();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_formatting_acts(&mut v, false);
+    assert_eq!(v.paragraph_text(), "Tail", "refusals edit nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    let (format_after, font_after, _) = v.toolbar_state();
+    assert_eq!(format_after, format, "refusals keep pending B/I/U");
+    assert_eq!(font_after, font, "refusals keep pending font state");
+    v.session.doc.settings.protection = None;
+    // The consumer: the next typed character takes
+    // the pending format the refusals stood through.
+    v.insert_text("X").unwrap();
+    assert_eq!(v.paragraph_text(), "XTail");
+    select(&mut v, 0, 1);
+    let (typed_format, typed_font, _) = v.toolbar_state();
+    assert_eq!(typed_format, format, "typed run keeps pending B/I/U");
+    assert_eq!(typed_font, font, "typed run keeps pending font state");
+    select(&mut v, 1, 5);
+    assert_eq!(v.font_state(), original, "existing text keeps its format");
 }
