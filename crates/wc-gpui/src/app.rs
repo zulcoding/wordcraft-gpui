@@ -16454,7 +16454,16 @@ impl Shell {
         // after the panel opens, and typing / field
         // chords then edited the document behind the
         // open panel (staling its pin) instead of
-        // writing the comment draft.
+        // writing the comment draft. Tab and the
+        // non-command field keys (F9 update / toggle,
+        // Alt+F1 walk) route to the panel too, before
+        // the field dispatch and the document Tab
+        // handler below: the single draft field has
+        // nothing to cycle or update, so the panel
+        // handler swallows them exactly as it does
+        // while the panel itself holds focus, instead
+        // of inserting a tab, adding a table row, or
+        // refreshing fields behind the draft pin.
         if self.comments_panel.is_some() && !comments_focused {
             let panel_key = if cmd_mod {
                 matches!(
@@ -16482,7 +16491,16 @@ impl Shell {
                 .is_some()
                     || matches!(
                         ks.key.as_str(),
-                        "backspace" | "delete" | "enter" | "left" | "right" | "home" | "end"
+                        "backspace"
+                            | "delete"
+                            | "enter"
+                            | "tab"
+                            | "left"
+                            | "right"
+                            | "home"
+                            | "end"
+                            | "f9"
+                            | "f1"
                     )
             };
             if panel_key {
@@ -40686,9 +40704,11 @@ mod tests {
     /// Batch 135: comments panel open but document
     /// focused (toolbar mouse-up refocus, batch 23
     /// links rule): typing and field chords write
-    /// the comment draft, and other editing chords
-    /// wait for Esc — none edits the document
-    /// behind the panel or stales its pin.
+    /// the comment draft, Tab and the F9/Alt+F1
+    /// field keys are swallowed by the panel, and
+    /// other editing chords wait for Esc — none
+    /// edits the document behind the panel or
+    /// stales its pin.
     #[gpui::test]
     fn gpui_dispatch_comments_unfocused_keys_route_to_panel(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -40714,11 +40734,12 @@ mod tests {
         let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
         cx.update(|window, cx| window.focus(&doc_focus, cx));
         cx.run_until_parked();
-        let (revision, doc_selection) = view.read_with(cx, |shell, _| {
+        let (revision, doc_selection, doc_text) = view.read_with(cx, |shell, _| {
             assert!(shell.comments_panel.is_some(), "panel stays open");
             (
                 shell.doc.borrow().content_revision(),
                 shell.doc.borrow().paragraph_selection_bytes(),
+                shell.doc.borrow().paragraph_text(),
             )
         });
         cx.simulate_keystrokes("x");
@@ -40769,6 +40790,46 @@ mod tests {
             );
             assert!(!shell.doc.borrow().dirty());
         });
+        // Tab in editable prose and the non-command
+        // field keys (Dot PR #153 P2) reach neither
+        // the document Tab handler nor the field
+        // dispatch ahead of the command guard: the
+        // panel swallows them, so document text,
+        // revision, and selection and the draft all
+        // stand exact and the refusal status stands.
+        for key in ["tab", "shift-tab", "f9", "shift-f9", "alt-f9", "alt-f1"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell.comments_panel.as_ref().unwrap();
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha ", 6, None, 2),
+                    "{key} leaves the draft exact"
+                );
+                assert_eq!(
+                    shell.doc.borrow().paragraph_text(),
+                    doc_text,
+                    "{key} inserts nothing behind the panel"
+                );
+                assert_eq!(shell.doc.borrow().content_revision(), revision, "{key}");
+                assert_eq!(
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    doc_selection,
+                    "{key} moves no selection"
+                );
+                assert_eq!(
+                    shell.status, "Comments panel open — Esc closes it, then edit",
+                    "{key} runs no field update behind the panel"
+                );
+                assert!(!shell.doc.borrow().dirty(), "{key}");
+            });
+        }
     }
 
     /// Batch 119: collapsed copy/cut in a panel field

@@ -204,7 +204,9 @@ limits, no daily-driver claim.
   word, never past the field end (batch 134).
   Typing and field chords likewise route to the
   comments draft while its panel is open but the
-  document holds focus, and other editing chords
+  document holds focus; Tab and the F9/Alt+F1
+  field keys are swallowed by the panel instead
+  of editing behind it, and other editing chords
   wait for Esc (batch 135).
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
