@@ -2602,6 +2602,16 @@ fn ordinary_key_text(
 /// these before dispatch; the links panel's own
 /// Alt chords (Alt+Shift+X/I, Alt+=, Alt+F8,
 /// Alt+F9, Alt+F1) are matched before its guard.
+/// Batch 140 completes the family for Shift:
+/// Ctrl+Shift+A/C/X/V in a field panel and the
+/// Shift/Alt variants of the document's plain
+/// Ctrl chords (A/C/X/V/B/I/U, Save, undo/redo,
+/// alignment) matched by key name alone and
+/// acted as the plain chord; every such arm now
+/// carries its exact modifiers, as the toolbar
+/// allowlist already did. Assigned Shift chords
+/// (Ctrl+Shift+S/Z, bullets, Track Changes)
+/// keep acting.
 /// Ordinary Alt character input is untouched: a
 /// key with no command modifier and no named field
 /// key still reaches `ordinary_key_text`, which
@@ -8278,7 +8288,7 @@ impl Shell {
                 // Plain Ctrl+Z/Y is document
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
-                "z" | "y" => {
+                "z" | "y" if ks.key == "z" || !extend => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
                         self.doc.borrow_mut().redo()
@@ -8287,12 +8297,12 @@ impl Shell {
                     };
                     self.scroll_to_caret();
                 }
-                "a" => {
+                "a" if !extend => {
                     if let Some(panel) = &mut self.page_setup_panel {
                         panel.active_field().select_all();
                     }
                 }
-                "c" | "x" => {
+                "c" | "x" if !extend => {
                     // Collapsed copy/cut refuse (batch
                     // 119): the clipboard stands and no
                     // character before the caret is eaten.
@@ -8314,7 +8324,7 @@ impl Shell {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
                 }
-                "v" => {
+                "v" if !extend => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -8441,7 +8451,7 @@ impl Shell {
                 // Plain Ctrl+Z/Y is document
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
-                "z" | "y" => {
+                "z" | "y" if ks.key == "z" || !extend => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
                         self.doc.borrow_mut().redo()
@@ -8450,12 +8460,12 @@ impl Shell {
                     };
                     self.scroll_to_caret();
                 }
-                "a" => {
+                "a" if !extend => {
                     if let Some(panel) = &mut self.picture_panel {
                         panel.active_field().select_all();
                     }
                 }
-                "c" | "x" => {
+                "c" | "x" if !extend => {
                     // Collapsed copy/cut refuse (batch
                     // 119): the clipboard stands and no
                     // character before the caret is eaten.
@@ -8477,7 +8487,7 @@ impl Shell {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
                 }
-                "v" => {
+                "v" if !extend => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -9015,7 +9025,7 @@ impl Shell {
                 // Plain Ctrl+Z/Y is document
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
-                "z" | "y" => {
+                "z" | "y" if ks.key == "z" || !extend => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
                         self.doc.borrow_mut().redo()
@@ -9024,12 +9034,12 @@ impl Shell {
                     };
                     self.scroll_to_caret();
                 }
-                "a" => {
+                "a" if !extend => {
                     if let Some(panel) = &mut self.comments_panel {
                         panel.field.select_all();
                     }
                 }
-                "c" | "x" => {
+                "c" | "x" if !extend => {
                     // Collapsed copy/cut refuse (batch
                     // 119): the clipboard stands and no
                     // character before the caret is eaten.
@@ -9051,7 +9061,7 @@ impl Shell {
                         field_word_key(&mut panel.field, &ks.key, extend);
                     }
                 }
-                "v" => {
+                "v" if !extend => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -9391,7 +9401,7 @@ impl Shell {
                 // Plain Ctrl+Z/Y is document
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
-                "z" | "y" => {
+                "z" | "y" if ks.key == "z" || !extend => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
                         self.doc.borrow_mut().redo()
@@ -15249,7 +15259,7 @@ impl Shell {
                 // Plain Ctrl+Z/Y is document
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
-                "z" | "y" => {
+                "z" | "y" if ks.key == "z" || !extend => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
                         self.doc.borrow_mut().redo()
@@ -15258,14 +15268,14 @@ impl Shell {
                     };
                     self.scroll_to_caret();
                 }
-                "a" => {
+                "a" if !extend => {
                     if let Some(panel) = &mut self.links_panel
                         && panel.active_field_visible()
                     {
                         panel.active_field().select_all();
                     }
                 }
-                "c" | "x" => {
+                "c" | "x" if !extend => {
                     // Collapsed copy/cut refuse (batch
                     // 119): the clipboard stands and no
                     // character before the caret is eaten.
@@ -15293,7 +15303,7 @@ impl Shell {
                         field_word_key(panel.active_field(), &ks.key, extend);
                     }
                 }
-                "v" => {
+                "v" if !extend => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -16189,18 +16199,18 @@ impl Shell {
                 // Save is deliberate (batch 106): a held
                 // chord's repeat would rewrite the file
                 // (or stack Save As dialogs) per repeat.
-                "s" if extend && !ev.is_held => {
+                "s" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.save_as_dialog(cx);
                     return;
                 }
-                "s" if !extend && !ev.is_held => {
+                "s" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.save(cx);
                     return;
                 }
                 // Plain Ctrl+Z/Y is document
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
-                "z" | "y" => {
+                "z" | "y" if ks.key == "z" || !extend => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
                         self.doc.borrow_mut().redo()
@@ -16217,14 +16227,14 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "a" => {
+                "a" if !extend => {
                     if let Some(bar) = &mut self.find_bar {
                         bar.active_field().select_all();
                     }
                     cx.notify();
                     return;
                 }
-                "c" | "x" => {
+                "c" | "x" if !extend => {
                     // Collapsed copy/cut refuse (batch
                     // 119): the clipboard stands, no
                     // character before the caret is
@@ -16267,7 +16277,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "v" => {
+                "v" if !extend => {
                     if let Some(text) = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()))
@@ -17019,26 +17029,26 @@ impl Shell {
                 // Save is deliberate (batch 106): a held
                 // chord's repeat would rewrite the file
                 // (or stack Save As dialogs) per repeat.
-                "s" if extend && !ev.is_held => {
+                "s" if extend && !ks.modifiers.alt && !ev.is_held => {
                     self.save_as_dialog(cx);
                     return;
                 }
-                "s" if !extend && !ev.is_held => {
+                "s" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     self.save(cx);
                     return;
                 }
-                "a" => {
+                "a" if !extend && !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().select_all();
                     cx.notify();
                     return;
                 }
-                "c" => {
+                "c" if !extend && !ks.modifiers.alt => {
                     if let Ok(text) = self.doc.borrow_mut().copy_plain() {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
                     return;
                 }
-                "x" => {
+                "x" if !extend && !ks.modifiers.alt => {
                     if let Ok(text) = self.doc.borrow_mut().cut_plain() {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
@@ -17046,7 +17056,7 @@ impl Shell {
                     cx.notify();
                     return;
                 }
-                "v" => {
+                "v" if !extend && !ks.modifiers.alt => {
                     let text = cx
                         .read_from_clipboard()
                         .and_then(|item| item.text().map(|t| t.to_string()));
@@ -17074,17 +17084,17 @@ impl Shell {
                 // Repeat-by-design chords (typing, paste,
                 // undo/redo, zoom, indent, font-size
                 // step) are untouched.
-                "b" if !ev.is_held => {
+                "b" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().toggle_bold();
                     cx.notify();
                     return;
                 }
-                "i" if !ev.is_held => {
+                "i" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().toggle_italic();
                     cx.notify();
                     return;
                 }
-                "u" if !ev.is_held => {
+                "u" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().toggle_underline();
                     cx.notify();
                     return;
@@ -17205,37 +17215,37 @@ impl Shell {
                 // Alignment (Word: Ctrl+L/E/R/J). Shifted
                 // variants are not alignment (Ctrl+Shift+L is
                 // Bullets above).
-                "l" if !extend && !ev.is_held => {
+                "l" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Left);
                     cx.notify();
                     return;
                 }
-                "e" if !extend && !ev.is_held => {
+                "e" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Center);
                     cx.notify();
                     return;
                 }
-                "r" if !extend && !ev.is_held => {
+                "r" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Right);
                     cx.notify();
                     return;
                 }
-                "j" if !extend && !ev.is_held => {
+                "j" if !extend && !ks.modifiers.alt && !ev.is_held => {
                     let _ = self.doc.borrow_mut().set_alignment(Alignment::Justify);
                     cx.notify();
                     return;
                 }
-                "z" if extend => {
+                "z" if extend && !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().redo();
                     cx.notify();
                     return;
                 }
-                "z" => {
+                "z" if !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().undo();
                     cx.notify();
                     return;
                 }
-                "y" => {
+                "y" if !extend && !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().redo();
                     cx.notify();
                     return;
@@ -42445,6 +42455,460 @@ mod tests {
                 shell.doc.borrow().content_revision(),
                 before.0,
                 "plain Enter edits the document"
+            );
+        });
+    }
+
+    /// Batch 140: Shift/Alt variants of the plain
+    /// Ctrl chords matched by key name alone.
+    /// Ctrl+Shift+A/C/X/V selected, copied, cut,
+    /// and pasted in every field panel (focused,
+    /// and routed while unfocused) and in the
+    /// document, Ctrl+Shift+B/I/U/Y formatted and
+    /// redid, and Ctrl+Alt variants of Save,
+    /// undo/redo, formatting, and alignment acted
+    /// as the plain chord — while the toolbar
+    /// allowlist already mirrored exact modifiers.
+    /// Every such arm now carries its exact
+    /// modifiers; assigned Shift chords
+    /// (Ctrl+Shift+Z redo, plain Ctrl+Y) and the
+    /// plain chords still act.
+    #[gpui::test]
+    fn gpui_dispatch_plain_chords_exact_modifiers(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        // An undoable edit with a live selection
+        // stands behind every chord below.
+        cx.simulate_keystrokes("z");
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.doc.borrow().dirty(),
+                )
+            })
+        };
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard().and_then(|item| item.text())
+        };
+
+        // --- Document, focused. ---
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        let before = doc_state(cx);
+        for key in [
+            "ctrl-shift-x",
+            "ctrl-shift-c",
+            "ctrl-shift-v",
+            "ctrl-shift-a",
+            "ctrl-shift-b",
+            "ctrl-shift-i",
+            "ctrl-shift-u",
+            "ctrl-alt-x",
+            "ctrl-alt-c",
+            "ctrl-alt-v",
+            "ctrl-alt-a",
+            "ctrl-alt-b",
+            "ctrl-alt-i",
+            "ctrl-alt-u",
+            "ctrl-alt-s",
+            "ctrl-alt-shift-s",
+            "ctrl-alt-z",
+            "ctrl-alt-l",
+            "ctrl-alt-e",
+            "ctrl-alt-r",
+            "ctrl-alt-j",
+            "ctrl-alt-shift-l",
+            "ctrl-alt-shift-e",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+            assert_eq!(
+                clipboard(cx),
+                Some("SENTINEL".to_string()),
+                "{key} leaves the clipboard exact"
+            );
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+        }
+        // Redo variants wait too: undo for real,
+        // then only the assigned chords redo.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        let undone = doc_state(cx);
+        assert_ne!(undone, before, "plain Ctrl+Z still undoes");
+        view.update(cx, |shell, _| shell.status = "sentinel".into());
+        for key in ["ctrl-shift-y", "ctrl-alt-y", "ctrl-alt-shift-z"] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            assert_eq!(doc_state(cx), undone, "{key} redoes nothing");
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+        }
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_eq!(
+            doc_state(cx).2,
+            before.2,
+            "Ctrl+Shift+Z still redoes the edit"
+        );
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_eq!(doc_state(cx).2, before.2, "plain Ctrl+Y still redoes");
+        // Plain document chords still act.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        let selected = doc_state(cx);
+        assert_ne!(selected.1, before.1, "plain Ctrl+A still selects all");
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        assert_ne!(
+            doc_state(cx).0,
+            selected.0,
+            "plain Ctrl+B still formats the selection"
+        );
+
+        // --- Comments panel: routed while
+        // unfocused, then focused. ---
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        let before = doc_state(cx);
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell
+                .comments_panel
+                .as_ref()
+                .expect("unfocused Ctrl+Shift+X keeps the panel open");
+            assert_eq!(
+                (
+                    panel.field.text.as_str(),
+                    panel.field.cursor,
+                    panel.field.anchor,
+                    panel.field.edit_generation
+                ),
+                ("alpha beta", 5, Some(0), 0),
+                "unfocused Ctrl+Shift+X cuts no draft"
+            );
+            assert_eq!(
+                shell.status, "sentinel",
+                "the routed chord is swallowed by the panel, not refused"
+            );
+        });
+        assert_eq!(doc_state(cx), before, "unfocused chord edits no document");
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
+        cx.update(|window, cx| window.focus(&comments_focus, cx));
+        cx.run_until_parked();
+        for key in [
+            "ctrl-shift-x",
+            "ctrl-shift-c",
+            "ctrl-shift-v",
+            "ctrl-shift-a",
+            "ctrl-shift-y",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .comments_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the comments panel open"));
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+            assert_eq!(
+                clipboard(cx),
+                Some("SENTINEL".to_string()),
+                "{key} leaves the clipboard exact"
+            );
+        }
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().unwrap();
+            assert_eq!(panel.field.text, " beta", "plain Ctrl+X still cuts");
+        });
+        assert_eq!(
+            clipboard(cx),
+            Some("alpha".to_string()),
+            "plain Ctrl+X fills the clipboard exact"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Links panel, focused. ---
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("links open");
+            panel.field = LinksField::Text;
+            panel.text.text = "alpha beta".into();
+            panel.text.cursor = 5;
+            panel.text.anchor = Some(0);
+            panel.text.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        let before = doc_state(cx);
+        for key in [
+            "ctrl-shift-x",
+            "ctrl-shift-c",
+            "ctrl-shift-v",
+            "ctrl-shift-a",
+            "ctrl-shift-y",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .links_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the links panel open"));
+                assert_eq!(
+                    (
+                        panel.text.text.as_str(),
+                        panel.text.cursor,
+                        panel.text.anchor,
+                        panel.text.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the field exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+            assert_eq!(
+                clipboard(cx),
+                Some("SENTINEL".to_string()),
+                "{key} leaves the clipboard exact"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Page setup panel, focused. ---
+        click(cx, "toolbar-Page setup");
+        let page_setup_focus = view.read_with(cx, |shell, _| shell.page_setup_focus.clone());
+        cx.update(|window, cx| window.focus(&page_setup_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.page_setup_panel.as_mut().expect("page setup open");
+            panel.field = PageSetupField::Top;
+            panel.top.text = "36pt".into();
+            panel.top.cursor = 2;
+            panel.top.anchor = Some(0);
+            panel.top.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        let before = doc_state(cx);
+        for key in [
+            "ctrl-shift-x",
+            "ctrl-shift-c",
+            "ctrl-shift-v",
+            "ctrl-shift-a",
+            "ctrl-shift-y",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .page_setup_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps page setup open"));
+                assert_eq!(
+                    (
+                        panel.top.text.as_str(),
+                        panel.top.cursor,
+                        panel.top.anchor,
+                        panel.top.edit_generation
+                    ),
+                    ("36pt", 2, Some(0), 0),
+                    "{key} leaves the margin exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+            assert_eq!(
+                clipboard(cx),
+                Some("SENTINEL".to_string()),
+                "{key} leaves the clipboard exact"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Picture panel, focused. ---
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        let picture_focus = view.read_with(cx, |shell, _| shell.picture_focus.clone());
+        cx.update(|window, cx| window.focus(&picture_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.picture_panel.as_mut().expect("picture open");
+            panel.field = PictureField::Alt;
+            panel.alt.text = "teal".into();
+            panel.alt.cursor = 2;
+            panel.alt.anchor = Some(0);
+            panel.alt.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        let before = doc_state(cx);
+        for key in [
+            "ctrl-shift-x",
+            "ctrl-shift-c",
+            "ctrl-shift-v",
+            "ctrl-shift-a",
+            "ctrl-shift-y",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .picture_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the picture panel open"));
+                assert_eq!(
+                    (
+                        panel.alt.text.as_str(),
+                        panel.alt.cursor,
+                        panel.alt.anchor,
+                        panel.alt.edit_generation
+                    ),
+                    ("teal", 2, Some(0), 0),
+                    "{key} leaves the alt draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+            assert_eq!(
+                clipboard(cx),
+                Some("SENTINEL".to_string()),
+                "{key} leaves the clipboard exact"
+            );
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Find bar, focused. ---
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("s t u d i o");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().expect("find open");
+            bar.query.cursor = 5;
+            bar.query.anchor = Some(0);
+            bar.query.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        let before = doc_state(cx);
+        for key in [
+            "ctrl-shift-x",
+            "ctrl-shift-c",
+            "ctrl-shift-v",
+            "ctrl-shift-a",
+            "ctrl-shift-y",
+        ] {
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let bar = shell
+                    .find_bar
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the find bar open"));
+                assert_eq!(
+                    (
+                        bar.query.text.as_str(),
+                        bar.query.cursor,
+                        bar.query.anchor,
+                        bar.query.edit_generation
+                    ),
+                    ("studio", 5, Some(0), 0),
+                    "{key} leaves the query exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+            assert_eq!(
+                clipboard(cx),
+                Some("SENTINEL".to_string()),
+                "{key} leaves the clipboard exact"
+            );
+        }
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            assert_eq!(
+                (bar.query.cursor, bar.query.anchor),
+                (6, Some(0)),
+                "plain Ctrl+A still selects the query"
             );
         });
     }
