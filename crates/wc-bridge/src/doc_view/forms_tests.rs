@@ -496,13 +496,17 @@ fn refused_form_acts_keep_autocap_pronoun_continuation() {
     assert_eq!(control.kind, FormControlKind::RichText);
     assert_eq!(control.text, "Tail");
     // Typed as the keyboard types it, letter then
-    // space, inside the control: the space is the
-    // trigger AutoCorrect answers.
+    // space, inside the control after a word of
+    // its own (hard against the control marker the
+    // `i` is no standalone pronoun and AutoCorrect
+    // rightly leaves it): the space is the trigger
+    // AutoCorrect answers.
     v.nav("caret.docStart", false).unwrap();
+    v.insert_text("x ").unwrap();
     v.insert_text("i").unwrap();
     v.insert_text(" ").unwrap();
     assert!(
-        body_text(&v).contains("I Tail"),
+        body_text(&v).contains("x I Tail"),
         "AutoCorrect capitalised the pronoun: {:?}",
         body_text(&v)
     );
@@ -574,7 +578,7 @@ fn refused_form_acts_keep_autocap_pronoun_continuation() {
     // `I` restores the typed lowercase.
     v.backspace().unwrap();
     assert!(
-        body_text(&v).contains("iTail"),
+        body_text(&v).contains("x iTail"),
         "the lowercase-i reversal survives the refused form acts: {:?}",
         body_text(&v)
     );
