@@ -152,7 +152,13 @@ limits, no daily-driver claim.
   `^p`-style codes are literal text. A no-op query
   edit (backspace at its start, delete at its end,
   empty paste) re-runs nothing and moves no match
-  (batch 121)
+  (batch 121); the caller effects are pinned too
+  (batch 122): an empty first-line paste in the
+  Figures/Print field keeps the label choice / page
+  range standing while a real paste flips it to the
+  custom label / Custom pages, and a real query edit
+  refreshes the results, current match, selection,
+  and highlights
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
