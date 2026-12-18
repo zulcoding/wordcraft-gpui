@@ -23289,7 +23289,13 @@ impl Render for Shell {
                                  enabled: bool| {
                         entry(selector, label, aria, enabled).px_2().py_0()
                     };
-                    let mut body = div().flex().flex_col().gap_2();
+                    // The distance chips (batch
+                    // 63) stand in the section
+                    // row itself, and the rows
+                    // stand a step closer, so
+                    // Reload and the footer stay
+                    // painted in the window.
+                    let mut body = div().flex().flex_col().gap_1();
                     match &panel.themes_state {
                         Some(Ok(state)) => {
                             let accent = match state.accent {
@@ -25270,38 +25276,27 @@ impl Render for Shell {
                             ),
                     )
                     .child(div().text_color(rgb(palette::TEXT_DIM)).child(
-                        "Built-in themes only — no custom-theme creation or \
-                         import here. Theme colours and fonts apply one \
-                         theme's accent or font pair alone, leaving the \
-                         theme name standing; a style set replaces the \
-                         built-in style definitions (custom styles stand) \
-                         and no set is checked — the document records no \
-                         standing set name. The checked theme is the exact \
-                         name the document carries — a custom or variant \
-                         name matches no button — and clicking it changes \
-                         nothing, so style tweaks are never silently \
-                         overwritten. Paragraph spacing is checked only \
-                         where a preset stands whole; font sizes step every \
-                         style at once and no step is checked. Page colour \
-                         paints over the screen paper tint and clears a \
-                         standing page picture. Page borders: box, none, \
-                         style, width, colour (or automatic), and sides for \
-                         the whole document, laid 24 pt from the page edge; \
-                         box, none, sides, style, width, colour, and \
-                         distance from the page edge also for this section \
-                         alone, whose record alone governs them — a \
-                         distance there moves a uniform visible box alone, \
-                         its line standing exactly, and stands unavailable \
-                         with its reason where it could not. Mixed borders check \
-                         neither whole-document box button and leave its \
-                         sides unavailable; a uniform imported line stands \
-                         in its own words and matches no style, width, or \
-                         colour it is not. A watermark paints under the \
-                         body; applying a text keeps its diagonal, colour, \
-                         font, transparency, and authored size, and layout \
-                         or colour with no watermark (or a blank one) \
-                         refuses rather than record a blank mark. Enter \
-                         reloads.",
+                        "Built-in themes only. Colours and fonts apply one \
+                         theme's accent or pair alone, the name standing; a \
+                         style set replaces the built-in definitions (custom \
+                         styles stand) and no set is checked. The checked \
+                         theme is the exact name carried — a custom name \
+                         matches no button — and clicking it changes \
+                         nothing. Spacing checks only where a preset stands \
+                         whole; font sizes step every style, no step \
+                         checked. Page colour paints over the paper tint \
+                         and clears a page picture. Page borders: box, \
+                         none, style, width, colour, and sides whole \
+                         document at 24 pt; box, none, sides, style, \
+                         width, colour, and distance also for this section \
+                         alone — a distance there moves a uniform visible \
+                         box alone, unavailable with its reason where it \
+                         could not. Mixed borders check neither \
+                         whole-document box button; an imported line \
+                         stands in its own words. A watermark paints under \
+                         the body, its record standing beside a text act; \
+                         layout or colour with none (or a blank) refuses. \
+                         Enter reloads.",
                     ))
                 }
                 LinksMode::Templates => {
