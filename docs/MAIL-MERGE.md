@@ -77,7 +77,17 @@ list travels with the file.
   the list cannot fill still inserts — check-errors
   and the heading name it — and inserting inside a
   generated list's entries, or a selection crossing
-  one, refuses (the next update would delete it).
+  one, refuses (the next update would delete it). A
+  protected insert's guard refusal is asked for
+  before anything commits (batch 74), so it also
+  leaves the AutoCorrect continuation at the caret
+  standing: the lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives a refused field,
+  address-block, greeting-line, and rule insert, and
+  the Backspace after them still restores `i`. A
+  refusal past the guard still rolls back to the
+  snapshot, and the engine clears the continuation
+  there.
 - **Preview Results**: toggle, First / Previous /
   Next / Last, and Find recipient by record text.
   Preview rewrites field results in the document, so

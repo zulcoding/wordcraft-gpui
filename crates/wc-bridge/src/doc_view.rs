@@ -12632,14 +12632,46 @@ impl DocumentView {
         params: serde_json::Value,
         acted_on: impl Fn(&Self) -> Option<Pos>,
     ) -> Result<EquationAtCaret, String> {
+        // A refusal the guard would give at the
+        // standing selection is returned before the
+        // command runs (batch 74, the batch-68
+        // class): running it and rolling back
+        // cleared the AutoCorrect continuation at
+        // the caret, which no snapshot covers.
+        if let Some(refusal) = self.refusal_at(id, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2): `restore` clears the
+        // secondary selection and the picked group
+        // member, so they — and the column, goal,
+        // header-return, Repeat, and recording
+        // state a refused run could move — stand
+        // back after the rollback, never before it.
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         if let Err(e) = self.session.run(id, &params) {
             // A failed mutating command already leaves
             // the document as it was (engine rollback);
             // the snapshot also puts the selection and
             // history back exactly.
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e.to_string());
         }
@@ -12651,6 +12683,14 @@ impl DocumentView {
             }
             _ => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 Err("that input builds no equation — nothing was inserted".into())
             }
@@ -12808,6 +12848,15 @@ impl DocumentView {
         let Some(at) = self.equation_at_caret_pos() else {
             return Err("no equation at the caret".into());
         };
+        // The guard's refusal before the session
+        // input format flips (batch 74): a protected
+        // convert refuses naming its command, with
+        // neither the format choice nor the
+        // AutoCorrect continuation at the caret
+        // moved by a run that then rolls back.
+        if let Some(refusal) = self.refusal_at("equation.convert", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.run(
             "equation.inputFormat",
             serde_json::json!({ "format": format.name() }),
@@ -13183,10 +13232,40 @@ impl DocumentView {
         if let Some(blocker) = self.generated_replace_blocker(what) {
             return Err(blocker);
         }
+        // A refusal the guard would give at the
+        // standing selection is returned before the
+        // command runs (batch 74, the batch-68
+        // class): running it and rolling back
+        // cleared the AutoCorrect continuation at
+        // the caret, which no snapshot covers. The
+        // generated-list blockers above still
+        // refuse first, unchanged.
+        if let Some(refusal) = self.refusal_at(id, self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2), as in `equation_command`:
+        // stood back after the rollback.
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         if let Err(e) = self.session.run(id, &params) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e.to_string());
         }
@@ -13212,6 +13291,14 @@ impl DocumentView {
             }
             _ => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 Err("that merge field did not stand — nothing was inserted".into())
             }

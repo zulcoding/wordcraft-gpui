@@ -839,3 +839,91 @@ fn undo_redo_restores_preview_record_body_heading_and_export() {
     assert!(body_text(&v).contains("Dear Hopper"));
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn refused_merge_field_inserts_keep_autocap_pronoun_continuation() {
+    // Batch 74 (the batch-68 class): the AutoCorrect
+    // continuation behind an auto-capitalised `I ` —
+    // Backspace restores the lowercase `i` the user
+    // typed — is engine-private state no snapshot
+    // covers. Running a protected merge-field,
+    // address-block, greeting-line, or rule insert
+    // into the guard and rolling back cleared it, so
+    // a refusal that changed nothing ate the reversal
+    // and the Backspace after it left `I` standing.
+    // The guard's refusal is now asked for at the
+    // standing selection before anything commits:
+    // no command runs, no snapshot restores, and the
+    // reversal survives all four.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_merge_field("Name").unwrap_err();
+    assert!(
+        err.contains("mailings.insertField") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_address_block().unwrap_err();
+    assert!(
+        err.contains("mailings.addressBlock") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_greeting_line().unwrap_err();
+    assert!(
+        err.contains("mailings.greetingLine") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_merge_rule(MailMergeRule::Next).unwrap_err();
+    assert!(
+        err.contains("mailings.rules") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(
+        !v.mail_merge_state().has_merge_fields,
+        "no merge field landed"
+    );
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused merge inserts"
+    );
+}
