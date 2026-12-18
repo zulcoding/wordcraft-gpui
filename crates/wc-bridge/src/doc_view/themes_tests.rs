@@ -5654,6 +5654,45 @@ fn page_border_section_distance_paints_at_the_inset_on_the_caret_section_alone()
     assert_eq!(v.session.doc.sections()[0].1.page_borders, Some(imported));
     v.session.doc.section_mut(end).gutter = 0.0;
 
+    // A single custom column width, each
+    // value in range, is a normalization
+    // the check would still move — it
+    // clears a lone width and clamps the
+    // count — so the chips stand disabled
+    // and the act refuses before dispatch,
+    // the whole section exact and a
+    // seeded redo standing (Dot PR #80
+    // P3).
+    v.session.doc.section_mut(end).columns.widths = vec![(240.0, 18.0)];
+    let section_standing = (*v.session.doc.sections()[0].1).clone();
+    let state = v.themes().unwrap();
+    assert!(state.section_border_distances.iter().all(|c| !c.enabled));
+    assert!(
+        state
+            .section_border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("page-setup check would move")),
+        "{:?}",
+        state.section_border_distance_reason
+    );
+    assert!(v.apply_page_color(Some(0xDE_EAF6)).unwrap());
+    v.undo().unwrap();
+    assert!(v.can_redo(), "redo seeded before the refusal");
+    let revision = v.content_revision();
+    let err = v.apply_page_border_distance_section(12).unwrap_err();
+    assert!(err.contains("page-setup check would move"), "{err}");
+    assert!(err.contains("nothing changed"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.can_redo(), "the refusal keeps the seeded redo");
+    assert_eq!(
+        *v.session.doc.sections()[0].1,
+        section_standing,
+        "the complete section stands exactly, lone column width included"
+    );
+    v.redo().unwrap();
+    assert!(v.apply_page_color(None).unwrap());
+    v.session.doc.section_mut(end).columns.widths.clear();
+
     // A selection spanning sections
     // disables the chips and refuses: the
     // engine page-setup act would replace
