@@ -313,9 +313,83 @@ fn notes_and_comments_protected_honesty() {
         "the preserved selection is what the comment anchored"
     );
     assert_eq!(v.comments().len(), 1);
-    v.reply_comment(id, "Also allowed.").unwrap();
+    let reply = v.reply_comment(id, "Also allowed.").unwrap();
     assert_eq!(v.comments().len(), 2);
     assert!(v.notes().is_empty(), "footnote refusal left no note");
+
+    // Batch 80 (Dot PR #96 P3): comments-only is not
+    // add/reply only — edit, resolve, reopen, and
+    // delete are comment acts too, and each lands
+    // through the same bridge calls the panel makes
+    // while the body and the protection stand. The
+    // batch-79 probe asks the guard before each act
+    // runs, so a guard that wrongly refused one of
+    // these in comments-only mode would surface here
+    // as an error, not a silent no-op.
+    let body = body_text(&v);
+    v.edit_comment(id, "Allowed, edited.").unwrap();
+    v.edit_comment(reply, "Also allowed, edited.").unwrap();
+    let comments = v.comments();
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    assert_eq!(
+        comments.iter().find(|c| c.id == id).unwrap().text,
+        "Allowed, edited."
+    );
+    let reply_entry = comments.iter().find(|c| c.id == reply).unwrap();
+    assert_eq!(reply_entry.text, "Also allowed, edited.");
+    assert_eq!(reply_entry.parent, Some(id));
+    assert!(reply_entry.anchored, "the anchor still stands");
+    assert!(
+        comments.iter().all(|c| !c.resolved && !c.thread_resolved),
+        "edits resolve nothing: {comments:?}"
+    );
+
+    // Resolve toggles the whole thread; reopening
+    // from the reply toggles it back — the same
+    // one-click thread judgement as unprotected.
+    assert!(v.toggle_comment_resolved(id).unwrap());
+    let comments = v.comments();
+    assert!(
+        comments.iter().all(|c| c.resolved && c.thread_resolved),
+        "thread resolved together in comments-only: {comments:?}"
+    );
+    assert!(!v.toggle_comment_resolved(reply).unwrap());
+    let comments = v.comments();
+    assert!(
+        comments.iter().all(|c| !c.resolved && !c.thread_resolved),
+        "thread reopened together in comments-only: {comments:?}"
+    );
+
+    // Deleting the reply removes only its sub-thread;
+    // deleting the root then removes the thread. The
+    // anchored body text, the backward selection, and
+    // the comments-only protection itself stand
+    // through every act, and a footnote is still
+    // refused afterwards.
+    v.delete_comment(reply).unwrap();
+    let comments = v.comments();
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert_eq!(comments[0].id, id);
+    assert_eq!(comments[0].text, "Allowed, edited.");
+    v.delete_comment(id).unwrap();
+    assert!(v.comments().is_empty(), "the thread is deleted");
+    assert_eq!(body_text(&v), body, "comment acts edit no body text");
+    assert!(
+        body.contains("Comment please."),
+        "anchored text stays: {body:?}"
+    );
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        (7, 0),
+        "comment acts leave the backward selection standing"
+    );
+    assert_eq!(
+        v.session.doc.settings.protection.as_deref(),
+        Some("comments"),
+        "comment acts lift no protection"
+    );
+    assert!(v.insert_note(NoteKind::Footnote).is_err());
+    assert!(v.notes().is_empty(), "footnote still refused afterwards");
 
     // The refusal also preserves history: an undone
     // edit stays redoable across a refused insert.

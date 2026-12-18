@@ -93,8 +93,14 @@ engine's.
   replied to, resolved, or deleted. At a collapsed
   caret a new comment anchors the word at the caret,
   as Word does. A document protected for comments
-  accepts comments and replies and still refuses
-  footnotes; a read-only document refuses both —
+  accepts the comment acts — add, reply, edit,
+  resolve/reopen, and delete — and still refuses
+  footnotes (batch 80, Dot PR #96 P3, pinned by
+  `notes_and_comments_protected_honesty`: each act
+  lands through the panel's bridge calls while the
+  anchored body text, the selection, and the
+  protection itself stand); a read-only document
+  refuses both —
   the engine guard, surfaced in the status bar. A
   protected comment add, reply, edit, resolve, or
   delete also changes nothing and leaves the
