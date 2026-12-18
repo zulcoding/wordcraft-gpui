@@ -812,8 +812,15 @@ stands at the click.
   assignment, each isolated with no
   navigation command first that
   could clear the pending formatting
-  itself — batch 65, Dot PR #81 P3);
-  the
+  itself, and moving elsewhere and
+  back by either route does not
+  resurrect it — the bridge's
+  front-end selection moves go
+  through the engine's
+  `set_selection`, which drops
+  carried formatting the caret has
+  left, never a raw assignment;
+  batch 65, Dot PR #81 P3); the
   autocapitalised-pronoun state is
   the engine's alone and does not
   survive the act.

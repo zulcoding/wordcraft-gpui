@@ -7374,11 +7374,24 @@ impl DocumentView {
         };
         self.session.page_hint = page;
         let before = self.session.sel.clone();
-        if extend {
-            self.session.sel.focus = pos;
+        // Through the engine's front-end
+        // selection move (batch 65, Dot
+        // PR #81 P3), never a raw `sel`
+        // assignment: a click elsewhere
+        // drops formatting Backspace
+        // carried over (and the stale
+        // autocapitalised-pronoun state),
+        // so clicking back to where the
+        // character was deleted does not
+        // resurrect it, as in Word.
+        let selection = if extend {
+            let mut selection = before.clone();
+            selection.focus = pos;
+            selection
         } else {
-            self.session.sel = Selection::caret(pos);
-        }
+            Selection::caret(pos)
+        };
+        self.session.set_selection(selection);
         if self.session.sel != before {
             self.change_target = None;
         }
@@ -7468,8 +7481,14 @@ impl DocumentView {
         };
         self.session.page_hint = page;
         let Some(unit) = gesture.unit else {
+            // Same front-end selection move
+            // as the press (batch 65): the
+            // drag extension drops carried
+            // formatting it moves away from.
             let before = self.session.sel.clone();
-            self.session.sel.focus = pos;
+            let mut selection = before.clone();
+            selection.focus = pos;
+            self.session.set_selection(selection);
             if self.session.sel != before {
                 self.change_target = None;
             }
@@ -25390,7 +25409,14 @@ impl DocumentView {
         if self.session.sel != selection {
             self.change_target = None;
         }
-        self.session.sel = selection;
+        // The engine's front-end selection
+        // move, not a raw assignment
+        // (batch 65, Dot PR #81 P3):
+        // assigning elsewhere drops
+        // carried formatting, so
+        // assigning back does not
+        // resurrect it.
+        self.session.set_selection(selection);
     }
 
     /// Accurate page rect for a byte range in the caret paragraph
