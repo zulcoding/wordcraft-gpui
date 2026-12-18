@@ -586,6 +586,272 @@ fn refused_form_acts_keep_autocap_pronoun_continuation() {
 }
 
 #[test]
+fn refused_form_acts_keep_seeded_redo() {
+    // Batch 82 (Dot PR #98 P3): the batch-81 case
+    // snapshots `can_redo` after fresh typing, so
+    // it stands false throughout — a refusal that
+    // cleared a populated redo stack would pass
+    // it. Here the redo stack is seeded first (an
+    // edit made and undone, `can_redo` true), the
+    // refused form acts run against it in a
+    // read-only document, and the consumer is
+    // Redo itself: it must still apply exactly
+    // the undone edit. Separate from the
+    // AutoCorrect case, whose Undo would discard
+    // the continuation it pins. The rich-text
+    // caret carries insert / properties / tick /
+    // choose / set-date / remove; setting entries
+    // needs a list caret to reach the guard past
+    // its bridge kind check, so the drop-down
+    // case beside it carries that act (and a
+    // right-kind choose) with its own seeded redo.
+    let mut v = view("Tail");
+    v.set_paragraph_selection_bytes(0, 4);
+    let control = v
+        .insert_form_control(FormControlKind::RichText, "Field", "field", &[], None)
+        .unwrap();
+    assert_eq!(control.kind, FormControlKind::RichText);
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("Seed ").unwrap();
+    assert!(
+        body_text(&v).contains("Seed Tail"),
+        "the seeded edit lands: {:?}",
+        body_text(&v)
+    );
+    v.undo().unwrap();
+    assert!(v.can_redo(), "edit undone, redo seeded");
+    assert!(
+        !body_text(&v).contains("Seed"),
+        "undo took the seeded edit back: {:?}",
+        body_text(&v)
+    );
+    v.nav("caret.docStart", false).unwrap();
+    assert_eq!(
+        v.forms_state().at_caret.expect("in the control").kind,
+        FormControlKind::RichText
+    );
+    assert!(v.can_redo(), "stepping back in keeps the seeded redo");
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v
+        .insert_form_control(FormControlKind::CheckBox, "", "", &[], None)
+        .unwrap_err();
+    assert!(
+        err.contains("developer.checkBox") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused insert keeps the seeded redo");
+    let err = v
+        .apply_form_properties(&FormProperties {
+            title: "Renamed".into(),
+            ..FormProperties::default()
+        })
+        .unwrap_err();
+    assert!(
+        err.contains("developer.properties") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused properties keep the seeded redo");
+    let err = v.toggle_form_check_box().unwrap_err();
+    assert!(err.contains("developer.toggleCheckBox"), "{err}");
+    assert!(v.can_redo(), "refused tick keeps the seeded redo");
+    let err = v.choose_form_item(0).unwrap_err();
+    assert!(err.contains("developer.chooseItem"), "{err}");
+    assert!(v.can_redo(), "refused choose keeps the seeded redo");
+    let err = v.set_form_date("2027-01-02").unwrap_err();
+    assert!(err.contains("developer.setDate"), "{err}");
+    assert!(v.can_redo(), "refused set-date keeps the seeded redo");
+    let err = v.remove_form_control().unwrap_err();
+    assert!(
+        err.contains("developer.removeControl") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused remove keeps the seeded redo");
+    let state = v.forms_state();
+    assert_eq!(state.body_controls, 1, "no form act landed");
+    let control = state.at_caret.expect("the control still stands");
+    assert_eq!(control.kind, FormControlKind::RichText);
+    assert_eq!(control.title, "Field", "no properties landed");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Redo still applies exactly the
+    // undone edit, inside the control that stood
+    // through the refusals.
+    v.redo().unwrap();
+    assert!(
+        body_text(&v).contains("Seed Tail"),
+        "the seeded redo survives the refused form acts: {:?}",
+        body_text(&v)
+    );
+    assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+    assert_eq!(v.forms_state().body_controls, 1, "the control still stands");
+
+    // Setting entries at its own list caret, with
+    // a right-kind choose beside it: same seeded
+    // redo, same read-only refusals, Redo the
+    // consumer again.
+    let mut v = view("Size: ");
+    v.nav("caret.docEnd", false).unwrap();
+    let control = v
+        .insert_form_control(
+            FormControlKind::DropDown,
+            "Size",
+            "size",
+            &items(&["S", "M"]),
+            None,
+        )
+        .unwrap();
+    assert_eq!(control.kind, FormControlKind::DropDown);
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("Seed ").unwrap();
+    assert!(
+        body_text(&v).contains("Seed Size:"),
+        "the seeded edit lands: {:?}",
+        body_text(&v)
+    );
+    v.undo().unwrap();
+    assert!(v.can_redo(), "edit undone, redo seeded");
+    assert!(
+        !body_text(&v).contains("Seed"),
+        "undo took the seeded edit back: {:?}",
+        body_text(&v)
+    );
+    v.nav("caret.docEnd", false).unwrap();
+    v.nav("caret.left", false).unwrap();
+    let control = v.forms_state().at_caret.expect("in the list");
+    assert_eq!(control.kind, FormControlKind::DropDown);
+    assert!(v.can_redo(), "stepping into the list keeps the seeded redo");
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.set_form_items(&items(&["X", "Y"])).unwrap_err();
+    assert!(
+        err.contains("developer.properties") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused set-entries keeps the seeded redo");
+    let err = v.choose_form_item(1).unwrap_err();
+    assert!(err.contains("developer.chooseItem"), "{err}");
+    assert!(v.can_redo(), "refused choose keeps the seeded redo");
+    let err = v.toggle_form_check_box().unwrap_err();
+    assert!(err.contains("developer.toggleCheckBox"), "{err}");
+    assert!(v.can_redo(), "refused tick keeps the seeded redo");
+    let err = v.set_form_date("2027-01-02").unwrap_err();
+    assert!(err.contains("developer.setDate"), "{err}");
+    assert!(v.can_redo(), "refused set-date keeps the seeded redo");
+    let err = v
+        .insert_form_control(FormControlKind::CheckBox, "", "", &[], None)
+        .unwrap_err();
+    assert!(
+        err.contains("developer.checkBox") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused insert keeps the seeded redo");
+    let err = v
+        .apply_form_properties(&FormProperties {
+            title: "Renamed".into(),
+            ..FormProperties::default()
+        })
+        .unwrap_err();
+    assert!(
+        err.contains("developer.properties") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused properties keep the seeded redo");
+    let err = v.remove_form_control().unwrap_err();
+    assert!(
+        err.contains("developer.removeControl") && err.contains("protected"),
+        "{err}"
+    );
+    assert!(v.can_redo(), "refused remove keeps the seeded redo");
+    let state = v.forms_state();
+    assert_eq!(state.body_controls, 1, "no form act landed");
+    let control = state.at_caret.expect("the list still stands");
+    assert_eq!(control.kind, FormControlKind::DropDown);
+    assert_eq!(control.title, "Size", "no properties landed");
+    assert_eq!(
+        control
+            .items
+            .iter()
+            .map(|item| item.display.as_str())
+            .collect::<Vec<_>>(),
+        ["S", "M"],
+        "the refused entries left the list standing"
+    );
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    v.redo().unwrap();
+    assert!(
+        body_text(&v).contains("Seed Size:"),
+        "the seeded redo survives the refused form acts: {:?}",
+        body_text(&v)
+    );
+    assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+    assert_eq!(v.forms_state().body_controls, 1, "the list still stands");
+    v.nav("caret.docEnd", false).unwrap();
+    v.nav("caret.left", false).unwrap();
+    let control = v.forms_state().at_caret.expect("back in the list");
+    assert_eq!(
+        control
+            .items
+            .iter()
+            .map(|item| item.display.as_str())
+            .collect::<Vec<_>>(),
+        ["S", "M"],
+        "redo reapplies the seeded edit, not the refused entries"
+    );
+}
+
+#[test]
 fn forms_round_trip_docx() {
     let dir = temp_dir("round-trip");
     let mut v = view("Name:  Agree:  Size: ");
