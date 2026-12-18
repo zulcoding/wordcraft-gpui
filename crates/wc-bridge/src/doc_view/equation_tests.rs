@@ -521,3 +521,126 @@ fn refused_equation_acts_keep_autocap_pronoun_continuation() {
         body_text(&v)
     );
 }
+
+#[test]
+fn late_refused_convert_restores_session_input_format() {
+    // Batch 77 (Dot PR #91 P3): convert sets the
+    // session input format before the conversion
+    // runs. The guard preflight (batch 74) refuses a
+    // protected convert before that flip — but an
+    // editable exception elsewhere lets the
+    // preflight through, the equation outside the
+    // exception converts, and the protected
+    // post-check refuses it late. The snapshot
+    // rollback restored the equation, selection, and
+    // history, yet the session format stayed flipped
+    // to the refused convert's panel choice, so the
+    // next linear read/write silently used the other
+    // parser. A late refusal now restores the format
+    // that stood before it — in both directions, so
+    // a restore to a hardcoded default fails here —
+    // while a convert that lands keeps the panel's
+    // format standing.
+    fn state(
+        v: &DocumentView,
+    ) -> (
+        String,
+        (usize, usize),
+        SavedSelection,
+        bool,
+        bool,
+        bool,
+        u64,
+        u64,
+        u64,
+    ) {
+        (
+            body_text(v),
+            v.paragraph_selection_bytes(),
+            v.save_selection(),
+            v.can_redo(),
+            v.dirty(),
+            v.can_undo(),
+            v.content_revision(),
+            v.paint_generation(),
+            v.edits_since_save(),
+        )
+    }
+
+    let mut v = view("Alpha beta ");
+    v.nav("caret.docEnd", false).unwrap();
+    v.insert_equation("E=mc^2", EquationFormat::Linear, Some(false))
+        .unwrap();
+    // "Alpha" stays editable for everyone; the
+    // equation stands outside the exception.
+    v.set_paragraph_selection_bytes(0, 5);
+    v.run("review.restrict", serde_json::json!({ "exception": "add" }))
+        .unwrap();
+    v.run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+        .unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(!v.session.math_latex, "the session format starts as Linear");
+    let before = state(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    let err = v.convert_equation(true, EquationFormat::Latex).unwrap_err();
+    assert!(
+        err.contains("equation.convert") && err.contains("only the editable regions"),
+        "the post-check refuses late: {err}"
+    );
+    assert!(
+        !v.session.math_latex,
+        "the late refusal restores the Linear session format"
+    );
+    let at = v.equation_state().at_caret.expect("equation at the caret");
+    assert!(
+        at.linear.contains("E=mc") && !at.linear_form,
+        "the standing equation is unmoved: {at:?}"
+    );
+    assert_eq!(state(&v), before, "the late refusal changes nothing else");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the late refusal"
+    );
+    v.session.also_selected.clear();
+
+    // Unprotected, the same convert lands and the
+    // panel's LaTeX format stays standing.
+    v.run("review.restrict", serde_json::json!({ "stop": true }))
+        .unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    let at = v.convert_equation(true, EquationFormat::Latex).unwrap();
+    assert!(at.linear_form, "the convert lands: {at:?}");
+    assert!(
+        v.session.math_latex,
+        "a landed convert keeps the panel format"
+    );
+
+    // Protected again, converting back in Linear is
+    // refused late the same way — and the format
+    // restored is the standing LaTeX, not a default.
+    v.run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+        .unwrap();
+    v.nav("caret.docEnd", false).unwrap();
+    let before = state(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    let err = v
+        .convert_equation(false, EquationFormat::Linear)
+        .unwrap_err();
+    assert!(
+        err.contains("equation.convert") && err.contains("only the editable regions"),
+        "the post-check refuses late again: {err}"
+    );
+    assert!(
+        v.session.math_latex,
+        "the late refusal restores the standing LaTeX session format"
+    );
+    let at = v.equation_state().at_caret.expect("equation at the caret");
+    assert!(at.linear_form, "the linear equation is unmoved: {at:?}");
+    assert_eq!(state(&v), before, "the late refusal changes nothing else");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the late refusal"
+    );
+}

@@ -1009,3 +1009,83 @@ fn refused_resolve_keeps_autocap_pronoun_continuation() {
         "the lowercase-i reversal survives the refused resolves"
     );
 }
+
+#[test]
+fn no_change_resolve_keeps_autocap_pronoun_continuation() {
+    // Batch 77 (Dot PR #92 P3): with no tracked
+    // changes at all, Accept/Reject/All reported
+    // NoChange only after running the mutating
+    // engine command and rolling back to a snapshot
+    // — and both clear the engine-private
+    // AutoCorrect continuation behind an
+    // auto-capitalised `I `, which no snapshot
+    // covers. A no-change outcome that changed
+    // nothing ate the lowercase-`i` reversal, and
+    // the Backspace after it left `I` standing. No
+    // revision entry standing anywhere guarantees
+    // the outcome (header/note markup references
+    // the same table, so the body-only list being
+    // empty is never the test — see
+    // `accept_all_header_and_note_revisions_with_clean_body`),
+    // so it now returns before anything runs.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    assert!(
+        v.session.doc.revisions.is_empty(),
+        "no revision entry stands anywhere"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    for outcome in [
+        v.resolve_change(true, true).unwrap(),
+        v.resolve_change(true, false).unwrap(),
+        v.resolve_change(false, true).unwrap(),
+        v.resolve_change(false, false).unwrap(),
+        v.resolve_all_changes(true).unwrap(),
+        v.resolve_all_changes(false).unwrap(),
+    ] {
+        assert_eq!(outcome, TrackedResolve::NoChange);
+    }
+    assert!(v.tracked_changes().is_empty(), "nothing resolved");
+    assert_eq!(body_text(&v), text, "no-change resolves edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "no-change resolves leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "no-change resolves keep redo");
+    assert_eq!(v.dirty(), dirty, "no-change resolves keep dirty");
+    assert_eq!(v.can_undo(), undo, "no-change resolves keep undo");
+    assert_eq!(v.content_revision(), content, "no-change bumps nothing");
+    assert_eq!(v.paint_generation(), paint, "no-change repaints nothing");
+    assert_eq!(v.edits_since_save(), edits, "no-change save-counts nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the no-change resolves"
+    );
+    v.session.also_selected.clear();
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the no-change resolves"
+    );
+}

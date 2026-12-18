@@ -86,6 +86,18 @@ round-trip are the engine's.
   typing still cannot leak behind it.
   Resolving nothing at all — Accept/Reject/All with
   no changes — changes nothing, redo included.
+  With no revision entry standing anywhere (header
+  and note markup references the same table, so a
+  clean body alone never proves it) that no-change
+  outcome returns before anything runs (batch 77),
+  so it also leaves the AutoCorrect continuation at
+  the caret standing: the lowercase-`i` reversal
+  behind an auto-capitalised `I ` survives it, and
+  the Backspace after it still restores `i`. A
+  ranged selection with no change inside it and
+  `next = false`, while a change stands elsewhere,
+  still rolls back to the snapshot, and the
+  rollback clears the continuation there.
   Accept all keeps tracking on; stopping tracking is
   the separate toggle, never a silent side effect.
 - **Protection**: a document protected for tracked

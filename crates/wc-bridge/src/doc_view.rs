@@ -9138,9 +9138,25 @@ impl DocumentView {
     /// the Backspace after it still restores `i`. A
     /// refusal past the guard still fails in the engine
     /// run, and the engine clears the continuation
-    /// there; a run that resolves nothing still rolls
-    /// back to the snapshot, view state stood back
-    /// after it on the exact NoChange exit.
+    /// there. With no revision entry standing anywhere
+    /// the outcome is known before anything runs
+    /// (batch 77, Dot PR #92 P3): every tracked change
+    /// in every story — header and note markup
+    /// included, which the body-only change list does
+    /// not show — references an entry in the document's
+    /// revision table, so an empty table guarantees
+    /// Accept/Reject/All resolves and navigates to
+    /// nothing. That NoChange returns here, after the
+    /// guard's refusal above (a protected document
+    /// still refuses), with no command run and no
+    /// snapshot restored, so the continuation survives
+    /// it too. Any other run that resolves nothing
+    /// (a ranged selection with no change inside it
+    /// and `next = false`, while a change stands
+    /// elsewhere) still rolls back to the snapshot,
+    /// view state stood back after it on the exact
+    /// NoChange exit, and the rollback clears the
+    /// continuation there.
     fn resolve_tracked(
         &mut self,
         command: &str,
@@ -9149,6 +9165,9 @@ impl DocumentView {
     ) -> Result<TrackedResolve, String> {
         if let Some(refusal) = self.refusal_at(command, self.session.sel.clone()) {
             return Err(refusal);
+        }
+        if self.session.doc.revisions.is_empty() {
+            return Ok(TrackedResolve::NoChange);
         }
         let list = self.tracked_changes();
         let prior_target = self.valid_change_target(&list);
@@ -13032,6 +13051,14 @@ impl DocumentView {
     /// first (`equation.inputFormat`, a session-only
     /// choice no document carries). No equation at
     /// the caret refuses before either command runs.
+    /// A refusal after the flip — past the guard,
+    /// e.g. an editable exception elsewhere lets the
+    /// preflight through and the protected post-check
+    /// refuses the conversion — restores the session
+    /// format that stood before it (batch 77, Dot
+    /// PR #91 P3), so a convert that changed no
+    /// equation leaves the choice it found; a convert
+    /// that lands keeps the panel's format standing.
     pub fn convert_equation(
         &mut self,
         linear_form: bool,
@@ -13049,15 +13076,33 @@ impl DocumentView {
         if let Some(refusal) = self.refusal_at("equation.convert", self.session.sel.clone()) {
             return Err(refusal);
         }
-        self.run(
+        // The standing session format, put back
+        // exactly on any refusal after the flip
+        // (batch 77): the snapshot `equation_command`
+        // rolls back to is taken after the flip and
+        // does not cover this session-only choice, so
+        // a late refusal left it flipped. Assigned
+        // directly, as the engine's own pure
+        // `equation.inputFormat` handler assigns it —
+        // no second command run, which could move
+        // state the refusal promises to leave.
+        let prior_latex = self.session.math_latex;
+        if let Err(e) = self.run(
             "equation.inputFormat",
             serde_json::json!({ "format": format.name() }),
-        )?;
-        self.equation_command(
+        ) {
+            self.session.math_latex = prior_latex;
+            return Err(e);
+        }
+        let converted = self.equation_command(
             "equation.convert",
             serde_json::json!({ "to": if linear_form { "linear" } else { "professional" } }),
             move |_| Some(at.clone()),
-        )
+        );
+        if converted.is_err() {
+            self.session.math_latex = prior_latex;
+        }
+        converted
     }
 
     // --- Mail merge (batch 29): the engine's

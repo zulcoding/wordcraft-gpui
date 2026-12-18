@@ -93,7 +93,15 @@ shipped as batch 29 (`docs/MAIL-MERGE.md`).
   Backspace after them still restores `i`. A
   refusal past the guard still rolls back to the
   snapshot, and the engine clears the continuation
-  there.
+  there — but a convert refused that late (an
+  editable exception elsewhere lets the preflight
+  through and the protected post-check refuses the
+  conversion) restores the session input format
+  that stood before it (batch 77), so the refused
+  convert's panel choice does not silently become
+  the parser for the next linear read/write; a
+  convert that lands keeps the panel's format
+  standing.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH28=1` scripts a sentence with an
   inline equation and a numbered display equation
