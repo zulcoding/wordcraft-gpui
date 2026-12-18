@@ -41166,6 +41166,12 @@ mod tests {
                 shell.doc.borrow().dirty(),
             )
         });
+        // The Track toggle refocused the changes
+        // panel; the guard under test is the
+        // document-focused route, so refocus the
+        // document (toolbar mouse-up) first.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-alt-m");
         cx.run_until_parked();
         assert!(
