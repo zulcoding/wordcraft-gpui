@@ -16595,7 +16595,7 @@ impl DocumentView {
             .doc
             .sections()
             .get(at)
-            .map(|(_, section)| section.clone())
+            .map(|(_, section)| (*section).clone())
         else {
             return Some("the caret section does not stand — reload the panel".to_string());
         };
@@ -18492,7 +18492,7 @@ impl DocumentView {
             .doc
             .sections()
             .get(at)
-            .map(|(_, section)| section.clone())
+            .map(|(_, section)| (*section).clone())
             .ok_or_else(|| "the caret section does not stand — reload the panel".to_string())?;
         if let Some(borders) = &mut expected.page_borders {
             for side in [

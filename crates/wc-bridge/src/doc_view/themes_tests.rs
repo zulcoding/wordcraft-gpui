@@ -5378,7 +5378,7 @@ fn page_border_section_distance_paints_at_the_inset_on_the_caret_section_alone()
     // the selection unmoved — and the
     // lines paint at the 12 pt inset
     // here and nowhere on the other page.
-    let section_before = v.session.doc.sections()[0].1.clone();
+    let section_before = (*v.session.doc.sections()[0].1).clone();
     let second = v.session.doc.sections()[1].1.page_borders;
     assert!(v.apply_page_border_distance_section(12).unwrap());
     let box_ = section_box(&mut v);
@@ -5400,7 +5400,7 @@ fn page_border_section_distance_paints_at_the_inset_on_the_caret_section_alone()
         }
     }
     assert_eq!(
-        v.session.doc.sections()[0].1,
+        *v.session.doc.sections()[0].1,
         expected,
         "the section stands exactly as left, distance alone moved"
     );
