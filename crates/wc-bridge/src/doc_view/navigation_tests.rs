@@ -326,7 +326,11 @@ fn refused_fix_keeps_autocap_pronoun_continuation() {
         v.nav("caret.paraDown", false).unwrap();
     }
     assert_eq!(v.paragraph_text(), "Tail");
-    v.insert_text("i ").unwrap();
+    // Typed as the keyboard types it, letter
+    // then space: the space is the trigger
+    // AutoCorrect answers.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
     assert_eq!(
         v.paragraph_text(),
         "I Tail",
