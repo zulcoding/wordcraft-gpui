@@ -8,7 +8,8 @@ limits, no daily-driver claim.
   native-glyph rendering + hybrid raster slots
 - Click/drag selection (double-click word, triple-click
   paragraph, unit-wise drag; Ctrl/Alt/Cmd click, drag, and
-  scroll act nowhere, batch 142), keyboard navigation, ordinary
+  scroll act nowhere, batch 142; modified clicks on controls
+  act nowhere, batch 143), keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
 - Rich font formatting from the toolbar: separate Latin
