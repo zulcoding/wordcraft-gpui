@@ -9156,7 +9156,15 @@ impl DocumentView {
         let Some(landed) = landed else {
             return Ok(TrackedResolve::NoChange);
         };
-        self.session.sel = after_sel;
+        // The destination is a committed user move,
+        // so it lands through the engine's front-end
+        // selection move (batch 66): the snapshot
+        // restore put back any carried formatting
+        // anchored where the caret stood, and a raw
+        // assignment would resurrect it on a raw
+        // return there (the find bar's Esc restore).
+        // The NoChange rollback above stays exact.
+        self.session.set_selection(after_sel);
         self.arm_change_target(&list, Some(landed));
         self.drag = None;
         self.session.close_typing();
@@ -15976,18 +15984,29 @@ impl DocumentView {
     /// Reading mutates nothing: no revision bump, no
     /// dirty flag, no undo step, selection unmoved.
     pub fn thesaurus(&mut self) -> Result<ThesaurusEntry, String> {
-        let (a, _, word) = self.thesaurus_range()?;
+        let (a, b, word) = self.thesaurus_range()?;
         // The engine answers for the word at the
         // selection focus, which for a double-click
         // selection stands on the next word: the
         // focus stands inside the verified word for
         // the pure command and is restored after,
-        // whatever the command answers.
+        // whatever the command answers. When the
+        // focus already answers for the verified
+        // word — a caret inside it — the selection
+        // does not move at all (batch 66): parking
+        // it at the word's start for the command
+        // made the engine drop formatting Backspace
+        // had carried at the caret, so a read-only
+        // lookup silently ate the waiting style.
         let before = self.session.sel.clone();
-        self.session.sel = Selection {
-            anchor: a.clone(),
-            focus: a,
-        };
+        let focus_answers = wordcraft_engine::cmd::review::thesaurus_word(&self.session)
+            .is_some_and(|(fa, fb)| fa == a && fb == b);
+        if !focus_answers {
+            self.session.sel = Selection {
+                anchor: a.clone(),
+                focus: a,
+            };
+        }
         let answer = self.run("review.thesaurus", serde_json::json!({}));
         self.session.sel = before;
         let value = answer?;
@@ -25258,7 +25277,13 @@ impl DocumentView {
         if self.session.sel != saved.selection {
             self.change_target = None;
         }
-        self.session.sel = saved.selection.clone();
+        // Esc returning is a committed user move, so
+        // it lands through the engine's front-end
+        // selection move (batch 66): a raw assignment
+        // would resurrect carried formatting the
+        // caret had left behind. Restoring the
+        // selection the caret never left keeps it.
+        self.session.set_selection(saved.selection.clone());
         self.drag = None;
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;

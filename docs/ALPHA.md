@@ -67,6 +67,11 @@ limits, no daily-driver claim.
   regions and the bar says how many actually changed; Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
+  Returning does not resurrect formatting Backspace had
+  carried at the restored caret once the caret has been
+  elsewhere — a move-only Accept/Reject onto a tracked
+  change drops the carry the same way (batch 66, pinned
+  by typed style).
   Highlights and next/previous cover the body text;
   Replace All follows the engine across headers, footers,
   footnotes, endnotes, and text boxes, and the bar states

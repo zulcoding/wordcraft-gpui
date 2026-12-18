@@ -76,7 +76,13 @@ looked up.
   panel recovers without closing — and it edits
   nothing. Reading mutates nothing either: no
   revision bump, no dirty flag, no undo step,
-  selection unmoved, pinned by test.
+  selection unmoved, pinned by test. Formatting
+  Backspace carried at a caret inside the word
+  also survives the lookup (batch 66): the
+  selection is not parked at the word's start
+  when the caret already answers for the word,
+  so the next character still types in the
+  carried style, pinned by typed style.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH37=1` scripts a closing paragraph
   with the caret inside "good", thesaurus panel

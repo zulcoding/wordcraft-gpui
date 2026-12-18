@@ -845,3 +845,68 @@ fn accept_all_header_and_note_revisions_with_clean_body() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn move_only_resolve_drops_carried_formatting() {
+    // Batch 66 (raw-selection audit): a move-only
+    // Accept runs under a snapshot and rolls back
+    // to it, pending carried formatting included,
+    // then landed the change it navigated to by
+    // raw assignment — so Esc in the find bar,
+    // restoring the caret the move left by raw
+    // assignment too, resurrected bold Backspace
+    // had carried there and the next character
+    // typed bold. Both landings are committed
+    // user moves and go through the engine's
+    // front-end selection move, which drops the
+    // carry; the NoChange rollback stays exact.
+    let mut v = view("Alpha beta gamma.");
+    v.set_track_changes(true).unwrap();
+    v.set_paragraph_selection_bytes(6, 6);
+    v.insert_text("new ").unwrap();
+    v.set_track_changes(false).unwrap();
+    assert_eq!(
+        kinds(&mut v),
+        vec![(TrackedChangeKind::Insert, "new ".to_string())]
+    );
+    // Bold waits anchored at the document start,
+    // where no change stands.
+    v.nav("caret.docStart", false).unwrap();
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "bold waits anchored at the document start"
+    );
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    assert_eq!(
+        v.resolve_change(true, true).unwrap(),
+        TrackedResolve::MovedToChange,
+        "no change at the caret: Accept only moves"
+    );
+    assert_eq!(v.paragraph_selection_bytes(), (6, 10), "insertion selected");
+    assert_eq!(v.selected_text(), "new ");
+    assert_eq!(v.can_redo(), redo, "move-only resolve keeps redo");
+    assert_eq!(v.dirty(), dirty, "move-only resolve keeps dirty");
+    assert_eq!(v.tracked_changes().len(), 1, "nothing resolved");
+    // Esc returns to the saved caret; the carried
+    // bold does not come back with it.
+    assert!(v.restore_selection(&saved), "same revision restores");
+    assert_eq!(v.paragraph_selection_bytes(), (0, 0));
+    assert!(
+        v.session.waiting().is_none(),
+        "returning does not resurrect the carried bold"
+    );
+    v.insert_text("X").unwrap();
+    v.nav("caret.left", true).unwrap();
+    assert!(
+        !v.format_state().bold,
+        "typed at the document start after the move and return: regular"
+    );
+    assert!(body_text(&v).starts_with("XAlpha new beta"));
+}
