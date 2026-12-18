@@ -338,7 +338,10 @@ fn notes_and_comments_protected_honesty() {
     let reply_entry = comments.iter().find(|c| c.id == reply).unwrap();
     assert_eq!(reply_entry.text, "Also allowed, edited.");
     assert_eq!(reply_entry.parent, Some(id));
-    assert!(reply_entry.anchored, "the anchor still stands");
+    assert!(
+        comments.iter().find(|c| c.id == id).unwrap().anchored,
+        "the root anchor still stands"
+    );
     assert!(
         comments.iter().all(|c| !c.resolved && !c.thread_resolved),
         "edits resolve nothing: {comments:?}"
