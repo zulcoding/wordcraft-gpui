@@ -129,6 +129,9 @@ limits, no daily-driver claim.
   one footnote/endnote per deliberate press — a held
   chord's key-repeat stacks no second note at the
   caret, in the note or back in the body (batch 105).
+  Save chords are deliberate too (batch 106): held
+  Ctrl+S rewrites nothing, held Ctrl+Shift+S stacks
+  no Save As dialogs.
   Esc closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had

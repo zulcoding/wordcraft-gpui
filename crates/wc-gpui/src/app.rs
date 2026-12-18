@@ -15673,11 +15673,14 @@ impl Shell {
                     self.open_find_bar(true, window, cx);
                     return;
                 }
-                "s" if extend => {
+                // Save is deliberate (batch 106): a held
+                // chord's repeat would rewrite the file
+                // (or stack Save As dialogs) per repeat.
+                "s" if extend && !ev.is_held => {
                     self.save_as_dialog(cx);
                     return;
                 }
-                "s" => {
+                "s" if !extend && !ev.is_held => {
                     self.save(cx);
                     return;
                 }
@@ -16233,11 +16236,14 @@ impl Shell {
                     self.open_find_bar(true, window, cx);
                     return;
                 }
-                "s" if extend => {
+                // Save is deliberate (batch 106): a held
+                // chord's repeat would rewrite the file
+                // (or stack Save As dialogs) per repeat.
+                "s" if extend && !ev.is_held => {
                     self.save_as_dialog(cx);
                     return;
                 }
-                "s" => {
+                "s" if !extend && !ev.is_held => {
                     self.save(cx);
                     return;
                 }
@@ -37283,6 +37289,51 @@ mod tests {
         cx.simulate_keystrokes("ctrl-alt-d");
         cx.run_until_parked();
         assert_eq!(notes(cx), (2, 2), "fresh Ctrl+Alt+D inserts again");
+    }
+
+    /// Batch 106 held save chord: deliberate Ctrl+S
+    /// writes the file, its held repeat rewrites
+    /// nothing, a fresh press writes again.
+    #[gpui::test]
+    fn gpui_dispatch_held_save_chord_writes_once(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let dir = std::env::temp_dir().join(format!("wc-held-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("held-save.docx");
+        view.update(cx, |shell, _| shell.request_save_as(path.clone()));
+        cx.run_until_parked();
+        assert!(
+            std::fs::read(&path).unwrap().starts_with(b"PK"),
+            "saved docx"
+        );
+        // Sentinel: any rewrite replaces these bytes.
+        std::fs::write(&path, b"sentinel").unwrap();
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("ctrl-s").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"sentinel",
+            "held Ctrl+S rewrites nothing"
+        );
+        assert_eq!(view.read_with(cx, |shell, _| shell.status.clone()), status);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert!(
+            std::fs::read(&path).unwrap().starts_with(b"PK"),
+            "fresh Ctrl+S writes again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Batch 21 notes/comments through real GPUI
