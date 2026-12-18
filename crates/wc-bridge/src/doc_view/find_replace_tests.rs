@@ -729,3 +729,37 @@ fn find_no_match_with_header_keeps_carried_formatting() {
     nav(&mut v, "caret.left", true);
     assert!(!v.format_state().bold, "typed after return: regular");
 }
+
+#[test]
+fn find_preview_total_matches_replace_all_with_preseeded_options() {
+    // Batch 66 (Dot PR #83 P2): the engine only
+    // updates a find option when it is passed, and
+    // find_params omitted the advanced four — a
+    // preseeded ignorePunct survived into live
+    // body Find and Replace All while the
+    // scratch-session header count ran defaults,
+    // so the preview could say 1 while Replace
+    // All changed 2. The simple route now names
+    // every option at its default.
+    let (mut v, header, _footer) = header_footer_view("cat body", "ca-t header", "fish");
+    v.run(
+        "edit.find",
+        serde_json::json!({ "text": "cat", "ignorePunct": true }),
+    )
+    .unwrap();
+    let st = v.find("cat", false).unwrap();
+    assert_eq!(
+        (st.count, st.total),
+        (1, 1),
+        "ca-t in the header is not a match on this route"
+    );
+    assert_eq!(v.replace_all("dog").unwrap(), 1, "only the body changes");
+    assert_eq!(story_text(&v, header), "ca-t header", "header untouched");
+    assert!(
+        v.session
+            .doc
+            .plain_text(StoryRef::Body)
+            .contains("dog body"),
+        "body replaced"
+    );
+}

@@ -24939,10 +24939,24 @@ impl DocumentView {
     // characters, not a paragraph mark.
 
     fn find_params(&self) -> serde_json::Value {
+        // Every engine find option is named, the
+        // advanced four included (batch 66, Dot
+        // PR #83 P2): the engine only updates an
+        // option when it is passed, so omitting
+        // them let a preseeded live option survive
+        // into body Find and Replace All while the
+        // scratch-session story count ran with
+        // defaults — the preview total could
+        // understate what Replace All changes.
+        // This simple route is defaults throughout.
         serde_json::json!({
             "text": self.find_query,
             "matchCase": self.find_match_case,
             "wholeWord": false,
+            "matchPrefix": false,
+            "matchSuffix": false,
+            "ignorePunct": false,
+            "ignoreSpace": false,
             "regex": false,
             "wildcards": false,
             "special": false,
