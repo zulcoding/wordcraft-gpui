@@ -89,8 +89,13 @@ screen-reader session claim.
   lands on it first (the engine's action runs at
   the finding), then runs the command; a refusal
   (a protected document, through the engine
-  guard) restores the selection and changes
-  nothing. The status reports the fix and how
+  guard) restores the selection — and
+  formatting Backspace had carried at that
+  caret (batch 67, pinned by typed style) —
+  and changes nothing; landing on the finding
+  to run the fix must not eat the waiting
+  style behind a refusal. A fix that runs
+  keeps the landing. The status reports the fix and how
   many findings the recheck still reports —
   never a clean claim the recheck did not make.
   An engine action outside the allowlist, or

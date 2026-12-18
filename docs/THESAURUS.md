@@ -36,8 +36,13 @@ looked up.
   bridge re-verifies the word and that the pick
   is still offered before acting, so a stale
   panel can never type into the document, and a
-  protected document refuses with the selection
-  left where the refusal found it. The click
+  protected document refuses and changes
+  nothing: the selection, and formatting
+  Backspace had carried at that caret, stand
+  as the refusal found them (batch 67,
+  pinned by typed style) — selecting the word
+  for the insert must not eat the waiting
+  style behind a refusal. The click
   replaces that explicit word range — it is not
   typing over a selection, so it does not follow
   the "Typing replaces selected text" preference:

@@ -16081,9 +16081,15 @@ impl DocumentView {
     /// replacement and restored exactly as found,
     /// on refusal too. One undo step restores the
     /// quoted word exactly; a protected document
-    /// refuses through the engine guard and the
-    /// selection the refusal found is the
-    /// selection it leaves.
+    /// refuses through the engine guard and
+    /// changes nothing — the selection it found,
+    /// and formatting Backspace had carried at
+    /// that caret, are the ones it leaves
+    /// (batch 67: selecting the word range for
+    /// the insert made the command run drop the
+    /// carry before the guard refused, and
+    /// restoring only the selection left the
+    /// next character typing regular).
     pub fn apply_synonym(&mut self, expected: &str, synonym: &str) -> Result<String, String> {
         let entry = self.thesaurus()?;
         if entry.word != expected {
@@ -16100,7 +16106,33 @@ impl DocumentView {
         }
         let (a, b, _) = self.thesaurus_range()?;
         let applied = synonym.to_string();
-        let before = self.session.sel.clone();
+        // Snapshot before selecting the word range:
+        // a refused insert restores document,
+        // history, dirty flag, the exact selection,
+        // and formatting waiting at the caret
+        // (batch 67) — the run itself drops carried
+        // formatting the moment it starts from a
+        // selection that is not the caret it was
+        // anchored at, before any guard can refuse.
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2): `restore` clears the
+        // secondary selection and the picked group
+        // member, so they — and the column, goal,
+        // header-return, Repeat, and recording
+        // state a refused run could move, as the
+        // whole-document distance act saves them —
+        // stand back after the rollback, never
+        // before it.
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         self.session.sel = Selection {
             anchor: a,
             focus: b,
@@ -16126,7 +16158,16 @@ impl DocumentView {
         match replaced {
             Ok(_) => Ok(applied),
             Err(e) => {
-                self.session.sel = before;
+                self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
+                self.change_target = change_target;
                 Err(e)
             }
         }
@@ -27039,7 +27080,16 @@ impl DocumentView {
     /// status can say what remains instead of
     /// claiming the document is now clean. A
     /// protected document refuses through the
-    /// engine guard, with its reason.
+    /// engine guard, with its reason, and changes
+    /// nothing — the selection it found, and
+    /// formatting Backspace had carried at that
+    /// caret, are the ones it leaves (batch 67:
+    /// landing on the finding first dropped the
+    /// carry, and restoring only the selection
+    /// left the next character typing regular).
+    /// A fix that runs keeps the landing: it is a
+    /// committed move, and the carry left behind
+    /// drops with it.
     pub fn fix_accessibility_issue(
         &mut self,
         index: usize,
@@ -27051,14 +27101,53 @@ impl DocumentView {
         })?;
         let label = label.to_string();
         // Land first (the action runs at the finding),
-        // but a refused fix restores the selection it
+        // but a refused fix restores everything it
         // found: the refusal changes nothing, and the
         // panel pin stays current for the next click.
-        let before = self.session.sel.clone();
+        // The snapshot covers document, history,
+        // dirty flag, the exact selection, and
+        // formatting waiting at the caret (batch 67);
+        // the landing also ends any drag and
+        // navigated change and moves the page hint,
+        // so those stand beside it.
+        let snapshot = self.session.edit_snapshot();
+        let change_target = self.change_target.clone();
+        let drag = self.drag.clone();
         let page_hint = self.session.page_hint;
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2): `restore` clears the
+        // secondary selection and the picked group
+        // member, so they — and the column, goal,
+        // header-return, Repeat, and recording
+        // state a refused run could move, as the
+        // whole-document distance act saves them —
+        // stand back after the rollback, never
+        // before it.
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
+        // A landing that cannot stand (a malformed
+        // or whole-document finding) refuses before
+        // the selection moves, as it always has;
+        // only the command's refusal rolls back.
         self.a11y_land(&issue)?;
         if let Err(e) = self.run(command, params) {
-            self.session.sel = before;
+            self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
+            self.change_target = change_target;
+            self.drag = drag;
             self.session.page_hint = page_hint;
             return Err(e);
         }
