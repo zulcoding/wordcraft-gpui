@@ -938,7 +938,11 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     // word, body, selection, proofing state, and
     // history stand exact after each refusal.
     v.nav("caret.paraDown", false).unwrap();
-    v.set_paragraph_selection_bytes(5, 5);
+    // The exception's end marker is one 3-byte
+    // object character at this paragraph's head
+    // too, so the flagged word stands at bytes
+    // 7..11 and byte 8 is inside it.
+    v.set_paragraph_selection_bytes(8, 8);
     assert_eq!(v.paragraph_text(), "The quik hare.");
     let body = v.session.doc.plain_text(StoryRef::Body);
     let paragraph = v.paragraph_text();
@@ -1044,7 +1048,7 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
         "inside word still editable after the outside refusals"
     );
     v.nav("caret.paraDown", false).unwrap();
-    v.set_paragraph_selection_bytes(5, 5);
+    v.set_paragraph_selection_bytes(8, 8);
     assert_eq!(
         v.paragraph_text(),
         "The quik hare.",
