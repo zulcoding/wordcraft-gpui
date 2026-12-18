@@ -106,7 +106,11 @@ limits, no daily-driver claim.
   replacement field replaces one match per deliberate
   press — a held Enter's key-repeat never replaces a
   second match (batch 100, as in the comments and links
-  panels); Enter in the query field only steps to the
+  panels; batch 101 pins it exact against three
+  identical seeded matches — current-match index and
+  selection range asserted before/after the held repeat,
+  the fresh press's replaced occurrence read back in
+  place); Enter in the query field only steps to the
   next match, so its repeat still steps. Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
