@@ -3869,6 +3869,27 @@ impl TextField {
             .unwrap_or_default()
     }
 
+    /// Copy the selection, if any (batch 119): a
+    /// collapsed caret copies nothing, so the caller
+    /// leaves the clipboard standing — the document
+    /// rule of batch 113, in every panel field.
+    fn copy_selected(&self) -> Option<String> {
+        let text = self.selected_text();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// Cut the selection, if any (batch 119): a
+    /// collapsed caret cuts nothing. Routing a
+    /// collapsed cut through `backspace` instead
+    /// would silently eat the character before the
+    /// caret — one per key-repeat while Ctrl+X is
+    /// held — without ever filling the clipboard.
+    fn cut_selected(&mut self) -> Option<String> {
+        let text = self.copy_selected()?;
+        self.backspace();
+        Some(text)
+    }
+
     fn select_all(&mut self) {
         self.anchor = Some(0);
         self.cursor = self.text.len();
@@ -7987,18 +8008,18 @@ impl Shell {
                     }
                 }
                 "c" | "x" => {
-                    let text = self
-                        .page_setup_panel
-                        .as_mut()
-                        .map(|panel| panel.active_field().selected_text())
-                        .unwrap_or_default();
-                    if !text.is_empty() {
+                    // Collapsed copy/cut refuse (batch
+                    // 119): the clipboard stands and no
+                    // character before the caret is eaten.
+                    let text = self.page_setup_panel.as_mut().and_then(|panel| {
+                        if ks.key == "x" {
+                            panel.active_field().cut_selected()
+                        } else {
+                            panel.active_field().copy_selected()
+                        }
+                    });
+                    if let Some(text) = text {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                    if ks.key == "x"
-                        && let Some(panel) = &mut self.page_setup_panel
-                    {
-                        panel.active_field().backspace();
                     }
                 }
                 "v" => {
@@ -8120,18 +8141,18 @@ impl Shell {
                     }
                 }
                 "c" | "x" => {
-                    let text = self
-                        .picture_panel
-                        .as_mut()
-                        .map(|panel| panel.active_field().selected_text())
-                        .unwrap_or_default();
-                    if !text.is_empty() {
+                    // Collapsed copy/cut refuse (batch
+                    // 119): the clipboard stands and no
+                    // character before the caret is eaten.
+                    let text = self.picture_panel.as_mut().and_then(|panel| {
+                        if ks.key == "x" {
+                            panel.active_field().cut_selected()
+                        } else {
+                            panel.active_field().copy_selected()
+                        }
+                    });
+                    if let Some(text) = text {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                    if ks.key == "x"
-                        && let Some(panel) = &mut self.picture_panel
-                    {
-                        panel.active_field().backspace();
                     }
                 }
                 "v" => {
@@ -8653,18 +8674,18 @@ impl Shell {
                     }
                 }
                 "c" | "x" => {
-                    let text = self
-                        .comments_panel
-                        .as_mut()
-                        .map(|panel| panel.field.selected_text())
-                        .unwrap_or_default();
-                    if !text.is_empty() {
+                    // Collapsed copy/cut refuse (batch
+                    // 119): the clipboard stands and no
+                    // character before the caret is eaten.
+                    let text = self.comments_panel.as_mut().and_then(|panel| {
+                        if ks.key == "x" {
+                            panel.field.cut_selected()
+                        } else {
+                            panel.field.copy_selected()
+                        }
+                    });
+                    if let Some(text) = text {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                    if ks.key == "x"
-                        && let Some(panel) = &mut self.comments_panel
-                    {
-                        panel.field.backspace();
                     }
                 }
                 "v" => {
@@ -14848,20 +14869,22 @@ impl Shell {
                     }
                 }
                 "c" | "x" => {
+                    // Collapsed copy/cut refuse (batch
+                    // 119): the clipboard stands and no
+                    // character before the caret is eaten.
                     let text = self
                         .links_panel
                         .as_mut()
                         .filter(|panel| panel.active_field_visible())
-                        .map(|panel| panel.active_field().selected_text())
-                        .unwrap_or_default();
-                    if !text.is_empty() {
+                        .and_then(|panel| {
+                            if ks.key == "x" {
+                                panel.active_field().cut_selected()
+                            } else {
+                                panel.active_field().copy_selected()
+                            }
+                        });
+                    if let Some(text) = text {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                    if ks.key == "x"
-                        && let Some(panel) = &mut self.links_panel
-                        && panel.active_field_visible()
-                    {
-                        panel.active_field().backspace();
                     }
                 }
                 "v" => {
@@ -15746,20 +15769,25 @@ impl Shell {
                     return;
                 }
                 "c" | "x" => {
-                    let text = self
+                    // Collapsed copy/cut refuse (batch
+                    // 119): the clipboard stands, no
+                    // character before the caret is
+                    // eaten, and a refused query cut
+                    // does not re-run the search.
+                    let was_query = self
                         .find_bar
-                        .as_mut()
-                        .map(|bar| bar.active_field().selected_text())
-                        .unwrap_or_default();
-                    if !text.is_empty() {
+                        .as_ref()
+                        .is_some_and(|bar| bar.field == FindField::Query);
+                    let text = self.find_bar.as_mut().and_then(|bar| {
+                        if ks.key == "x" {
+                            bar.active_field().cut_selected()
+                        } else {
+                            bar.active_field().copy_selected()
+                        }
+                    });
+                    if let Some(text) = text {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    }
-                    if ks.key == "x"
-                        && let Some(bar) = &mut self.find_bar
-                    {
-                        let was_query = bar.field == FindField::Query;
-                        bar.active_field().backspace();
-                        if was_query {
+                        if ks.key == "x" && was_query {
                             self.find_query_changed();
                         }
                     }
@@ -38349,6 +38377,260 @@ mod tests {
         held(cx, "shift-f3");
         assert_eq!(state(cx).0, (15, 18), "held Shift+F3 back to second");
         assert_eq!(state(cx).2, revision, "F3 bumps no revision");
+    }
+
+    /// Batch 119: collapsed copy/cut in a panel field
+    /// refuse, as in the document (batch 113). The
+    /// panel handlers routed Ctrl+X through the
+    /// field's `backspace`, so a collapsed cut — fresh
+    /// or held repeat — silently ate the character
+    /// before the caret, one per key-repeat, without
+    /// ever filling the clipboard. Every field panel
+    /// (find, comments, links, page setup, picture)
+    /// now shares `TextField::cut_selected` /
+    /// `copy_selected`: fresh and held Ctrl+X/Ctrl+C
+    /// at a collapsed mid-field caret leave the field
+    /// tuple (text, cursor, anchor, edit generation),
+    /// the clipboard, and the panel/document extra
+    /// state exact, while a real selection still cuts
+    /// exactly and its held repeat preserves the cut
+    /// text on the clipboard.
+    #[gpui::test]
+    fn gpui_dispatch_panel_collapsed_cut_eats_nothing(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        };
+        let seed = |field: &mut TextField| {
+            field.text = "garden".into();
+            field.cursor = 3;
+            field.anchor = None;
+            field.edit_generation = 0;
+        };
+        let tuple = |field: &TextField| {
+            (
+                field.text.clone(),
+                field.cursor,
+                field.anchor,
+                field.edit_generation,
+            )
+        };
+        type FieldTuple = (String, usize, Option<usize>, u64);
+        let exercise =
+            |cx: &mut gpui::VisualTestContext,
+             name: &str,
+             state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
+             extra: &dyn Fn(&mut gpui::VisualTestContext) -> String| {
+                cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+                let before = state(cx);
+                assert_eq!(
+                    before,
+                    ("garden".to_string(), 3, None, 0),
+                    "{name}: seeded collapsed mid-field caret"
+                );
+                let extra_before = extra(cx);
+                for chord in ["ctrl-x", "ctrl-c"] {
+                    cx.simulate_keystrokes(chord);
+                    cx.run_until_parked();
+                    assert_eq!(state(cx), before, "{name}: fresh {chord} collapsed");
+                    assert_eq!(
+                        clipboard(cx).as_deref(),
+                        Some("SENTINEL"),
+                        "{name}: fresh {chord} keeps clipboard"
+                    );
+                    held(cx, chord);
+                    assert_eq!(state(cx), before, "{name}: held {chord} collapsed");
+                    assert_eq!(
+                        clipboard(cx).as_deref(),
+                        Some("SENTINEL"),
+                        "{name}: held {chord} keeps clipboard"
+                    );
+                }
+                assert_eq!(
+                    extra(cx),
+                    extra_before,
+                    "{name}: collapsed chords act nowhere"
+                );
+                // A real selection still cuts exactly, and
+                // its held repeat preserves the cut text.
+                cx.simulate_keystrokes("ctrl-a");
+                cx.run_until_parked();
+                assert_eq!(
+                    state(cx),
+                    ("garden".to_string(), 6, Some(0), 0),
+                    "{name}: Ctrl+A selects the field exact"
+                );
+                cx.simulate_keystrokes("ctrl-x");
+                cx.run_until_parked();
+                assert_eq!(
+                    state(cx),
+                    (String::new(), 0, None, 1),
+                    "{name}: fresh Ctrl+X cuts the selection exact"
+                );
+                assert_eq!(
+                    clipboard(cx).as_deref(),
+                    Some("garden"),
+                    "{name}: cut fills the clipboard"
+                );
+                held(cx, "ctrl-x");
+                assert_eq!(
+                    state(cx),
+                    (String::new(), 0, None, 1),
+                    "{name}: held Ctrl+X repeat cuts nothing more"
+                );
+                assert_eq!(
+                    clipboard(cx).as_deref(),
+                    Some("garden"),
+                    "{name}: held Ctrl+X keeps the cut text"
+                );
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+            };
+        let doc_extra = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                format!(
+                    "{:?}",
+                    (shell.doc.borrow().content_revision(), shell.status.clone())
+                )
+            })
+        };
+
+        // Find bar: typed query, then the caret parked
+        // collapsed mid-query; a refused cut must not
+        // re-run the search either.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("g a r d e n");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().unwrap();
+            bar.query.cursor = 3;
+            bar.query.anchor = None;
+            bar.query.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let find_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.find_bar.as_ref().unwrap().query)
+            })
+        };
+        let find_extra = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let bar = shell.find_bar.as_ref().unwrap();
+                format!(
+                    "{:?}",
+                    (
+                        bar.status.count,
+                        bar.status.current,
+                        bar.message.clone(),
+                        shell.doc.borrow().paragraph_selection_bytes(),
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        exercise(cx, "find", &find_state, &find_extra);
+
+        // Comments panel field.
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.comments_panel.as_mut().unwrap().field);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let comments_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.comments_panel.as_ref().unwrap().field)
+            })
+        };
+        exercise(cx, "comments", &comments_state, &doc_extra);
+
+        // Links panel (Ctrl+K) text field.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.field = LinksField::Text;
+            seed(&mut panel.text);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let links_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.links_panel.as_ref().unwrap().text)
+            })
+        };
+        exercise(cx, "links", &links_state, &doc_extra);
+
+        // Page-setup top-margin field.
+        click(cx, "toolbar-Page setup");
+        click(cx, "page-margin-top-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.page_setup_panel.as_mut().unwrap().top);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let page_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.page_setup_panel.as_ref().unwrap().top)
+            })
+        };
+        exercise(cx, "page setup", &page_state, &doc_extra);
+
+        // Picture alt field.
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        click(cx, "picture-alt-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.picture_panel.as_mut().unwrap().alt);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let picture_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.picture_panel.as_ref().unwrap().alt)
+            })
+        };
+        exercise(cx, "picture", &picture_state, &doc_extra);
     }
 
     /// Batch 21 notes/comments through real GPUI
