@@ -6693,6 +6693,9 @@ struct Shell {
     /// confirmation row instead of writing — consent never
     /// carries to a later edit (Dot PR #31 P1).
     markdown_confirmed: Option<(u64, u64, PathBuf)>,
+    /// Save As prompt requests (batch 107 test seam:
+    /// held Ctrl+Shift+S must request none).
+    save_as_prompts: usize,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
     caret_on: Rc<Cell<bool>>,
@@ -7096,6 +7099,7 @@ impl Shell {
             preferences,
             pending_lossy,
             markdown_confirmed: None,
+            save_as_prompts: 0,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
             caret_on: Rc::new(Cell::new(true)),
@@ -16967,6 +16971,7 @@ impl Shell {
     }
 
     fn save_as_dialog(&mut self, cx: &mut Context<Self>) {
+        self.save_as_prompts += 1;
         // Suggested name is the dialog filter GPUI allows:
         // the current working name for .docx/.md documents,
         // `.docx` (primary) for anything else.
@@ -37366,6 +37371,32 @@ mod tests {
         assert!(
             std::fs::read(&path).unwrap().starts_with(b"PK"),
             "fresh Ctrl+S writes again"
+        );
+        // Batch 107: held Ctrl+Shift+S requests no
+        // Save As prompt; a fresh press requests one.
+        let prompts = view.read_with(cx, |shell, _| shell.save_as_prompts);
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("ctrl-shift-s").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.save_as_prompts),
+            prompts,
+            "held Ctrl+Shift+S requests no prompt"
+        );
+        cx.simulate_keystrokes("ctrl-shift-s");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.save_as_prompts),
+            prompts + 1,
+            "fresh Ctrl+Shift+S requests one prompt"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
