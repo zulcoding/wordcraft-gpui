@@ -6498,6 +6498,19 @@ pub struct DocumentView {
     /// the unknown-state acts must run zero.
     #[cfg(test)]
     dictionary_save_calls: usize,
+    /// Test-only fault injection (batch 95, Dot
+    /// PR #112 P3): when armed with a count field
+    /// name, the next replace act runs for real in
+    /// the engine and that field of its answer is
+    /// then mistyped, so the malformed-reply branch
+    /// (batch 94) is proven against an act that
+    /// actually landed — booking, collapse, and
+    /// match refresh included — not only against
+    /// the count parser. One shot: consumed by the
+    /// act it corrupts. Never compiled into the
+    /// shipped bridge.
+    #[cfg(test)]
+    replace_reply_fault: Option<&'static str>,
     /// Navigated tracked-change identity (batch 22, Dot
     /// PR #39 P2): see [`ChangeTarget`].
     change_target: Option<ChangeTarget>,
@@ -6624,6 +6637,8 @@ impl DocumentView {
             dictionary_read_faults: 0,
             #[cfg(test)]
             dictionary_save_calls: 0,
+            #[cfg(test)]
+            replace_reply_fault: None,
             change_target: None,
             merge_preview_history: HashMap::new(),
             merge_recipients_generation: 0,
@@ -26830,6 +26845,19 @@ impl DocumentView {
             })
     }
 
+    /// Test-only (batch 95): mistype the armed
+    /// count field of a replace answer the engine
+    /// really sent, after the act landed. See
+    /// `replace_reply_fault`.
+    #[cfg(test)]
+    fn corrupt_replace_reply(&mut self, out: &mut serde_json::Value) {
+        if let Some(field) = self.replace_reply_fault.take()
+            && let Some(obj) = out.as_object_mut()
+        {
+            obj.insert(field.to_string(), serde_json::json!("1"));
+        }
+    }
+
     /// Collapse the selection to a valid caret at its
     /// start, clamped to its paragraph: after a
     /// Replace All the old selection positions point
@@ -26882,6 +26910,12 @@ impl DocumentView {
             .session
             .run("edit.replace", &params)
             .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let out = {
+            let mut out = out;
+            self.corrupt_replace_reply(&mut out);
+            out
+        };
         let counts =
             Self::parse_replace_count(&out, "edit.replace", "replaced").and_then(|replaced| {
                 Self::parse_replace_count(&out, "edit.replace", "remaining")
@@ -26943,6 +26977,12 @@ impl DocumentView {
             .session
             .run("edit.replaceAll", &params)
             .map_err(|e| e.to_string())?;
+        #[cfg(test)]
+        let out = {
+            let mut out = out;
+            self.corrupt_replace_reply(&mut out);
+            out
+        };
         let replaced = match Self::parse_replace_count(&out, "edit.replaceAll", "replaced") {
             Ok(replaced) => replaced,
             Err(e) => {
