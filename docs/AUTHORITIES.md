@@ -166,10 +166,19 @@ for it.
   mutating nothing. Marking is not a rebuild and
   still works beside them. A protected document
   refuses marking, insert, and update alike,
-  mutating nothing. Update Fields (batch 24) does
-  not rebuild this table — the engine's field update
-  regenerates the table of contents only — and the
-  panel says to use Update table instead.
+  mutating nothing — the guard's refusal is asked
+  for before anything commits (batch 72), so it
+  also leaves the AutoCorrect continuation at the
+  caret standing: the lowercase-`i` reversal
+  behind an auto-capitalised `I ` survives all
+  three refusals, and the Backspace after them
+  still restores `i`. A refusal past the guard
+  still rolls back to the snapshot, and the
+  engine clears that continuation there. Update
+  Fields (batch 24) does not rebuild this table —
+  the engine's field update regenerates the table
+  of contents only — and the panel says to use
+  Update table instead.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH27=1` scripts two marked legal
   citations in the sample and a table of authorities

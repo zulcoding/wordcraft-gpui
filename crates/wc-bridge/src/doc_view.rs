@@ -11285,7 +11285,15 @@ impl DocumentView {
     /// Marking rebuilds nothing, so it still works
     /// beside a locked or unreachable generated list;
     /// a standing table lists the new mark only after
-    /// Update, and the panel says so.
+    /// Update, and the panel says so. The protected
+    /// guard's refusal is asked for at the standing
+    /// selection before the mark runs (batch 72, the
+    /// batch-68 class batch 71 named), so it also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing — the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives a
+    /// refused mark, and the Backspace after it
+    /// still restores `i`.
     pub fn mark_authority_citation(&mut self, entry: &str) -> Result<usize, String> {
         if self.session.sel.focus.story != StoryRef::Body
             || self.session.sel.anchor.story != StoryRef::Body
@@ -11311,13 +11319,46 @@ impl DocumentView {
                  quotes, backslashes, or control characters"
                 .into());
         }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 72): running
+        // and rolling back cleared the
+        // AutoCorrect continuation at the caret,
+        // which no snapshot covers.
+        if let Some(refusal) = self.refusal_at("references.markCitation", self.session.sel.clone())
+        {
+            return Err(refusal);
+        }
+        // Snapshot before running: a refusal past
+        // the guard restores document, history,
+        // dirty flag, and the exact selection.
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2) stands beside it, stood
+        // back after the rollback, never before
+        // it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         if let Err(e) = self.run(
             "references.markCitation",
             serde_json::json!({ "entry": entry }),
         ) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -12124,7 +12165,16 @@ impl DocumentView {
     /// (see
     /// [`DocumentView::rebuild_generated_fixpoint`]).
     /// The insert rebuilds every generated list, so
-    /// a locked or unreachable one refuses it.
+    /// a locked or unreachable one refuses it. The
+    /// protected guard's refusal is asked for at
+    /// the collapsed caret before anything commits
+    /// (batch 72, the batch-68 class batch 71
+    /// named), so it also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused
+    /// insert, and the Backspace after it still
+    /// restores `i`.
     pub fn insert_authorities(&mut self) -> Result<usize, String> {
         if !self.selection_in_main_text() {
             return Err("insert a table of authorities in the main text — a \
@@ -12138,9 +12188,38 @@ impl DocumentView {
             return Err(blocker);
         }
         let present = self.authorities_state().present;
+        let (_, end) = self.session.sel.ordered();
+        // A refusal the guard would give at the
+        // collapsed caret the insert would run
+        // from is returned before anything
+        // commits (batch 72): collapsing,
+        // checkpointing, probing, running, and
+        // rolling back cleared the AutoCorrect
+        // continuation at the caret, which no
+        // snapshot covers.
+        if let Some(refusal) = self.refusal_at(
+            "references.tableOfAuthorities",
+            Selection::caret(end.clone()),
+        ) {
+            return Err(refusal);
+        }
+        // Snapshot before collapsing: a refusal
+        // past the guard restores document,
+        // history, dirty flag, and the exact
+        // selection. View state the snapshot
+        // does not cover (Dot PR #84 P2) stands
+        // beside it, stood back after the
+        // rollback, never before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
-        let (_, end) = self.session.sel.ordered();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         self.session.sel = Selection::caret(end.clone());
         // A probe in an empty paragraph makes it
         // non-empty, so the engine splits it and
@@ -12194,6 +12273,14 @@ impl DocumentView {
         })();
         if let Err(e) = attempt {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -12289,6 +12376,16 @@ impl DocumentView {
     /// pre-wrap pages (Dot PR #44 P2; see
     /// [`DocumentView::probe_selection`] and
     /// [`DocumentView::rebuild_generated_fixpoint`]).
+    /// The protected guard's refusal is asked for
+    /// at the standing selection before anything
+    /// commits (batch 72, the batch-68 class batch
+    /// 71 named), so it also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused
+    /// update, and the Backspace after it still
+    /// restores `i`; the guard's wording therefore
+    /// precedes the entries-end refusal above.
     pub fn update_authorities(&mut self) -> Result<bool, String> {
         if let Some(blocker) = self.generated_list_blocker() {
             return Err(blocker);
@@ -12296,8 +12393,35 @@ impl DocumentView {
         if self.authorities_state().present == 0 {
             return Ok(false);
         }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 72):
+        // checkpointing, probing, running, and
+        // rolling back cleared the AutoCorrect
+        // continuation at the caret, which no
+        // snapshot covers.
+        if let Some(refusal) =
+            self.refusal_at("references.updateAuthorities", self.session.sel.clone())
+        {
+            return Err(refusal);
+        }
+        // Snapshot before checkpointing: a refusal
+        // past the guard restores document,
+        // history, dirty flag, and the exact
+        // selection. View state the snapshot does
+        // not cover (Dot PR #84 P2) stands beside
+        // it, stood back after the rollback, never
+        // before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         let anchor = self.session.sel.anchor.clone();
         let focus = self.session.sel.focus.clone();
         // One undo step on the clean document; the
@@ -12320,6 +12444,14 @@ impl DocumentView {
         })();
         if let Err(e) = attempt {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
