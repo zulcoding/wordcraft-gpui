@@ -71,7 +71,11 @@ limits, no daily-driver claim.
   carried at the restored caret once the caret has been
   elsewhere — a move-only Accept/Reject onto a tracked
   change drops the carry the same way (batch 66, pinned
-  by typed style).
+  by typed style). A search with no match moves nothing
+  and keeps formatting carried at the caret, shown
+  header or not: the all-story count runs on a scratch
+  session, never by parking the live caret (batch 66,
+  pinned by typed style).
   Highlights and next/previous cover the body text;
   Replace All follows the engine across headers, footers,
   footnotes, endnotes, and text boxes, and the bar states

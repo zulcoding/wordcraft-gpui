@@ -662,3 +662,70 @@ fn find_total_mixed_notes_textbox_vs_hidden_parts() {
     assert_eq!(story_text(&v, StoryRef::Part(endnote)), "dog end");
     assert_eq!(story_text(&v, StoryRef::Part(comment)), "cat comment");
 }
+
+#[test]
+fn find_no_match_with_header_keeps_carried_formatting() {
+    // Batch 66 (Dot PR #83 P2): counting matches in
+    // shown non-body stories parked the live caret
+    // in each story for edit.find and restored only
+    // the selection — the command run dropped
+    // formatting Backspace had carried at the body
+    // caret, so a no-match search with a shown
+    // header silently ate the waiting style and the
+    // replacement typed regular, with no caret move
+    // visible. Counting now runs on a scratch
+    // session; a successful Find landing stays a
+    // committed move that drops the carry.
+    let (mut v, _header, _footer) =
+        header_footer_view("Alpha beta gamma.", "Header text", "Footer text");
+    nav(&mut v, "caret.docStart", false);
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "bold waits anchored at the document start"
+    );
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let st = v.find("zebra", false).unwrap();
+    assert_eq!((st.count, st.total), (0, 0), "no match anywhere");
+    assert_eq!(v.paragraph_selection_bytes(), (0, 0), "caret unmoved");
+    assert_eq!(v.can_redo(), redo, "search keeps redo");
+    assert_eq!(v.dirty(), dirty, "search keeps dirty");
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "the waiting bold survives the no-match search"
+    );
+    v.insert_text("X").unwrap();
+    nav(&mut v, "caret.left", true);
+    assert!(
+        v.format_state().bold,
+        "typed after the no-match search: bold, as carried"
+    );
+    // A match still lands as a committed move: the
+    // carry left behind drops and does not return.
+    let (mut v, _header, _footer) =
+        header_footer_view("Alpha beta gamma.", "Header text", "Footer text");
+    nav(&mut v, "caret.docStart", false);
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    let saved = v.save_selection();
+    let st = v.find("beta", false).unwrap();
+    assert_eq!(st.count, 1);
+    assert_eq!(v.selected_text(), "beta", "match selected");
+    assert!(v.restore_selection(&saved));
+    assert_eq!(v.paragraph_selection_bytes(), (0, 0));
+    assert!(
+        v.session.waiting().is_none(),
+        "successful Find landing dropped the carry for good"
+    );
+    v.insert_text("X").unwrap();
+    nav(&mut v, "caret.left", true);
+    assert!(!v.format_state().bold, "typed after return: regular");
+}

@@ -893,15 +893,19 @@ fn move_only_resolve_drops_carried_formatting() {
     assert_eq!(v.selected_text(), "new ");
     assert_eq!(v.can_redo(), redo, "move-only resolve keeps redo");
     assert_eq!(v.dirty(), dirty, "move-only resolve keeps dirty");
-    assert_eq!(v.tracked_changes().len(), 1, "nothing resolved");
     // Esc returns to the saved caret; the carried
-    // bold does not come back with it.
+    // bold does not come back with it. (No
+    // tracked_changes() read before this assert:
+    // it runs a command at the selected insertion
+    // and would drop the carry itself, masking a
+    // raw landing — Dot PR #83 P3.)
     assert!(v.restore_selection(&saved), "same revision restores");
     assert_eq!(v.paragraph_selection_bytes(), (0, 0));
     assert!(
         v.session.waiting().is_none(),
         "returning does not resurrect the carried bold"
     );
+    assert_eq!(v.tracked_changes().len(), 1, "nothing resolved");
     v.insert_text("X").unwrap();
     v.nav("caret.left", true).unwrap();
     assert!(

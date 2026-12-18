@@ -24959,11 +24959,17 @@ impl DocumentView {
     /// it silently edit outside the highlighted body scope
     /// (Dot PR #28 P2). Per-story counting uses the engine's
     /// own pure `edit.find`, which searches the caret's
-    /// story: park a caret at each story's start, count,
-    /// then restore the selection exactly and re-run the
-    /// body search last so the engine's find state is the
-    /// body list the bar highlights. No mutation, no dirty
-    /// flag, no undo step, no revision bump.
+    /// story: a scratch session over the same document
+    /// parks its caret at each story's start and counts
+    /// there (batch 66, Dot PR #83 P2) — parking the
+    /// live caret and restoring only the selection was
+    /// not an exact restore, because the command run
+    /// dropped formatting Backspace had carried at the
+    /// caret, so a no-match search silently ate the
+    /// waiting style. The body search then runs last on
+    /// the live session so the engine's find state is
+    /// the body list the bar highlights. No mutation,
+    /// no dirty flag, no undo step, no revision bump.
     fn find_refresh_matches(&mut self) -> Result<(), String> {
         if self.find_query.is_empty() {
             self.find_matches.clear();
@@ -24971,31 +24977,31 @@ impl DocumentView {
             self.find_content_revision = self.content_revision;
             return Ok(());
         }
-        let saved_sel = self.session.sel.clone();
         let mut outside_body = 0usize;
-        let mut count_result: Result<(), String> = Ok(());
-        for story in self.session.doc.shown_stories() {
-            if story == StoryRef::Body {
-                continue;
-            }
-            let Some(path) = self.session.doc.para_paths(story).into_iter().next() else {
-                continue;
-            };
-            self.session.sel = Selection::caret(Pos {
-                story,
-                path,
-                off: 0,
-            });
-            match self.run("edit.find", self.find_params()) {
-                Ok(_) => outside_body += self.session.find.results.len(),
-                Err(e) => {
-                    count_result = Err(e);
-                    break;
-                }
+        let stories: Vec<StoryRef> = self
+            .session
+            .doc
+            .shown_stories()
+            .into_iter()
+            .filter(|story| *story != StoryRef::Body)
+            .collect();
+        if !stories.is_empty() {
+            let mut scratch = Session::new(self.session.doc.clone());
+            for story in stories {
+                let Some(path) = scratch.doc.para_paths(story).into_iter().next() else {
+                    continue;
+                };
+                scratch.sel = Selection::caret(Pos {
+                    story,
+                    path,
+                    off: 0,
+                });
+                scratch
+                    .run("edit.find", &self.find_params())
+                    .map_err(|e| e.to_string())?;
+                outside_body += scratch.find.results.len();
             }
         }
-        self.session.sel = saved_sel;
-        count_result?;
         let mut params = self.find_params();
         params["in"] = serde_json::json!("main");
         self.run("edit.advancedFind", params)?;
