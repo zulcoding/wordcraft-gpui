@@ -158,7 +158,11 @@ limits, no daily-driver claim.
   range standing while a real paste flips it to the
   custom label / Custom pages, and a real query edit
   refreshes the results, current match, selection,
-  and highlights
+  and highlights. Panel paste line breaks are exact
+  (batch 123): a CRLF paste into the comments field
+  joins lines with one space (not two), a breaks-only
+  paste there inserts nothing at a collapsed caret,
+  and a lone CR ends the links field's first line
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and

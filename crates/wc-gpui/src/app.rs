@@ -4009,6 +4009,41 @@ impl TextField {
     }
 }
 
+/// The text a paste lands in the comments field
+/// (batch 123): the field is single-line, so each
+/// line break becomes one space joining the lines —
+/// a CRLF pair is one break, not two (the old
+/// per-character replace turned every Windows
+/// clipboard line ending into a double space). A
+/// paste of line breaks only carries no content, so
+/// it yields the empty string and `TextField::insert`
+/// applies the batch-121 rule exactly: a no-op at a
+/// collapsed caret (fresh or held, no spaces stack
+/// up, no generation bump), and over a selection it
+/// deletes the selection like every other panel's
+/// empty paste. Literal spaces in the paste are
+/// content and stand.
+fn comment_paste_text(text: &str) -> String {
+    if text.chars().all(|c| c == '\n' || c == '\r') {
+        return String::new();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+                out.push(' ');
+            }
+            '\n' => out.push(' '),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FindField {
     Query,
@@ -8726,10 +8761,13 @@ impl Shell {
                         .and_then(|item| item.text().map(|t| t.to_string()))
                         && let Some(panel) = &mut self.comments_panel
                     {
-                        // The field is single-line; a pasted
-                        // newline becomes a space, never a
-                        // paragraph the comment did not ask for.
-                        panel.field.insert(&text.replace(['\n', '\r'], " "));
+                        // The field is single-line; each
+                        // pasted line break becomes one
+                        // space, never a paragraph the
+                        // comment did not ask for — and a
+                        // breaks-only paste inserts nothing
+                        // (batch 123, `comment_paste_text`).
+                        panel.field.insert(&comment_paste_text(&text));
                     }
                 }
                 _ => {}
@@ -14933,8 +14971,13 @@ impl Shell {
                         // Fields are one line: a pasted
                         // address/name keeps its first line
                         // only, never a newline the bridge
-                        // would refuse whole.
-                        let line = text.lines().next().unwrap_or_default();
+                        // would refuse whole. A lone CR ends
+                        // the first line too (batch 123):
+                        // `str::lines` splits on LF/CRLF
+                        // only, so "\rfoo" used to paste
+                        // "foo" behind an empty first line
+                        // and "abc\rdef" joined to "abcdef".
+                        let line = text.split(['\n', '\r']).next().unwrap_or_default();
                         // Batch 121: an empty first line
                         // pasted nothing; it must not flip
                         // the figures label choice or the
@@ -38837,6 +38880,221 @@ mod tests {
                 "print: real paste chooses Custom pages"
             );
             assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+    }
+
+    /// Batch 123: panel paste line breaks, through
+    /// real GPUI dispatch. The comments field turned
+    /// every pasted '\n'/'\r' into a space, so a
+    /// Windows CRLF clipboard joined lines with a
+    /// double space, and a breaks-only paste at a
+    /// collapsed caret inserted spaces and bumped the
+    /// edit generation — fresh and held alike, spaces
+    /// stacking per repeat — where every other panel's
+    /// empty paste is a batch-121 no-op. The links
+    /// field took its first line via `str::lines`,
+    /// which does not split on a lone CR, so "\rfoo"
+    /// pasted "foo" behind an empty first line and
+    /// "abc\rdef" joined to "abcdef". Now: breaks-only
+    /// comment pastes leave the field tuple, mode,
+    /// status, and document exact fresh and held; a
+    /// real CRLF paste joins with exactly one space;
+    /// a breaks-only paste over a selection deletes
+    /// exactly the selection, like an empty paste
+    /// elsewhere; and the links field keeps only the
+    /// text before a lone CR, an empty first line
+    /// pasting nothing fresh and held.
+    #[gpui::test]
+    fn gpui_dispatch_panel_paste_line_breaks(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+
+        // Comments: collapsed mid-field caret over a
+        // seeded draft, Add mode standing.
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().unwrap();
+            panel.mode = CommentFieldMode::Add;
+            panel.field.text = "studio".into();
+            panel.field.cursor = 3;
+            panel.field.anchor = None;
+            panel.field.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let comments_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let panel = shell.comments_panel.as_ref().unwrap();
+                format!(
+                    "{:?}",
+                    (
+                        panel.mode,
+                        panel.field.text.clone(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation,
+                        shell.doc.borrow().content_revision(),
+                        shell.doc.borrow().dirty(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let comments_before = comments_state(cx);
+        // Breaks only — CRLF, LF, CR, and a run of
+        // them — paste nothing, fresh and held alike:
+        // no spaces stack, no generation bump.
+        for breaks in ["\r\n", "\n", "\r", "\r\n\r\n"] {
+            cx.write_to_clipboard(ClipboardItem::new_string(breaks.into()));
+            cx.simulate_keystrokes("ctrl-v");
+            cx.run_until_parked();
+            assert_eq!(
+                comments_state(cx),
+                comments_before,
+                "comments: fresh breaks-only paste {breaks:?} is a no-op"
+            );
+            held(cx, "ctrl-v");
+            assert_eq!(
+                comments_state(cx),
+                comments_before,
+                "comments: held breaks-only paste {breaks:?} is a no-op"
+            );
+        }
+        // A real CRLF paste joins its lines with
+        // exactly one space at the collapsed caret —
+        // never the old double space.
+        cx.write_to_clipboard(ClipboardItem::new_string("a\r\nb".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().unwrap();
+            assert_eq!(panel.field.text, "stua bdio");
+            assert_eq!(panel.field.cursor, 6);
+            assert_eq!(panel.field.anchor, None);
+            assert_eq!(panel.field.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert!(!shell.doc.borrow().dirty());
+        });
+        // Over a selection, a breaks-only paste is the
+        // batch-121 empty paste: it deletes exactly
+        // the selection, once; its held repeat at the
+        // collapsed caret then changes nothing more.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("\r\n".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().unwrap();
+            assert_eq!(panel.field.text, "");
+            assert_eq!(panel.field.cursor, 0);
+            assert_eq!(panel.field.anchor, None);
+            assert_eq!(panel.field.edit_generation, 2);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        let comments_emptied = comments_state(cx);
+        held(cx, "ctrl-v");
+        assert_eq!(
+            comments_state(cx),
+            comments_emptied,
+            "comments: held breaks-only repeat pastes nothing more"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // Links: the text field painted, active, and
+        // visible, collapsed mid-field caret seeded.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("link-text-field").is_some(),
+            "link text field painted"
+        );
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            assert_eq!(panel.mode, LinksMode::Link);
+            panel.field = LinksField::Text;
+            panel.text.text = "studio".into();
+            panel.text.cursor = 3;
+            panel.text.anchor = None;
+            panel.text.edit_generation = 0;
+            assert!(panel.active_field_visible(), "link field visible");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let links_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let panel = shell.links_panel.as_ref().unwrap();
+                format!(
+                    "{:?}",
+                    (
+                        panel.mode,
+                        panel.field,
+                        panel.active_field_visible(),
+                        panel.text.text.clone(),
+                        panel.text.cursor,
+                        panel.text.anchor,
+                        panel.text.edit_generation,
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let links_before = links_state(cx);
+        // An empty first line before a lone CR pastes
+        // nothing, fresh and held — "foo" must not
+        // slip in behind it.
+        cx.write_to_clipboard(ClipboardItem::new_string("\rfoo".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(
+            links_state(cx),
+            links_before,
+            "links: fresh empty-first-line CR paste is a no-op"
+        );
+        held(cx, "ctrl-v");
+        assert_eq!(
+            links_state(cx),
+            links_before,
+            "links: held empty-first-line CR paste is a no-op"
+        );
+        // A real first line before a lone CR inserts
+        // exactly that line — never joined to the rest.
+        cx.write_to_clipboard(ClipboardItem::new_string("X\rfoo".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().unwrap();
+            assert_eq!(panel.text.text, "stuXdio");
+            assert_eq!(panel.text.cursor, 4);
+            assert_eq!(panel.text.anchor, None);
+            assert_eq!(panel.text.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert!(!shell.doc.borrow().dirty());
         });
     }
 
