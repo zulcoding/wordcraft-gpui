@@ -914,9 +914,8 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     );
     // The en-GB pick re-proofs the word, and its
     // suggestion list is that dictionary's own —
-    // the pick applied (and later refused outside,
-    // under the same standing language) is read
-    // fresh from the issue as it now stands.
+    // the pick applied is read fresh from the
+    // issue as it now stands.
     let issue = v
         .proofing_issue()
         .unwrap()
@@ -952,28 +951,33 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     let undo = v.can_undo();
     let redo = v.can_redo();
     let proofing = v.proofing_state();
-    // The inside picks stand on the paragraph mark
-    // the outside paragraph inherits its run format
-    // from, so the outside word reports the last
-    // inside pick (en-GB) — distinct from the
-    // en-AU pick refused below, so a refusal that
-    // landed would move this readback.
+    // The outside word carries no pick of its own
+    // and reports the document default (en-US),
+    // whatever the inside picks were — distinct
+    // from the en-GB pick refused below, so a
+    // refusal that landed would move this
+    // readback. Its suggestion is likewise read
+    // fresh under its own standing language, not
+    // borrowed from the inside word's en-GB list.
     assert_eq!(
         proofing.language.as_deref(),
-        Some("en-GB"),
-        "outside word reports the standing language"
+        Some("en-US"),
+        "outside word reports the document default"
     );
     assert!(!proofing.no_proof, "outside word is checked");
+    let issue = v.proofing_issue().unwrap().expect("outside quik flagged");
+    assert_eq!(issue.text, "quik");
+    let outside_suggestion = issue.suggestions[0].clone();
     let flagged = squiggles(&mut v);
     assert!(flagged >= 1, "outside quik flagged before the refusals");
     v.session.also_selected = vec![Pos::body(0, 0)];
     for act in 0..3 {
         let (command, result) = match act {
-            0 => ("review.language", v.set_proofing_language("en-AU")),
+            0 => ("review.language", v.set_proofing_language("en-GB")),
             1 => ("review.language", v.set_no_proof(true)),
             _ => (
                 "review.applySuggestion",
-                v.apply_suggestion("quik", &suggestion),
+                v.apply_suggestion("quik", &outside_suggestion),
             ),
         };
         let err = result.unwrap_err();
@@ -1050,10 +1054,10 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     // Once protection lifts, the refused suggestion
     // lands on that same outside word.
     v.session.doc.settings.protection = None;
-    v.apply_suggestion("quik", &suggestion).unwrap();
+    v.apply_suggestion("quik", &outside_suggestion).unwrap();
     assert_eq!(
         v.paragraph_text(),
-        format!("The {suggestion} hare."),
+        format!("The {outside_suggestion} hare."),
         "the refused suggestion lands outside once protection lifts"
     );
     assert_eq!(squiggles(&mut v), 0, "no flagged word remains");
