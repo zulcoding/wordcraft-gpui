@@ -6527,9 +6527,9 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
         .into_iter()
         .map(|(_, section)| section.clone())
         .collect();
-    assert_eq!(sections_now[0].margins.top, 72.0);
-    assert_eq!(sections_now[1].margins.top, 36.0);
-    assert_eq!(sections_now[1].margins.left, 54.0);
+    assert_eq!(sections_now[0].margin_top, sections_before[0].margin_top);
+    assert_eq!(sections_now[1].margin_top, 36.0);
+    assert_eq!(sections_now[1].margin_left, 54.0);
     assert!(v.apply_page_border_distance(12).unwrap());
 
     // A final section sharing the last
