@@ -881,7 +881,7 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     v.set_paragraph_selection_bytes(8, 8);
     let issue = v.proofing_issue().unwrap().expect("inside quik flagged");
     assert_eq!(issue.text, "quik");
-    let suggestion = issue.suggestions[0].clone();
+    let mut suggestion = issue.suggestions[0].clone();
     let mut content = v.content_revision();
     v.set_proofing_language("en-US").unwrap();
     assert!(v.content_revision() > content, "language pick lands inside");
@@ -912,6 +912,17 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
         !v.proofing_state().no_proof,
         "language pick clears do-not-check inside"
     );
+    // The en-GB pick re-proofs the word, and its
+    // suggestion list is that dictionary's own —
+    // the pick applied (and later refused outside,
+    // under the same standing language) is read
+    // fresh from the issue as it now stands.
+    let issue = v
+        .proofing_issue()
+        .unwrap()
+        .expect("inside quik still flagged");
+    assert_eq!(issue.text, "quik");
+    suggestion = issue.suggestions[0].clone();
     v.apply_suggestion("quik", &suggestion).unwrap();
     assert!(v.content_revision() > content, "suggestion lands inside");
     assert_eq!(
