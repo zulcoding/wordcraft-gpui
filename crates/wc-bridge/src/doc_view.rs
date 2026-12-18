@@ -10767,7 +10767,15 @@ impl DocumentView {
     /// mutation for a no-op. The rebuild covers every
     /// generated list, so a locked or unreachable one
     /// refuses and mutates nothing, even beside a
-    /// table that could update.
+    /// table that could update. The protected guard's
+    /// refusal is asked for at the standing selection
+    /// before the update runs (batch 71, the batch-68
+    /// class batch 70 named), so it also leaves the
+    /// AutoCorrect continuation at the caret standing
+    /// — the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused
+    /// update, and the Backspace after it still
+    /// restores `i`.
     pub fn update_figures(&mut self) -> Result<bool, String> {
         if let Some(blocker) = self.generated_list_blocker() {
             return Err(blocker);
@@ -10775,10 +10783,43 @@ impl DocumentView {
         if self.figures_state().labels.is_empty() {
             return Ok(false);
         }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 71): running
+        // and rolling back cleared the
+        // AutoCorrect continuation at the caret,
+        // which no snapshot covers.
+        if let Some(refusal) = self.refusal_at("references.updateFigures", self.session.sel.clone())
+        {
+            return Err(refusal);
+        }
+        // Snapshot before running: a refusal past
+        // the guard restores document, history,
+        // dirty flag, and the exact selection.
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2) stands beside it, stood
+        // back after the rollback, never before
+        // it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         if let Err(e) = self.run("references.updateFigures", serde_json::json!({})) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -10827,7 +10868,21 @@ impl DocumentView {
     /// page-range bookmark together refuse — the engine
     /// would silently drop the bookmark — as does a
     /// hidden or missing bookmark, and entry text the
-    /// engine would silently rewrite.
+    /// engine would silently rewrite. The protected
+    /// guard's refusal is asked for at the standing
+    /// selection before the mark runs (batch 71, the
+    /// batch-68 class batch 70 named), so it also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing — the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives a
+    /// refused mark, and the Backspace after it
+    /// still restores `i`. A Mark All match landing
+    /// inside a generated list rolls back whole
+    /// and publishes nothing: the bridge mutation
+    /// is finished only once the mark is accepted,
+    /// so the refusal leaves layout, content/paint
+    /// revisions, and save counters where they
+    /// stood (Dot PR #88 P2).
     pub fn mark_index_entry(&mut self, options: &IndexEntryOptions) -> Result<usize, String> {
         if self.session.sel.focus.story != StoryRef::Body
             || self.session.sel.anchor.story != StoryRef::Body
@@ -10905,19 +10960,73 @@ impl DocumentView {
                 search
             });
         }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 71): running
+        // and rolling back cleared the
+        // AutoCorrect continuation at the caret,
+        // which no snapshot covers.
+        if let Some(refusal) = self.refusal_at("references.markEntry", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let xe_inside_before = self.xe_in_generated_regions();
+        // Snapshot before running: a refusal past
+        // the guard (or a Mark All match landing
+        // inside a generated list) restores
+        // document, history, dirty flag, and the
+        // exact selection. View state the
+        // snapshot does not cover (Dot PR #84 P2)
+        // stands beside it, stood back after the
+        // rollback, never before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
-        match self.run("references.markEntry", params) {
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
+        // Run the engine transaction directly,
+        // not through `run`, and publish the
+        // bridge mutation only once the mark is
+        // accepted (Dot PR #88 P2): `run` calls
+        // `finish_mutation` on the engine's
+        // success, so a Mark All match inside a
+        // generated list — detected only after
+        // the run — rolled the document back
+        // over a bridge layout and content/paint
+        // revisions and save counters that had
+        // already advanced, and a selection
+        // saved before the refusal read stale
+        // on return. The preview record at this
+        // history position is noted before the
+        // run, as `run` notes it; an accepted
+        // mark then ends the navigated change
+        // and finishes the mutation exactly as
+        // `run` would.
+        self.note_merge_preview_history();
+        match self.session.run("references.markEntry", &params) {
             Ok(out) => {
                 if self.xe_in_generated_regions() > xe_inside_before {
                     self.session.restore(snapshot);
+                    self.session.also_selected = also_selected;
+                    self.session.member = member;
+                    self.session.column = column;
+                    self.session.column_mode = column_mode;
+                    self.session.goal_x = goal_x;
+                    self.session.hf_return = hf_return;
+                    self.session.last_command = last_command;
+                    self.session.recording = recording;
                     self.change_target = change_target;
                     return Err("mark an index entry outside a generated list's entries — \
                          a match inside them would be deleted with the old entries \
                          on the next update"
                         .into());
                 }
+                self.change_target = None;
+                self.finish_mutation();
                 Ok(out
                     .get("marked")
                     .and_then(|marked| marked.as_u64())
@@ -10925,8 +11034,16 @@ impl DocumentView {
             }
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
-                Err(e)
+                Err(e.to_string())
             }
         }
     }
@@ -11041,7 +11158,15 @@ impl DocumentView {
     /// unreachable one refuses and mutates nothing —
     /// the engine's own unreachable-index refusal,
     /// extended to the lists its rebuild would leave
-    /// stale beside the index.
+    /// stale beside the index. The protected guard's
+    /// refusal is asked for at the standing selection
+    /// before the update runs (batch 71, the batch-68
+    /// class batch 70 named), so it also leaves the
+    /// AutoCorrect continuation at the caret standing
+    /// — the lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives a refused
+    /// update, and the Backspace after it still
+    /// restores `i`.
     pub fn update_index(&mut self) -> Result<bool, String> {
         if let Some(blocker) = self.generated_list_blocker() {
             return Err(blocker);
@@ -11049,10 +11174,42 @@ impl DocumentView {
         if !self.index_state().present {
             return Ok(false);
         }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 71): running
+        // and rolling back cleared the
+        // AutoCorrect continuation at the caret,
+        // which no snapshot covers.
+        if let Some(refusal) = self.refusal_at("references.updateIndex", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        // Snapshot before running: a refusal past
+        // the guard restores document, history,
+        // dirty flag, and the exact selection.
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2) stands beside it, stood
+        // back after the rollback, never before
+        // it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         if let Err(e) = self.run("references.updateIndex", serde_json::json!({})) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -14761,19 +14918,67 @@ impl DocumentView {
     /// TOC cache in the paragraph before computing
     /// page numbers, so no in-place update could
     /// keep the other caches or the numbers honest
-    /// (see [`Self::preserve_shared_toc_text`]). Any
-    /// refusal restores everything exactly.
+    /// (see [`Self::preserve_shared_toc_text`]). The
+    /// protected guard's refusal is asked for at the
+    /// standing selection before shared text is
+    /// split or the update runs (batch 71, the
+    /// batch-68 class batch 70 named), so a refused
+    /// update splits nothing and also leaves the
+    /// AutoCorrect continuation at the caret
+    /// standing — the lowercase-`i` reversal behind
+    /// an auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`; the
+    /// guard's wording therefore precedes a
+    /// shared-text refusal. A refusal past the guard
+    /// restores document, history, dirty flag, and
+    /// the exact selection, so the split never
+    /// stands without the update it served.
     pub fn update_toc(&mut self) -> Result<bool, String> {
         if !self.has_toc() {
             return Ok(false);
         }
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 71): splitting
+        // shared text, running, and rolling back
+        // cleared the AutoCorrect continuation
+        // at the caret, which no snapshot
+        // covers. The split keeps the selection
+        // on the same text, so the guard judges
+        // the same position either way.
+        if let Some(refusal) = self.refusal_at("references.updateToc", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        // Snapshot before splitting: a refusal
+        // past the guard restores document,
+        // history, dirty flag, and the exact
+        // selection. View state the snapshot
+        // does not cover (Dot PR #84 P2) stands
+        // beside it, stood back after the
+        // rollback, never before it (batch 69).
         let snapshot = self.session.edit_snapshot();
         let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         let preserved = match self.preserve_shared_toc_text(Some("Update Table"), TocAction::Update)
         {
             Ok(preserved) => preserved,
             Err(e) => {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 return Err(e);
             }
@@ -14783,6 +14988,14 @@ impl DocumentView {
         }
         if let Err(e) = self.run("references.updateToc", serde_json::json!({})) {
             self.session.restore(snapshot);
+            self.session.also_selected = also_selected;
+            self.session.member = member;
+            self.session.column = column;
+            self.session.column_mode = column_mode;
+            self.session.goal_x = goal_x;
+            self.session.hf_return = hf_return;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -14810,22 +15023,74 @@ impl DocumentView {
     /// deletion can take it with the table, or the
     /// remove refuses where a split would orphan the
     /// title (see [`Self::preserve_shared_toc_text`]).
-    /// A refusal (protected document) likewise
-    /// restores document, history, and selection
-    /// exactly.
+    /// The protected guard's refusal is asked for at
+    /// the standing selection before shared text is
+    /// split or anything runs (batch 71, the
+    /// batch-68 class batch 70 named) — of
+    /// `references.removeToc` for the engine's own
+    /// table, of the `references.updateToc`
+    /// conversion an imported range runs first — so
+    /// a refused remove splits nothing and also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing: the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives it,
+    /// and the Backspace after it still restores
+    /// `i`; the guard's wording therefore precedes
+    /// a shared-text refusal. A refusal past the
+    /// guard restores document, history, dirty
+    /// flag, and the exact selection.
     pub fn remove_toc(&mut self) -> Result<bool, String> {
         if !self.has_toc() {
             return Ok(false);
         }
-        if self.has_engine_toc() {
+        let engine_toc = self.has_engine_toc();
+        // A refusal the guard would give at the
+        // standing selection is returned before
+        // anything commits (batch 71): splitting
+        // shared text, checkpointing, running,
+        // and rolling back cleared the
+        // AutoCorrect continuation at the caret,
+        // which no snapshot covers. The split
+        // keeps the selection on the same text,
+        // so the guard judges the same position
+        // either way.
+        let first_command = if engine_toc {
+            "references.removeToc"
+        } else {
+            "references.updateToc"
+        };
+        if let Some(refusal) = self.refusal_at(first_command, self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        // View state the snapshot does not cover
+        // (Dot PR #84 P2), stood back after any
+        // rollback below, never before it
+        // (batch 69).
+        let change_target = self.change_target.clone();
+        let also_selected = self.session.also_selected.clone();
+        let member = self.session.member.clone();
+        let column = self.session.column.clone();
+        let column_mode = self.session.column_mode;
+        let goal_x = self.session.goal_x;
+        let hf_return = self.session.hf_return.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
+        if engine_toc {
             let snapshot = self.session.edit_snapshot();
-            let change_target = self.change_target.clone();
             let preserved = match self
                 .preserve_shared_toc_text(Some("Remove Table of Contents"), TocAction::Remove)
             {
                 Ok(preserved) => preserved,
                 Err(e) => {
                     self.session.restore(snapshot);
+                    self.session.also_selected = also_selected;
+                    self.session.member = member;
+                    self.session.column = column;
+                    self.session.column_mode = column_mode;
+                    self.session.goal_x = goal_x;
+                    self.session.hf_return = hf_return;
+                    self.session.last_command = last_command;
+                    self.session.recording = recording;
                     self.change_target = change_target;
                     return Err(e);
                 }
@@ -14835,6 +15100,14 @@ impl DocumentView {
             }
             if let Err(e) = self.run("references.removeToc", serde_json::json!({})) {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
                 self.change_target = change_target;
                 return Err(e);
             }
@@ -14844,6 +15117,15 @@ impl DocumentView {
             self.session.checkpoint("Remove Table of Contents");
             if let Err(e) = self.preserve_shared_toc_text(None, TocAction::Remove) {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
+                self.change_target = change_target;
                 return Err(e);
             }
             // Convert, then remove, inside the checkpoint
@@ -14867,10 +15149,28 @@ impl DocumentView {
             });
             if let Err(e) = removed {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
+                self.change_target = change_target;
                 return Err(e);
             }
             if self.has_engine_toc() || self.imported_toc_ranges() >= ranges_before {
                 self.session.restore(snapshot);
+                self.session.also_selected = also_selected;
+                self.session.member = member;
+                self.session.column = column;
+                self.session.column_mode = column_mode;
+                self.session.goal_x = goal_x;
+                self.session.hf_return = hf_return;
+                self.session.last_command = last_command;
+                self.session.recording = recording;
+                self.change_target = change_target;
                 return Err(
                     "this imported table of contents could not be removed — update it first, then remove it"
                         .into(),

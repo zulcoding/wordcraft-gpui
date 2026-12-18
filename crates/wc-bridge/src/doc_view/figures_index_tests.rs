@@ -362,6 +362,168 @@ fn refused_toc_figures_index_keep_autocap_pronoun_continuation() {
 }
 
 #[test]
+fn refused_update_remove_mark_keep_autocap_pronoun_continuation() {
+    // Batch 71 (the batch-68 class, the
+    // update/remove/mark acts batch 70 named):
+    // the AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores
+    // the lowercase `i` the user typed — is
+    // engine-private state no snapshot covers.
+    // Running a protected table-of-contents
+    // update or remove, table-of-figures or
+    // index update, or index-entry mark into
+    // the guard and rolling back cleared it,
+    // so a refusal that changed nothing ate
+    // the reversal and the Backspace after it
+    // left `I` standing. The guard's refusal
+    // is now asked for at the standing
+    // selection before anything commits: no
+    // command runs, no shared text splits, no
+    // snapshot restores, and the reversal
+    // survives all five.
+    let mut v = view("Tail");
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(!v.insert_toc(3).unwrap(), "new table inserted");
+    v.insert_figures(&FiguresOptions::default()).unwrap();
+    // The insert leaves the caret in the table's
+    // entries; the index goes in the main text
+    // after them, never inside a generated list.
+    v.nav("caret.docEnd", false).unwrap();
+    assert!(
+        !v.insert_index(&IndexOptions::default()).unwrap(),
+        "new index inserted"
+    );
+    assert!(v.has_toc(), "table of contents stands");
+    assert_eq!(v.figures_state().labels, ["Figure"]);
+    assert!(v.index_state().present, "index stands");
+    v.nav("caret.docStart", false).unwrap();
+    // Typed as the keyboard types it, letter
+    // then space: the space is the trigger
+    // AutoCorrect answers.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.update_toc().unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    let err = v.remove_toc().unwrap_err();
+    assert!(
+        err.contains("references.removeToc") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.update_figures().unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    let err = v.update_index().unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    let err = v
+        .mark_index_entry(&IndexEntryOptions {
+            entry: "Tail".to_string(),
+            ..IndexEntryOptions::default()
+        })
+        .unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert!(v.has_toc(), "the table of contents still stands");
+    assert_eq!(
+        v.figures_state().labels,
+        ["Figure"],
+        "the table of figures still stands"
+    );
+    assert!(v.index_state().present, "the index still stands");
+    assert_eq!(v.index_state().marked, 0, "no entry was marked");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space
+    // after `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused acts"
+    );
+
+    // An imported TOC range removes by
+    // conversion first, so its remove (and its
+    // update) ask the guard of the conversion
+    // command, before the checkpoint and the
+    // shared-text split: the refusal names
+    // that command and the reversal survives.
+    let mut doc = Document::from_text("Tail\nOld entry\t9\nAlpha");
+    {
+        let entry = doc.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+        let n = entry.len();
+        entry
+            .insert_object(n, InlineObject::FieldEnd, &CharProps::default())
+            .unwrap();
+        entry
+            .insert_object(
+                0,
+                InlineObject::FieldStart {
+                    instr: "TOC \\o \"1-3\" \\h".into(),
+                    locked: false,
+                    dirty: false,
+                },
+                &CharProps::default(),
+            )
+            .unwrap();
+    }
+    let mut v = DocumentView::from_session(Session::new(doc), "b71".into());
+    v.nav("caret.docStart", false).unwrap();
+    assert!(v.has_toc(), "imported range counts as a table");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(v.paragraph_text(), "I Tail");
+    let text = body_text(&v);
+    let content = v.content_revision();
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.update_toc().unwrap_err();
+    assert!(
+        err.contains("references.updateToc") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.remove_toc().unwrap_err();
+    assert!(
+        err.contains("references.updateToc") && err.contains("protected"),
+        "the imported remove names its conversion: {err}"
+    );
+    assert!(v.has_toc(), "the imported range still stands");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    v.session.doc.settings.protection = None;
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the reversal survives the refused imported acts"
+    );
+}
+
+#[test]
 fn index_mark_insert_update_and_honesty() {
     // Mark a selection with a subentry and bold page
     // number; the text is kept and the mark counted.
@@ -988,8 +1150,21 @@ fn generated_list_blockers_and_wrapped_ranges() {
     assert_eq!(v.save_selection(), selection);
     // Mark All from outside: the match inside the
     // range entries would be deleted on update, so
-    // the whole mark rolls back.
+    // the whole mark rolls back — and publishes
+    // nothing (Dot PR #88 P2): the bridge mutation
+    // finishes only once a mark is accepted, so
+    // layout/scene, content/paint revisions, and
+    // save counters stand where they stood and a
+    // selection saved before the refusal still
+    // restores after it.
     v.nav("caret.docEnd", false).unwrap();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let undo = v.can_undo();
+    let dirty = v.dirty();
+    let saved = v.save_selection();
+    let scene = v.scene(0).expect("first page scene");
     let err = v
         .mark_index_entry(&IndexEntryOptions {
             entry: "kiln".to_string(),
@@ -1000,6 +1175,31 @@ fn generated_list_blockers_and_wrapped_ranges() {
     assert!(err.contains("outside a generated list"), "why: {err}");
     assert_eq!(v.index_state().marked, 0, "mark all rolled back");
     assert_eq!(body_text(&v), before);
+    assert_eq!(
+        v.content_revision(),
+        content,
+        "refused mark all bumps no content revision"
+    );
+    assert_eq!(
+        v.paint_generation(),
+        paint,
+        "refused mark all bumps no paint generation"
+    );
+    assert_eq!(
+        v.edits_since_save(),
+        edits,
+        "refused mark all counts no edit since save"
+    );
+    assert_eq!(v.can_undo(), undo, "refused mark all keeps undo");
+    assert_eq!(v.dirty(), dirty, "refused mark all keeps dirty");
+    assert!(
+        std::sync::Arc::ptr_eq(&scene, &v.scene(0).expect("first page scene")),
+        "refused mark all leaves the cached scene standing"
+    );
+    assert!(
+        v.restore_selection(&saved),
+        "a selection saved before the refusal still restores"
+    );
     // Outside the entries the insert works and the
     // range converts on the shared rebuild.
     v.nav("caret.docStart", false).unwrap();

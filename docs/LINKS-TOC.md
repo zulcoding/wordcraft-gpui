@@ -122,10 +122,19 @@ are the engine's.
   update/replace), the action refuses and the status
   says to move the text out of the paragraph first;
   a remove still preserves those carrier shapes, the
-  break staying after the kept text. A refusal
-  (protected document included) restores text,
-  selection, history, and redo exactly, so the split
-  never stands without the action it served.
+  break staying after the kept text. A protected
+  refusal of update or remove is asked for at the
+  standing selection before shared text is split or
+  anything runs (batch 71) — of the remove command
+  for the engine's own table, of the conversion an
+  imported range runs first — so it splits nothing
+  and the AutoCorrect continuation at the caret
+  survives it as above, pinned by the same Backspace
+  reversal; the guard's wording therefore precedes
+  a shared-text refusal. A refusal past the guard
+  restores text, selection, history, and redo, so
+  the split never stands without the action it
+  served.
   A locked range field is not claimed. Whether a
   `TOC` field is a table of contents at all is the
   engine's own `FieldCode` parse, never a bridge
