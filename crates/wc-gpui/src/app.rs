@@ -16455,8 +16455,20 @@ impl Shell {
             let panel_key = if cmd_mod {
                 matches!(
                     ks.key.as_str(),
-                    "a" | "c" | "x" | "v" | "k" | "p" | "f5" | "f9" | "s" | "z" | "y"
-                        | "backspace" | "delete" | "left" | "right"
+                    "a" | "c"
+                        | "x"
+                        | "v"
+                        | "k"
+                        | "p"
+                        | "f5"
+                        | "f9"
+                        | "s"
+                        | "z"
+                        | "y"
+                        | "backspace"
+                        | "delete"
+                        | "left"
+                        | "right"
                 )
             } else {
                 ordinary_key_text(
