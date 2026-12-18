@@ -803,10 +803,17 @@ stands at the click.
   cannot be carried through the
   page setups and handing the props
   back unanchored would leak them
-  to a click elsewhere (both
-  branches pinned: immediate
-  replacement bold, click elsewhere
-  regular); the
+  to a click elsewhere (every
+  branch pinned on its own fixture:
+  immediate replacement bold, and
+  regular after an actual single
+  click at scene coordinates and
+  after a direct paragraph-selection
+  assignment, each isolated with no
+  navigation command first that
+  could clear the pending formatting
+  itself — batch 65, Dot PR #81 P3);
+  the
   autocapitalised-pronoun state is
   the engine's alone and does not
   survive the act.
