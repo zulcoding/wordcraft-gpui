@@ -883,12 +883,12 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     assert_eq!(issue.text, "quik");
     let suggestion = issue.suggestions[0].clone();
     let mut content = v.content_revision();
-    v.set_proofing_language("en-GB").unwrap();
+    v.set_proofing_language("en-US").unwrap();
     assert!(v.content_revision() > content, "language pick lands inside");
     content = v.content_revision();
     assert_eq!(
         v.proofing_state().language.as_deref(),
-        Some("en-GB"),
+        Some("en-US"),
         "inside word carries the picked language"
     );
     assert!(!v.proofing_state().no_proof);
@@ -898,16 +898,16 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     assert!(v.proofing_state().no_proof, "inside word not checked");
     assert_eq!(
         v.proofing_state().language.as_deref(),
-        Some("en-GB"),
+        Some("en-US"),
         "do-not-check leaves the language standing"
     );
-    v.set_proofing_language("en-US").unwrap();
+    v.set_proofing_language("en-GB").unwrap();
     assert!(
         v.content_revision() > content,
         "second language pick lands inside"
     );
     content = v.content_revision();
-    assert_eq!(v.proofing_state().language.as_deref(), Some("en-US"));
+    assert_eq!(v.proofing_state().language.as_deref(), Some("en-GB"));
     assert!(
         !v.proofing_state().no_proof,
         "language pick clears do-not-check inside"
@@ -941,14 +941,24 @@ fn proofing_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     let undo = v.can_undo();
     let redo = v.can_redo();
     let proofing = v.proofing_state();
-    assert_eq!(proofing.language, None, "outside word carries no language");
+    // The inside picks stand on the paragraph mark
+    // the outside paragraph inherits its run format
+    // from, so the outside word reports the last
+    // inside pick (en-GB) — distinct from the
+    // en-AU pick refused below, so a refusal that
+    // landed would move this readback.
+    assert_eq!(
+        proofing.language.as_deref(),
+        Some("en-GB"),
+        "outside word reports the standing language"
+    );
     assert!(!proofing.no_proof, "outside word is checked");
     let flagged = squiggles(&mut v);
     assert!(flagged >= 1, "outside quik flagged before the refusals");
     v.session.also_selected = vec![Pos::body(0, 0)];
     for act in 0..3 {
         let (command, result) = match act {
-            0 => ("review.language", v.set_proofing_language("en-GB")),
+            0 => ("review.language", v.set_proofing_language("en-AU")),
             1 => ("review.language", v.set_no_proof(true)),
             _ => (
                 "review.applySuggestion",
