@@ -40251,7 +40251,7 @@ mod tests {
                 (String::new(), 0, None, 3),
                 "{name}: ctrl-delete deletes the word after"
             );
-        };
+        }
 
         // Find query field (click canvas first, as
         // batch 125 learned Ctrl+F needs focus).
