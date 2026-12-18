@@ -6601,6 +6601,36 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     v.session.doc.settings.protection = None;
     v.redo().unwrap();
     assert_eq!(v.themes().unwrap().page_color, Some(0xE2_EFDA));
+
+    // Formatting Backspace carried at
+    // the caret survives the act (Dot
+    // PR #81 P2): backspace a bold
+    // character at a nonzero offset on
+    // this two-section document, move
+    // the whole-document distance
+    // without moving the caret, type
+    // the replacement — it carries the
+    // deleted character's bold, not
+    // the regular formatting around it.
+    v.session.also_selected.clear();
+    v.nav("caret.docEnd", false).unwrap();
+    v.toggle_bold().unwrap();
+    v.insert_text("B").unwrap();
+    v.backspace().unwrap();
+    assert!(
+        v.session
+            .waiting()
+            .is_some_and(|props| props.bold == Some(true)),
+        "bold waits at the caret Backspace left"
+    );
+    assert!(v.apply_page_border_distance(18).unwrap());
+    assert_eq!(whole_box(&mut v).space, 18.0);
+    v.insert_text("R").unwrap();
+    v.nav("caret.left", true).unwrap();
+    assert!(
+        v.format_state().bold,
+        "the replacement carries the deleted character's bold"
+    );
 }
 
 #[test]

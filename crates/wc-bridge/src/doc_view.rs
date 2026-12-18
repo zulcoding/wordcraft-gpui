@@ -18732,6 +18732,42 @@ impl DocumentView {
         let member = self.session.member.clone();
         let last_command = self.session.last_command.clone();
         let recording = self.session.recording.clone();
+        // Caret-anchored typing state,
+        // audited together (Dot PR #81
+        // P2): formatting waiting at the
+        // caret the act found — Backspace
+        // carries the deleted character's
+        // formatting anchored there, and
+        // the engine drops it when a
+        // command runs at the synthetic
+        // section-start carets — stands
+        // back after the dispatches, so
+        // the replacement typed next
+        // carries it. Only formatting
+        // that applies at the found caret
+        // is kept; the anchor itself is
+        // the engine's own and cannot be
+        // handed back, so the kept
+        // formatting stands as ordinary
+        // waiting formatting at the
+        // restored caret. The rest of
+        // the audit: an equation session
+        // stands (a page setup is no
+        // typing/caret/paste command), a
+        // widened selection stands (the
+        // re-seats assign directly and
+        // the found selection returns),
+        // a review target is forgotten
+        // as any mutating edit forgets
+        // it, and the autocapitalised-
+        // pronoun state is the engine's
+        // alone, dropped at the
+        // synthetic caret — a stated
+        // limit. Rollback exits need
+        // none of this: the snapshot
+        // restores pending and anchor
+        // exact.
+        let pending = self.session.waiting().cloned();
         self.note_merge_preview_history();
         // Checkpointed before the caret
         // re-seats, so the one undo step
@@ -18790,6 +18826,7 @@ impl DocumentView {
         // keeps the command it found.
         self.session.last_command = last_command.clone();
         self.session.recording = recording.clone();
+        self.session.pending = pending;
         if snapshot.doc().same_content(&self.session.doc) {
             // Nothing stood differently: the
             // checkpoint above must not stand
