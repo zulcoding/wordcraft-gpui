@@ -168,8 +168,8 @@ limits, no daily-driver claim.
   paste stand exact (batch 124). The same policy
   covers every panel (batch 125): a find paste joins
   lines with one space instead of fusing the words,
-  and page-setup/picture fields keep the first line
-  only, so a numeric paste never fuses its lines
+  and page-setup/picture-width fields keep the
+  first line only, so a numeric paste never fuses
   into a different value. A real find paste re-runs
   the search too (batch 126): pasting into a matched
   query until it is absent clears the results,
@@ -184,7 +184,9 @@ limits, no daily-driver claim.
   range, AutoCorrect Replace — a single token)
   keep the first line only — the reused Text field
   is classified by mode, so display text joins
-  and the page range does not.
+  and the page range does not. Picture alt text
+  joins the same way (batch 129); the picture
+  width beside it keeps its first line only.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and

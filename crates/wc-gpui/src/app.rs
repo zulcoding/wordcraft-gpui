@@ -8300,10 +8300,21 @@ impl Shell {
                         .and_then(|item| item.text().map(|t| t.to_string()))
                         && let Some(panel) = &mut self.picture_panel
                     {
-                        // Batch 125: first line only — joining
-                        // lines would silently change the
-                        // value ("1\n2" landing as "12").
-                        panel.active_field().insert(first_line_paste_text(&text));
+                        // Batch 125: the width keeps its
+                        // first line only — joining lines
+                        // would silently change the value
+                        // ("1\n2" landing as "12"). Batch
+                        // 129: alt text is prose (the
+                        // bridge takes up to 10,000
+                        // characters), so its paste joins
+                        // lines like every other prose
+                        // field instead of dropping them.
+                        if panel.field == PictureField::Alt {
+                            let joined = single_line_paste_text(&text);
+                            panel.active_field().insert(&joined);
+                        } else {
+                            panel.active_field().insert(first_line_paste_text(&text));
+                        }
                     }
                 }
                 _ => {}
@@ -39266,7 +39277,7 @@ mod tests {
     /// share the batch-123 line-break policy. Find is
     /// prose: a pasted break joins with one space —
     /// stripping it fused "foo\nbar" into the query
-    /// "foobar". Page setup and picture are
+    /// "foobar". Page setup and picture width are
     /// single-value fields like links: first line
     /// only — joining fused a numeric "1\n2" into
     /// "12", silently changing the value, and an
@@ -39481,7 +39492,8 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
 
-        // Picture alt: first line only likewise.
+        // Picture width: first line only likewise
+        // (alt text is prose and joins, batch 129).
         let image = fixture_image_path().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
@@ -39491,14 +39503,16 @@ mod tests {
         });
         cx.run_until_parked();
         click(cx, "toolbar-Picture");
-        click(cx, "picture-alt-field");
+        click(cx, "picture-width-field");
         view.update(cx, |shell, cx| {
-            seed(&mut shell.picture_panel.as_mut().unwrap().alt, "cat", 3);
+            let panel = shell.picture_panel.as_mut().unwrap();
+            panel.field = PictureField::Width;
+            seed(&mut panel.width, "2", 1);
             cx.notify();
         });
         cx.run_until_parked();
         let picture_before = view.read_with(cx, |shell, _| {
-            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            let field = &shell.picture_panel.as_ref().unwrap().width;
             (
                 field.text.clone(),
                 field.cursor,
@@ -39506,12 +39520,12 @@ mod tests {
                 field.edit_generation,
             )
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("\ndog".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string("\n9".into()));
         cx.simulate_keystrokes("ctrl-v");
         cx.run_until_parked();
         held(cx, "ctrl-v");
         view.read_with(cx, |shell, _| {
-            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            let field = &shell.picture_panel.as_ref().unwrap().width;
             assert_eq!(
                 (
                     field.text.clone(),
@@ -39523,13 +39537,13 @@ mod tests {
                 "picture: empty-first-line paste no-op fresh and held"
             );
         });
-        cx.write_to_clipboard(ClipboardItem::new_string("s\ndog".into()));
+        cx.write_to_clipboard(ClipboardItem::new_string("5\n9".into()));
         cx.simulate_keystrokes("ctrl-v");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            let field = &shell.picture_panel.as_ref().unwrap().alt;
-            assert_eq!(field.text, "cats", "picture: first line only");
-            assert_eq!(field.cursor, 4);
+            let field = &shell.picture_panel.as_ref().unwrap().width;
+            assert_eq!(field.text, "25", "picture width: first line only");
+            assert_eq!(field.cursor, 2);
             assert_eq!(field.edit_generation, 1);
         });
     }
@@ -39854,6 +39868,137 @@ mod tests {
             assert_eq!(panel.address.edit_generation, 1);
             assert_eq!(panel.name.edit_generation, 1);
             assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+    }
+
+    /// Batch 129: picture alt text is prose, but
+    /// its paste kept the first line only (batch
+    /// 125 grouped it with the numeric width), so
+    /// a two-line description silently lost its
+    /// second line. Alt joins lines with one
+    /// space per break and a breaks-only paste is
+    /// the batch-121 no-op fresh and held; the
+    /// width beside it still keeps its first line
+    /// only, and Enter saves the joined alt text
+    /// exactly.
+    #[gpui::test]
+    fn gpui_dispatch_picture_alt_paste_joins_lines(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        click(cx, "picture-alt-field");
+        view.update(cx, |shell, cx| {
+            let panel = shell.picture_panel.as_mut().unwrap();
+            assert_eq!(panel.field, PictureField::Alt);
+            panel.alt.text = "teal".into();
+            panel.alt.cursor = 4;
+            panel.alt.anchor = None;
+            panel.alt.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let alt_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let field = &shell.picture_panel.as_ref().unwrap().alt;
+                format!(
+                    "{:?}",
+                    (
+                        field.text.clone(),
+                        field.cursor,
+                        field.anchor,
+                        field.edit_generation,
+                        shell.doc.borrow().content_revision(),
+                        shell.status.clone(),
+                    )
+                )
+            })
+        };
+        let before = alt_state(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("\r\n".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(alt_state(cx), before, "alt: breaks-only fresh no-op");
+        held(cx, "ctrl-v");
+        assert_eq!(alt_state(cx), before, "alt: breaks-only held no-op");
+        cx.write_to_clipboard(ClipboardItem::new_string(" to\r\norange".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.picture_panel.as_ref().unwrap().alt;
+            assert_eq!(
+                field.text, "teal to orange",
+                "alt: lines joined, none dropped"
+            );
+            assert_eq!(field.cursor, 14);
+            assert_eq!(field.edit_generation, 1);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        // Enter saves the joined description exactly.
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell
+                    .doc
+                    .borrow()
+                    .picture_state()
+                    .expect("picture targeted")
+                    .alt,
+                "teal to orange",
+                "Enter saves the joined alt text"
+            );
+        });
+
+        // The width beside it is a single value:
+        // first line only, never fused.
+        view.update(cx, |shell, cx| {
+            let panel = shell.picture_panel.as_mut().unwrap();
+            panel.field = PictureField::Width;
+            panel.width.text = "1".into();
+            panel.width.cursor = 1;
+            panel.width.anchor = None;
+            panel.width.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.write_to_clipboard(ClipboardItem::new_string("2\n9".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let field = &shell.picture_panel.as_ref().unwrap().width;
+            assert_eq!(field.text, "12", "width: first line only");
+            assert_eq!(field.edit_generation, 1);
         });
     }
 
