@@ -17002,11 +17002,20 @@ impl DocumentView {
             _ => return None,
         };
         // The flagged range (batch 91) is part of the
-        // issue, not decoration: a reply without a sane
-        // one — missing, unparseable, reversed, or
-        // spanning paragraphs the flagged text cannot
-        // span — is no issue at all, never an issue with
-        // a guessed range dressed up as the engine's.
+        // issue, not decoration, and the check on it is
+        // shape, order, and same-paragraph only (batch
+        // 92): both endpoints must decode as a `Pos`
+        // exactly as sent — a present-but-unparseable
+        // endpoint is refused, never replaced with a
+        // guessed default — the start must not sit
+        // after the end, and both must name one
+        // paragraph (same story, same path: identical
+        // path and offsets in a different story are a
+        // different paragraph). Anything else is no
+        // issue at all, never an issue with a guessed
+        // range dressed up as the engine's. The range
+        // is not checked against the document here; it
+        // is the engine's own report, carried exact.
         let start: Pos = serde_json::from_value(out.get("start")?.clone()).ok()?;
         let end: Pos = serde_json::from_value(out.get("end")?.clone()).ok()?;
         if start.story != end.story || start.path != end.path || start.off > end.off {
