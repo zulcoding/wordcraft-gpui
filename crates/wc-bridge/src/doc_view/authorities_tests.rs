@@ -251,6 +251,100 @@ fn mark_insert_update_and_honesty() {
 }
 
 #[test]
+fn refused_authorities_keep_autocap_pronoun_continuation() {
+    // Batch 72 (the batch-68 class, the
+    // authorities acts batch 71 named): the
+    // AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores
+    // the lowercase `i` the user typed — is
+    // engine-private state no snapshot covers.
+    // Running a protected citation mark, table
+    // insert, or table update into the guard and
+    // rolling back cleared it (the insert and
+    // update also checkpointed and probed the
+    // selection first), so a refusal that
+    // changed nothing ate the reversal and the
+    // Backspace after it left `I` standing. The
+    // guard's refusal is now asked for at the
+    // selection each act would run from before
+    // anything commits: no command runs, no
+    // checkpoint or probe stands, no snapshot
+    // restores, and the reversal survives all
+    // three.
+    let mut v = view("Tail");
+    v.nav("caret.docEnd", false).unwrap();
+    assert_eq!(v.insert_authorities().unwrap(), 0, "new table inserted");
+    assert_eq!(v.authorities_state().present, 1, "table stands");
+    v.nav("caret.docStart", false).unwrap();
+    // Typed as the keyboard types it, letter
+    // then space: the space is the trigger
+    // AutoCorrect answers.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.mark_authority_citation("Doe v. Roe").unwrap_err();
+    assert!(
+        err.contains("references.markCitation") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_authorities().unwrap_err();
+    assert!(
+        err.contains("references.tableOfAuthorities") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.update_authorities().unwrap_err();
+    assert!(
+        err.contains("references.updateAuthorities") && err.contains("protected"),
+        "{err}"
+    );
+    assert_eq!(v.authorities_state().present, 1, "the table still stands");
+    assert_eq!(v.authorities_state().marked, 0, "no citation was marked");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space
+    // after `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused authorities acts"
+    );
+}
+
+#[test]
 fn blockers_wrapped_ranges_and_imported_marks() {
     // An imported table held as a range field converts
     // and rebuilds on update, keeping the text after
