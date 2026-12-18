@@ -9448,7 +9448,17 @@ impl DocumentView {
     /// Only an empty text means "keep the selection /
     /// use the address"; a spaces-only text is literal
     /// display text. A bad address or display text is
-    /// refused before any command runs.
+    /// refused before any command runs. The guard's
+    /// refusal is asked for at the standing selection
+    /// before the command runs (batch 76, the batch-68
+    /// class): a failed run clears the AutoCorrect
+    /// continuation at the caret, which no snapshot
+    /// covers, so a protected link also leaves the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` standing, and the
+    /// Backspace after it still restores `i`. A
+    /// refusal past the guard still fails in the run,
+    /// and the engine clears the continuation there.
     pub fn insert_link(
         &mut self,
         destination: &LinkDestination,
@@ -9499,6 +9509,12 @@ impl DocumentView {
         if let Some(text) = text {
             params["text"] = serde_json::json!(text);
         }
+        // Validation and the exact no-op above still
+        // refuse/return first; the guard's refusal is
+        // asked for before the command runs (batch 76).
+        if let Some(refusal) = self.refusal_at("insert.link", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         let out = self.run("insert.link", params)?;
         Ok(out
             .get("warning")
@@ -9513,9 +9529,20 @@ impl DocumentView {
     /// nothing — no checkpoint, redo kept. At a
     /// collapsed caret the engine's word targeting
     /// applies, as with the other format commands.
+    /// The guard's refusal is asked for at the
+    /// standing selection before the command runs
+    /// (batch 76, the batch-68 class), so a protected
+    /// removal also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`.
     pub fn remove_link(&mut self) -> Result<bool, String> {
         if self.link_state() == LinkState::None {
             return Ok(false);
+        }
+        if let Some(refusal) = self.refusal_at("insert.removeLink", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run("insert.removeLink", serde_json::json!({}))?;
         Ok(true)
@@ -9569,7 +9596,14 @@ impl DocumentView {
     /// and Go To are body-anchored — a header bookmark
     /// would be created where nothing could list or
     /// jump to it. An invalid name is the engine's
-    /// refusal, unchanged.
+    /// refusal, unchanged. The guard's refusal is
+    /// asked for at the standing selection before the
+    /// command runs (batch 76, the batch-68 class),
+    /// so a protected add also leaves the AutoCorrect
+    /// continuation at the caret standing — the
+    /// lowercase-`i` reversal behind an
+    /// auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`.
     pub fn add_bookmark(&mut self, name: &str) -> Result<bool, String> {
         let name = name.trim();
         if name.starts_with('_') {
@@ -9588,6 +9622,9 @@ impl DocumentView {
             return Ok(false);
         }
         let backward = self.session.sel.anchor > self.session.sel.focus;
+        if let Some(refusal) = self.refusal_at("insert.bookmark", self.session.sel.clone()) {
+            return Err(refusal);
+        }
         self.run("insert.bookmark", serde_json::json!({ "name": name }))?;
         // The marks land inside the selection's offsets,
         // so the raw selection would cover only part of
@@ -9615,13 +9652,28 @@ impl DocumentView {
     /// (engine `insert.deleteBookmark`, batch 23).
     /// Hidden bookmarks are refused (see
     /// [`Self::add_bookmark`]); a name that does not
-    /// exist is the engine's refusal.
+    /// exist is the engine's refusal. The guard's
+    /// refusal is asked for at the standing selection
+    /// before the command runs (batch 76, the
+    /// batch-68 class), so a protected delete also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing — the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives it,
+    /// and the Backspace after it still restores `i`.
+    /// A refusal past the guard (an editable-region
+    /// caret whose delete rewrites protected marks
+    /// elsewhere, a name that does not exist) still
+    /// fails in the run, and the engine clears the
+    /// continuation there.
     pub fn delete_bookmark(&mut self, name: &str) -> Result<(), String> {
         let name = name.trim();
         if name.starts_with('_') {
             return Err("hidden bookmarks (table of contents, cross-references) \
                  cannot be deleted here"
                 .into());
+        }
+        if let Some(refusal) = self.refusal_at("insert.deleteBookmark", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run("insert.deleteBookmark", serde_json::json!({ "name": name }))?;
         Ok(())
@@ -9681,7 +9733,14 @@ impl DocumentView {
     /// 40 label characters, quotes/backslashes/control
     /// characters it strips, an empty label it replaces
     /// with Figure) is refused here instead, so what
-    /// the panel showed is what lands.
+    /// the panel showed is what lands. The guard's
+    /// refusal is asked for at the standing selection
+    /// before the command runs (batch 76, the
+    /// batch-68 class), so a protected caption also
+    /// leaves the AutoCorrect continuation at the
+    /// caret standing — the lowercase-`i` reversal
+    /// behind an auto-capitalised `I ` survives it,
+    /// and the Backspace after it still restores `i`.
     pub fn insert_caption(&mut self, options: &CaptionOptions) -> Result<String, String> {
         if self.session.sel.focus.story != StoryRef::Body
             || self.session.sel.anchor.story != StoryRef::Body
@@ -9726,6 +9785,9 @@ impl DocumentView {
         if let Some(chapter) = options.chapter {
             params["chapter"] = serde_json::json!(chapter);
             params["separator"] = serde_json::json!(options.separator);
+        }
+        if let Some(refusal) = self.refusal_at("references.caption", self.session.sel.clone()) {
+            return Err(refusal);
         }
         self.run("references.caption", params)?;
         Ok(self.paragraph_text())
@@ -9788,7 +9850,15 @@ impl DocumentView {
     /// deletion would change which entry the engine's
     /// second target lookup finds (see
     /// `selection_deletion_shifts_target`). Every
-    /// refusal mutates nothing.
+    /// refusal mutates nothing. The guard's refusal
+    /// is asked for at the standing selection before
+    /// the command runs (batch 76, the batch-68
+    /// class), after the target refusals above, so a
+    /// protected cross-reference also leaves the
+    /// AutoCorrect continuation at the caret
+    /// standing — the lowercase-`i` reversal behind
+    /// an auto-capitalised `I ` survives it, and the
+    /// Backspace after it still restores `i`.
     pub fn insert_cross_reference(
         &mut self,
         kind: &CrossRefKind,
@@ -9880,6 +9950,9 @@ impl DocumentView {
                  insert the cross-reference",
                 kind.label().to_lowercase()
             ));
+        }
+        if let Some(refusal) = self.refusal_at("insert.crossReference", self.session.sel.clone()) {
+            return Err(refusal);
         }
         let out = self.run(
             "insert.crossReference",

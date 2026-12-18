@@ -122,7 +122,15 @@ and `.docx` round-trip are the engine's.
   the `PAGEREF` on the final page in one click. A
   protected document refuses caption,
   cross-reference, and field update alike, mutating
-  nothing.
+  nothing. A protected caption or cross-reference
+  asks for the guard's refusal at the standing
+  selection before anything runs (batch 76), so it
+  also leaves the AutoCorrect continuation at the
+  caret standing — the lowercase-`i` reversal
+  behind an auto-capitalised `I ` survives it,
+  pinned by the Backspace after it restoring `i`;
+  a refusal past the guard still fails in the run,
+  and the engine clears the continuation there.
 - **Screenshot fixture**: `WC_SHOT=1
   WC_DEMO_BATCH24=1` scripts two Figure captions in
   the sample and a label-and-number cross-reference

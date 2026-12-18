@@ -46,7 +46,13 @@ are the engine's.
   spaces-only field is literal display text). Bad
   addresses (empty, spaces, over 4096 bytes) and
   multi-line display text refuse before any command
-  runs.
+  runs. A protected link insert or removal asks for
+  the guard's refusal at the standing selection
+  before anything runs (batch 76), so it also leaves
+  the AutoCorrect continuation at the caret standing
+  — the lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives it, pinned by the
+  Backspace after it restoring `i`.
 - **Bookmark panel** (toolbar Bookmark, Ctrl+Shift+F5 —
   Word's shortcut): name field and Add bookmark
   (Enter) over the selection, one row per visible body
@@ -65,7 +71,15 @@ are the engine's.
   bookmark list and Go To are body-anchored — a header
   bookmark would be created where nothing could list
   or jump to it. Invalid names are the engine's
-  refusal, unchanged.
+  refusal, unchanged. A protected bookmark add or
+  delete asks for the guard's refusal at the
+  standing selection before anything runs (batch
+  76), so it also leaves the AutoCorrect
+  continuation at the caret standing, as above; a
+  refusal past the guard (an editable-region caret
+  whose delete rewrites protected marks elsewhere)
+  still fails in the run, and the engine clears the
+  continuation there.
 - **TOC panel** (toolbar TOC): heading-level choice
   (1–1 to 1–4, default 1–3), Insert TOC at the caret
   or Replace TOC where the existing table stands,

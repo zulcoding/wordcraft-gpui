@@ -2048,3 +2048,123 @@ fn toc_insert_update_remove_and_honesty() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn refused_link_bookmark_acts_keep_autocap_pronoun_continuation() {
+    // Batch 76 (the batch-68 class, the direct-run
+    // acts): the AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores the
+    // lowercase `i` the user typed — is engine-private
+    // state a failed command run clears. Running a
+    // protected link insert, link removal, bookmark
+    // add, or bookmark delete into the guard cleared
+    // it, so a refusal that changed nothing ate the
+    // reversal and the Backspace after it left `I`
+    // standing. The guard's refusal is now asked for
+    // at the standing selection before any command
+    // runs, so no command runs and the reversal
+    // survives all four.
+    let mut v = view("Go Tail");
+    v.set_paragraph_selection_bytes(0, 7);
+    assert!(v.add_bookmark("TailMark").unwrap());
+    // The marks land inside the offsets: the text
+    // stands at bytes 3..10, the selection back on it.
+    v.set_paragraph_selection_bytes(3, 10);
+    assert_eq!(
+        v.insert_link(&url("https://example.com"), None).unwrap(),
+        None
+    );
+    // Typed as the keyboard types it, letter then
+    // space, inside the linked text: the caret the
+    // space leaves stands on the link, so the removal
+    // below is judged there.
+    v.set_paragraph_selection_bytes(6, 6);
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert!(
+        body_text(&v).contains("Go I Tail"),
+        "AutoCorrect capitalised the pronoun: {:?}",
+        body_text(&v)
+    );
+    assert_eq!(
+        v.link_state(),
+        LinkState::One("https://example.com".into()),
+        "the caret stands on the standing link"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v
+        .insert_link(&url("https://example.org"), None)
+        .unwrap_err();
+    assert!(
+        err.contains("insert.link") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.remove_link().unwrap_err();
+    assert!(
+        err.contains("insert.removeLink") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.add_bookmark("NewMark").unwrap_err();
+    assert!(
+        err.contains("insert.bookmark") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.delete_bookmark("TailMark").unwrap_err();
+    assert!(
+        err.contains("insert.deleteBookmark") && err.contains("protected"),
+        "{err}"
+    );
+    assert_eq!(
+        v.link_state(),
+        LinkState::One("https://example.com".into()),
+        "the standing link is unmoved"
+    );
+    assert_eq!(
+        v.session
+            .doc
+            .bookmarks()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        ["TailMark"],
+        "no bookmark added or deleted"
+    );
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert!(
+        body_text(&v).contains("Go iTail"),
+        "the lowercase-i reversal survives the refused link/bookmark acts: {:?}",
+        body_text(&v)
+    );
+}
