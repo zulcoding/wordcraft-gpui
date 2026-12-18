@@ -37965,7 +37965,14 @@ mod tests {
     /// exact so a future blanket `is_held` guard
     /// cannot silently break them, and select-all's
     /// held repeat is idempotent (same exact range,
-    /// no revision bump).
+    /// no revision bump). Batch 116 (Dot PR #133 P3):
+    /// indent/outdent pin the effective paragraph
+    /// indent geometry, not just the revision — a
+    /// mutant routing held Ctrl+Shift+M to indent
+    /// instead of outdent bumps the revision too, so
+    /// revision alone cannot tell the two apart. The
+    /// outdent must restore the first indent level's
+    /// exact geometry.
     #[gpui::test]
     fn gpui_dispatch_held_repeat_by_design_chords_still_act(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
@@ -38063,14 +38070,44 @@ mod tests {
         assert!(size2 > size1, "held grow repeats {size1} -> {size2}");
 
         // Indent/outdent repeat: each held event is a
-        // real edit (revision advances), not a no-op.
+        // real edit (revision advances), not a no-op —
+        // and the effective indent moves with it
+        // (batch 116, Dot PR #133 P3). This is a plain
+        // paragraph, so indent moves the paragraph
+        // indent, not a list level; the paragraph-start
+        // geometry (`paragraph_range_rect(0, 0)`, which
+        // does not move the caret/selection) is the
+        // oracle. Revision alone would pass a mutant
+        // routing held Ctrl+Shift+M to indent: the
+        // outdent must instead restore the first
+        // indent level's exact x.
+        let indent_x = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                assert_eq!(doc.list_level(), None, "plain paragraph, no list level");
+                doc.paragraph_range_rect(0, 0)
+                    .expect("paragraph start geometry")
+                    .1
+                    .x
+            })
+        };
         let rev = doc_state(cx).2;
+        let x0 = indent_x(cx);
         held(cx, "ctrl-m");
         assert_eq!(doc_state(cx).2, rev + 1, "held Ctrl+M indents");
+        let x1 = indent_x(cx);
+        assert!(x1 > x0 + 10.0, "held Ctrl+M moves indent: {x0} -> {x1}");
         held(cx, "ctrl-m");
         assert_eq!(doc_state(cx).2, rev + 2, "held Ctrl+M indents again");
+        let x2 = indent_x(cx);
+        assert!(x2 > x1 + 10.0, "held Ctrl+M indents further: {x1} -> {x2}");
         held(cx, "ctrl-shift-m");
         assert_eq!(doc_state(cx).2, rev + 3, "held Ctrl+Shift+M outdents");
+        let x_out = indent_x(cx);
+        assert!(
+            (x_out - x1).abs() < 1.0,
+            "held Ctrl+Shift+M restores first indent level: {x2} -> {x_out}, expected {x1}"
+        );
 
         // Paste repeats: fresh and held each insert.
         view.update(cx, |shell, cx| {
