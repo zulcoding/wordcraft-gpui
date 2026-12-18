@@ -18722,7 +18722,7 @@ impl DocumentView {
                 self.session
                     .run(
                         "layout.pageSetup",
-                        serde_json::json!({ "section": section }),
+                        &serde_json::json!({ "section": section }),
                     )
                     .map_err(|e| e.to_string())?;
             }

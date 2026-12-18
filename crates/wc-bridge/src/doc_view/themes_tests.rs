@@ -6140,7 +6140,14 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
         color: Some(Rgb(0x12, 0x3A, 0xBC)),
         space: 10.0,
     });
-    for (end, _) in v.session.doc.sections() {
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
         v.session.doc.section_mut(end).page_borders = Some(imported);
     }
     let state = v.themes().unwrap();
@@ -6189,7 +6196,14 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
             "paints nothing",
         ),
     ] {
-        for (end, _) in v.session.doc.sections() {
+        let ends: Vec<usize> = v
+            .session
+            .doc
+            .sections()
+            .iter()
+            .map(|(end, _)| *end)
+            .collect();
+        for end in ends {
             v.session.doc.section_mut(end).page_borders = Some(record);
         }
         let state = v.themes().unwrap();
@@ -6221,7 +6235,14 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     }
     // Mixed: one section's box beside
     // another's differing box.
-    for (end, _) in v.session.doc.sections() {
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
         v.session.doc.section_mut(end).page_borders = Some(Borders::box_(line));
     }
     v.session.doc.section_mut(end2).page_borders = Some(Borders::box_(Border {
@@ -6240,7 +6261,14 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     );
     let err = v.apply_page_border_distance(12).unwrap_err();
     assert!(err.contains("borders differ"), "{err}");
-    for (end, _) in v.session.doc.sections() {
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
         v.session.doc.section_mut(end).page_borders = Some(imported);
     }
     assert!(v.apply_page_border_distance(12).unwrap());
@@ -6259,7 +6287,14 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
         color: Some(Rgb(0xC0, 0x00, 0x00)),
         space: 24.0,
     });
-    for (end, _) in v.session.doc.sections() {
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
         v.session.doc.section_mut(end).page_borders = Some(wide);
     }
     let state = v.themes().unwrap();
@@ -6305,7 +6340,14 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     // section never stands already laid
     // at the distance beside the refused
     // second, and a seeded redo stands.
-    for (end, _) in v.session.doc.sections() {
+    let ends: Vec<usize> = v
+        .session
+        .doc
+        .sections()
+        .iter()
+        .map(|(end, _)| *end)
+        .collect();
+    for end in ends {
         v.session.doc.section_mut(end).page_borders = Some(imported);
     }
     v.session.doc.section_mut(end2).gutter = 2000.0;
