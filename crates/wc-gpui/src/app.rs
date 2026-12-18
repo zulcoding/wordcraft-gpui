@@ -37654,6 +37654,149 @@ mod tests {
         assert_eq!(revision(cx), rev + 1, "fresh F9 updates once");
     }
 
+    /// Batch 112: held/fresh F9 dispatch while the
+    /// Links (Link mode) and Fields panels hold focus
+    /// (Dot PR #129 P3). A held repeat bumps no
+    /// revision, re-asserts no status, and leaves the
+    /// stale AUTHOR result standing; a fresh press
+    /// runs Update Fields once — exact revision +1,
+    /// exact status, refreshed result, mode and typed
+    /// draft preserved.
+    #[gpui::test]
+    fn gpui_dispatch_held_f9_links_and_fields_panels(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::props::CharProps;
+        use wordcraft_engine::doc::{Document, InlineObject, Path, StoryRef};
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        // Fixture: an AUTHOR field whose cached result
+        // is stale against the document author, so a
+        // real Update Fields visibly refreshes it.
+        let install = |cx: &mut gpui::VisualTestContext, cached: &str, author: &str| {
+            let mut doc = Document::from_text("Made by  on page .");
+            doc.core.creator = author.into();
+            doc.para_mut(StoryRef::Body, &Path::top(0))
+                .unwrap()
+                .insert_object(
+                    8,
+                    InlineObject::Field {
+                        instr: "AUTHOR".into(),
+                        result: cached.into(),
+                        locked: false,
+                        dirty: false,
+                        code: false,
+                        form: String::new(),
+                    },
+                    &CharProps::default(),
+                )
+                .unwrap();
+            view.update(cx, |shell, cx| {
+                shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                    doc,
+                    "batch112".into(),
+                )));
+                shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.links_panel.as_ref().map(|p| p.mode),
+                    shell.doc.borrow().content_revision(),
+                    shell.status.clone(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell
+                        .links_panel
+                        .as_ref()
+                        .map(|p| (p.text.text.clone(), p.address.text.clone())),
+                )
+            })
+        };
+        let updated = "Fields updated — caption numbers and cross-references refreshed";
+
+        // Links panel (Link mode) focused, draft typed.
+        install(cx, "Ada", "Grace");
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("draft");
+        cx.run_until_parked();
+        let before = state(cx);
+        assert_eq!(before.0, Some(LinksMode::Link), "fresh Ctrl+K opens Link");
+        assert_eq!(before.3, "Made by Ada on page .", "stale result stands");
+        let draft = before.4.clone().expect("panel draft");
+        assert!(
+            draft.0.contains("draft") || draft.1.contains("draft"),
+            "typed draft stands: {draft:?}"
+        );
+        held(cx, "f9");
+        assert_eq!(state(cx), before, "held F9 in Links panel changes nothing");
+        cx.simulate_keystrokes("f9");
+        cx.run_until_parked();
+        let after = state(cx);
+        assert_eq!(after.0, Some(LinksMode::Link), "fresh F9 keeps Link mode");
+        assert_eq!(after.1, before.1 + 1, "fresh F9 bumps revision once");
+        assert_eq!(after.2, updated, "fresh F9 exact status");
+        assert_eq!(
+            after.3, "Made by Grace on page .",
+            "fresh F9 refreshes result"
+        );
+        assert_eq!(after.4, before.4, "fresh F9 keeps the typed draft");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(state(cx).0, None, "Esc closes Links panel");
+
+        // Fields panel focused, stale result again.
+        install(cx, "Grace", "Hopper");
+        cx.simulate_keystrokes("ctrl-f9");
+        cx.run_until_parked();
+        let before = state(cx);
+        assert_eq!(
+            before.0,
+            Some(LinksMode::Fields),
+            "fresh Ctrl+F9 opens Fields"
+        );
+        assert_eq!(before.3, "Made by Grace on page .", "stale result stands");
+        held(cx, "f9");
+        assert_eq!(state(cx), before, "held F9 in Fields panel changes nothing");
+        cx.simulate_keystrokes("f9");
+        cx.run_until_parked();
+        let after = state(cx);
+        assert_eq!(
+            after.0,
+            Some(LinksMode::Fields),
+            "fresh F9 keeps Fields mode"
+        );
+        assert_eq!(after.1, before.1 + 1, "fresh F9 bumps revision once");
+        assert_eq!(after.2, updated, "fresh F9 exact status");
+        assert_eq!(
+            after.3, "Made by Hopper on page .",
+            "fresh F9 refreshes result"
+        );
+        assert_eq!(after.4, before.4, "fresh F9 keeps the panel fields");
+    }
+
     /// Batch 21 notes/comments through real GPUI
     /// dispatch: insert a footnote from the toolbar,
     /// type it, Esc back to the body; then the comments
