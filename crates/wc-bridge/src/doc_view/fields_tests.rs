@@ -474,3 +474,130 @@ fn refused_update_fields_keeps_autocap_pronoun_continuation() {
         );
     }
 }
+
+#[test]
+fn refused_field_acts_keep_autocap_pronoun_continuation() {
+    // Batch 78 (the batch-68 class, the direct-run
+    // field acts batch 75 left beside Update Fields):
+    // the AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores the
+    // lowercase `i` the user typed — is engine-private
+    // state a failed command run clears. Running a
+    // protected field insert, re-code, code flip,
+    // lock, unlock, or unlink into the guard cleared
+    // it, so a refusal that changed nothing ate the
+    // reversal and the Backspace after it left `I`
+    // standing. The guard's refusal is now asked for
+    // at the standing selection before any command
+    // runs, so no command runs and the reversal
+    // survives all of them.
+    let mut v = view("Tail");
+    v.session.doc.core.creator = "Ada".into();
+    v.session.doc.core.title = "Report".into();
+    v.set_paragraph_selection_bytes(0, 0);
+    assert_eq!(v.insert_field(FieldKind::Author).unwrap(), "AUTHOR");
+    // Typed as the keyboard types it, letter then
+    // space, in front of the standing field: the
+    // caret the space leaves stands against the
+    // field, so it is the selected one the re-code,
+    // flip, lock, unlock, and unlink below are
+    // judged on.
+    v.nav("caret.docStart", false).unwrap();
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I AdaTail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selected = wordcraft_engine::cmd::fields::selected(&v.session);
+    assert_eq!(selected.len(), 1, "the standing field is selected");
+    assert_eq!(selected[0].instr, "AUTHOR");
+    assert!(!selected[0].locked && !selected[0].code);
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_field(FieldKind::Page).unwrap_err();
+    assert!(
+        err.contains("insert.field") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.insert_field_code("TITLE").unwrap_err();
+    assert!(
+        err.contains("insert.field") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.set_field_code("TITLE").unwrap_err();
+    assert!(
+        err.contains("fields.setCode") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.toggle_selected_field_code().unwrap_err();
+    assert!(
+        err.contains("fields.toggleCode") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.set_selected_fields_locked(true).unwrap_err();
+    assert!(
+        err.contains("fields.lock") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.set_selected_fields_locked(false).unwrap_err();
+    assert!(
+        err.contains("fields.unlock") && err.contains("protected"),
+        "{err}"
+    );
+    let err = v.unlink_selected_fields().unwrap_err();
+    assert!(
+        err.contains("fields.unlink") && err.contains("protected"),
+        "{err}"
+    );
+    let selected = wordcraft_engine::cmd::fields::selected(&v.session);
+    assert_eq!(selected.len(), 1, "the standing field still stands");
+    assert_eq!(selected[0].instr, "AUTHOR", "no re-code landed");
+    assert!(
+        !selected[0].locked && !selected[0].code,
+        "no lock or code flip landed"
+    );
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iAdaTail",
+        "the lowercase-i reversal survives the refused field acts"
+    );
+    assert_eq!(
+        v.fields_state().body_fields,
+        1,
+        "no field inserted or unlinked"
+    );
+}
