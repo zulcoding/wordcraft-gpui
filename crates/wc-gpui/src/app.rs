@@ -41711,12 +41711,7 @@ mod tests {
                     state.margin_left_pt,
                     state.margin_right_pt,
                 ),
-                (
-                    36.0,
-                    margins_before.1,
-                    margins_before.2,
-                    margins_before.3,
-                ),
+                (36.0, margins_before.1, margins_before.2, margins_before.3,),
                 "apply persists the exact margins"
             );
             assert!(shell.page_setup_panel.is_some(), "apply keeps the panel");
