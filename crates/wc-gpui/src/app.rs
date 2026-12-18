@@ -7966,8 +7966,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8099,8 +8099,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8632,8 +8632,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "z" | "y" => {
                     let redo = ks.key == "y" || extend;
                     let _ = if redo {
@@ -8970,8 +8970,8 @@ impl Shell {
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 // Track Changes itself acts with the panel
                 // open (re-pinned), as the document handler
                 // already allows; the panel holding focus
@@ -14767,8 +14767,8 @@ impl Shell {
         }
         if cmd_mod {
             match ks.key.as_str() {
-                "s" if extend => self.save_as_dialog(cx),
-                "s" => self.save(cx),
+                "s" if extend && !ev.is_held => self.save_as_dialog(cx),
+                "s" if !extend && !ev.is_held => self.save(cx),
                 "k" if !extend && !ks.modifiers.alt => {
                     self.open_links_panel(LinksMode::Link, window, cx);
                     return;
@@ -37336,6 +37336,31 @@ mod tests {
             "held Ctrl+S rewrites nothing"
         );
         assert_eq!(view.read_with(cx, |shell, _| shell.status.clone()), status);
+        // Panel route (Dot PR #124 P2): held Ctrl+S
+        // with the comments panel focused rewrites
+        // nothing either.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.comments_panel.is_some()),
+            "comments panel open"
+        );
+        cx.update(|window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                    keystroke: gpui::Keystroke::parse("ctrl-s").unwrap(),
+                    is_held: true,
+                    prefer_character_input: false,
+                }),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            b"sentinel",
+            "held Ctrl+S in panel rewrites nothing"
+        );
         cx.simulate_keystrokes("ctrl-s");
         cx.run_until_parked();
         assert!(
