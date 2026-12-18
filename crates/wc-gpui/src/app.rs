@@ -42508,8 +42508,7 @@ mod tests {
             })
         };
         let clipboard = |cx: &mut gpui::VisualTestContext| {
-            cx.read_from_clipboard()
-                .and_then(|item| item.text().map(str::to_string))
+            cx.read_from_clipboard().and_then(|item| item.text())
         };
 
         // --- Document, focused. ---
