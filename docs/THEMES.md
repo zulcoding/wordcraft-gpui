@@ -781,7 +781,20 @@ stands at the click.
   and reopen, pinned by test. A
   style, width, or colour act still
   lays the box back at 24 pt, as
-  those rows state.
+  those rows state. The act is
+  explicitly non-recordable: while a
+  macro records, the chips disable
+  with that reason and the act
+  refuses — a recording would keep
+  the full section payloads without
+  the caret re-seats, and replay
+  over a spanning selection could
+  lay one section's whole setup over
+  both — the stopped macro carries
+  no step and replaying it moves no
+  margin, and Repeat keeps the
+  command it found, never the act's
+  page setups.
 - **Watermark authored size** (batch 55,
   Dot PR #71 P3): an imported watermark's
   authored box — the size the text is

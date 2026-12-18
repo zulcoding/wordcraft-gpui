@@ -16740,6 +16740,26 @@ impl DocumentView {
                     .to_string(),
             );
         }
+        if self.session.recording.is_some() {
+            // Explicitly non-recordable (Dot
+            // PR #81 P2): the act runs one
+            // page setup per section with
+            // the caret re-seated by hand,
+            // and a recording would keep
+            // the full section payloads
+            // without the re-seats — replay
+            // over a spanning selection
+            // could lay one section's whole
+            // setup over every section it
+            // touches. Refuse while a
+            // recording stands instead.
+            return Some(
+                "a macro is recording — a whole-document distance \
+                 cannot be recorded as the page setups it runs; \
+                 stop the recording first"
+                    .to_string(),
+            );
+        }
         let sections = self.session.doc.sections();
         if sections.windows(2).any(|pair| pair[1].0 <= pair[0].0) {
             return Some(
@@ -18710,6 +18730,8 @@ impl DocumentView {
         let hf_return = self.session.hf_return.clone();
         let also_selected = self.session.also_selected.clone();
         let member = self.session.member.clone();
+        let last_command = self.session.last_command.clone();
+        let recording = self.session.recording.clone();
         self.note_merge_preview_history();
         // Checkpointed before the caret
         // re-seats, so the one undo step
@@ -18748,6 +18770,8 @@ impl DocumentView {
             self.session.hf_return = hf_return;
             self.session.also_selected = also_selected;
             self.session.member = member;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err(e);
         }
@@ -18759,6 +18783,13 @@ impl DocumentView {
         self.session.hf_return = hf_return.clone();
         self.session.also_selected = also_selected.clone();
         self.session.member = member.clone();
+        // Out of Repeat too (Dot PR #81
+        // P2): the last page setup the
+        // act ran must not stand as the
+        // repeatable command — Repeat
+        // keeps the command it found.
+        self.session.last_command = last_command.clone();
+        self.session.recording = recording.clone();
         if snapshot.doc().same_content(&self.session.doc) {
             // Nothing stood differently: the
             // checkpoint above must not stand
@@ -18773,6 +18804,8 @@ impl DocumentView {
             self.session.hf_return = hf_return;
             self.session.also_selected = also_selected;
             self.session.member = member;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Ok(false);
         }
@@ -18818,6 +18851,8 @@ impl DocumentView {
             self.session.hf_return = hf_return;
             self.session.also_selected = also_selected;
             self.session.member = member;
+            self.session.last_command = last_command;
+            self.session.recording = recording;
             self.change_target = change_target;
             return Err("the engine laid the page border box at the distance \
                  but it does not stand on every section as the act left \

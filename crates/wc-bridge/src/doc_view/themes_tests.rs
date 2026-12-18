@@ -6439,6 +6439,99 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
         );
     }
 
+    // Explicitly non-recordable, and out
+    // of Repeat (Dot PR #81 P2): a
+    // recording would keep the full
+    // section payloads without the
+    // caret re-seats, and replay over a
+    // spanning selection could lay one
+    // section's whole setup over both.
+    // While a recording stands the
+    // chips disable with the reason and
+    // the act refuses; the stopped
+    // macro carries no step, and
+    // replaying it over a spanning
+    // selection moves no margin.
+    let sections_before: Vec<_> = v
+        .session
+        .doc
+        .sections()
+        .into_iter()
+        .map(|(_, section)| section.clone())
+        .collect();
+    v.start_recording_macro("Distance").unwrap();
+    let state = v.themes().unwrap();
+    assert!(
+        state
+            .border_distance_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("a macro is recording")),
+        "{:?}",
+        state.border_distance_reason
+    );
+    assert!(state.border_distances.iter().all(|chip| !chip.enabled));
+    let err = v.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("a macro is recording"), "{err}");
+    assert_eq!(
+        v.session
+            .doc
+            .sections()
+            .into_iter()
+            .map(|(_, section)| section.clone())
+            .collect::<Vec<_>>(),
+        sections_before,
+        "the recording refusal moved no section"
+    );
+    let report = v.stop_recording_macro().unwrap();
+    assert_eq!(report.steps, 0, "nothing was recorded");
+    v.nav("caret.docStart", false).unwrap();
+    v.nav("caret.docEnd", true).unwrap();
+    let row = v
+        .macros_state()
+        .unwrap()
+        .macros
+        .into_iter()
+        .find(|row| row.name == "Distance")
+        .unwrap();
+    v.run_macro(&row).unwrap();
+    assert_eq!(
+        v.session
+            .doc
+            .sections()
+            .into_iter()
+            .map(|(_, section)| section.clone())
+            .collect::<Vec<_>>(),
+        sections_before,
+        "replay over a spanning selection lays no section over another"
+    );
+    // Repeat keeps the command it found:
+    // the act's own page setups never
+    // stand as the repeatable command.
+    v.session.last_command = Some((
+        "design.pageColor".to_string(),
+        serde_json::json!({ "color": "FFFF00" }),
+    ));
+    let last_before = v.session.last_command.clone();
+    assert!(v.apply_page_border_distance(18).unwrap());
+    assert_eq!(
+        v.session.last_command, last_before,
+        "the distance act leaves Repeat as it found it"
+    );
+    v.session
+        .run("edit.repeat", &serde_json::json!({}))
+        .unwrap();
+    let sections_now: Vec<_> = v
+        .session
+        .doc
+        .sections()
+        .into_iter()
+        .map(|(_, section)| section.clone())
+        .collect();
+    assert_eq!(sections_now[0].margins.top, 72.0);
+    assert_eq!(sections_now[1].margins.top, 36.0);
+    assert_eq!(sections_now[1].margins.left, 54.0);
+    assert!(v.apply_page_border_distance(12).unwrap());
+
     // A final section sharing the last
     // paragraph's end with the section
     // before it has no block a page setup
