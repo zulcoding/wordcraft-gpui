@@ -38450,83 +38450,82 @@ mod tests {
             )
         };
         type FieldTuple = (String, usize, Option<usize>, u64);
-        let exercise =
-            |cx: &mut gpui::VisualTestContext,
-             name: &str,
-             state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
-             extra: &dyn Fn(&mut gpui::VisualTestContext) -> String,
-             after_cut: &dyn Fn(&mut gpui::VisualTestContext)| {
-                cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
-                let before = state(cx);
-                assert_eq!(
-                    before,
-                    ("studio".to_string(), 3, None, 0),
-                    "{name}: seeded collapsed mid-field caret"
-                );
-                let extra_before = extra(cx);
-                for chord in ["ctrl-x", "ctrl-c"] {
-                    cx.simulate_keystrokes(chord);
-                    cx.run_until_parked();
-                    assert_eq!(state(cx), before, "{name}: fresh {chord} collapsed");
-                    assert_eq!(
-                        clipboard(cx).as_deref(),
-                        Some("SENTINEL"),
-                        "{name}: fresh {chord} keeps clipboard"
-                    );
-                    held(cx, chord);
-                    assert_eq!(state(cx), before, "{name}: held {chord} collapsed");
-                    assert_eq!(
-                        clipboard(cx).as_deref(),
-                        Some("SENTINEL"),
-                        "{name}: held {chord} keeps clipboard"
-                    );
-                }
-                assert_eq!(
-                    extra(cx),
-                    extra_before,
-                    "{name}: collapsed chords act nowhere"
-                );
-                // A real selection still cuts exactly, and
-                // its held repeat preserves the cut text.
-                cx.simulate_keystrokes("ctrl-a");
+        let exercise = |cx: &mut gpui::VisualTestContext,
+                        name: &str,
+                        state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
+                        extra: &dyn Fn(&mut gpui::VisualTestContext) -> String,
+                        after_cut: &dyn Fn(&mut gpui::VisualTestContext)| {
+            cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+            let before = state(cx);
+            assert_eq!(
+                before,
+                ("studio".to_string(), 3, None, 0),
+                "{name}: seeded collapsed mid-field caret"
+            );
+            let extra_before = extra(cx);
+            for chord in ["ctrl-x", "ctrl-c"] {
+                cx.simulate_keystrokes(chord);
                 cx.run_until_parked();
-                assert_eq!(
-                    state(cx),
-                    ("studio".to_string(), 6, Some(0), 0),
-                    "{name}: Ctrl+A selects the field exact"
-                );
-                cx.simulate_keystrokes("ctrl-x");
-                cx.run_until_parked();
-                assert_eq!(
-                    state(cx),
-                    (String::new(), 0, None, 1),
-                    "{name}: fresh Ctrl+X cuts the selection exact"
-                );
+                assert_eq!(state(cx), before, "{name}: fresh {chord} collapsed");
                 assert_eq!(
                     clipboard(cx).as_deref(),
-                    Some("studio"),
-                    "{name}: cut fills the clipboard"
+                    Some("SENTINEL"),
+                    "{name}: fresh {chord} keeps clipboard"
                 );
-                held(cx, "ctrl-x");
-                assert_eq!(
-                    state(cx),
-                    (String::new(), 0, None, 1),
-                    "{name}: held Ctrl+X repeat cuts nothing more"
-                );
+                held(cx, chord);
+                assert_eq!(state(cx), before, "{name}: held {chord} collapsed");
                 assert_eq!(
                     clipboard(cx).as_deref(),
-                    Some("studio"),
-                    "{name}: held Ctrl+X keeps the cut text"
+                    Some("SENTINEL"),
+                    "{name}: held {chord} keeps clipboard"
                 );
-                // Panel-specific positive-cut state (find:
-                // results/current/highlights cleared). Run
-                // after the held repeat: a refused repeat
-                // cannot clear anything, so a cleared state
-                // here proves the fresh cut cleared it.
-                after_cut(cx);
-                cx.simulate_keystrokes("escape");
-                cx.run_until_parked();
-            };
+            }
+            assert_eq!(
+                extra(cx),
+                extra_before,
+                "{name}: collapsed chords act nowhere"
+            );
+            // A real selection still cuts exactly, and
+            // its held repeat preserves the cut text.
+            cx.simulate_keystrokes("ctrl-a");
+            cx.run_until_parked();
+            assert_eq!(
+                state(cx),
+                ("studio".to_string(), 6, Some(0), 0),
+                "{name}: Ctrl+A selects the field exact"
+            );
+            cx.simulate_keystrokes("ctrl-x");
+            cx.run_until_parked();
+            assert_eq!(
+                state(cx),
+                (String::new(), 0, None, 1),
+                "{name}: fresh Ctrl+X cuts the selection exact"
+            );
+            assert_eq!(
+                clipboard(cx).as_deref(),
+                Some("studio"),
+                "{name}: cut fills the clipboard"
+            );
+            held(cx, "ctrl-x");
+            assert_eq!(
+                state(cx),
+                (String::new(), 0, None, 1),
+                "{name}: held Ctrl+X repeat cuts nothing more"
+            );
+            assert_eq!(
+                clipboard(cx).as_deref(),
+                Some("studio"),
+                "{name}: held Ctrl+X keeps the cut text"
+            );
+            // Panel-specific positive-cut state (find:
+            // results/current/highlights cleared). Run
+            // after the held repeat: a refused repeat
+            // cannot clear anything, so a cleared state
+            // here proves the fresh cut cleared it.
+            after_cut(cx);
+            cx.simulate_keystrokes("escape");
+            cx.run_until_parked();
+        };
         let doc_extra = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
                 format!(
