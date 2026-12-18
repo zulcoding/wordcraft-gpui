@@ -37803,7 +37803,16 @@ mod tests {
     /// bumps no revision. A held Ctrl+X after a fresh
     /// cut is the sharp case: the selection is gone, so
     /// the repeat must refuse, not overwrite the cut
-    /// text with emptiness.
+    /// text with emptiness. Batch 114 (Dot PR #131 P3):
+    /// the no-mutation tuple pins the exact
+    /// (anchor, focus) byte range, not just the selected
+    /// text — a collapsed caret that secretly navigated
+    /// would keep "" selected and pass a text-only
+    /// oracle. The collapsed caret sits mid-paragraph
+    /// so movement in either direction (or home/end)
+    /// changes the tuple, and post-Undo restoration is
+    /// pinned to the exact cut range (6, 10), not merely
+    /// the restored text "beta".
     #[gpui::test]
     fn gpui_dispatch_collapsed_copy_cut_preserve_clipboard(cx: &mut gpui::TestAppContext) {
         use wordcraft_engine::doc::Document;
@@ -37848,6 +37857,7 @@ mod tests {
                 (
                     doc.paragraph_text(),
                     doc.selected_text(),
+                    doc.paragraph_selection_bytes(),
                     doc.content_revision(),
                     doc.dirty(),
                     doc.can_undo(),
@@ -37871,16 +37881,21 @@ mod tests {
             "fresh Ctrl+C copies"
         );
         assert_eq!(state(cx).1, "alpha", "copy keeps the selection");
+        assert_eq!(state(cx).2, (0, 5), "copy keeps the exact range");
 
-        // Collapse the caret: held and fresh copy both
-        // refuse and preserve clipboard + state exact.
+        // Collapse the caret mid-paragraph (inside
+        // "beta", offset 8): held and fresh copy both
+        // refuse and preserve clipboard + state exact,
+        // caret location included — any secret
+        // navigation changes the (8, 8) tuple entry.
         view.update(cx, |shell, cx| {
-            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(8, 8);
             cx.notify();
         });
         cx.run_until_parked();
         let before = state(cx);
         assert_eq!(before.1, "", "caret collapsed");
+        assert_eq!(before.2, (8, 8), "collapsed caret pinned mid-paragraph");
         held(cx, "ctrl-c");
         assert_eq!(state(cx), before, "held Ctrl+C collapsed changes nothing");
         assert_eq!(
@@ -37909,6 +37924,7 @@ mod tests {
         let before = state(cx);
         assert_eq!(before.0, "alpha  gamma", "cut removed beta");
         assert_eq!(before.1, "", "cut collapsed the selection");
+        assert_eq!(before.2, (6, 6), "cut caret pinned at the cut site");
 
         // Held and fresh cut repeats refuse: the cut
         // text survives on the clipboard, state exact.
@@ -37928,14 +37944,17 @@ mod tests {
             "fresh Ctrl+X keeps clipboard"
         );
 
-        // Undo restores text + selection; copy works again.
+        // Undo restores text + the exact cut range;
+        // copy works again and keeps that range.
         cx.simulate_keystrokes("ctrl-z");
         cx.run_until_parked();
         assert_eq!(state(cx).0, "alpha beta gamma", "undo restores the cut");
         assert_eq!(state(cx).1, "beta", "undo restores the selection");
+        assert_eq!(state(cx).2, (6, 10), "undo restores the exact cut range");
         cx.simulate_keystrokes("ctrl-c");
         cx.run_until_parked();
         assert_eq!(clipboard(cx).as_deref(), Some("beta"), "copy after undo");
+        assert_eq!(state(cx).2, (6, 10), "copy after undo keeps the range");
     }
 
     /// Batch 21 notes/comments through real GPUI
