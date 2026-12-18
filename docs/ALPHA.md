@@ -102,7 +102,12 @@ limits, no daily-driver claim.
   booking, Replace All collapse, and match refresh
   exact), and a replace error syncs the bar's match
   status beside the message instead of leaving the
-  pre-act count standing until a repaint. Esc
+  pre-act count standing until a repaint. Enter in the
+  replacement field replaces one match per deliberate
+  press — a held Enter's key-repeat never replaces a
+  second match (batch 100, as in the comments and links
+  panels); Enter in the query field only steps to the
+  next match, so its repeat still steps. Esc
   closes, restores the pre-open selection and scrolls it
   back into view, and returns focus to the document.
   Returning does not resurrect formatting Backspace had
