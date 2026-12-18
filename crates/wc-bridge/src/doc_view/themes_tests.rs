@@ -6611,13 +6611,27 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     // the anchor, and handing the
     // props back unanchored would let
     // them leak to a click elsewhere.
-    // Both branches on fresh
-    // two-section fixtures: the act
+    // Every branch on a fresh
+    // two-section fixture: the act
     // refuses with the reason, chips
     // disabled, box unmoved — then the
     // immediate replacement is bold,
     // and a click elsewhere types
-    // regular.
+    // regular. The click-elsewhere
+    // branches isolate the raw
+    // selection assignment itself
+    // (Dot PR #81 P3): no navigation
+    // command runs between the
+    // refusal and the move, since
+    // `caret.docStart` would clear the
+    // pending formatting on its own
+    // and a refusal that promoted the
+    // bold to unanchored pending
+    // would still pass. The click
+    // point in the first paragraph is
+    // captured before the carried
+    // bold is seeded, so capturing it
+    // cannot clear what it tests.
     let carried = || {
         let mut fresh = view("Regular paragraph.\nSecond paragraph.");
         fresh.nav("caret.paraDown", false).unwrap();
@@ -6627,6 +6641,11 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
         assert_eq!(fresh.session.doc.sections().len(), 2);
         assert!(fresh.apply_page_borders(true).unwrap());
         assert!(fresh.apply_page_border_distance(12).unwrap());
+        fresh.nav("caret.docStart", false).unwrap();
+        fresh.nav("caret.right", false).unwrap();
+        fresh.nav("caret.right", false).unwrap();
+        let (page, rect) = fresh.caret_rect().expect("first paragraph caret");
+        let point = (page, rect.x, rect.y + rect.h / 2.0);
         fresh.nav("caret.docEnd", false).unwrap();
         fresh.toggle_bold().unwrap();
         fresh.insert_text("B").unwrap();
@@ -6638,9 +6657,11 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
                 .is_some_and(|props| props.bold == Some(true)),
             "bold waits anchored at the caret Backspace left"
         );
-        fresh
+        let (page, rect) = fresh.caret_rect().expect("anchored caret");
+        let anchor = (page, rect.x, rect.y + rect.h / 2.0);
+        (fresh, point, anchor)
     };
-    let mut immediate = carried();
+    let (mut immediate, _, _) = carried();
     let state = immediate.themes().unwrap();
     assert!(
         state
@@ -6664,16 +6685,106 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
         immediate.apply_page_border_distance(18).unwrap(),
         "typed, the distance lays"
     );
-    let mut elsewhere = carried();
+    // The actual single click the shell
+    // dispatches (`click` count 1),
+    // straight from the refusal: the
+    // click drops the carried bold —
+    // the engine's front-end selection
+    // move, not a raw assignment — and
+    // the character typed at the
+    // clicked caret is regular.
+    let (mut elsewhere, (page, x, y), _) = carried();
     let err = elsewhere.apply_page_border_distance(18).unwrap_err();
     assert!(err.contains("formatting is waiting"), "{err}");
-    elsewhere.nav("caret.docStart", false).unwrap();
-    elsewhere.set_paragraph_selection_bytes(2, 2);
+    assert_eq!(whole_box(&mut elsewhere).space, 12.0);
+    assert!(
+        elsewhere.click(page, x + 0.1, y, 1, false),
+        "single click lands in the first paragraph"
+    );
+    assert_eq!(elsewhere.paragraph_text(), "Regular paragraph.");
+    assert_eq!(elsewhere.paragraph_selection_bytes(), (2, 2));
+    assert!(
+        elsewhere.session.waiting().is_none(),
+        "the click elsewhere dropped the carried bold"
+    );
     elsewhere.insert_text("X").unwrap();
     elsewhere.nav("caret.left", true).unwrap();
     assert!(
         !elsewhere.format_state().bold,
-        "a click elsewhere types regular — the carried bold does not leak"
+        "a single click elsewhere types regular — the carried bold does not leak"
+    );
+    // Clicking elsewhere and back does
+    // not resurrect it (batch 65): the
+    // raw assignment this replaced
+    // left the anchor standing, so a
+    // click back to the document end
+    // typed bold again. Its own
+    // fixture, no navigation command
+    // anywhere in the branch.
+    let (mut returned, (page, x, y), (anchor_page, anchor_x, anchor_y)) = carried();
+    let err = returned.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("formatting is waiting"), "{err}");
+    assert!(returned.click(page, x + 0.1, y, 1, false));
+    assert_eq!(returned.paragraph_selection_bytes(), (2, 2));
+    assert!(
+        returned.click(anchor_page, anchor_x, anchor_y, 1, false),
+        "single click back to the anchored caret"
+    );
+    assert_eq!(returned.paragraph_text(), "Second paragraph.");
+    assert_eq!(
+        returned.paragraph_selection_bytes(),
+        ("Second paragraph.".len(), "Second paragraph.".len())
+    );
+    assert!(
+        returned.session.waiting().is_none(),
+        "coming back does not bring the carried bold back"
+    );
+    returned.insert_text("X").unwrap();
+    returned.nav("caret.left", true).unwrap();
+    assert!(
+        !returned.format_state().bold,
+        "clicking elsewhere and back types regular — no resurrection"
+    );
+    // The shell's other front-end move,
+    // the input model's paragraph
+    // selection bytes, isolated the
+    // same way on its own fixture: no
+    // navigation command first, the
+    // carried bold dropped by the
+    // assignment, assigning back to
+    // the anchored offset does not
+    // resurrect it, and the typed
+    // character is regular.
+    let (mut assigned, _, _) = carried();
+    let err = assigned.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("formatting is waiting"), "{err}");
+    assert_eq!(whole_box(&mut assigned).space, 12.0);
+    assigned.set_paragraph_selection_bytes(2, 2);
+    assert!(
+        assigned.session.waiting().is_none(),
+        "the assignment elsewhere dropped the carried bold"
+    );
+    assigned.insert_text("X").unwrap();
+    assigned.nav("caret.left", true).unwrap();
+    assert!(
+        !assigned.format_state().bold,
+        "a direct assignment elsewhere types regular — the carried bold does not leak"
+    );
+    let (mut reassigned, _, _) = carried();
+    let err = reassigned.apply_page_border_distance(18).unwrap_err();
+    assert!(err.contains("formatting is waiting"), "{err}");
+    reassigned.set_paragraph_selection_bytes(2, 2);
+    let end = "Second paragraph.".len();
+    reassigned.set_paragraph_selection_bytes(end, end);
+    assert!(
+        reassigned.session.waiting().is_none(),
+        "assigning back does not bring the carried bold back"
+    );
+    reassigned.insert_text("X").unwrap();
+    reassigned.nav("caret.left", true).unwrap();
+    assert!(
+        !reassigned.format_state().bold,
+        "assigning elsewhere and back types regular — no resurrection"
     );
 }
 
