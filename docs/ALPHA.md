@@ -29,7 +29,16 @@ limits, no daily-driver claim.
   formats that whole word while a caret between words
   (or in an empty paragraph) sets the pending format
   typed text inherits, and protected documents refuse
-  outside editable regions with the reason in the status bar
+  outside editable regions with the reason in the status bar.
+  A B/I/U, font family/size/stepper/colour, alignment, or
+  paragraph-style act the guard refuses asks for that
+  refusal before anything runs (batch 85), so it also
+  leaves the AutoCorrect continuation at the caret
+  standing — the lowercase-`i` reversal behind an
+  auto-capitalised `I ` survives it, the Backspace after
+  it still restores `i`, and a seeded redo stack stands
+  through those refusals untouched, Redo still applying
+  exactly the undone edit
 - Table editing from the toolbar Table panel: a 6×8
   hover/click insert picker (label states the size a
   click inserts; larger tables grow by inserting rows /

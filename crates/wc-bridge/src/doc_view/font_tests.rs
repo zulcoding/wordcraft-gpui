@@ -673,3 +673,175 @@ fn font_caret_inside_word_formats_word_between_words_is_pending() {
     );
     assert!(st.east_asian_named);
 }
+
+/// Every toolbar formatting act, refused in a
+/// read-only document (batch 85): each error must
+/// name its own engine command and the protection,
+/// so a refusal learned before anything runs shows
+/// the same reason the guard's own run would. A
+/// seeded redo stack is checked after every act,
+/// not only at the end, so no single refusal can
+/// clear it behind the others.
+fn refused_formatting_acts(v: &mut DocumentView, seeded_redo: bool) {
+    for act in 0..11 {
+        let (command, result) = match act {
+            0 => ("format.bold", v.toggle_bold()),
+            1 => ("format.italic", v.toggle_italic()),
+            2 => ("format.underline", v.toggle_underline()),
+            3 => ("format.font", v.set_font_family("Georgia")),
+            4 => ("format.font", v.set_east_asian_font_family("SimSun")),
+            5 => ("format.size", v.set_font_size(18.0)),
+            6 => ("format.growFont", v.grow_font()),
+            7 => ("format.shrinkFont", v.shrink_font()),
+            8 => ("format.color", v.set_font_color(FontColor::Rgb(0xC0_0000))),
+            9 => ("para.align", v.set_alignment(Alignment::Center)),
+            _ => ("para.heading1", v.set_para_style(ParaStyle::Heading1)),
+        };
+        let err = result.unwrap_err();
+        assert!(
+            err.contains(command) && err.contains("protected"),
+            "{command}: {err}"
+        );
+        if seeded_redo {
+            assert!(v.can_redo(), "refused {command} keeps the seeded redo");
+        }
+    }
+}
+
+#[test]
+fn refused_formatting_acts_keep_autocap_pronoun_continuation() {
+    // Batch 85 (the batch-68 class, beside batch
+    // 75's list acts and batch 84's table structure
+    // acts): the AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores
+    // the lowercase `i` the user typed — is
+    // engine-private state no snapshot covers. The
+    // toolbar formatting acts (B/I/U, Latin and
+    // East Asian family, size, grow/shrink, colour,
+    // alignment, paragraph style) ran straight into
+    // the protected guard, so a refusal that
+    // changed nothing ate the reversal and the
+    // Backspace after it left `I` standing. The
+    // guard's refusal is now asked for at the
+    // standing selection before any of them runs,
+    // and the reversal survives all eleven.
+    let mut v = view("Tail");
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let saved = v.save_selection();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let alignment = v.alignment();
+    let para_style = v.para_style();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_formatting_acts(&mut v, false);
+    assert_eq!(v.paragraph_text(), "I Tail", "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret exact"
+    );
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(v.alignment(), alignment, "refusals keep alignment");
+    assert_eq!(v.para_style(), para_style, "refusals keep paragraph style");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space after
+    // `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused formatting acts"
+    );
+}
+
+#[test]
+fn refused_formatting_acts_keep_seeded_redo() {
+    // Batch 85 (the batch-82/83 lesson): the
+    // autocap case above snapshots `can_redo` after
+    // fresh typing, so it stands false throughout —
+    // a refusal that cleared a populated redo stack
+    // would pass it. Here the redo stack is seeded
+    // first (an edit made and undone, `can_redo`
+    // true), the eleven refused formatting acts run
+    // against it in a read-only document, and the
+    // consumer is Redo itself: it must still apply
+    // exactly the undone edit, whole body compared
+    // against the body captured right after the
+    // original edit, not a substring. Separate from
+    // the AutoCorrect case, whose Undo would discard
+    // the continuation it pins.
+    let mut v = view("Tail");
+    let unseeded = v.paragraph_text();
+    v.insert_text("Seed ").unwrap();
+    assert_eq!(v.paragraph_text(), "Seed Tail", "the seeded edit lands");
+    let seeded = v.paragraph_text();
+    v.undo().unwrap();
+    assert!(v.can_redo(), "edit undone, redo seeded");
+    assert_eq!(
+        v.paragraph_text(),
+        unseeded,
+        "undo took the seeded edit back, exactly"
+    );
+    let saved = v.save_selection();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let paint = v.paint_generation();
+    let edits = v.edits_since_save();
+    let alignment = v.alignment();
+    let para_style = v.para_style();
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    refused_formatting_acts(&mut v, true);
+    assert!(v.can_redo(), "refused formatting acts keep the seeded redo");
+    assert_eq!(v.paragraph_text(), unseeded, "refusals edit nothing");
+    assert_eq!(v.save_selection(), saved, "saved selection stays exact");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.paint_generation(), paint, "refusals repaint nothing");
+    assert_eq!(v.edits_since_save(), edits, "refusals save-count nothing");
+    assert_eq!(v.alignment(), alignment, "refusals keep alignment");
+    assert_eq!(v.para_style(), para_style, "refusals keep paragraph style");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Redo still applies exactly the
+    // undone edit, in the body that stood through
+    // the refusals.
+    v.redo().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        seeded,
+        "redo reapplies the seeded edit exactly, whole body, nothing twice"
+    );
+    assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
+}
