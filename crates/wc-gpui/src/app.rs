@@ -16465,20 +16465,29 @@ impl Shell {
         // of inserting a tab, adding a table row, or
         // refreshing fields behind the draft pin.
         if self.comments_panel.is_some() && !comments_focused {
+            // Exact modifiers (batch 136 audit):
+            // field chords are Ctrl+key, never
+            // Ctrl+Alt+key — the Alt variants once
+            // routed by key name alone, so
+            // Ctrl+Alt+X cut the draft and
+            // Ctrl+Alt+Z/S undid/saved behind the
+            // panel. They now fall to the guard
+            // below and wait for Esc.
             let panel_key = if cmd_mod {
-                matches!(
-                    ks.key.as_str(),
-                    "a" | "c"
-                        | "x"
-                        | "v"
-                        | "s"
-                        | "z"
-                        | "y"
-                        | "backspace"
-                        | "delete"
-                        | "left"
-                        | "right"
-                )
+                !ks.modifiers.alt
+                    && matches!(
+                        ks.key.as_str(),
+                        "a" | "c"
+                            | "x"
+                            | "v"
+                            | "s"
+                            | "z"
+                            | "y"
+                            | "backspace"
+                            | "delete"
+                            | "left"
+                            | "right"
+                    )
             } else {
                 ordinary_key_text(
                     &ks.key,
@@ -16515,24 +16524,31 @@ impl Shell {
         // opens): route them to the panel instead of
         // editing behind it (batch 23).
         if self.links_panel.is_some() && !links_focused {
+            // Exact modifiers (batch 136): as the
+            // comments routing above, Ctrl+Alt
+            // variants of the field chords never
+            // route by key name alone — they fall
+            // to the links guard below and wait
+            // for Esc, draft and document exact.
             let panel_key = if cmd_mod {
-                matches!(
-                    ks.key.as_str(),
-                    "a" | "c"
-                        | "x"
-                        | "v"
-                        | "k"
-                        | "p"
-                        | "f5"
-                        | "f9"
-                        | "s"
-                        | "z"
-                        | "y"
-                        | "backspace"
-                        | "delete"
-                        | "left"
-                        | "right"
-                )
+                !ks.modifiers.alt
+                    && matches!(
+                        ks.key.as_str(),
+                        "a" | "c"
+                            | "x"
+                            | "v"
+                            | "k"
+                            | "p"
+                            | "f5"
+                            | "f9"
+                            | "s"
+                            | "z"
+                            | "y"
+                            | "backspace"
+                            | "delete"
+                            | "left"
+                            | "right"
+                    )
             } else {
                 ordinary_key_text(
                     &ks.key,
@@ -16680,58 +16696,58 @@ impl Shell {
         // Ordinary typing inserts from the physical key_char
         // below; composition is disabled at the boundary (#11).
         if cmd_mod {
-            // While the changes panel is open, only the
-            // chords that do not edit behind it act
-            // (batch 22): Save, undo/redo (the pin then
-            // reads stale, honestly), Track Changes
-            // itself (re-pinned), Find (closes the
-            // panel), copy, and zoom. Formatting, cut,
-            // paste, alignment, and the rest wait for
-            // Esc — the same rule as plain typing below.
-            if self.changes_panel.is_some()
-                && !matches!(
-                    ks.key.as_str(),
-                    "s" | "z" | "y" | "f" | "c" | "=" | "+" | "-" | "0"
-                )
-                && !(ks.key == "e" && extend && !ks.modifiers.alt)
-            {
-                self.status = "Changes panel open — Esc closes it, then edit".into();
-                cx.notify();
-                return;
-            }
-            // Same rule for the links panel (batch 23):
-            // field chords were routed above; Find and
-            // zoom act, the rest wait for Esc.
-            if self.links_panel.is_some() && !matches!(ks.key.as_str(), "f" | "=" | "+" | "-" | "0")
-            {
-                self.status = "Links panel open — Esc closes it, then edit".into();
-                cx.notify();
-                return;
-            }
-            // Same rule for comments (batch 135):
-            // field chords were routed above; Find
-            // and zoom act, formatting and the rest
-            // wait for Esc instead of editing behind
-            // the panel and staling its pin. The
-            // allowlist matches the exact modifiers
-            // of the dispatch below, never the key
-            // name alone (Dot PR #153): plain Find
-            // is Ctrl+F with neither Shift nor Alt,
-            // so Ctrl+Alt+F — the footnote chord,
-            // whose insert clears this panel before
-            // it can refuse — waits for Esc like
-            // every other edit, draft intact. Zoom
-            // likewise takes no Alt (Ctrl+= / Ctrl+-
-            // step with Shift either way, Ctrl+0
-            // fits only unshifted), and the comment
-            // chord is exactly Ctrl+Alt+M.
-            let comments_allowed = match ks.key.as_str() {
+            // Panel guards (batches 22/23/135): while
+            // a panel is open and the document holds
+            // focus, only chords that do not edit
+            // behind it act; formatting, cut, paste,
+            // alignment, and the rest wait for Esc —
+            // the same rule as plain typing below.
+            // The allowlist matches the exact
+            // modifiers of the dispatch below, never
+            // the key name alone (Dot PR #153,
+            // batch 136 siblings): plain Find is
+            // Ctrl+F with neither Shift nor Alt, so
+            // Ctrl+Alt+F — the footnote chord, whose
+            // insert clears every panel before it
+            // can refuse — waits for Esc like every
+            // other edit, panel and draft intact.
+            // Zoom likewise takes no Alt (Ctrl+= /
+            // Ctrl+- step with Shift either way,
+            // Ctrl+0 fits only unshifted), and the
+            // comment chord is exactly Ctrl+Alt+M
+            // (refocuses comments; from changes or
+            // links it switches panels, as Find
+            // does). Field chords were routed above.
+            let panel_allowed = match ks.key.as_str() {
                 "f" | "0" => !extend && !ks.modifiers.alt,
                 "=" | "+" | "-" => !ks.modifiers.alt,
                 "m" => ks.modifiers.alt && !extend,
                 _ => false,
             };
-            if self.comments_panel.is_some() && !comments_allowed {
+            // Changes keeps its own extras (batch
+            // 22), exact likewise: Save / Save As,
+            // undo/redo (the pin then reads stale,
+            // honestly), and copy take no Alt —
+            // Ctrl+Alt+S/Z/Y/C once acted by key
+            // name alone — and Track Changes itself
+            // (re-pinned) is exactly Ctrl+Shift+E.
+            let changes_allowed = panel_allowed
+                || match ks.key.as_str() {
+                    "s" | "z" | "y" | "c" => !ks.modifiers.alt,
+                    "e" => extend && !ks.modifiers.alt,
+                    _ => false,
+                };
+            if self.changes_panel.is_some() && !changes_allowed {
+                self.status = "Changes panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
+            if self.links_panel.is_some() && !panel_allowed {
+                self.status = "Links panel open — Esc closes it, then edit".into();
+                cx.notify();
+                return;
+            }
+            if self.comments_panel.is_some() && !panel_allowed {
                 self.status = "Comments panel open — Esc closes it, then edit".into();
                 cx.notify();
                 return;
@@ -40867,7 +40883,21 @@ mod tests {
             "ctrl-alt-=",
             "ctrl-shift-0",
             "ctrl-alt-shift-m",
+            // Batch 136 routing audit: Alt
+            // variants of the field chords never
+            // route by key name — Ctrl+Alt+X
+            // cuts no draft, Ctrl+Alt+Z/S undo
+            // and save nothing behind the panel.
+            "ctrl-alt-x",
+            "ctrl-alt-z",
+            "ctrl-alt-s",
         ] {
+            // Sentinel: the guard itself must
+            // set the refusal status each time —
+            // a silently consumed chord (the old
+            // Alt routing) cannot pass on the
+            // previous iteration's status.
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
             cx.simulate_keystrokes(key);
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
@@ -40915,8 +40945,18 @@ mod tests {
         // open panel without recapturing over the
         // draft; refocus the document, then
         // Ctrl+= zooms with the panel standing.
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
         cx.simulate_keystrokes("ctrl-alt-m");
         cx.run_until_parked();
+        // Dot PR #153 P3: the positive chord
+        // really refocuses the panel, asserted
+        // immediately — a guard that swallowed
+        // Ctrl+Alt+M would keep the draft exact
+        // below while focus stayed on the page.
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "Ctrl+Alt+M refocuses the comments panel"
+        );
         view.read_with(cx, |shell, _| {
             let panel = shell.comments_panel.as_ref().unwrap();
             assert_eq!(
@@ -40956,6 +40996,338 @@ mod tests {
             assert_eq!(shell.doc.borrow().paragraph_text(), doc_text);
             assert_eq!(shell.doc.borrow().content_revision(), revision);
             assert!(!shell.doc.borrow().dirty());
+        });
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
+            notes_before,
+            "plain Ctrl+F inserts no note"
+        );
+    }
+
+    /// Batch 136: sibling exact-modifier guards.
+    /// The changes and links panels passed "f" by
+    /// key name alone while the document held
+    /// focus, so Ctrl+Alt+F skipped Find, reached
+    /// the footnote branch, and its insert cleared
+    /// the open panel and edited behind it — the
+    /// comments hole Dot caught in PR #153, in the
+    /// sibling guards. Both now share the exact
+    /// Find/zoom/fit/comment allowlist, changes
+    /// keeps its Save/undo/redo/copy/Track extras
+    /// exact (no Alt), and Alt variants of the
+    /// links field chords no longer route by key
+    /// name. Inexact chords wait for Esc with
+    /// panel, draft, document, notes, zoom, and
+    /// fit exact; the exact chords still act.
+    #[gpui::test]
+    fn gpui_dispatch_sibling_panels_exact_modifier_guards(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
+
+        // --- Changes panel, document focused. ---
+        click(cx, "toolbar-Changes");
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let (revision, doc_selection, doc_text, tracking, entries) =
+            view.read_with(cx, |shell, _| {
+                let panel = shell.changes_panel.as_ref().expect("changes panel open");
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    panel.tracking,
+                    panel.entries.len(),
+                )
+            });
+        let notes_before = view.update(cx, |shell, _| shell.doc.borrow_mut().notes());
+        let (zoom_before, fit_before) = view.read_with(cx, |shell, _| (shell.zoom, shell.fit));
+        for key in [
+            "ctrl-alt-f",
+            "ctrl-shift-f",
+            "ctrl-alt-=",
+            "ctrl-shift-0",
+            "ctrl-alt-shift-m",
+            "ctrl-m",
+            "ctrl-shift-m",
+            "ctrl-alt-s",
+            "ctrl-alt-z",
+            "ctrl-alt-y",
+            "ctrl-alt-c",
+            "ctrl-alt-shift-e",
+            "ctrl-e",
+        ] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .changes_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the changes panel open"));
+                assert_eq!(
+                    (panel.tracking, panel.entries.len()),
+                    (tracking, entries),
+                    "{key} leaves the panel snapshot exact"
+                );
+                assert_eq!(
+                    shell.doc.borrow().track_changes_enabled(),
+                    tracking,
+                    "{key} toggles no tracking"
+                );
+                assert_eq!(
+                    shell.doc.borrow().paragraph_text(),
+                    doc_text,
+                    "{key} edits no prose behind the panel"
+                );
+                assert_eq!(shell.doc.borrow().content_revision(), revision, "{key}");
+                assert_eq!(
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    doc_selection,
+                    "{key} moves no selection"
+                );
+                assert_eq!(
+                    shell.status, "Changes panel open — Esc closes it, then edit",
+                    "{key} waits for Esc"
+                );
+                assert_eq!((shell.zoom, shell.fit), (zoom_before, fit_before), "{key}");
+                assert!(shell.find_bar.is_none(), "{key} opens no Find");
+                assert!(shell.comments_panel.is_none(), "{key} opens no comments");
+                assert!(!shell.doc.borrow().dirty(), "{key}");
+            });
+        }
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
+            notes_before,
+            "Ctrl+Alt+F inserts no footnote behind the changes panel"
+        );
+        // Positive controls: exact zoom, fit, and
+        // Track Changes act with the panel standing;
+        // Ctrl+Alt+M switches to comments; plain
+        // Ctrl+F is Find.
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Zoom "),
+                "Ctrl+= still zooms: {}",
+                shell.status
+            );
+            assert!(shell.changes_panel.is_some(), "zoom keeps the panel");
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        cx.simulate_keystrokes("ctrl-0");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Zoom fit page width");
+            assert!(shell.fit, "Ctrl+0 still fits");
+            assert!(shell.changes_panel.is_some(), "fit keeps the panel");
+        });
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.changes_panel.as_ref().expect("panel stands");
+            assert_eq!(panel.tracking, !tracking, "Ctrl+Shift+E re-pins tracking");
+            assert_eq!(shell.doc.borrow().track_changes_enabled(), !tracking);
+        });
+        cx.simulate_keystrokes("ctrl-shift-e");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.changes_panel.as_ref().expect("panel stands");
+            assert_eq!(panel.tracking, tracking, "toggle back restores tracking");
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                doc_text,
+                "tracking toggles edit no prose"
+            );
+        });
+        // Toggling tracking is itself a document
+        // setting act; recapture the revision and
+        // dirty baselines the remaining exactness
+        // asserts stand on.
+        let (revision, dirty_before) = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().content_revision(),
+                shell.doc.borrow().dirty(),
+            )
+        });
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "Ctrl+Alt+M focuses the comments panel it opens"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "Ctrl+Alt+M opens comments");
+            assert!(shell.changes_panel.is_none(), "comments replaces changes");
+            assert_eq!(shell.doc.borrow().paragraph_text(), doc_text);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(shell.doc.borrow().dirty(), dirty_before);
+        });
+        click(cx, "toolbar-Changes");
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_some(), "plain Ctrl+F opens Find");
+            assert!(shell.changes_panel.is_none(), "Find closes the panel");
+            assert_eq!(shell.doc.borrow().paragraph_text(), doc_text);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(shell.doc.borrow().dirty(), dirty_before);
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        // --- Links panel, document focused. ---
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("links panel open");
+            panel.field = LinksField::Text;
+            panel.text.text = "alpha beta".into();
+            panel.text.cursor = 10;
+            panel.text.anchor = Some(6);
+            panel.text.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let (revision, doc_selection, doc_text) = view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_some(), "links panel stays open");
+            (
+                shell.doc.borrow().content_revision(),
+                shell.doc.borrow().paragraph_selection_bytes(),
+                shell.doc.borrow().paragraph_text(),
+            )
+        });
+        let notes_before = view.update(cx, |shell, _| shell.doc.borrow_mut().notes());
+        let (zoom_before, fit_before) = view.read_with(cx, |shell, _| (shell.zoom, shell.fit));
+        for key in [
+            "ctrl-alt-f",
+            "ctrl-shift-f",
+            "ctrl-alt-=",
+            "ctrl-shift-0",
+            "ctrl-alt-shift-m",
+            "ctrl-m",
+            "ctrl-shift-m",
+            "ctrl-alt-x",
+            "ctrl-alt-z",
+            "ctrl-alt-s",
+            "ctrl-alt-k",
+            "ctrl-b",
+        ] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .links_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the links panel open"));
+                assert_eq!(panel.mode, LinksMode::Link, "{key} switches no mode");
+                assert_eq!(
+                    (
+                        panel.text.text.as_str(),
+                        panel.text.cursor,
+                        panel.text.anchor,
+                        panel.text.edit_generation
+                    ),
+                    ("alpha beta", 10, Some(6), 0),
+                    "{key} leaves the nonempty draft exact"
+                );
+                assert_eq!(
+                    shell.doc.borrow().paragraph_text(),
+                    doc_text,
+                    "{key} edits no prose behind the panel"
+                );
+                assert_eq!(shell.doc.borrow().content_revision(), revision, "{key}");
+                assert_eq!(
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    doc_selection,
+                    "{key} moves no selection"
+                );
+                assert_eq!(
+                    shell.status, "Links panel open — Esc closes it, then edit",
+                    "{key} waits for Esc"
+                );
+                assert_eq!((shell.zoom, shell.fit), (zoom_before, fit_before), "{key}");
+                assert!(shell.find_bar.is_none(), "{key} opens no Find");
+                assert!(shell.comments_panel.is_none(), "{key} opens no comments");
+                assert_eq!(shell.doc.borrow().dirty(), dirty_before, "{key}");
+            });
+        }
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
+            notes_before,
+            "Ctrl+Alt+F inserts no footnote behind the links panel"
+        );
+        // Positive controls: exact zoom acts with
+        // the panel and draft standing, Ctrl+Alt+M
+        // switches to comments, plain Ctrl+F is
+        // Find.
+        cx.simulate_keystrokes("ctrl--");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.starts_with("Zoom "),
+                "Ctrl+- still zooms: {}",
+                shell.status
+            );
+            let panel = shell.links_panel.as_ref().expect("zoom keeps the panel");
+            assert_eq!(
+                (
+                    panel.text.text.as_str(),
+                    panel.text.cursor,
+                    panel.text.anchor,
+                    panel.text.edit_generation
+                ),
+                ("alpha beta", 10, Some(6), 0),
+                "zoom leaves the draft exact"
+            );
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(shell.doc.borrow().dirty(), dirty_before);
+        });
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "Ctrl+Alt+M focuses the comments panel it opens"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "Ctrl+Alt+M opens comments");
+            assert!(shell.links_panel.is_none(), "comments replaces links");
+            assert_eq!(shell.doc.borrow().paragraph_text(), doc_text);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(shell.doc.borrow().dirty(), dirty_before);
+        });
+        click(cx, "toolbar-Link");
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_some(), "plain Ctrl+F opens Find");
+            assert!(shell.links_panel.is_none(), "Find closes the panel");
+            assert_eq!(shell.doc.borrow().paragraph_text(), doc_text);
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+            assert_eq!(shell.doc.borrow().dirty(), dirty_before);
         });
         assert_eq!(
             view.update(cx, |shell, _| shell.doc.borrow_mut().notes()),
