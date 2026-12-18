@@ -97,7 +97,18 @@ proofing logic is reimplemented in the bridge or shell.
   different story refuse while a same-part range
   stands exact. The range is the engine's own
   report carried exact, not re-checked against the
-  document in the bridge. Ignore All /
+  document in the bridge. The rest of the reply
+  is held to the same exactness (batch 93): the
+  engine always sends `message`, `suggestions`,
+  and `lang`, so a missing or mistyped one — or
+  a non-text suggestion, which a dropping parse
+  would silently renumber past — is no issue at
+  all, never an issue with a defaulted message
+  or language or a shortened pick list. Empty
+  values the engine itself sends stand: a
+  spelling issue's empty message, an empty
+  suggestion list, and the empty tag of a
+  language with no code. Ignore All /
   Add to Dictionary stay paint-only session/dictionary
   acts and are no bar in a protected document.
 - **Ignore All / Add to Dictionary** (batch 18,

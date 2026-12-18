@@ -17021,28 +17021,32 @@ impl DocumentView {
         if start.story != end.story || start.path != end.path || start.off > end.off {
             return None;
         }
+        // The rest of the reply is held to the same
+        // exactness (batch 93): the engine always
+        // sends `message`, `suggestions`, and `lang`,
+        // so a missing or mistyped one is a malformed
+        // reply, not an empty value to invent — a
+        // dropped non-text suggestion would silently
+        // renumber the panel's picks, and a defaulted
+        // message or language would dress a guess up
+        // as the engine's. Empty values the engine
+        // itself sends stand: a spelling issue's
+        // message, an empty suggestion list, and the
+        // empty tag of a language with no code.
+        let message = out.get("message")?.as_str()?.to_string();
+        let suggestions = out
+            .get("suggestions")?
+            .as_array()?
+            .iter()
+            .map(|s| s.as_str().map(str::to_string))
+            .collect::<Option<Vec<String>>>()?;
+        let language = out.get("lang")?.as_str()?.to_string();
         Some(ProofingIssue {
             text,
             kind,
-            message: out
-                .get("message")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            suggestions: out
-                .get("suggestions")
-                .and_then(|v| v.as_array())
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            language: out
-                .get("lang")
-                .and_then(|v| v.as_str())
-                .unwrap_or_default()
-                .to_string(),
+            message,
+            suggestions,
+            language,
             start,
             end,
         })
