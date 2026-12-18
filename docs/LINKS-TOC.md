@@ -81,7 +81,15 @@ are the engine's.
   deletes it: the selection collapses to its end
   first (forward or backward), the table lands after
   the selected text, and a refused insert restores the
-  exact selection. A table of figures (`TOC \c`) is
+  exact selection. A protected refusal is asked for
+  at that collapsed caret before shared text is split
+  or the insert runs (batch 70), so it splits nothing
+  and also leaves the AutoCorrect continuation at the
+  caret standing — the lowercase-`i` reversal behind
+  an auto-capitalised `I ` survives it, pinned by the
+  Backspace after it restoring `i`; the guard's
+  wording therefore precedes a shared-text refusal.
+  A table of figures (`TOC \c`) is
   not claimed as a table of contents, and neither is a
   TOC inside a table or header — the engine's table is
   body-anchored, so the heading and buttons never

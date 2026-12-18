@@ -240,6 +240,128 @@ fn figures_insert_update_options_and_honesty() {
 }
 
 #[test]
+fn refused_toc_figures_index_keep_autocap_pronoun_continuation() {
+    // Batch 70 (the batch-68 class, the
+    // collapse-then-run inserts batch 69 named):
+    // the AutoCorrect continuation behind an
+    // auto-capitalised `I ` — Backspace restores
+    // the lowercase `i` the user typed — is
+    // engine-private state no snapshot covers.
+    // Collapsing the selection, running a table
+    // of contents / table of figures / index
+    // insert into the protected guard, and
+    // rolling back cleared it, so a refused
+    // insert that changed nothing ate the
+    // reversal and the Backspace after it left
+    // `I` standing. The guard's refusal is now
+    // asked for at the selection the insert
+    // would run from before anything commits:
+    // no command runs, no snapshot restores,
+    // and the reversal survives all three.
+    let mut v = view("Tail");
+    // Typed as the keyboard types it, letter
+    // then space: the space is the trigger
+    // AutoCorrect answers.
+    v.insert_text("i").unwrap();
+    v.insert_text(" ").unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "I Tail",
+        "AutoCorrect capitalised the pronoun"
+    );
+    let selection = v.paragraph_selection_bytes();
+    let redo = v.can_redo();
+    let dirty = v.dirty();
+    let undo = v.can_undo();
+    let content = v.content_revision();
+    let text = body_text(&v);
+    v.session.also_selected = vec![Pos::body(0, 0)];
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.insert_toc(3).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    let err = v.insert_figures(&FiguresOptions::default()).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    let err = v.insert_index(&IndexOptions::default()).unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert!(!v.has_toc(), "no table of contents was inserted");
+    assert!(
+        v.figures_state().labels.is_empty(),
+        "no table of figures was inserted"
+    );
+    assert!(!v.index_state().present, "no index was inserted");
+    assert_eq!(body_text(&v), text, "refusals edit nothing");
+    assert_eq!(
+        v.paragraph_selection_bytes(),
+        selection,
+        "refusals leave the caret where they found it"
+    );
+    assert_eq!(v.can_redo(), redo, "refusals keep redo");
+    assert_eq!(v.dirty(), dirty, "refusals keep dirty");
+    assert_eq!(v.can_undo(), undo, "refusals keep undo");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(
+        v.session.also_selected,
+        vec![Pos::body(0, 0)],
+        "the secondary selection stands through the refusals"
+    );
+    v.session.also_selected.clear();
+    v.session.doc.settings.protection = None;
+    // The consumer: Backspace over the space
+    // after `I` restores the typed lowercase.
+    v.backspace().unwrap();
+    assert_eq!(
+        v.paragraph_text(),
+        "iTail",
+        "the lowercase-i reversal survives the refused inserts"
+    );
+
+    // The standing-list acts refuse the same way:
+    // replacing a table of contents (probe before
+    // shared text is split) and re-setting an index
+    // (probe at the standing selection, nothing
+    // collapses) keep the reversal too.
+    for replace_toc in [true, false] {
+        let mut v = view("Tail");
+        v.nav("caret.docEnd", false).unwrap();
+        if replace_toc {
+            assert!(!v.insert_toc(3).unwrap(), "new table inserted");
+        } else {
+            assert!(
+                !v.insert_index(&IndexOptions::default()).unwrap(),
+                "new index inserted"
+            );
+        }
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("i").unwrap();
+        v.insert_text(" ").unwrap();
+        assert_eq!(v.paragraph_text(), "I Tail");
+        let text = body_text(&v);
+        let content = v.content_revision();
+        v.session.doc.settings.protection = Some("readOnly".into());
+        let err = if replace_toc {
+            v.insert_toc(3).unwrap_err()
+        } else {
+            v.insert_index(&IndexOptions::default()).unwrap_err()
+        };
+        assert!(err.contains("protected"), "{err}");
+        assert_eq!(body_text(&v), text, "refusal edits nothing");
+        assert_eq!(v.content_revision(), content, "refusal bumps nothing");
+        v.session.doc.settings.protection = None;
+        v.backspace().unwrap();
+        assert_eq!(
+            v.paragraph_text(),
+            "iTail",
+            "the reversal survives the refused {}",
+            if replace_toc {
+                "table-of-contents replace"
+            } else {
+                "index re-set"
+            }
+        );
+    }
+}
+
+#[test]
 fn index_mark_insert_update_and_honesty() {
     // Mark a selection with a subentry and bold page
     // number; the text is kept and the mark counted.
