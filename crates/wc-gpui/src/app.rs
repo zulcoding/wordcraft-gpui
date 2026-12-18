@@ -37414,31 +37414,66 @@ mod tests {
         });
         cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
         cx.simulate_mouse_up(press, MouseButton::Left, gpui::Modifiers::default());
+        // Batch 109 oracle: seed a distinct standing
+        // value, inject the held chord for a different
+        // value, and assert exact alignment/style,
+        // revision and selection survive; fresh dispatch
+        // then applies the intended value. A swapped
+        // action or a dropped guard now fails.
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.alignment(),
+                    doc.para_style(),
+                    doc.content_revision(),
+                    doc.selected_text(),
+                )
+            })
+        };
         cx.simulate_keystrokes("ctrl-e");
         cx.run_until_parked();
-        let rev = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
-        cx.update(|window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                    keystroke: gpui::Keystroke::parse("ctrl-e").unwrap(),
-                    is_held: true,
-                    prefer_character_input: false,
-                }),
-                cx,
-            );
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()),
-            rev,
-            "held Ctrl+E adds no revision"
-        );
-        cx.simulate_keystrokes("ctrl-r");
-        cx.run_until_parked();
-        assert!(
-            view.read_with(cx, |shell, _| shell.doc.borrow().content_revision()) > rev,
-            "fresh Ctrl+R applies"
-        );
+        assert_eq!(state(cx).0, Alignment::Center, "fresh Ctrl+E centers");
+        for (chord, want) in [
+            ("ctrl-l", Alignment::Left),
+            ("ctrl-r", Alignment::Right),
+            ("ctrl-j", Alignment::Justify),
+        ] {
+            let before = state(cx);
+            held(cx, chord);
+            assert_eq!(state(cx), before, "held {chord} changes nothing");
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(state(cx).0, want, "fresh {chord} applies {want:?}");
+        }
+        for (chord, want) in [
+            ("ctrl-alt-1", ParaStyle::Heading1),
+            ("ctrl-alt-2", ParaStyle::Heading2),
+            ("ctrl-alt-3", ParaStyle::Heading3),
+            ("ctrl-shift-n", ParaStyle::Normal),
+        ] {
+            let before = state(cx);
+            assert_ne!(before.1, want, "standing style distinct for {chord}");
+            held(cx, chord);
+            assert_eq!(state(cx), before, "held {chord} changes nothing");
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(state(cx).1, want, "fresh {chord} applies {want:?}");
+        }
     }
 
     /// Batch 21 notes/comments through real GPUI
