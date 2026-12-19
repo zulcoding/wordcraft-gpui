@@ -16,12 +16,14 @@ limits, no daily-driver claim.
   a plain drag released over the toolbar after a
   modifier-only key ends cleanly, batch 146; a
   plain or Shift click in the grey canvas area
-  below the page dismisses menus only and keeps
+  around the page — below, beside, or in the gap
+  between pages — dismisses menus only and keeps
   an open panel draft — comments, picture, page
-  setup, links, and changes — batch 147/148; a
-  grey press also cancels a stale drag and a
+  setup, links, and changes — batch 147/148/151;
+  a grey press also cancels a stale drag and a
   grey click keeps the find bar's saved
-  selection, batch 149/150),
+  selection, batch 149/150; dragging from the
+  page past its edge still extends the selection),
   keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
