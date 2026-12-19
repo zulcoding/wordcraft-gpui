@@ -49693,8 +49693,33 @@ mod tests {
         );
         // Positive control: switching to the footer
         // from the pan is a changed selection that
-        // reveals.
+        // reveals. Batch 218 (Dot #235 P3): prove
+        // the footer target starts out of view and
+        // the reveal actually moves the offsets, so
+        // an already-visible footer cannot pass.
+        let (footer_y, h) = view.read_with(cx, |shell, _| {
+            let (page, _) = shell.doc.borrow().caret_rect().expect("caret");
+            let (_, ph) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let (offsets, _, _) = shell.page_offsets(zoom);
+            (
+                offsets[page] + ph * zoom - shell.scroll_y,
+                shell.viewport.get().1,
+            )
+        });
+        assert!(
+            !(0.0..=h).contains(&footer_y),
+            "footer target out of view before switch footer_y={footer_y} h={h}"
+        );
+        let pre_switch = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        assert_eq!(
+            pre_switch,
+            (before.0, before.1),
+            "pan offsets stand before footer switch"
+        );
         click(cx, "toolbar-Footer");
+        let post_switch = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        assert_ne!(post_switch, pre_switch, "footer reveal moves the offsets");
         assert_eq!(
             view.read_with(cx, |shell, _| shell.doc.borrow().header_footer_kind()),
             Some(HeaderFooterKind::Footer),
