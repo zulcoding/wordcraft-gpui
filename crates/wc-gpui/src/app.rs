@@ -49697,19 +49697,27 @@ mod tests {
         // the footer target starts out of view and
         // the reveal actually moves the offsets, so
         // an already-visible footer cannot pass.
-        let (footer_y, h) = view.read_with(cx, |shell, _| {
+        // Batch 219 (Dot #236 P3): the page bottom
+        // is not the footer caret. Require the
+        // whole page above the viewport before the
+        // click, then measure the actual footer
+        // caret's page-relative Y after landing and
+        // show where it sat under the pre-click
+        // scroll; assert scroll_y itself moves.
+        let (page_top_y, page_bottom_y, h) = view.read_with(cx, |shell, _| {
             let (page, _) = shell.doc.borrow().caret_rect().expect("caret");
             let (_, ph) = shell.doc.borrow().page_size(page);
             let zoom = shell.effective_zoom();
             let (offsets, _, _) = shell.page_offsets(zoom);
             (
+                offsets[page] - shell.scroll_y,
                 offsets[page] + ph * zoom - shell.scroll_y,
                 shell.viewport.get().1,
             )
         });
         assert!(
-            !(0.0..=h).contains(&footer_y),
-            "footer target out of view before switch footer_y={footer_y} h={h}"
+            page_bottom_y < 0.0,
+            "whole page above viewport before switch top={page_top_y} bottom={page_bottom_y} h={h}"
         );
         let pre_switch = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
         assert_eq!(
@@ -49719,7 +49727,20 @@ mod tests {
         );
         click(cx, "toolbar-Footer");
         let post_switch = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
-        assert_ne!(post_switch, pre_switch, "footer reveal moves the offsets");
+        assert_ne!(
+            post_switch.1, pre_switch.1,
+            "footer reveal moves scroll_y specifically"
+        );
+        let footer_caret_pre_y = view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("footer caret");
+            let zoom = shell.effective_zoom();
+            let (offsets, _, _) = shell.page_offsets(zoom);
+            offsets[page] + r.y * zoom - pre_switch.1
+        });
+        assert!(
+            footer_caret_pre_y < 0.0,
+            "actual footer caret above viewport before switch y={footer_caret_pre_y}"
+        );
         assert_eq!(
             view.read_with(cx, |shell, _| shell.doc.borrow().header_footer_kind()),
             Some(HeaderFooterKind::Footer),
