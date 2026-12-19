@@ -48058,11 +48058,17 @@ mod tests {
         // destination from the pan creates the
         // heading's hidden `_Toc` bookmark — a
         // real change the URL leg cannot prove.
-        let heading_block = view.read_with(cx, |shell, _| {
+        let (heading_block, heading_text) = view.read_with(cx, |shell, _| {
             shell
                 .links_panel
                 .as_ref()
-                .and_then(|panel| panel.targets.headings.first().map(|h| h.block))
+                .and_then(|panel| {
+                    panel
+                        .targets
+                        .headings
+                        .first()
+                        .map(|h| (h.block, h.text.clone()))
+                })
                 .expect("sample has a heading target")
         });
         let bookmarks_before = view.update(cx, |shell, _| shell.doc.borrow_mut().bookmarks());
@@ -48111,6 +48117,28 @@ mod tests {
                 "heading destination reveals x={x} w={w}"
             );
         });
+        // Batch 197 (Dot PR #214 P3): the anchor
+        // must resolve to the clicked heading,
+        // not just look like a `_Toc` name.
+        // Following it selects that heading's
+        // exact text; a dangling or wrong-heading
+        // bookmark fails here.
+        let anchor = destination
+            .strip_prefix('#')
+            .expect("internal destination")
+            .to_string();
+        let followed = view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            let moved = doc.goto_bookmark(&anchor);
+            let selected = doc.selected_text();
+            cx.notify();
+            (moved, selected)
+        });
+        assert_eq!(followed.0, Ok(true), "anchor {anchor} resolves and moves");
+        assert_eq!(
+            followed.1, heading_text,
+            "anchor selects the clicked heading exactly"
+        );
     }
 
     /// Batch 187: re-applying the picture width
