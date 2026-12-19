@@ -19,7 +19,10 @@ limits, no daily-driver claim.
   and formatting: B/I/U, alignment, style,
   list, indent, font by keyboard or toolbar)
   follows the pan so the target reappears,
-  batches 159-165;
+  batches 159-165; a refused edit or format
+  (e.g. in a protected document) keeps the
+  reading position and reports its reason,
+  batches 163/166;
   modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu

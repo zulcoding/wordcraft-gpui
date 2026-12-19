@@ -23,3 +23,6 @@ smallvec = "1"
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 wordcraft-engine.workspace = true
+# Batch 166: protect the sample document through the
+# engine command route in dispatch tests.
+serde_json.workspace = true
