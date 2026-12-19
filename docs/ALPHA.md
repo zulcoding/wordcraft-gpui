@@ -59,7 +59,11 @@ limits, no daily-driver claim.
   too, batches 183-184; re-applying the
   alignment or font family/size/color
   already standing changes nothing and
-  keeps it too, batches 185-186)
+  keeps it too, batches 185-186; re-applying
+  the picture width or alt text already
+  standing, or restoring an already-original
+  picture size, changes nothing rendered and
+  keeps it too, batch 187)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the

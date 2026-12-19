@@ -8120,9 +8120,22 @@ impl Shell {
     /// panel to the new revision/size/alt and says what
     /// happened; a refusal (protected document, invalid
     /// width) keeps the panel open with the reason.
+    /// Picture identity for the batch-187 no-op
+    /// gate: rendered size plus alt text.
+    fn picture_snapshot(&self) -> Option<(u32, u32, String)> {
+        self.doc.borrow().picture_state().map(|state| {
+            (
+                state.width_pt.to_bits(),
+                state.height_pt.to_bits(),
+                state.alt,
+            )
+        })
+    }
+
     fn apply_picture(
         &mut self,
         result: Result<String, String>,
+        before: Option<(u32, u32, String)>,
         preserve_width: bool,
         preserve_alt: bool,
     ) {
@@ -8132,7 +8145,21 @@ impl Shell {
                 if let Some(panel) = &mut self.picture_panel {
                     panel.refresh(&self.doc.borrow(), preserve_width, preserve_alt);
                 }
-                self.scroll_to_caret();
+                // Batch 187: re-applying the width
+                // or alt text already standing, or
+                // restoring an already-original
+                // size, changes nothing rendered
+                // yet returned Ok and stole the
+                // panned reading position to reveal
+                // an unrelated caret, like a
+                // standing alignment before batch
+                // 185. Reveal only on an actual
+                // size/alt change; a refusal keeps
+                // the position and reports its
+                // reason.
+                if self.picture_snapshot() != before {
+                    self.scroll_to_caret();
+                }
             }
             Err(e) => self.status = e,
         }
@@ -8142,24 +8169,26 @@ impl Shell {
         if !self.picture_pin_current() {
             return;
         }
+        let before = self.picture_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .resize_picture_percent(percent)
             .map(|()| format!("Picture resized to {percent:.0}%"));
-        self.apply_picture(result, false, true);
+        self.apply_picture(result, before, false, true);
     }
 
     fn picture_original_click(&mut self) {
         if !self.picture_pin_current() {
             return;
         }
+        let before = self.picture_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .reset_picture_size()
             .map(|()| "Picture restored to its original size".to_string());
-        self.apply_picture(result, false, true);
+        self.apply_picture(result, before, false, true);
     }
 
     fn picture_width_apply(&mut self) {
@@ -8188,12 +8217,13 @@ impl Shell {
             );
             return;
         };
+        let before = self.picture_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .resize_picture_width(width)
             .map(|()| format!("Picture width set to {}", format.format(width)));
-        self.apply_picture(result, false, true);
+        self.apply_picture(result, before, false, true);
     }
 
     fn picture_alt_apply(&mut self) {
@@ -8205,12 +8235,13 @@ impl Shell {
             .as_ref()
             .map(|panel| panel.alt.text.clone())
             .unwrap_or_default();
+        let before = self.picture_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .set_picture_alt(&text)
             .map(|()| "Picture alt text updated".to_string());
-        self.apply_picture(result, true, false);
+        self.apply_picture(result, before, true, false);
     }
 
     // --- Page setup panel (batch 20) ---
@@ -47725,6 +47756,121 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(state(cx).2, Alignment::Left, "ctrl-l realigns left");
         assert_revealed(cx, "real alignment back");
+    }
+
+    /// Batch 187: re-applying the picture width
+    /// or alt text already standing, or restoring
+    /// an already-original size, changes nothing
+    /// rendered yet returned Ok and revealed an
+    /// unrelated caret from a panned viewport.
+    /// A real resize still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_picture_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        assert!(cx.debug_bounds("picture-heading").is_some(), "panel open");
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            shell.scroll_y = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let pic = shell.doc.borrow().picture_state().expect("picture");
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                    pic.width_pt.to_bits(),
+                    pic.height_pt.to_bits(),
+                    pic.alt,
+                )
+            })
+        };
+        let before = state(cx);
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            assert!(x < 40.0, "caret panned off left x={x}");
+        });
+        // Unedited width prefill, unedited alt,
+        // and already-original size all keep the
+        // exact panned position and state.
+        click(cx, "picture-width-apply");
+        assert_eq!(state(cx), before, "standing width acts nowhere");
+        click(cx, "picture-alt-apply");
+        assert_eq!(state(cx), before, "standing alt acts nowhere");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Picture alt text updated",
+            "alt apply still reports"
+        );
+        click(cx, "picture-original");
+        let after_original = state(cx);
+        assert_eq!(
+            (
+                after_original.0,
+                after_original.1,
+                after_original.3,
+                after_original.4,
+                &after_original.5
+            ),
+            (before.0, before.1, before.3, before.4, &before.5),
+            "already-original size acts nowhere"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Picture restored to its original size",
+            "original apply still reports"
+        );
+        // Positive control: a real resize from
+        // the pan lands and reveals the caret.
+        let width_before = f32::from_bits(before.3);
+        click(cx, "picture-scale-50");
+        let width = view.read_with(cx, |shell, _| {
+            shell
+                .doc
+                .borrow()
+                .picture_state()
+                .expect("picture")
+                .width_pt
+        });
+        assert!(
+            (width - width_before / 2.0).abs() < 0.6,
+            "50% resize lands: {width} from {width_before}"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "real resize reveal x={x} w={w}"
+            );
+        });
     }
 
     /// Batch 183: indent/outdent at a list
