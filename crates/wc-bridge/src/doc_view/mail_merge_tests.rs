@@ -270,7 +270,6 @@ fn refusals_parse_and_protected_honesty() {
         "shown results stay as they were in a protected document"
     );
     v.session.doc.settings.protection = None;
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -399,7 +398,6 @@ fn finish_to_file_letters_directory_current_and_refusals() {
     let skipped_path = dir.join("skipped.docx");
     assert_eq!(skipped.finish_mail_merge(&skipped_path, false).unwrap(), 0);
     assert!(skipped_path.exists(), "empty merged document written");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -475,7 +473,6 @@ fn recipients_file_header_and_docx_round_trip() {
     assert_eq!(state.records, 0, "recipients are session state");
     assert!(state.has_merge_fields);
     assert!(reopened.set_mail_merge_preview(true).is_err());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Dot PR #46 P2: the column an `IF` / `NEXTIF` /
@@ -600,7 +597,6 @@ fn rule_columns_preflight_refuses_finish_without_output() {
     let text = body_text(&DocumentView::open_path(&target).unwrap());
     assert!(text.contains("yes"), "rule branch merged: {text:?}");
     assert!(text.contains("no"), "rule branch merged: {text:?}");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Dot PR #46 P1: distinct recipients / finish paths
@@ -676,7 +672,6 @@ fn non_utf8_recipients_and_finish_paths_refused_without_mutation() {
     let target = dir.join("merged.docx");
     assert_eq!(v.finish_mail_merge(&target, false).unwrap(), 2);
     assert!(target.exists(), "UTF-8 target written");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Dot PR #46 (89): undo/redo swapped the document
@@ -834,7 +829,6 @@ fn undo_redo_restores_preview_record_body_heading_and_export() {
     let state = v.mail_merge_state();
     assert!(state.preview && state.record == 1, "heading: {state:?}");
     assert!(body_text(&v).contains("Dear Hopper"));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

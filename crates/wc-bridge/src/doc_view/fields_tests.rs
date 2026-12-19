@@ -389,7 +389,6 @@ fn fields_round_trip_docx() {
     assert!(!reopened.fields_state().selected[0].locked);
     assert_eq!(reopened.go_to_field(true).unwrap().instr, "PAGE");
     assert!(reopened.fields_state().selected[0].locked, "lock survives");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
