@@ -44201,7 +44201,7 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        let (grey_points, page_press, drag_edge) = view.read_with(cx, |shell, _| {
+        let grey_points = view.read_with(cx, |shell, _| {
             let origin = shell.page_origin(0).expect("canvas painted");
             let (page_w, page_h) = shell.doc.borrow().page_size(0);
             let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
@@ -44253,7 +44253,7 @@ mod tests {
                 shell.press_page_point(page_press).is_some(),
                 "page press hits paper"
             );
-            (grey_points, page_press, grey_points[1])
+            grey_points
         });
         let doc_state = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
@@ -44344,14 +44344,50 @@ mod tests {
         // through the same injection on paper, so a
         // dispatch that dropped click_count to 1
         // cannot pass the grey assertions above.
-        // Count 2 selects exactly one word (a proper
-        // sub-span of the paragraph); count 3 selects
-        // the whole paragraph exactly. The first
-        // paper press also dismisses the panel.
+        // Batch 157 (Dot #174 P3): swap in a
+        // unique-word fixture and pin the exact word
+        // text and byte span — matching the selected
+        // text against its own span would pass on
+        // the wrong word. Count 2 selects
+        // "zxquniquezz " at bytes 6..18 (word plus
+        // trailing space, as double-click does);
+        // count 3 selects the whole paragraph
+        // exactly. The first paper press also
+        // dismisses the panel.
+        use wordcraft_engine::doc::Document;
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha zxquniquezz beta"),
+                "batch157".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            // Caret inside the unique word (bytes
+            // 6..17), so its rect aims the press.
+            doc.set_paragraph_selection_bytes(11, 11);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (unique_press, unique_drag_edge) = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (page_w, _) = shell.doc.borrow().page_size(0);
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let row_y = origin.y + px((r.y + r.h / 2.0) * 0.25);
+            let unique_press = point(origin.x + px((r.x + 1.0) * 0.25), row_y);
+            assert!(
+                shell.press_page_point(unique_press).is_some(),
+                "unique-word press hits paper"
+            );
+            (
+                unique_press,
+                point(origin.x + px(page_w * 0.25 + 60.0), row_y),
+            )
+        });
         for click_count in [2, 3] {
             cx.simulate_event(MouseDownEvent {
                 button: MouseButton::Left,
-                position: page_press,
+                position: unique_press,
                 modifiers: gpui::Modifiers::default(),
                 click_count,
                 first_mouse: false,
@@ -44359,7 +44395,7 @@ mod tests {
             cx.run_until_parked();
             cx.simulate_event(MouseUpEvent {
                 button: MouseButton::Left,
-                position: page_press,
+                position: unique_press,
                 modifiers: gpui::Modifiers::default(),
                 click_count,
             });
@@ -44370,30 +44406,32 @@ mod tests {
                     "paper multi-click dismisses the panel"
                 );
                 let doc = shell.doc.borrow();
-                let para = doc.paragraph_text();
-                let (a, b) = doc.paragraph_selection_bytes();
-                let (start, end) = (a.min(b), a.max(b));
                 assert_eq!(
-                    &para[start..end],
-                    doc.selected_text().as_str(),
-                    "selected span is exact in its paragraph"
+                    doc.paragraph_text(),
+                    "alpha zxquniquezz beta",
+                    "unique-word fixture paragraph exact"
                 );
                 if click_count == 2 {
-                    assert!(
-                        start < end && end - start < para.len(),
-                        "double-click selects one word, not caret or paragraph: {start}..{end} of {}",
-                        para.len()
+                    assert_eq!(
+                        doc.paragraph_selection_bytes(),
+                        (6, 18),
+                        "double-click byte span is the unique word plus trailing space"
                     );
-                    assert!(
-                        !doc.selected_text().trim().is_empty()
-                            && !doc.selected_text().contains('\n'),
-                        "double-click word is one line of text"
+                    assert_eq!(
+                        doc.selected_text(),
+                        "zxquniquezz ",
+                        "double-click selects the unique word exact"
                     );
                 } else {
                     assert_eq!(
-                        (start, end),
-                        (0, para.len()),
+                        doc.paragraph_selection_bytes(),
+                        (0, 22),
                         "triple-click selects the whole paragraph exactly"
+                    );
+                    assert_eq!(
+                        doc.selected_text(),
+                        "alpha zxquniquezz beta",
+                        "triple-click paragraph text exact"
                     );
                 }
             });
@@ -44402,7 +44440,8 @@ mod tests {
         // still extends the selection (legacy drag
         // mapping), and the page press itself still
         // dismisses the panel.
-        cx.simulate_mouse_down(page_press, MouseButton::Left, gpui::Modifiers::default());
+        let before_drag = doc_state(cx);
+        cx.simulate_mouse_down(unique_press, MouseButton::Left, gpui::Modifiers::default());
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             assert!(
@@ -44411,7 +44450,7 @@ mod tests {
             );
         });
         cx.simulate_mouse_move(
-            drag_edge,
+            unique_drag_edge,
             Some(MouseButton::Left),
             gpui::Modifiers::default(),
         );
@@ -44419,10 +44458,14 @@ mod tests {
         let dragged = doc_state(cx);
         assert!(dragged.3, "drag past the edge stays armed");
         assert_ne!(
-            dragged.1, before.1,
+            dragged.1, before_drag.1,
             "drag past the edge extends the selection"
         );
-        cx.simulate_mouse_up(drag_edge, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_up(
+            unique_drag_edge,
+            MouseButton::Left,
+            gpui::Modifiers::default(),
+        );
         cx.run_until_parked();
         assert!(!doc_state(cx).3, "release ends the drag");
     }
