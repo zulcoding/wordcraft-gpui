@@ -8182,7 +8182,14 @@ impl Shell {
     /// the panel to the new revision/state and says what
     /// happened; a refusal (protected document, margins
     /// leaving no room) keeps the panel open with the
-    /// reason.
+    /// reason. Batch 171: page setup is document-wide
+    /// (margins, orientation, columns) and edits
+    /// nothing at the caret, so success keeps the
+    /// reading position like document properties
+    /// (batch 169) — revealing the unrelated caret
+    /// would jump pages away from where the user is
+    /// reading. The render clamp still bounds the
+    /// offsets when the new layout is smaller.
     fn apply_page_setup(
         &mut self,
         result: Result<String, String>,
@@ -8195,7 +8202,6 @@ impl Shell {
                 if let Some(panel) = &mut self.page_setup_panel {
                     panel.refresh(&mut self.doc.borrow_mut(), preserve_margins, preserve_space);
                 }
-                self.scroll_to_caret();
             }
             Err(e) => self.status = e,
         }
@@ -46450,6 +46456,71 @@ mod tests {
             );
         });
         assert_hidden(cx, "after unchanged properties apply");
+        // Batch 171: page setup is document-wide
+        // and edits nothing at the caret, so its
+        // applies keep the reading position too —
+        // columns, the separator toggle, and an
+        // unchanged margins Apply from a panned
+        // viewport land exact without jumping to
+        // the hidden caret (the batch 169 rule;
+        // apply_page_setup used to reveal).
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Page setup");
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "page-columns-2");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "columns apply keeps reading position"
+            );
+            assert_eq!(shell.status, "Columns: 2 equal", "columns status exact");
+        });
+        assert_hidden(cx, "after columns apply");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .page_setup_state()
+                .columns),
+            2,
+            "columns landed exact"
+        );
+        click(cx, "page-columns-separator");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "separator apply keeps reading position"
+            );
+            assert_eq!(
+                shell.status, "Column separator line on",
+                "separator status exact"
+            );
+        });
+        assert_hidden(cx, "after separator apply");
+        assert!(
+            view.update(cx, |shell, _| {
+                shell.doc.borrow_mut().page_setup_state().column_separator
+            }),
+            "separator landed exact"
+        );
+        click(cx, "page-margins-apply");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "margins apply keeps reading position"
+            );
+            assert!(
+                shell.status.starts_with("Margins set to T"),
+                "margins status: {}",
+                shell.status
+            );
+        });
+        assert_hidden(cx, "after margins apply");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
