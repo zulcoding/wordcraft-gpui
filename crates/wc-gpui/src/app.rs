@@ -50835,11 +50835,14 @@ mod tests {
         // "alpha" plus an empty last paragraph
         // whose mark carries a section break with
         // a narrow left margin; the following
-        // (last) section keeps the default 72 pt.
-        // The caret stands at the document end, in
-        // the empty carrier paragraph.
+        // (last) section has a distinct 54 pt left
+        // margin, neither the carrier's 36 pt nor
+        // the bridge fallback's 72 pt. The caret
+        // stands at the document end, in the empty
+        // carrier paragraph.
         view.update(cx, |shell, cx| {
             let mut document = Document::from_text("alpha\n");
+            document.last_section.margin_left = 54.0;
             let carrier = document
                 .para_mut(StoryRef::Body, &Path::top(1))
                 .expect("empty last paragraph");
@@ -50924,7 +50927,10 @@ mod tests {
         // exact — the case a selection-only
         // oracle would call a no-op.
         assert_eq!(after.7, 1, "Delete removes the trailing section break");
-        assert_eq!(after.8, 72.0, "last section setup takes over exact");
+        assert_eq!(
+            after.8, 54.0,
+            "surviving section setup takes over exact, not the bridge fallback"
+        );
         assert_eq!(after.4, "alpha\n", "body text stands exact");
         assert_eq!(after.5, "", "carrier paragraph stands exact");
         assert_eq!(after.2, before.2, "selection stands exact");
