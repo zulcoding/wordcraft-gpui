@@ -43520,10 +43520,7 @@ mod tests {
             let origin = shell.page_origin(0).expect("canvas painted");
             let (_, page_h) = shell.doc.borrow().page_size(0);
             let grey = point(origin.x + px(40.0), origin.y + px(page_h * 0.5 + 60.0));
-            assert!(
-                shell.page_point(grey).is_none(),
-                "grey point hits no page"
-            );
+            assert!(shell.page_point(grey).is_none(), "grey point hits no page");
             let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
             (
                 grey,
