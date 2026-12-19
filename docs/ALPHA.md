@@ -70,7 +70,10 @@ limits, no daily-driver claim.
   the table cell, row, column, or table
   already selected changes neither content
   nor selection and keeps it too,
-  batches 189-190)
+  batches 189-190; shrinking the font at
+  the 1pt floor or growing it at the
+  1638pt ceiling lands nowhere and keeps
+  it too, batch 193)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the

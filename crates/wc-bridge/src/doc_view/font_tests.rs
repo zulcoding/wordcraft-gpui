@@ -138,6 +138,30 @@ fn font_stepper_mixed_sizes_step_per_run() {
 }
 
 #[test]
+fn font_stepper_at_size_bounds_reports_no_change() {
+    // Batch 193: shrink at the 1pt floor (and
+    // grow at the 1638pt ceiling) returns Ok
+    // from the engine yet changes nothing
+    // rendered; the shell gates its caret
+    // reveal on this bool, like the explicit
+    // picks of batch 185.
+    let mut v = view("alpha beta");
+    v.select_all().unwrap();
+    assert!(v.set_font_size(1.0).unwrap());
+    assert_eq!(v.font_state().size, Some(1.0));
+    assert!(!v.shrink_font().unwrap(), "shrink at floor");
+    assert_eq!(v.font_state().size, Some(1.0));
+    assert!(v.grow_font().unwrap(), "grow off floor");
+    assert_eq!(v.font_state().size, Some(8.0));
+
+    assert!(v.set_font_size(1638.0).unwrap());
+    assert!(!v.grow_font().unwrap(), "grow at ceiling");
+    assert_eq!(v.font_state().size, Some(1638.0));
+    assert!(v.shrink_font().unwrap(), "shrink off ceiling");
+    assert_eq!(v.font_state().size, Some(72.0));
+}
+
+#[test]
 fn font_pending_caret_format_inherited_by_typing() {
     let mut v = view("plain");
     let original = v.font_state();
@@ -694,8 +718,8 @@ fn refused_formatting_acts(v: &mut DocumentView, seeded_redo: bool) {
                 v.set_east_asian_font_family("SimSun").map(|_| ()),
             ),
             5 => ("format.size", v.set_font_size(18.0).map(|_| ())),
-            6 => ("format.growFont", v.grow_font()),
-            7 => ("format.shrinkFont", v.shrink_font()),
+            6 => ("format.growFont", v.grow_font().map(|_| ())),
+            7 => ("format.shrinkFont", v.shrink_font().map(|_| ())),
             8 => (
                 "format.color",
                 v.set_font_color(FontColor::Rgb(0xC0_0000)).map(|_| ()),

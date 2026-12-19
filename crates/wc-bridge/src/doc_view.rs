@@ -26092,17 +26092,21 @@ impl DocumentView {
     }
 
     /// Step the font size to the next value in
+    /// (batch 193: reports actual change —
+    /// at the 1638pt ceiling the step lands
+    /// nowhere)
     /// [`FONT_SIZES`] (engine `format.growFont`): each run
     /// steps from its own size, so a mixed selection keeps
     /// its relative sizes instead of flattening to one.
-    pub fn grow_font(&mut self) -> Result<(), String> {
-        self.run_formatting("format.growFont", serde_json::json!({}))
+    pub fn grow_font(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("format.growFont", serde_json::json!({}))
     }
 
-    /// Step the font size down [`FONT_SIZES`] (engine
+    /// Step the font size down [`FONT_SIZES`] (batch
+    /// 193: at the 1pt floor likewise; engine
     /// `format.shrinkFont`), per run like [`Self::grow_font`].
-    pub fn shrink_font(&mut self) -> Result<(), String> {
-        self.run_formatting("format.shrinkFont", serde_json::json!({}))
+    pub fn shrink_font(&mut self) -> Result<bool, String> {
+        self.run_formatting_changed("format.shrinkFont", serde_json::json!({}))
     }
 
     /// Set the font color (engine `format.color`): `Auto`
