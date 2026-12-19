@@ -50202,6 +50202,121 @@ mod tests {
             "landed match reveals x={x} w={w}"
         );
         assert!((0.0..=h).contains(&y), "landed match reveals y={y} h={h}");
+        // Batch 228 (Dot #245 P3): the other two
+        // gated callers get panned controls too.
+        // Opening Find with the sole match already
+        // selected whole prefills it and re-finds
+        // the same selection; that must not reveal.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(state(cx).4, None, "bar closed");
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            for _ in 0..6 {
+                doc.nav("caret.right", false).unwrap();
+            }
+            doc.select_word().unwrap();
+            // select_word carries the trailing
+            // space; shrink back to the match.
+            doc.nav("caret.left", true).unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "quik",
+            "sole match selected whole before open"
+        );
+        pan(cx);
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+            "match off-screen before open x={x} y={y} w={w} h={h}"
+        );
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            (
+                before.0,
+                before.1,
+                before.2.clone(),
+                before.3,
+                Some((1, Some(0))),
+            ),
+            "open on the standing match acts nowhere"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .find_bar
+                .as_ref()
+                .map(|bar| bar.query.text.clone())),
+            Some("quik".to_string()),
+            "query prefilled from the selection"
+        );
+        // Editing the query in one paste to a
+        // case variant re-finds the same match
+        // whole; that must not reveal either.
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string("Quik".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .find_bar
+                .as_ref()
+                .map(|bar| bar.query.text.clone())),
+            Some("Quik".to_string()),
+            "paste edited the query"
+        );
+        assert_eq!(
+            state(cx),
+            before,
+            "query edit keeping the match acts nowhere"
+        );
+        // Toggling match case re-runs the query
+        // through the same caller: on, the case
+        // variant matches nothing; off, it lands
+        // on the same match again. Neither move
+        // may reveal, and the flipped flag proves
+        // each click dispatched.
+        let aa = cx.debug_bounds("find-Aa").expect("Aa painted");
+        cx.simulate_click(aa.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .find_bar
+                .as_ref()
+                .map(|bar| bar.match_case)),
+            Some(true),
+            "Aa on"
+        );
+        assert_eq!(
+            state(cx),
+            (
+                before.0,
+                before.1,
+                before.2.clone(),
+                before.3,
+                Some((0, None)),
+            ),
+            "match-case on, no match, acts nowhere"
+        );
+        let aa = cx.debug_bounds("find-Aa").expect("Aa painted");
+        cx.simulate_click(aa.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .find_bar
+                .as_ref()
+                .map(|bar| bar.match_case)),
+            Some(false),
+            "Aa off again"
+        );
+        assert_eq!(state(cx), before, "match-case off re-lands nowhere new");
     }
 
     /// Batch 217: re-clicking Header while the
