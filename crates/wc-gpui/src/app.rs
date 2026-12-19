@@ -17836,8 +17836,15 @@ impl Shell {
             return;
         }
         if ks.key == "f1" && ks.modifiers.alt && !cmd_mod {
+            // Batch 222: field_go_click already
+            // reveals only when the walk actually
+            // moves (batch 198); scrolling again
+            // here unconditionally defeated that
+            // gate on the keyboard route — a wrap
+            // onto the one field, or no field at
+            // all, stole a panned reading position
+            // for a key that navigated nowhere.
             self.field_go_click(!extend);
-            self.scroll_to_caret();
             cx.notify();
             return;
         }
@@ -48642,9 +48649,31 @@ mod tests {
         );
         click(cx, "fields-previous");
         assert_eq!(state(cx), before, "previous wrap acts nowhere too");
+        // Batch 222: the keyboard route (Alt+F1 /
+        // Alt+Shift+F1, panel closed, document
+        // focused) scrolled unconditionally after
+        // field_go_click, defeating the batch 198
+        // gate the panel buttons honour. The wrap
+        // keys act nowhere too.
+        click(cx, "toolbar-Fields");
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("alt-f1");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "Alt+F1 wrap acts nowhere");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Already at field: { AUTHOR }",
+            "Alt+F1 wrap status honest"
+        );
+        cx.simulate_keystrokes("alt-shift-f1");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "Alt+Shift+F1 wrap acts nowhere too");
         // Positive control: a second field makes
         // the walk land elsewhere and reveal.
-        click(cx, "toolbar-Fields");
+        // (Panel already closed by the keyboard
+        // legs above; the click after the insert
+        // reopens it.)
         view.update(cx, |shell, cx| {
             let mut doc = shell.doc.borrow_mut();
             doc.nav("caret.docEnd", false).unwrap();
@@ -48676,6 +48705,29 @@ mod tests {
             assert!(
                 (40.0..=w - 80.0).contains(&x),
                 "real field walk reveals x={x} w={w}"
+            );
+        });
+        // Batch 222 positive keyboard leg: with
+        // the panel closed, Alt+F1 from a pan
+        // walks AUTHOR -> PAGE and reveals.
+        click(cx, "toolbar-Fields");
+        pan_away(cx);
+        cx.simulate_keystrokes("alt-f1");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Next field: { PAGE }",
+            "Alt+F1 walks to the second field"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "Alt+F1 real walk reveals x={x} w={w}"
             );
         });
     }
