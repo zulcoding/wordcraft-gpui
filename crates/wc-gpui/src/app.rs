@@ -11355,14 +11355,32 @@ impl Shell {
         if !self.fields_pin_ok() {
             return;
         }
-        let result = self.doc.borrow_mut().go_to_field(forward).map(|field| {
-            format!(
-                "{} field: {{ {} }}",
-                if forward { "Next" } else { "Previous" },
-                field.instr
-            )
+        // Batch 198: with one field standing, the
+        // walk wraps onto the field already
+        // selected — nothing moves, yet Ok
+        // revealed an unrelated caret from a
+        // panned viewport. Gate reveal on the
+        // selection actually changing, and say
+        // "already at" honestly.
+        let before = self.doc.borrow().selection_key();
+        let outcome = self.doc.borrow_mut().go_to_field(forward);
+        let moved = outcome.is_ok() && self.doc.borrow().selection_key() != before;
+        let result = outcome.map(|field| {
+            if moved {
+                format!(
+                    "{} field: {{ {} }}",
+                    if forward { "Next" } else { "Previous" },
+                    field.instr
+                )
+            } else {
+                format!("Already at field: {{ {} }}", field.instr)
+            }
         });
-        self.apply_links(result, false, true, true);
+        if moved {
+            self.apply_links(result, false, true, true);
+        } else {
+            self.apply_links_keep(result, false, true, true);
+        }
     }
 
     /// List entries from the forms entries field
@@ -48139,6 +48157,103 @@ mod tests {
             followed.1, heading_text,
             "anchor selects the clicked heading exactly"
         );
+    }
+
+    /// Batch 198: with one field standing, Next
+    /// field wraps onto the field already
+    /// selected — nothing moves, yet Ok revealed
+    /// an unrelated caret from a panned viewport.
+    /// A walk that lands on another field still
+    /// reveals.
+    #[gpui::test]
+    fn gpui_dispatch_field_go_wrap_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_field(FieldKind::Author).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Fields");
+        // First walk selects the field itself;
+        // the wrap after that is the no-op.
+        click(cx, "fields-next");
+        let pan_away = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().selection_key(),
+                )
+            })
+        };
+        pan_away(cx);
+        let before = state(cx);
+        click(cx, "fields-next");
+        assert_eq!(state(cx), before, "wrap onto the one field acts nowhere");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Already at field: { AUTHOR }",
+            "wrap status honest"
+        );
+        click(cx, "fields-previous");
+        assert_eq!(state(cx), before, "previous wrap acts nowhere too");
+        // Positive control: a second field makes
+        // the walk land elsewhere and reveal.
+        click(cx, "toolbar-Fields");
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_field(FieldKind::Page).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Fields");
+        pan_away(cx);
+        click(cx, "fields-next");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Next field: { AUTHOR }",
+            "walk wraps to the first field"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "real field walk reveals x={x} w={w}"
+            );
+        });
     }
 
     /// Batch 187: re-applying the picture width
