@@ -19,8 +19,9 @@ limits, no daily-driver claim.
   and formatting: B/I/U, alignment, style,
   list, indent, font by keyboard or toolbar,
   and panel applies that edit at the caret —
-  applying a spelling suggestion, adding,
-  replying to, or editing a comment)
+  applying a spelling suggestion, adding a
+  comment; reply/edit/resolve/delete keep
+  the reading position)
   follows the pan so the target reappears,
   batches 159-165/167; a refused edit, format,
   suggestion, or comment (e.g. in a protected

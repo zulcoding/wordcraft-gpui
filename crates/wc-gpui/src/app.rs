@@ -8991,17 +8991,18 @@ impl Shell {
                     .map(|()| "Comment updated".to_string()),
             }
         };
-        // Batch 167: adding, replying to, or
-        // editing a comment reveals its anchor
-        // caret, like editing (batch 163) —
-        // applying from a panned-away viewport
-        // landed the comment off-canvas. A
-        // refusal keeps the reading position
-        // and the draft (Dot PR #181 P2);
-        // resolve/delete from the list keep it
-        // too, their target need not be the
-        // caret.
-        let applied = result.is_ok();
+        // Batch 167: adding a comment reveals
+        // its anchor caret, like editing (batch
+        // 163) — applying from a panned-away
+        // viewport landed the comment
+        // off-canvas. Reply/Edit select their
+        // target by ID and never position the
+        // caret on it (Dot PR #185 P2), so
+        // saving either keeps the reading
+        // position, like resolve/delete from
+        // the list. A refusal keeps it too and
+        // keeps the draft (Dot PR #181 P2).
+        let applied = result.is_ok() && mode == CommentFieldMode::Add;
         self.apply_comments(result, false);
         if applied {
             self.scroll_to_caret();
@@ -45970,6 +45971,15 @@ mod tests {
             cx.debug_bounds("suggestion-0").is_some(),
             "suggestion offered for quik"
         );
+        // Dot PR #185 P3: pin the exact selected
+        // suggestion, not just quik's absence.
+        let expected_suggestion = view.update(cx, |shell, _| {
+            shell
+                .suggestions_issue()
+                .expect("issue at caret")
+                .suggestions[0]
+                .clone()
+        });
         set_protected(cx, true);
         click(cx, "suggestion-0");
         view.read_with(cx, |shell, _| {
@@ -45996,10 +46006,10 @@ mod tests {
             "suggestion reveal x={x} w={w}"
         );
         view.read_with(cx, |shell, _| {
-            assert!(
-                !shell.doc.borrow().paragraph_text().contains("quik"),
-                "suggestion replaced quik: {:?}",
-                shell.doc.borrow().paragraph_text()
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                expected_suggestion,
+                "suggestion replaced quik exact"
             );
             assert!(!shell.suggestions_menu, "applied suggestion closes panel");
             assert!(
@@ -46061,6 +46071,77 @@ mod tests {
             assert!(shell.comments_panel.is_some(), "comment panel stands");
             assert_eq!(shell.status, "Comment added");
         });
+        // Dot PR #185 P2: Reply/Edit target a
+        // comment by ID, never the caret. The
+        // root stands at doc end (later page);
+        // reopen with the caret at doc start,
+        // reply and edit from the list: both
+        // land exact and keep the reading
+        // position — revealing the unrelated
+        // caret would jump pages.
+        let root_id = comments[0].id;
+        let click_owned = |cx: &mut gpui::VisualTestContext, selector: String| {
+            let selector: &'static str = Box::leak(selector.into_boxed_str());
+            click(cx, selector);
+        };
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-home");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 2.0;
+            shell.scroll_x = 0.0;
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(caret_y(cx).0, 0, "caret back on first page");
+        click(cx, "toolbar-Comments");
+        click_owned(cx, format!("comment-reply-{root_id}"));
+        cx.simulate_keystrokes("reply space note");
+        cx.run_until_parked();
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "reply keeps reading position"
+            );
+            assert_eq!(shell.status, "Reply added");
+        });
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 2, "reply landed: {comments:?}");
+        assert_eq!(comments[1].parent, Some(root_id), "reply thread exact");
+        assert_eq!(comments[1].text, "reply note", "reply text exact");
+        click_owned(cx, format!("comment-edit-{root_id}"));
+        cx.simulate_keystrokes("edited space note");
+        cx.run_until_parked();
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "edit keeps reading position"
+            );
+            assert_eq!(shell.status, "Comment updated");
+        });
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 2, "edit adds nothing: {comments:?}");
+        assert_eq!(
+            comments
+                .iter()
+                .find(|c| c.id == root_id)
+                .map(|c| c.text.as_str()),
+            Some("edited note"),
+            "edit text exact"
+        );
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
