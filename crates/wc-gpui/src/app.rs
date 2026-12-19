@@ -45779,6 +45779,103 @@ mod tests {
                 "toolbar B flipped bold exact"
             );
         });
+
+        // Batch 166: Dot PR #183 P3. Every
+        // formatting leg above is a success; a
+        // refused format from a panned viewport
+        // must keep the reading position exact
+        // (offset X+Y, state, revision) and
+        // report the refusal, like a refused
+        // paste (Dot PR #181 P2). Protect the
+        // document read-only, pan far right at
+        // deep zoom with the doc-end caret below
+        // the viewport, then refuse by keyboard
+        // bold, keyboard font grow, and toolbar
+        // alignment.
+        hide_caret_y(cx);
+        view.update(cx, |shell, cx| {
+            shell
+                .doc
+                .borrow_mut()
+                .run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+                .expect("restrict read-only");
+            shell.fit = false;
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(caret_x(cx) < 40.0, "refused caret panned off left");
+        let (page, y) = caret_y(cx);
+        assert!(
+            page > 0 && y > viewport_h,
+            "refused caret below viewport y={y}"
+        );
+        let refused_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                // Sequential captures: tuple
+                // temporaries would hold the shared
+                // borrow across the mutable ones.
+                let revision = shell.doc.borrow().revision();
+                let bold = shell.doc.borrow_mut().format_state().bold;
+                let alignment = shell.doc.borrow().alignment();
+                let size = shell.doc.borrow_mut().font_state().size;
+                let text = shell.doc.borrow().paragraph_text();
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    revision,
+                    bold,
+                    alignment,
+                    size,
+                    text,
+                )
+            })
+        };
+        let before_refused = refused_state(cx);
+        assert!(before_refused.0 > 0.0, "pan stands: {}", before_refused.0);
+        let assert_refused = |cx: &mut gpui::VisualTestContext, command: &str| {
+            assert_eq!(
+                refused_state(cx),
+                before_refused,
+                "refused {command} moves nothing"
+            );
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell.status.contains(command) && shell.status.contains("protected"),
+                    "status reports refused {command}: {}",
+                    shell.status
+                );
+            });
+            assert!(caret_x(cx) < 40.0, "refused {command} caret stays panned");
+            let (_, y) = caret_y(cx);
+            assert!(y > viewport_h, "refused {command} caret stays hidden y={y}");
+        };
+        let reset_status = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.status = "sentinel".into();
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        reset_status(cx);
+        cx.simulate_keystrokes("ctrl-b");
+        cx.run_until_parked();
+        assert_refused(cx, "format.bold");
+        reset_status(cx);
+        cx.simulate_keystrokes("ctrl-shift-.");
+        cx.run_until_parked();
+        assert_refused(cx, "format.growFont");
+        reset_status(cx);
+        // Alignment stands Center from batch 165,
+        // so a leaked Left would change state.
+        let left = cx.debug_bounds("toolbar-Left").expect("Left painted");
+        cx.simulate_click(left.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_refused(cx, "para.align");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
