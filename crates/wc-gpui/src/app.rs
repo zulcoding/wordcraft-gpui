@@ -16470,6 +16470,8 @@ impl Shell {
         // results" and a refusal keep the reading
         // position; a may-have-landed error still
         // reveals, its act may stand at the caret.
+        // Batch 177: that outcome is explicit state
+        // from the bridge, never message matching.
         let mut reveal = false;
         if let Some(bar) = &mut self.find_bar {
             match result {
@@ -16503,9 +16505,9 @@ impl Shell {
                     // standing beside the error
                     // until a repaint happens to
                     // re-sync it.
-                    reveal = e.contains("may have landed");
+                    reveal = e.may_have_landed;
                     bar.status = self.doc.borrow().find_status();
-                    bar.message = Some(e);
+                    bar.message = Some(e.message);
                 }
             }
         }
@@ -16550,9 +16552,9 @@ impl Shell {
                     // bar's status syncs beside
                     // the error, not at the next
                     // repaint.
-                    reveal = e.contains("may have landed");
+                    reveal = e.may_have_landed;
                     bar.status = self.doc.borrow().find_status();
-                    bar.message = Some(e);
+                    bar.message = Some(e.message);
                 }
             }
         }
@@ -47015,6 +47017,48 @@ mod tests {
         );
         let (_, y) = caret_y(cx);
         assert!((0.0..=h).contains(&y), "find match reveal y={y} h={h}");
+        // Batch 177 (Dot PR #194 P3): a synthetic
+        // post-write replace error from a panned
+        // viewport reveals by explicit outcome
+        // state, not by matching the error text.
+        // The act lands for real (the selected "e"
+        // is replaced), only its count is mistyped.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        pan_away(cx);
+        assert_hidden(cx, "before synthetic replace error");
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().arm_replace_reply_fault("remaining");
+        });
+        click(cx, "find-Replace");
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            let message = bar.message.as_deref().unwrap_or("");
+            assert!(
+                message.contains("may have landed"),
+                "synthetic error stands: {message}"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision + 1,
+                "landed act booked once"
+            );
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                "e",
+                "next match selected"
+            );
+        });
+        let (w, h) = view.read_with(cx, |shell, _| shell.viewport.get());
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "post-write error reveal x={x} w={w}"
+        );
+        let (_, y) = caret_y(cx);
+        assert!(
+            (0.0..=h).contains(&y),
+            "post-write error reveal y={y} h={h}"
+        );
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level

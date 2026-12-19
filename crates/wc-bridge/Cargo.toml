@@ -6,6 +6,12 @@ license.workspace = true
 repository.workspace = true
 description = "Pure-Rust adapter between wordcraft-engine and the GPUI frontend (no GPUI dependency)"
 
+[features]
+# Batch 177: shell dispatch tests arm the bridge's
+# one-shot malformed replace reply. Never enabled
+# by the shipped shell dependency.
+test-support = []
+
 [dependencies]
 wordcraft-engine.workspace = true
 wordcraft-geom.workspace = true

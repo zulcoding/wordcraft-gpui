@@ -41,7 +41,10 @@ limits, no daily-driver claim.
   it too, batch 175; Find with no match —
   open, step, query change, Replace and
   Replace All with nothing to replace —
-  keeps it too, batch 176)
+  keeps it too, batch 176; a replace error
+  whose act may have landed reveals by
+  explicit outcome state, never by matching
+  the error text, batch 177)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
