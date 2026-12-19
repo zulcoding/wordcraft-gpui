@@ -17715,13 +17715,13 @@ impl Shell {
                 // the engine's grow/shrink list step).
                 "." | ">" if extend && !ks.modifiers.alt => {
                     let result = self.doc.borrow_mut().grow_font();
-                    self.apply_font(result, false, true);
+                    self.apply_font_changed(result, false);
                     cx.notify();
                     return;
                 }
                 "," | "<" if extend && !ks.modifiers.alt => {
                     let result = self.doc.borrow_mut().shrink_font();
-                    self.apply_font(result, false, true);
+                    self.apply_font_changed(result, false);
                     cx.notify();
                     return;
                 }
@@ -31458,7 +31458,7 @@ LinksMode::AutoCorrect => {
                             .child("A−")
                             .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 let result = s.doc.borrow_mut().shrink_font();
-                                s.apply_font(result, false, true);
+                                s.apply_font_changed(result, false);
                                 window.focus(&s.focus, cx);
                                 cx.notify();
                             })),
@@ -31487,7 +31487,7 @@ LinksMode::AutoCorrect => {
                             .child("A+")
                             .on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                                 let result = s.doc.borrow_mut().grow_font();
-                                s.apply_font(result, false, true);
+                                s.apply_font_changed(result, false);
                                 window.focus(&s.focus, cx);
                                 cx.notify();
                             })),
@@ -47859,6 +47859,38 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(state(cx).2, Alignment::Left, "ctrl-l realigns left");
         assert_revealed(cx, "real alignment back");
+        // Batch 193: shrink at the 1pt floor
+        // lands nowhere yet returned Ok and
+        // revealed an unrelated caret from the
+        // pan, both routes; growing off the
+        // floor is a real change and reveals.
+        view.update(cx, |shell, _| {
+            assert!(shell.doc.borrow_mut().set_font_size(1.0).unwrap());
+        });
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-shift-,");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "ctrl-shift-, at floor acts nowhere");
+        let shrink = cx
+            .debug_bounds("toolbar-FontShrink")
+            .expect("FontShrink painted");
+        cx.simulate_click(shrink.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "toolbar shrink at floor acts nowhere");
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().font_state().size),
+            Some(1.0),
+            "still at floor"
+        );
+        cx.simulate_keystrokes("ctrl-shift-.");
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().font_state().size),
+            Some(8.0),
+            "grow off floor lands"
+        );
+        assert_revealed(cx, "grow off floor");
     }
 
     /// Batch 187: re-applying the picture width
