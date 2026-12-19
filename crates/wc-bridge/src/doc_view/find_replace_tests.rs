@@ -349,12 +349,13 @@ fn malformed_replace_reply_books_the_landed_act() {
     v.replace_reply_fault = Some("remaining");
     let err = v.replace_one("dog").unwrap_err();
     assert!(
-        err.contains("edit.replace")
-            && err.contains("remaining")
-            && err.contains("may have landed")
-            && !err.contains("nothing changed"),
+        err.message.contains("edit.replace")
+            && err.message.contains("remaining")
+            && err.message.contains("may have landed")
+            && !err.message.contains("nothing changed"),
         "malformed remaining names itself, never zero: {err}"
     );
+    assert!(err.may_have_landed, "explicit outcome, not text matching");
     assert_eq!(v.replace_reply_fault, None, "fault is one shot");
     assert_eq!(v.paragraph_text(), "dog cat CAT", "the act landed");
     assert_eq!(v.selected_text(), "cat", "advanced to the next match");
@@ -392,9 +393,12 @@ fn malformed_replace_reply_books_the_landed_act() {
     v.replace_reply_fault = Some("replaced");
     let err = v.replace_one("dog").unwrap_err();
     assert!(
-        err.contains("edit.replace") && err.contains("replaced") && err.contains("may have landed"),
+        err.message.contains("edit.replace")
+            && err.message.contains("replaced")
+            && err.message.contains("may have landed"),
         "malformed replaced names itself: {err}"
     );
+    assert!(err.may_have_landed, "explicit outcome, not text matching");
     assert_eq!(v.paragraph_text(), "dog cat CAT", "the act landed");
     assert_eq!(v.content_revision(), rev + 1, "revision booked once");
     assert!(v.dirty() && !v.find_stale());
@@ -410,12 +414,13 @@ fn malformed_replace_reply_books_the_landed_act() {
     v.replace_reply_fault = Some("replaced");
     let err = v.replace_all("dog").unwrap_err();
     assert!(
-        err.contains("edit.replaceAll")
-            && err.contains("replaced")
-            && err.contains("may have landed")
-            && !err.contains("nothing changed"),
+        err.message.contains("edit.replaceAll")
+            && err.message.contains("replaced")
+            && err.message.contains("may have landed")
+            && !err.message.contains("nothing changed"),
         "malformed replace-all count names itself: {err}"
     );
+    assert!(err.may_have_landed, "explicit outcome, not text matching");
     assert_eq!(v.replace_reply_fault, None, "fault is one shot");
     assert_eq!(v.content_revision(), rev + 1, "revision booked once");
     assert_eq!(v.edits_since_save(), saves + 1, "save debt booked");
@@ -673,10 +678,14 @@ fn protected_replace_one_refused_without_mutation() {
     let rev = v.revision();
     let err = v.replace_one("dog").unwrap_err();
     assert!(
-        err.to_lowercase().contains("protect")
-            || err.to_lowercase().contains("editable")
-            || err.to_lowercase().contains("read"),
+        err.message.to_lowercase().contains("protect")
+            || err.message.to_lowercase().contains("editable")
+            || err.message.to_lowercase().contains("read"),
         "refusal names the protection: {err}"
+    );
+    assert!(
+        !err.may_have_landed,
+        "refusal is explicit, not text matching"
     );
     assert_eq!(v.revision(), rev, "refused replace bumps no revision");
     assert_eq!(v.paragraph_text(), "cat protected", "protected text intact");

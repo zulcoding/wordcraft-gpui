@@ -3970,6 +3970,40 @@ pub struct ReplaceStatus {
     pub current: Option<usize>,
 }
 
+/// A refused or malformed replace (batch 177, Dot
+/// PR #194 P3): whether the act may already stand
+/// in the document is explicit state, never
+/// inferred by matching the message text — the
+/// shell reveals the caret only when this says the
+/// act may have landed, and keeps the reading
+/// position on a plain refusal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplaceError {
+    pub message: String,
+    pub may_have_landed: bool,
+}
+
+impl ReplaceError {
+    fn refused(message: String) -> Self {
+        Self {
+            message,
+            may_have_landed: false,
+        }
+    }
+    fn landed(message: String) -> Self {
+        Self {
+            message,
+            may_have_landed: true,
+        }
+    }
+}
+
+impl std::fmt::Display for ReplaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// Table state at the caret (batch 13): the innermost
 /// table the caret (selection focus) is in — its row and
 /// grid-column counts and the caret cell's 0-based row /
@@ -6509,7 +6543,7 @@ pub struct DocumentView {
     /// the count parser. One shot: consumed by the
     /// act it corrupts. Never compiled into the
     /// shipped bridge.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     replace_reply_fault: Option<&'static str>,
     /// Navigated tracked-change identity (batch 22, Dot
     /// PR #39 P2): see [`ChangeTarget`].
@@ -6637,7 +6671,7 @@ impl DocumentView {
             dictionary_read_faults: 0,
             #[cfg(test)]
             dictionary_save_calls: 0,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             replace_reply_fault: None,
             change_target: None,
             merge_preview_history: HashMap::new(),
@@ -26884,7 +26918,16 @@ impl DocumentView {
     /// count field of a replace answer the engine
     /// really sent, after the act landed. See
     /// `replace_reply_fault`.
-    #[cfg(test)]
+    /// Test-support (batch 177): arm the one-shot
+    /// malformed replace reply from the shell's
+    /// dispatch tests, so a panned post-write error
+    /// is proven to reveal by explicit outcome.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_replace_reply_fault(&mut self, field: &'static str) {
+        self.replace_reply_fault = Some(field);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     fn corrupt_replace_reply(&mut self, out: &mut serde_json::Value) {
         if let Some(field) = self.replace_reply_fault.take()
             && let Some(obj) = out.as_object_mut()
@@ -26918,18 +26961,18 @@ impl DocumentView {
     /// malformed count is an error that says the act may
     /// have landed, with the mutation booked
     /// conservatively, never a reported zero.
-    pub fn replace_one(&mut self, with: &str) -> Result<ReplaceStatus, String> {
+    pub fn replace_one(&mut self, with: &str) -> Result<ReplaceStatus, ReplaceError> {
         if self.find_query.is_empty() {
-            return Err("enter text to find first".into());
+            return Err(ReplaceError::refused("enter text to find first".into()));
         }
         // Selection is not a match: advance only, through the
         // pure find-next, so the click records no edit, no
         // dirty flag, and no undo step. (The engine's
         // `edit.replace` would do the same advance but book
         // it as a mutating command.)
-        self.find_refresh_matches()?;
+        self.find_refresh_matches().map_err(ReplaceError::refused)?;
         if self.find_status().current.is_none() {
-            let st = self.find_next()?;
+            let st = self.find_next().map_err(ReplaceError::refused)?;
             return Ok(ReplaceStatus {
                 replaced: 0,
                 remaining: st.count,
@@ -26944,8 +26987,8 @@ impl DocumentView {
         let out = self
             .session
             .run("edit.replace", &params)
-            .map_err(|e| e.to_string())?;
-        #[cfg(test)]
+            .map_err(|e| ReplaceError::refused(e.to_string()))?;
+        #[cfg(any(test, feature = "test-support"))]
         let out = {
             let mut out = out;
             self.corrupt_replace_reply(&mut out);
@@ -26972,7 +27015,7 @@ impl DocumentView {
                     self.session.page_hint = page;
                 }
                 let _ = self.find_refresh_matches();
-                return Err(e);
+                return Err(ReplaceError::landed(e));
             }
         };
         if replaced > 0 {
@@ -26983,7 +27026,16 @@ impl DocumentView {
         if let Some((page, _)) = self.caret_rect() {
             self.session.page_hint = page;
         }
-        self.find_refresh_matches()?;
+        // Batch 177: a refresh failure after the act
+        // is explicit too — landed when a replacement
+        // or a selected next match stands.
+        self.find_refresh_matches().map_err(|e| {
+            if replaced > 0 || self.find_status().current.is_some() {
+                ReplaceError::landed(e)
+            } else {
+                ReplaceError::refused(e)
+            }
+        })?;
         Ok(ReplaceStatus {
             replaced,
             remaining,
@@ -27002,17 +27054,17 @@ impl DocumentView {
     /// have landed, with the mutation booked
     /// conservatively and the selection collapsed off
     /// the changed text, never a reported zero.
-    pub fn replace_all(&mut self, with: &str) -> Result<usize, String> {
+    pub fn replace_all(&mut self, with: &str) -> Result<usize, ReplaceError> {
         if self.find_query.is_empty() {
-            return Err("enter text to find first".into());
+            return Err(ReplaceError::refused("enter text to find first".into()));
         }
         let mut params = self.find_params();
         params["with"] = serde_json::json!(with);
         let out = self
             .session
             .run("edit.replaceAll", &params)
-            .map_err(|e| e.to_string())?;
-        #[cfg(test)]
+            .map_err(|e| ReplaceError::refused(e.to_string()))?;
+        #[cfg(any(test, feature = "test-support"))]
         let out = {
             let mut out = out;
             self.corrupt_replace_reply(&mut out);
@@ -27032,14 +27084,20 @@ impl DocumentView {
                 self.finish_mutation();
                 self.collapse_to_clamped_caret();
                 let _ = self.find_refresh_matches();
-                return Err(e);
+                return Err(ReplaceError::landed(e));
             }
         };
         if replaced > 0 {
             self.finish_mutation();
             self.collapse_to_clamped_caret();
         }
-        self.find_refresh_matches()?;
+        self.find_refresh_matches().map_err(|e| {
+            if replaced > 0 {
+                ReplaceError::landed(e)
+            } else {
+                ReplaceError::refused(e)
+            }
+        })?;
         Ok(replaced)
     }
 
