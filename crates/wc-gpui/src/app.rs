@@ -46697,31 +46697,36 @@ mod tests {
             cx.debug_bounds("sources-cite-1").is_none(),
             "removed source row gone"
         );
+        // Dot PR #191 P3: pin the exact paragraph
+        // before/after Cite (a duplicate or
+        // misplaced citation must fail), and Y
+        // inside the viewport, not merely >= 0.
+        let (before, sel) = view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            (doc.paragraph_text(), doc.paragraph_selection_bytes())
+        });
+        let (lo, hi) = (sel.0.min(sel.1), sel.0.max(sel.1));
+        let expected = format!("{}(rivera, 2021){}", &before[..lo], &before[hi..]);
         click(cx, "sources-cite-0");
         view.read_with(cx, |shell, _| {
-            assert!(
-                shell.status.contains("Citation inserted: (rivera, 2021)"),
-                "cite status: {}",
-                shell.status
+            assert_eq!(
+                shell.status, "Citation inserted: (rivera, 2021)",
+                "cite status exact"
             );
-            assert!(
-                shell
-                    .doc
-                    .borrow()
-                    .paragraph_text()
-                    .contains("(rivera, 2021)"),
-                "citation landed at caret: {}",
-                shell.doc.borrow().paragraph_text()
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                expected,
+                "citation exact at target caret"
             );
         });
-        let w = view.read_with(cx, |shell, _| shell.viewport.get().0);
+        let (w, h) = view.read_with(cx, |shell, _| shell.viewport.get());
         let x = caret_x(cx);
         assert!(
             (40.0..=w - 80.0).contains(&x),
             "cite reveals caret x={x} w={w}"
         );
         let (_, y) = caret_y(cx);
-        assert!(y >= 0.0, "cite reveals caret y={y}");
+        assert!((0.0..=h).contains(&y), "cite reveals caret y={y} h={h}");
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         pan_away(cx);
