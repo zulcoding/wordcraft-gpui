@@ -47955,7 +47955,11 @@ mod tests {
     /// own display text, is a bridge no-op yet
     /// returned Ok and revealed an unrelated
     /// caret from a panned viewport. A real
-    /// address change still reveals.
+    /// address change still reveals. Batch 196
+    /// pins the heading destination too (Dot
+    /// PR #213 P3): picking a heading creates
+    /// its hidden `_Toc` bookmark, so it is a
+    /// real change and must reveal.
     #[gpui::test]
     fn gpui_dispatch_link_reapply_noop_keeps_position(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -48048,6 +48052,63 @@ mod tests {
             assert!(
                 (40.0..=w - 80.0).contains(&x),
                 "real address change reveals x={x} w={w}"
+            );
+        });
+        // Batch 196 (Dot PR #213 P3): a heading
+        // destination from the pan creates the
+        // heading's hidden `_Toc` bookmark — a
+        // real change the URL leg cannot prove.
+        let heading_block = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.targets.headings.first().map(|h| h.block))
+                .expect("sample has a heading target")
+        });
+        let bookmarks_before = view.update(cx, |shell, _| shell.doc.borrow_mut().bookmarks());
+        pan_away(cx);
+        let revision_before = state(cx).2;
+        let selector: &'static str =
+            Box::leak(format!("link-heading-{heading_block}").into_boxed_str());
+        let bounds = cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("{selector} painted"));
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let destination = match view.read_with(cx, |shell, _| shell.doc.borrow().link_state()) {
+            LinkState::One(address) => address,
+            other => panic!("heading link state: {other:?}"),
+        };
+        let suffix = destination
+            .strip_prefix("#_Toc")
+            .unwrap_or_else(|| panic!("heading destination: {destination}"));
+        assert!(
+            !suffix.is_empty() && suffix.chars().all(|c| c.is_ascii_digit()),
+            "exact heading destination shape: {destination}"
+        );
+        assert!(
+            state(cx).2 > revision_before,
+            "creating the _Toc bookmark bumps the revision"
+        );
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().bookmarks()),
+            bookmarks_before,
+            "the hidden _Toc bookmark is never listed"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Linked to the heading",
+            "heading apply status"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "heading destination reveals x={x} w={w}"
             );
         });
     }
