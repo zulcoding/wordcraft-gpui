@@ -47,7 +47,10 @@ limits, no daily-driver claim.
   the error text, batches 177-178; an
   empty-history undo/redo from a panel, the
   find bar, or the document keeps it too,
-  batches 179-180)
+  batches 179-180; a zoom step at the
+  50%/200% bound and Fit width while
+  already fitted change no zoom and keep
+  it too, batch 181)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
