@@ -43221,6 +43221,13 @@ mod tests {
         );
         let with_draft = state(cx);
         assert_eq!(with_draft.4.as_deref(), Some("alpha beta"));
+        // The open panel shrinks the canvas; the
+        // pre-panel press point may now sit over it.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
         cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
         cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
