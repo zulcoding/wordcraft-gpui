@@ -43395,20 +43395,31 @@ mod tests {
             ),
             ("capslock", gpui::Modifiers::default()),
         ] {
-            cx.update(|window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
-                        keystroke: gpui::Keystroke {
-                            modifiers,
-                            key: key.into(),
-                            key_char: None,
-                        },
-                        is_held: false,
-                        prefer_character_input: false,
-                    }),
-                    cx,
-                );
-            });
+            // Real modifier presses arrive as
+            // ModifiersChanged; GPUI synthesizes
+            // the modifier-only keystroke when the
+            // last modifier is released. Capslock
+            // has no such synthesis, so dispatch
+            // its key event directly.
+            if key == "capslock" {
+                cx.update(|window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke: gpui::Keystroke {
+                                modifiers,
+                                key: key.into(),
+                                key_char: None,
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                });
+            } else {
+                cx.simulate_modifiers_change(modifiers);
+                cx.simulate_modifiers_change(gpui::Modifiers::default());
+            }
             cx.run_until_parked();
             view.read_with(cx, |shell, _| {
                 assert_eq!(
