@@ -50694,6 +50694,124 @@ mod tests {
         );
     }
 
+    /// Batch 231: the Delete-direction twin of
+    /// batch 230. Delete at the end of a
+    /// paragraph merges the next paragraph into
+    /// it: no character is deleted and the
+    /// caret stands exact, yet the edit landed,
+    /// so the revision rises and the shell
+    /// reveals the caret from the pan on both
+    /// axes. A selection-only landed oracle
+    /// would call this a boundary no-op.
+    #[gpui::test]
+    fn gpui_dispatch_structural_delete_merge_reveals_position(cx: &mut gpui::TestAppContext) {
+        use wordcraft_engine::doc::Document;
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        // Two short paragraphs, caret standing at
+        // the end of the first, where Delete
+        // edits the paragraph break between them,
+        // not a character.
+        view.update(cx, |shell, cx| {
+            shell.doc = Rc::new(RefCell::new(DocumentView::from_document(
+                Document::from_text("alpha\nbeta"),
+                "batch231".into(),
+            )));
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(5, 5);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    doc.selection_key(),
+                    doc.content_revision(),
+                    doc.body_text(),
+                    doc.paragraph_text(),
+                    doc.paragraph_selection_bytes(),
+                )
+            })
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        let setup = state(cx);
+        assert_eq!(
+            (setup.4.as_str(), setup.5.as_str(), setup.6),
+            ("alpha\nbeta", "alpha", (5, 5)),
+            "setup: two paragraphs, caret at the first paragraph end"
+        );
+        // Pan far away on both axes; the caret
+        // starts off-screen left and above.
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            shell.scroll_y = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 && y < 0.0,
+            "caret off-screen both axes before Delete x={x} y={y} w={w} h={h}"
+        );
+        let before = state(cx);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        let after = state(cx);
+        // The structure really changed: the two
+        // paragraphs merged into one, while the
+        // selection stands exact — the case a
+        // selection-only oracle would call a
+        // no-op.
+        assert_eq!(after.4, "alphabeta", "Delete merges the paragraphs");
+        assert_eq!(after.5, "alphabeta", "merged paragraph text exact");
+        assert_eq!(after.2, before.2, "selection stands exact");
+        assert_eq!(after.6, (5, 5), "caret stands at the merge point");
+        // Landed, not a boundary no-op: exactly
+        // one mutation revision.
+        assert_eq!(
+            after.3,
+            before.3 + 1,
+            "structural Delete bumps the revision once"
+        );
+        // And the shell reveals: both scroll
+        // offsets move and the caret lands inside
+        // the viewport on both axes.
+        assert_ne!(after.0, before.0, "reveal moves scroll_x");
+        assert_ne!(after.1, before.1, "reveal moves scroll_y");
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "structural Delete reveals x={x} w={w}"
+        );
+        assert!(
+            (0.0..=h).contains(&y),
+            "structural Delete reveals y={y} h={h}"
+        );
+    }
+
     /// Batch 207: re-inserting the standing
     /// table of contents with the same levels,
     /// or re-setting the standing index with
