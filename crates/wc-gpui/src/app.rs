@@ -43423,10 +43423,12 @@ mod tests {
             gpui::Modifiers::default(),
         );
         cx.run_until_parked();
+        cx.run_until_parked();
         assert_eq!(state(cx), before_modifier, "right release toggles nothing");
         assert!(
             cx.update(|window, _| doc_focus.is_focused(window)),
-            "right release after modifier-only keys restores document focus"
+            "right release after modifier-only keys restores document focus, focused={:?}",
+            cx.update(|window, cx| window.focused(cx))
         );
         // Unfocused stays unfocused across a
         // non-left control click; plain left acts.
