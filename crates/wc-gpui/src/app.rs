@@ -43341,6 +43341,89 @@ mod tests {
         cx.simulate_keystrokes("y");
         cx.run_until_parked();
         assert_ne!(state(cx).0, revision, "typing after panel Esc edits");
+        // Dot PR #162 P3 (batch 145): a
+        // modifier-only key while the rejected
+        // button is held is not a deliberate
+        // keystroke — the pending capture record
+        // survives every pure modifier, and the
+        // release still restores the exact
+        // pre-press document focus. An
+        // unconditional clear in the capture-phase
+        // handler would drop the record here.
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        let before_modifier = state(cx);
+        cx.simulate_mouse_down(
+            bold.center(),
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        for (key, modifiers) in [
+            (
+                "shift",
+                gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "control",
+                gpui::Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "alt",
+                gpui::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "platform",
+                gpui::Modifiers {
+                    platform: true,
+                    ..Default::default()
+                },
+            ),
+            ("capslock", gpui::Modifiers::default()),
+        ] {
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke {
+                            modifiers,
+                            key: key.into(),
+                            key_char: None,
+                        },
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.press_focus_restore,
+                    vec![(MouseButton::Right, Some(doc_focus.clone()), true)],
+                    "modifier-only {key} keeps the pending capture"
+                );
+            });
+            assert_eq!(state(cx), before_modifier, "modifier-only {key} acts nowhere");
+        }
+        cx.simulate_mouse_up(
+            bold.center(),
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(state(cx), before_modifier, "right release toggles nothing");
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "right release after modifier-only keys restores document focus"
+        );
         // Unfocused stays unfocused across a
         // non-left control click; plain left acts.
         cx.update(|window, cx| window.blur(cx));

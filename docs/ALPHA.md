@@ -11,7 +11,9 @@ limits, no daily-driver claim.
   scroll act nowhere, batch 142; modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
-  or autoscroll yet), keyboard navigation, ordinary
+  or autoscroll yet; a modifier-only key while such a
+  button is held keeps that focus restoration, batch 145),
+  keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
 - Rich font formatting from the toolbar: separate Latin
