@@ -14,7 +14,10 @@ limits, no daily-driver claim.
   or autoscroll yet; releasing such a button after a
   modifier-only key still restores that focus, batch 145;
   a plain drag released over the toolbar after a
-  modifier-only key ends cleanly, batch 146),
+  modifier-only key ends cleanly, batch 146; a
+  plain or Shift click in the grey canvas area
+  below the page dismisses menus only and keeps
+  an open panel draft, batch 147),
   keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
