@@ -44210,7 +44210,25 @@ mod tests {
                     origin.x + px(40.0),
                     origin.y + px(page_h * 0.25 + PAGE_GAP / 2.0),
                 ),
+                // Batch 153: 1px above the next sheet.
+                // Legacy mapping claims page 1 with a
+                // negative y, so this pins the press
+                // mapping's lower Y bound — the centre
+                // point above only exercises the upper
+                // bound of page 0.
+                point(
+                    origin.x + px(40.0),
+                    origin.y + px(page_h * 0.25 + PAGE_GAP - 1.0),
+                ),
             ];
+            let (legacy_page, _, legacy_y) = shell
+                .page_point(grey_points[3])
+                .expect("legacy mapping claims the point above the next sheet");
+            assert_eq!(legacy_page, 1, "legacy mapping reports the next page");
+            assert!(
+                (legacy_y + 4.0).abs() < 0.01,
+                "legacy mapping reports a negative y above the sheet: {legacy_y}"
+            );
             for grey in grey_points {
                 assert!(
                     shell.page_point(grey).is_some(),
