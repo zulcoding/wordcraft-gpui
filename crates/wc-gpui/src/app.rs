@@ -3100,11 +3100,21 @@ enum FixtureImageError {
 /// the shared temp dir cannot redirect the write.
 /// The guard owns both file and directory; every
 /// error exit drops it and removes both.
+/// Batch 215: on Unix the 0700 mode is part of the
+/// mkdir call itself, not a chmod afterwards — with a
+/// permissive umask a post-create chmod left a window
+/// where the directory was group/world accessible.
 fn write_fixture_image(
     dir: PathBuf,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<FixtureImage, FixtureImageError> {
-    match std::fs::create_dir(&dir) {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        builder.mode(0o700);
+    }
+    match builder.create(&dir) {
         Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(FixtureImageError::Exists);
@@ -3115,12 +3125,6 @@ fn write_fixture_image(
         path: dir.join("fixture.bmp"),
         dir,
     };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        std::fs::set_permissions(&guard.dir, std::fs::Permissions::from_mode(0o700))
-            .map_err(|_| FixtureImageError::Failed)?;
-    }
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
