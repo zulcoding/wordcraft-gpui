@@ -16331,14 +16331,26 @@ impl Shell {
             message: None,
         };
         bar.query.select_all();
+        // Batch 176: reveal only when a match was
+        // actually selected. Opening on a query
+        // with no match (or an error) edits and
+        // moves nothing; revealing the unrelated
+        // caret from a panned viewport jumped
+        // pages, the Dot PR #185 P2 shape.
+        let mut reveal = false;
         if !bar.query.text.is_empty() {
             match self.doc.borrow_mut().find(&bar.query.text, match_case) {
-                Ok(status) => bar.status = status,
+                Ok(status) => {
+                    reveal = status.current.is_some();
+                    bar.status = status;
+                }
                 Err(e) => bar.message = Some(e),
             }
         }
         self.find_bar = Some(bar);
-        self.scroll_to_caret();
+        if reveal {
+            self.scroll_to_caret();
+        }
         window.focus(&self.find_focus, cx);
         cx.notify();
     }
@@ -16402,8 +16414,12 @@ impl Shell {
         bar.message = None;
         let query = bar.query.text.clone();
         let match_case = bar.match_case;
+        // Batch 176: a query with no match keeps
+        // the reading position (see open_find_bar).
+        let mut reveal = false;
         match self.doc.borrow_mut().find(&query, match_case) {
             Ok(status) => {
+                reveal = status.current.is_some();
                 if let Some(bar) = &mut self.find_bar {
                     bar.status = status;
                 }
@@ -16414,7 +16430,9 @@ impl Shell {
                 }
             }
         }
-        self.scroll_to_caret();
+        if reveal {
+            self.scroll_to_caret();
+        }
     }
 
     fn find_step(&mut self, next: bool) {
@@ -16423,16 +16441,22 @@ impl Shell {
         } else {
             self.doc.borrow_mut().find_previous()
         };
+        // Batch 176: stepping with no match keeps
+        // the reading position (see open_find_bar).
+        let mut reveal = false;
         if let Some(bar) = &mut self.find_bar {
             match result {
                 Ok(status) => {
+                    reveal = status.current.is_some();
                     bar.status = status;
                     bar.message = None;
                 }
                 Err(e) => bar.message = Some(e),
             }
         }
-        self.scroll_to_caret();
+        if reveal {
+            self.scroll_to_caret();
+        }
     }
 
     fn find_replace_one(&mut self) {
@@ -16441,9 +16465,16 @@ impl Shell {
         };
         let with = bar.replacement.text.clone();
         let result = self.doc.borrow_mut().replace_one(&with);
+        // Batch 176: reveal only when a replacement
+        // landed or a next match was selected. "No
+        // results" and a refusal keep the reading
+        // position; a may-have-landed error still
+        // reveals, its act may stand at the caret.
+        let mut reveal = false;
         if let Some(bar) = &mut self.find_bar {
             match result {
                 Ok(st) => {
+                    reveal = st.replaced > 0 || st.current.is_some();
                     bar.status = self.doc.borrow().find_status();
                     bar.message = Some(if st.replaced > 0 {
                         "Replaced 1".into()
@@ -16472,12 +16503,15 @@ impl Shell {
                     // standing beside the error
                     // until a repaint happens to
                     // re-sync it.
+                    reveal = e.contains("may have landed");
                     bar.status = self.doc.borrow().find_status();
                     bar.message = Some(e);
                 }
             }
         }
-        self.scroll_to_caret();
+        if reveal {
+            self.scroll_to_caret();
+        }
     }
 
     fn find_replace_all(&mut self) {
@@ -16490,9 +16524,14 @@ impl Shell {
         // showed before the click, not the body count.
         let before = bar.status.total.max(bar.status.count);
         let result = self.doc.borrow_mut().replace_all(&with);
+        // Batch 176: as replace_one — zero replaced
+        // and a refusal keep the reading position;
+        // a may-have-landed error still reveals.
+        let mut reveal = false;
         if let Some(bar) = &mut self.find_bar {
             match result {
                 Ok(replaced) => {
+                    reveal = replaced > 0;
                     bar.status = self.doc.borrow().find_status();
                     bar.message = Some(if replaced < before {
                         format!(
@@ -16511,12 +16550,15 @@ impl Shell {
                     // bar's status syncs beside
                     // the error, not at the next
                     // repaint.
+                    reveal = e.contains("may have landed");
                     bar.status = self.doc.borrow().find_status();
                     bar.message = Some(e);
                 }
             }
         }
-        self.scroll_to_caret();
+        if reveal {
+            self.scroll_to_caret();
+        }
     }
 
     /// Keys while the find bar holds focus. Everything is
@@ -46861,6 +46903,118 @@ mod tests {
             );
         });
         assert_hidden(cx, "after design mode");
+
+        // Batch 176: Find with no match keeps the
+        // reading position. Opening on a no-match
+        // query, stepping, Replace, Replace All,
+        // and a query change to no match edit and
+        // move nothing; each used to reveal the
+        // unrelated hidden caret and jump pages.
+        // A matching query still reveals.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.last_find = ("zxqnomatch".into(), "".into(), false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let standing = pan_away(cx);
+        // Replace mode, so Replace/All render.
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "find open no-match keeps reading position"
+            );
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert_eq!(bar.query.text, "zxqnomatch");
+            assert_eq!(bar.status.count, 0);
+            assert_eq!(bar.status.current, None);
+            assert_eq!(bar.status.total, 0);
+            assert_eq!(bar.message, None);
+        });
+        assert_hidden(cx, "after find open no-match");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "find step no-match keeps reading position"
+            );
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert_eq!(bar.status.count, 0);
+            assert_eq!(bar.status.current, None);
+        });
+        assert_hidden(cx, "after find step no-match");
+        click(cx, "find-Replace");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "replace no-results keeps reading position"
+            );
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert_eq!(bar.message.as_deref(), Some("No results"));
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        assert_hidden(cx, "after replace no-results");
+        click(cx, "find-All");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "replace all zero keeps reading position"
+            );
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert_eq!(bar.message.as_deref(), Some("Replaced 0"));
+            assert_eq!(shell.doc.borrow().content_revision(), revision);
+        });
+        assert_hidden(cx, "after replace all zero");
+        // Query change to no match, through the
+        // match-case toggle dispatch.
+        view.update(cx, |shell, cx| {
+            shell.find_bar.as_mut().unwrap().query = TextField::new("zxqnomatch".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "find-Aa");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "query change no-match keeps reading position"
+            );
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert!(bar.match_case, "match case flipped exact");
+            assert_eq!(bar.status.count, 0);
+            assert_eq!(bar.status.current, None);
+        });
+        assert_hidden(cx, "after query change no-match");
+        // Positive control: a matching query
+        // selects and reveals the match.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("e");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert_eq!(bar.query.text, "e");
+            assert!(bar.status.current.is_some(), "match selected");
+            assert_eq!(shell.doc.borrow().selected_text(), "e");
+        });
+        let (w, h) = view.read_with(cx, |shell, _| shell.viewport.get());
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "find match reveal x={x} w={w}"
+        );
+        let (_, y) = caret_y(cx);
+        assert!((0.0..=h).contains(&y), "find match reveal y={y} h={h}");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level

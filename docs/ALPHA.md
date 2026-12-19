@@ -38,7 +38,10 @@ limits, no daily-driver claim.
   source save/remove keep it too,
   batch 173; document-wide view toggles —
   Alt+F9 field codes, Design Mode — keep
-  it too, batch 175)
+  it too, batch 175; Find with no match —
+  open, step, query change, Replace and
+  Replace All with nothing to replace —
+  keeps it too, batch 176)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
