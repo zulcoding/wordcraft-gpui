@@ -28,18 +28,19 @@ use wc_bridge::doc_view::{
     CompareShowIn, CrossRefKind, CrossRefShow, DeleteMarkChoice, DictionaryPersistence, DocFormat,
     DocumentProperties, DocumentPropertyEdit, DocumentStatistics, DocumentVersion, DocumentView,
     EQUATION_BUILTINS, EquationFormat, EquationState, FONT_SIZES, FieldKind, FieldsState,
-    FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControlKind,
-    FormProperties, FormsState, HeaderFooterKind, HeadingTarget, IndexEntryOptions, IndexOptions,
-    IndexState, IndexType, InsertMarkChoice, LengthFormat, LinkDestination, LinkState, LinkTargets,
-    ListKind, ListTabLeader, MARKUP_COLOUR_PRESETS, MacroPreset, MacroRow, MacrosState,
-    MailMergeKind, MailMergeRecipients, MailMergeRule, MailMergeState, MarginPreset, MarkToggle,
-    MarkupColourTarget, MeasurementUnit, NoteKind, OptionsState, OptionsToggle, OrganizerFile,
-    OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES, PageBordersStanding, PageSetupState,
-    PagesPerSheet, PaperChoice, ParaStyle, PictureState, Preferences, PreferencesLoad, PrintParity,
-    PrintRange, PrintSettings, PrintState, ProofingIssue, ProofingIssueKind, ProofingState,
-    REGION_CHOICES, SavedSelection, SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport,
-    TableState, TemplateState, ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve,
-    TrackingToggle, UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
+    FiguresOptions, FiguresState, FindStatus, FontColor, FontFamilies, FontState, FormControl,
+    FormControlKind, FormProperties, FormsState, HeaderFooterKind, HeadingTarget,
+    IndexEntryOptions, IndexOptions, IndexState, IndexType, InsertMarkChoice, LengthFormat,
+    LinkDestination, LinkState, LinkTargets, ListKind, ListTabLeader, MARKUP_COLOUR_PRESETS,
+    MacroPreset, MacroRow, MacrosState, MailMergeKind, MailMergeRecipients, MailMergeRule,
+    MailMergeState, MarginPreset, MarkToggle, MarkupColourTarget, MeasurementUnit, NoteKind,
+    OptionsState, OptionsToggle, OrganizerFile, OrganizerStyle, PRINT_PAPERS, PROOFING_LANGUAGES,
+    PageBordersStanding, PageSetupState, PagesPerSheet, PaperChoice, ParaStyle, PictureState,
+    Preferences, PreferencesLoad, PrintParity, PrintRange, PrintSettings, PrintState,
+    ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
+    SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
+    ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -9837,6 +9838,35 @@ impl Shell {
         );
     }
 
+    /// Batch 200: re-applying the form
+    /// properties / list entries that already
+    /// stand returns Ok (the engine command is
+    /// mutating, so the content revision bumps
+    /// either way) yet changes no control
+    /// state — revealing the unrelated caret
+    /// from a panned viewport jumped pages.
+    /// Gate reveal on the actual control at
+    /// the caret plus selection, like the
+    /// link re-apply (batch 195) but on
+    /// rendered state, not revision.
+    fn form_snapshot(&mut self) -> (Option<FormControl>, String) {
+        let mut doc = self.doc.borrow_mut();
+        (doc.forms_state().at_caret, doc.selection_key())
+    }
+
+    fn apply_links_form(
+        &mut self,
+        before: (Option<FormControl>, String),
+        result: Result<String, String>,
+    ) {
+        let changed = result.is_ok() && self.form_snapshot() != before;
+        if changed {
+            self.apply_links(result, true, true, true);
+        } else {
+            self.apply_links_keep(result, true, true, true);
+        }
+    }
+
     fn apply_links_reveal(
         &mut self,
         result: Result<String, String>,
@@ -11475,6 +11505,7 @@ impl Shell {
                 && !panel.form_format.text.trim().is_empty())
             .then(|| panel.form_format.text.trim().to_string()),
         };
+        let before = self.form_snapshot();
         let result = self
             .doc
             .borrow_mut()
@@ -11485,7 +11516,7 @@ impl Shell {
                     control.kind.label().to_lowercase()
                 )
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_form(before, result);
     }
 
     /// Replace the list entries of the combo box /
@@ -11502,10 +11533,11 @@ impl Shell {
         };
         let entries = Self::form_entries(panel);
         let count = entries.len();
+        let before = self.form_snapshot();
         let result = self.doc.borrow_mut().set_form_items(&entries).map(|_| {
             format!("List entries set ({count}) — each entry's value is its display text")
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_form(before, result);
     }
 
     /// Tick or untick the check box at the caret
@@ -48264,6 +48296,118 @@ mod tests {
             assert!(
                 (40.0..=w - 80.0).contains(&x),
                 "real field walk reveals x={x} w={w}"
+            );
+        });
+    }
+
+    /// Batch 200: re-applying the form
+    /// properties that already stand returns
+    /// Ok yet changes no control state, and
+    /// revealed an unrelated caret from a
+    /// panned viewport. A real property
+    /// change still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_form_reapply_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Agree: ").unwrap();
+            doc.set_paragraph_selection_bytes(7, 7);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Forms");
+        click(cx, "forms-insert-checkBox");
+        click(cx, "forms-title");
+        cx.simulate_keystrokes("A g r e e");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .forms_state()
+                .at_caret
+                .map(|control| control.title)),
+            Some("Agree".to_string()),
+            "setup: title applied"
+        );
+        let pan_away = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let control = shell.doc.borrow_mut().forms_state().at_caret;
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    control,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().paragraph_text(),
+                )
+            })
+        };
+        pan_away(cx);
+        let before = state(cx);
+        click(cx, "forms-properties");
+        assert_eq!(
+            state(cx),
+            before,
+            "re-applying standing properties acts nowhere"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Properties applied"),
+            "standing apply still reports success"
+        );
+        // Positive control: locking deletion is
+        // a real change and reveals.
+        click(cx, "forms-lock-delete");
+        click(cx, "forms-properties");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .forms_state()
+                .at_caret
+                .map(|control| control.lock_delete)),
+            Some(true),
+            "lock change lands exactly"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "real property change reveals x={x} w={w}"
             );
         });
     }
