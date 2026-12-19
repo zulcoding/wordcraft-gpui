@@ -43362,11 +43362,7 @@ mod tests {
             point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
         });
         let before_modifier = state(cx);
-        cx.simulate_mouse_down(
-            press,
-            MouseButton::Right,
-            gpui::Modifiers::default(),
-        );
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         for (key, modifiers) in [
             (
