@@ -43688,10 +43688,7 @@ mod tests {
             (armed.0, armed.1, armed.2),
             "grey drag extends no selection"
         );
-        assert!(
-            !after.3 && !after.4,
-            "grey press cancels the stale gesture"
-        );
+        assert!(!after.3 && !after.4, "grey press cancels the stale gesture");
         cx.simulate_mouse_up(drag, MouseButton::Left, gpui::Modifiers::default());
         cx.run_until_parked();
 
@@ -43719,8 +43716,7 @@ mod tests {
         let saved = view.read_with(cx, |shell, _| {
             shell.find_bar.as_ref().expect("bar open").saved.clone()
         });
-        let selected_before =
-            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        let selected_before = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
         let (grey, _, _) = points(cx);
         let before = doc_state(cx);
         for modifiers in [
