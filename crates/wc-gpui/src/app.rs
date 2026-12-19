@@ -31451,10 +31451,16 @@ LinksMode::AutoCorrect => {
                         move |s, ev: &ScrollEvent, _, cx| {
                             // Batch 142: Ctrl/Alt/Cmd scroll
                             // is not document scroll (zoom
-                            // is the keyboard chord).
+                            // is the keyboard chord). Batch
+                            // 154: Shift scroll is horizontal
+                            // intent on most platforms and
+                            // there is no horizontal scroll,
+                            // so it acts nowhere too instead
+                            // of scrolling vertically.
                             if ev.modifiers.control
                                 || ev.modifiers.alt
                                 || ev.modifiers.platform
+                                || ev.modifiers.shift
                             {
                                 return;
                             }
@@ -45031,6 +45037,8 @@ mod tests {
         cx.run_until_parked();
 
         // Modified scroll does not scroll; plain does.
+        // Batch 154: Shift scroll joins the guard —
+        // horizontal intent, no horizontal scroll.
         let scroll = |cx: &mut gpui::VisualTestContext, modifiers: gpui::Modifiers| {
             cx.simulate_event(gpui::ScrollEvent {
                 position: press,
@@ -45053,6 +45061,15 @@ mod tests {
             },
             gpui::Modifiers {
                 platform: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+            gpui::Modifiers {
+                shift: true,
+                control: true,
                 ..Default::default()
             },
         ] {
