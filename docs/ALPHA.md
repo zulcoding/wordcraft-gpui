@@ -11,7 +11,10 @@ limits, no daily-driver claim.
   scroll act nowhere, batch 142; Shift+wheel and
   trackpad horizontal delta scroll horizontally
   when zoomed past fit, clamped at both page
-  edges, batch 159 (batch 154 acted nowhere);
+  edges, batch 159 (batch 154 acted nowhere),
+  and caret reveal (navigation, Find Next)
+  follows the pan so the target reappears,
+  batches 159-160;
   modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
