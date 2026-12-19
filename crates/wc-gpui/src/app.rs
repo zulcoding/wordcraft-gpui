@@ -17305,8 +17305,10 @@ impl Shell {
                     return;
                 }
                 "x" if !extend && !ks.modifiers.alt => {
-                    if let Ok(text) = self.doc.borrow_mut().cut_plain() {
+                    let cut = self.doc.borrow_mut().cut_plain();
+                    if let Ok(text) = cut {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
+                        self.scroll_to_caret();
                     }
                     self.caret_on.set(true);
                     cx.notify();
@@ -17320,8 +17322,13 @@ impl Shell {
                         Some(t) => self.doc.borrow_mut().paste_plain(&t),
                         None => Err("the clipboard is empty".into()),
                     };
-                    if let Err(e) = result {
-                        self.status = e;
+                    // Reveal only on a successful
+                    // edit (Dot PR #181 P2): a
+                    // refused paste must not steal
+                    // the reading position.
+                    match result {
+                        Ok(()) => self.scroll_to_caret(),
+                        Err(e) => self.status = e,
                     }
                     self.caret_on.set(true);
                     cx.notify();
@@ -17492,17 +17499,26 @@ impl Shell {
                     return;
                 }
                 "z" if extend && !ks.modifiers.alt => {
-                    let _ = self.doc.borrow_mut().redo();
+                    let edited = self.doc.borrow_mut().redo().is_ok();
+                    if edited {
+                        self.scroll_to_caret();
+                    }
                     cx.notify();
                     return;
                 }
                 "z" if !ks.modifiers.alt => {
-                    let _ = self.doc.borrow_mut().undo();
+                    let edited = self.doc.borrow_mut().undo().is_ok();
+                    if edited {
+                        self.scroll_to_caret();
+                    }
                     cx.notify();
                     return;
                 }
                 "y" if !extend && !ks.modifiers.alt => {
-                    let _ = self.doc.borrow_mut().redo();
+                    let edited = self.doc.borrow_mut().redo().is_ok();
+                    if edited {
+                        self.scroll_to_caret();
+                    }
                     cx.notify();
                     return;
                 }
@@ -17526,20 +17542,37 @@ impl Shell {
             return;
         }
         match ks.key.as_str() {
+            // Batch 163: editing reveals the caret
+            // like navigation / Find Next / zoom
+            // (batches 159-162). Scrolling or
+            // panning away and then typing left
+            // the edit off-canvas, typing
+            // apparently dead. Reveal adjusts
+            // only when the caret is outside, so
+            // an edit in view never scrolls.
             "backspace" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let _ = self.doc.borrow_mut().backspace();
+                let edited = self.doc.borrow_mut().backspace().is_ok();
+                if edited {
+                    self.scroll_to_caret();
+                }
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "delete" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let _ = self.doc.borrow_mut().delete_forward();
+                let edited = self.doc.borrow_mut().delete_forward().is_ok();
+                if edited {
+                    self.scroll_to_caret();
+                }
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "enter" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let _ = self.doc.borrow_mut().new_paragraph();
+                let edited = self.doc.borrow_mut().new_paragraph().is_ok();
+                if edited {
+                    self.scroll_to_caret();
+                }
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -17645,8 +17678,10 @@ impl Shell {
                 cx.notify();
                 return;
             }
-            if let Err(e) = insert_plain_text(&mut self.doc.borrow_mut(), None, &text) {
-                self.status = e;
+            let inserted = insert_plain_text(&mut self.doc.borrow_mut(), None, &text);
+            match inserted {
+                Ok(_) => self.scroll_to_caret(),
+                Err(e) => self.status = e,
             }
             self.caret_on.set(true);
             cx.notify();
@@ -31259,11 +31294,13 @@ LinksMode::AutoCorrect => {
                     })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
+                            s.scroll_to_caret();
                             cx.notify();
                         }
                     })))
                     .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         if undo_redo_click(&mut s.doc.borrow_mut(), true) {
+                            s.scroll_to_caret();
                             cx.notify();
                         }
                     })))
@@ -45258,6 +45295,217 @@ mod tests {
             (0.0..=viewport_h).contains(&y),
             "Fit width button reveal y={y} h={viewport_h}"
         );
+
+        // Batch 163: editing reveals the caret
+        // too. Hide the doc-end caret below the
+        // viewport (setup above), then each
+        // edit route must bring it back:
+        // typing, Backspace, Enter, paste,
+        // undo, redo. Without reveal the edit
+        // lands off-canvas, typing apparently
+        // dead. Focus returns to the document
+        // first (the Fit width click took it).
+        let assert_edit_reveal = |cx: &mut gpui::VisualTestContext, what: &str| {
+            let (_, y) = caret_y(cx);
+            assert!(
+                (0.0..=viewport_h).contains(&y),
+                "{what} reveal y={y} h={viewport_h}"
+            );
+        };
+        hide_caret_y(cx);
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "typing");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "backspace");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "enter");
+        hide_caret_y(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("q".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "paste");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "undo");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "redo ctrl-shift-z");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "undo again");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "redo ctrl-y");
+        // Delete at doc end is a no-op edit;
+        // reveal still follows, like
+        // navigation.
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "delete");
+        // Cut: select the last word (navigation
+        // reveals), hide by scroll only, then
+        // Ctrl+X must reveal again.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-left");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 2.0;
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (page, y) = caret_y(cx);
+        assert!(page > 0 && y > viewport_h, "cut caret hidden y={y}");
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "cut");
+        // Toolbar Undo/Redo share the route.
+        hide_caret_y(cx);
+        let undo = cx.debug_bounds("toolbar-Undo").expect("Undo painted");
+        cx.simulate_click(undo.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "toolbar undo");
+        hide_caret_y(cx);
+        let redo = cx.debug_bounds("toolbar-Redo").expect("Redo painted");
+        cx.simulate_click(redo.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "toolbar redo");
+
+        // Dot PR #181 P2: a refused edit must
+        // not reveal — empty-clipboard paste
+        // keeps scroll X+Y, revision, and the
+        // hidden caret exactly, status reports
+        // the error.
+        hide_caret_y(cx);
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let before = view.read_with(cx, |shell, _| {
+            (
+                shell.scroll_x,
+                shell.scroll_y,
+                shell.doc.borrow().revision(),
+            )
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string(String::new()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().revision(),
+                ),
+                before,
+                "refused paste moves nothing"
+            );
+            assert!(
+                shell.status.contains("clipboard is empty"),
+                "status reports refusal: {}",
+                shell.status
+            );
+        });
+        let (_, y) = caret_y(cx);
+        assert!(y > viewport_h, "refused paste caret stays hidden y={y}");
+
+        // Dot PR #181 P3: pin the edit result,
+        // not just the scroll. Typing lands the
+        // character, Backspace removes it,
+        // paste lands its text, undo removes
+        // it, redo restores it — each from a
+        // hidden caret, each revealing.
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("w");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "typing w");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.doc.borrow().paragraph_text().ends_with('w'),
+                "typed w landed: {:?}",
+                shell.doc.borrow().paragraph_text()
+            );
+        });
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "backspace w");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                !shell.doc.borrow().paragraph_text().ends_with('w'),
+                "backspace removed w"
+            );
+        });
+        hide_caret_y(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("qq".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "paste qq");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.doc.borrow().paragraph_text().ends_with("qq"),
+                "paste qq landed"
+            );
+        });
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "undo qq");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                !shell.doc.borrow().paragraph_text().ends_with("qq"),
+                "undo removed qq"
+            );
+        });
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "redo qq");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.doc.borrow().paragraph_text().ends_with("qq"),
+                "redo restored qq"
+            );
+        });
+
+        // Dot PR #181 P3: one real edit after a
+        // horizontal pan. Deep zoom, pan far
+        // right so the caret is off-left, type:
+        // character lands and caret X reveals.
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(caret_x(cx) < 40.0, "caret panned off left before edit");
+        cx.simulate_keystrokes("v");
+        cx.run_until_parked();
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "pan-x typing reveal x={x} w={w}"
+        );
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.doc.borrow().paragraph_text().ends_with('v'),
+                "typed v landed after pan x"
+            );
+        });
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
