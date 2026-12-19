@@ -47891,6 +47891,39 @@ mod tests {
             "grow off floor lands"
         );
         assert_revealed(cx, "grow off floor");
+        // Batch 194 (Dot #211 P3): the panned
+        // ceiling leg, both routes. The floor
+        // legs above cannot catch a toolbar
+        // Grow that unconditionally reveals at
+        // 1638pt; shrinking off the ceiling is
+        // the positive control.
+        view.update(cx, |shell, _| {
+            assert!(shell.doc.borrow_mut().set_font_size(1638.0).unwrap());
+        });
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-shift-.");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "ctrl-shift-. at ceiling acts nowhere");
+        let grow = cx
+            .debug_bounds("toolbar-FontGrow")
+            .expect("FontGrow painted");
+        cx.simulate_click(grow.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "toolbar grow at ceiling acts nowhere");
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().font_state().size),
+            Some(1638.0),
+            "still at ceiling"
+        );
+        cx.simulate_keystrokes("ctrl-shift-,");
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().font_state().size),
+            Some(72.0),
+            "shrink off ceiling lands"
+        );
+        assert_revealed(cx, "shrink off ceiling");
     }
 
     /// Batch 187: re-applying the picture width
