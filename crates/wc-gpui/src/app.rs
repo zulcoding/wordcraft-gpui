@@ -10306,25 +10306,34 @@ impl Shell {
         }
         let entry = options.entry.trim().to_string();
         let all = options.all;
-        let result = self
-            .doc
-            .borrow_mut()
-            .mark_index_entry(&options)
-            .map(|marked| {
-                if all {
-                    if marked == 0 {
-                        format!("Marked 0 paragraphs for {entry} — no unmarked match found")
-                    } else {
-                        format!(
-                            "Index entry marked in {marked} paragraph{}: {entry}",
-                            if marked == 1 { "" } else { "s" }
-                        )
-                    }
+        let outcome = self.doc.borrow_mut().mark_index_entry(&options);
+        // Batch 205: Mark All with no unmarked
+        // match marks nothing yet returned Ok
+        // and revealed an unrelated caret from
+        // a panned viewport. Gate reveal on a
+        // mark actually landing; a single mark
+        // always lands, and a refusal already
+        // keeps the position.
+        let landed = outcome.as_ref().is_ok_and(|marked| *marked > 0);
+        let result = outcome.map(|marked| {
+            if all {
+                if marked == 0 {
+                    format!("Marked 0 paragraphs for {entry} — no unmarked match found")
                 } else {
-                    format!("Index entry marked: {entry}")
+                    format!(
+                        "Index entry marked in {marked} paragraph{}: {entry}",
+                        if marked == 1 { "" } else { "s" }
+                    )
                 }
-            });
-        self.apply_links(result, true, true, true);
+            } else {
+                format!("Index entry marked: {entry}")
+            }
+        });
+        if landed {
+            self.apply_links(result, true, true, true);
+        } else {
+            self.apply_links_keep(result, true, true, true);
+        }
     }
 
     /// Insert the index, or re-set the standing index's
@@ -49042,6 +49051,103 @@ mod tests {
             );
         });
         revealed(cx);
+    }
+
+    /// Batch 205: index Mark All with no
+    /// unmarked match marks nothing yet
+    /// returned Ok and revealed an unrelated
+    /// caret from a panned viewport. A Mark
+    /// All that lands still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_index_markall_zero_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_text(" zxqkilnzz zxqkilnzz").unwrap();
+            doc.nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Index");
+        let set_entry = |cx: &mut gpui::VisualTestContext, entry: &str| {
+            view.update(cx, |shell, cx| {
+                if let Some(panel) = &mut shell.links_panel {
+                    panel.text.text = entry.into();
+                    panel.text.cursor = entry.len();
+                    panel.text.anchor = None;
+                    panel.index_all = true;
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        set_entry(cx, "zxqabsentzz");
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            shell.scroll_y = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let before = view.update(cx, |shell, _| {
+            (
+                shell.scroll_x,
+                shell.scroll_y,
+                shell.doc.borrow().selection_key(),
+                shell.doc.borrow().index_state().marked,
+            )
+        });
+        click(cx, "index-mark");
+        assert_eq!(
+            view.update(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().index_state().marked,
+                )
+            }),
+            before,
+            "Mark All with no match acts nowhere"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Marked 0 paragraphs for zxqabsentzz"),
+            "zero mark still reports honestly"
+        );
+        set_entry(cx, "zxqkilnzz");
+        click(cx, "index-mark");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Index entry marked in"),
+            "landed Mark All reports: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().index_state().marked) > 0,
+            "landed Mark All marks exact"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "landed Mark All reveals x={x} w={w}"
+            );
+        });
     }
 
     /// Batch 187: re-applying the picture width
