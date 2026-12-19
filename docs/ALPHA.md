@@ -60,7 +60,9 @@ limits, no daily-driver claim.
   alignment, font family/size/color, or
   paragraph style already standing changes
   nothing and keeps it too,
-  batches 185-186/191; re-applying
+  batches 185-186/191-192 (Normal over a
+  numbered list item clears its numbering
+  and still reveals); re-applying
   the picture width or alt text already
   standing, or restoring an already-original
   picture size, changes nothing rendered and

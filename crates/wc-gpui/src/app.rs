@@ -47715,6 +47715,40 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(style_state(cx).2, ParaStyle::Normal, "back to normal");
         assert_revealed(cx, "real style back");
+        // Batch 192 (Dot #209 P3): Normal over
+        // a numbered list item is a real change
+        // — it clears the numbering — so from
+        // the pan it reveals, both routes. The
+        // same-label case was only proven at
+        // bridge level before.
+        let list_kind = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| shell.doc.borrow().list_kind())
+        };
+        for route in ["toolbar", "keyboard"] {
+            let numbered = cx
+                .debug_bounds("toolbar-Numbered")
+                .expect("Numbered painted");
+            cx.simulate_click(numbered.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(list_kind(cx), Some(ListKind::Numbered), "{route}: numbered");
+            let text = style_state(cx).3;
+            pan_away(cx);
+            if route == "toolbar" {
+                let normal = cx.debug_bounds("toolbar-Normal").expect("Normal painted");
+                cx.simulate_click(normal.center(), gpui::Modifiers::default());
+            } else {
+                cx.simulate_keystrokes("ctrl-shift-n");
+            }
+            cx.run_until_parked();
+            assert_eq!(
+                style_state(cx).2,
+                ParaStyle::Normal,
+                "{route}: style normal after"
+            );
+            assert_eq!(list_kind(cx), None, "{route}: numbering cleared");
+            assert_eq!(style_state(cx).3, text, "{route}: text exact");
+            assert_revealed(cx, "normal clears numbering");
+        }
         // Alignment already standing, both routes.
         pan_away(cx);
         let before = state(cx);
