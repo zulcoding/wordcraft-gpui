@@ -688,13 +688,19 @@ fn refused_formatting_acts(v: &mut DocumentView, seeded_redo: bool) {
             0 => ("format.bold", v.toggle_bold()),
             1 => ("format.italic", v.toggle_italic()),
             2 => ("format.underline", v.toggle_underline()),
-            3 => ("format.font", v.set_font_family("Georgia")),
-            4 => ("format.font", v.set_east_asian_font_family("SimSun")),
-            5 => ("format.size", v.set_font_size(18.0)),
+            3 => ("format.font", v.set_font_family("Georgia").map(|_| ())),
+            4 => (
+                "format.font",
+                v.set_east_asian_font_family("SimSun").map(|_| ()),
+            ),
+            5 => ("format.size", v.set_font_size(18.0).map(|_| ())),
             6 => ("format.growFont", v.grow_font()),
             7 => ("format.shrinkFont", v.shrink_font()),
-            8 => ("format.color", v.set_font_color(FontColor::Rgb(0xC0_0000))),
-            9 => ("para.align", v.set_alignment(Alignment::Center)),
+            8 => (
+                "format.color",
+                v.set_font_color(FontColor::Rgb(0xC0_0000)).map(|_| ()),
+            ),
+            9 => ("para.align", v.set_alignment(Alignment::Center).map(|_| ())),
             _ => ("para.heading1", v.set_para_style(ParaStyle::Heading1)),
         };
         let err = result.unwrap_err();
@@ -900,4 +906,64 @@ fn refused_formatting_acts_keep_pending_caret_format() {
     assert_eq!(typed_font, font, "typed run keeps pending font state");
     select(&mut v, 1, 5);
     assert_eq!(v.font_state(), original, "existing text keeps its format");
+}
+
+/// Batch 185 (Dot PR #203 P2): a selected text
+/// box is formatted in its own story, and a
+/// picked size also writes the complex-script
+/// size the toolbar state never reports.
+/// Picking the standing ordinary size when
+/// the box's complex-script size differs is
+/// a real change; picking it again is not.
+#[test]
+fn font_size_textbox_complex_script_change_reported() {
+    use std::sync::Arc;
+    use wordcraft_engine::doc::para::{InlineObject, ShapeKind};
+    use wordcraft_engine::doc::{Block, CharProps, Paragraph, PartKind};
+
+    let mut doc = Document::from_text("body");
+    let textbox = doc.add_part(
+        PartKind::TextBox,
+        vec![Arc::new(Block::Para(Paragraph::with_text(
+            "box text",
+            CharProps {
+                size: Some(12.0),
+                size_cs: Some(20.0),
+                ..Default::default()
+            },
+        )))],
+    );
+    doc.insert_object(
+        &Pos::body(0, 0),
+        InlineObject::Shape {
+            kind: ShapeKind::TextBox,
+            w: 144.0,
+            h: 72.0,
+            fill: None,
+            stroke: None,
+            stroke_width: 0.75,
+            float: Default::default(),
+            story: Some(textbox),
+            freeform: None,
+            effects: Default::default(),
+            extra: Default::default(),
+        },
+        &CharProps::default(),
+    )
+    .unwrap();
+    let mut v = DocumentView::from_session(Session::new(doc), "box".into());
+    // Select the box object itself (one OBJ char).
+    v.session.sel = Selection {
+        anchor: Pos::body(0, 0),
+        focus: Pos::body(0, wordcraft_engine::doc::para::OBJ.len_utf8()),
+    };
+    assert_eq!(v.font_state().size, Some(12.0), "box size reported");
+    assert!(
+        v.set_font_size(12.0).unwrap(),
+        "complex-script size change is real"
+    );
+    assert!(
+        !v.set_font_size(12.0).unwrap(),
+        "re-picking standing size is a no-op"
+    );
 }

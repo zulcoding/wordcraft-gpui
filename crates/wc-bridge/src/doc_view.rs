@@ -16860,6 +16860,79 @@ impl DocumentView {
         Ok(())
     }
 
+    /// Resolved formatting of every shown
+    /// story (batch 185): exact alignment per
+    /// paragraph (native Distributed included)
+    /// and resolved character formatting per
+    /// run, merged across equal neighbours so
+    /// a run split alone is not a change, plus
+    /// the font state that reports the pending
+    /// caret format. Every shown story, not
+    /// just the selection's: a selected text
+    /// box is formatted in its own story, and
+    /// a picked size also writes the
+    /// complex-script size the toolbar state
+    /// never reports (Dot PR #203 P2). Direct
+    /// props are deliberately not compared:
+    /// re-applying the standing alignment
+    /// writes a direct prop where the style
+    /// already said the same.
+    fn formatting_snapshot(
+        &mut self,
+    ) -> (
+        Vec<EngineAlign>,
+        Vec<(usize, wordcraft_engine::doc::resolve::ResolvedChar)>,
+        FontState,
+    ) {
+        let mut aligns = Vec::new();
+        let mut runs: Vec<(usize, wordcraft_engine::doc::resolve::ResolvedChar)> = Vec::new();
+        for story in self.session.doc.shown_stories() {
+            for path in self.session.doc.para_paths(story) {
+                let Some(para) = self.session.doc.para(story, &path) else {
+                    continue;
+                };
+                aligns.push(self.session.doc.styles.resolve_para(&para.props).align);
+                let style = para.props.style.as_deref();
+                let mark = self.session.doc.styles.resolve_char(style, &para.mark);
+                let resolved = para
+                    .run_ranges()
+                    .map(|(range, props)| {
+                        (
+                            range.end - range.start,
+                            self.session.doc.styles.resolve_char(style, props),
+                        )
+                    })
+                    .chain(std::iter::once((1, mark)));
+                for (len, char) in resolved {
+                    match runs.last_mut() {
+                        Some((total, last)) if *last == char => *total += len,
+                        _ => runs.push((len, char)),
+                    }
+                }
+            }
+        }
+        (aligns, runs, self.font_state())
+    }
+
+    /// Run one explicit-set formatting command
+    /// and report whether it actually changed
+    /// anything (batch 185, Dot PR #203 P2):
+    /// the toolbar active state is lossy —
+    /// native Distributed reports as Justify,
+    /// a picked size also writes the
+    /// complex-script size — so only the
+    /// resolved formatting before and after
+    /// can say whether the act was a no-op.
+    fn run_formatting_changed(
+        &mut self,
+        command: &str,
+        params: serde_json::Value,
+    ) -> Result<bool, String> {
+        let before = self.formatting_snapshot();
+        self.run_formatting(command, params)?;
+        Ok(self.formatting_snapshot() != before)
+    }
+
     pub fn toggle_bold(&mut self) -> Result<(), String> {
         self.run_formatting("format.bold", serde_json::json!({}))
     }
@@ -25960,9 +26033,9 @@ impl DocumentView {
     /// refuses through the engine guard with no mutation.
     /// An empty/overlong name is refused here, before any
     /// command runs, so it cannot dirty or checkpoint.
-    pub fn set_font_family(&mut self, family: &str) -> Result<(), String> {
+    pub fn set_font_family(&mut self, family: &str) -> Result<bool, String> {
         let family = Self::checked_family(family)?;
-        self.run_formatting("format.font", serde_json::json!({ "name": family }))
+        self.run_formatting_changed("format.font", serde_json::json!({ "name": family }))
     }
 
     /// Set only the East Asian font family (engine
@@ -25975,9 +26048,9 @@ impl DocumentView {
     /// paragraph. Undoable, protected guard applies, and
     /// an empty/overlong name is refused before any
     /// command runs.
-    pub fn set_east_asian_font_family(&mut self, family: &str) -> Result<(), String> {
+    pub fn set_east_asian_font_family(&mut self, family: &str) -> Result<bool, String> {
         let family = Self::checked_family(family)?;
-        self.run_formatting("format.font", serde_json::json!({ "eastAsia": family }))
+        self.run_formatting_changed("format.font", serde_json::json!({ "eastAsia": family }))
     }
 
     /// Set the font size in points (engine `format.size`,
@@ -25987,11 +26060,11 @@ impl DocumentView {
     /// Undoable, protected guard applies. Non-finite or
     /// out-of-range sizes are refused before any command
     /// runs.
-    pub fn set_font_size(&mut self, size: f32) -> Result<(), String> {
+    pub fn set_font_size(&mut self, size: f32) -> Result<bool, String> {
         if !size.is_finite() || !(1.0..=1638.0).contains(&size) {
             return Err("font size must be between 1 and 1638 points".into());
         }
-        self.run_formatting("format.size", serde_json::json!({ "size": size }))
+        self.run_formatting_changed("format.size", serde_json::json!({ "size": size }))
     }
 
     /// Step the font size to the next value in
@@ -26012,7 +26085,7 @@ impl DocumentView {
     /// restores the automatic color, `Rgb` is `0xRRGGBB`.
     /// Undoable, protected guard applies. A value wider
     /// than 24 bits is refused before any command runs.
-    pub fn set_font_color(&mut self, color: FontColor) -> Result<(), String> {
+    pub fn set_font_color(&mut self, color: FontColor) -> Result<bool, String> {
         let value = match color {
             FontColor::Auto => "auto".to_string(),
             FontColor::Rgb(rgb) if rgb <= 0xFF_FFFF => format!("{rgb:06X}"),
@@ -26020,7 +26093,7 @@ impl DocumentView {
                 return Err("font color must be a 0xRRGGBB value".into());
             }
         };
-        self.run_formatting("format.color", serde_json::json!({ "color": value }))
+        self.run_formatting_changed("format.color", serde_json::json!({ "color": value }))
     }
 
     /// Families for the font dropdowns: the document's own
@@ -26141,8 +26214,8 @@ impl DocumentView {
     /// (engine `para.align`, explicit value: re-applying the
     /// active alignment keeps it, unlike the toggling
     /// `para.alignCenter` button commands). Undoable.
-    pub fn set_alignment(&mut self, align: Alignment) -> Result<(), String> {
-        self.run_formatting("para.align", serde_json::json!({ "value": align.value() }))
+    pub fn set_alignment(&mut self, align: Alignment) -> Result<bool, String> {
+        self.run_formatting_changed("para.align", serde_json::json!({ "value": align.value() }))
     }
 
     /// Paragraph style of the caret paragraph (toolbar active

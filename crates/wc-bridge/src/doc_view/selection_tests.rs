@@ -1101,11 +1101,32 @@ fn alignment_set_active_geometry_undo_redo() {
     let right_x = v.caret_rect().unwrap().1.x;
     assert!(right_x > center_x + 10.0, "right: {center_x} -> {right_x}");
 
-    v.set_alignment(Alignment::Justify).unwrap();
+    assert!(
+        v.set_alignment(Alignment::Justify).unwrap(),
+        "justify lands"
+    );
     assert_eq!(v.alignment(), Alignment::Justify);
-    // Re-applying the active alignment keeps it (explicit set).
-    v.set_alignment(Alignment::Justify).unwrap();
+    // Re-applying the active alignment keeps it (explicit set)
+    // and reports no actual change (batch 185).
+    assert!(
+        !v.set_alignment(Alignment::Justify).unwrap(),
+        "re-justify is a no-op"
+    );
     assert_eq!(v.alignment(), Alignment::Justify);
+    // Distributed reports as Justify but is not
+    // Justify: justifying it is a real change
+    // (Dot PR #203 P2).
+    v.run("para.align", serde_json::json!({ "value": "distribute" }))
+        .unwrap();
+    assert_eq!(
+        v.alignment(),
+        Alignment::Justify,
+        "distributed reports justify"
+    );
+    assert!(
+        v.set_alignment(Alignment::Justify).unwrap(),
+        "distributed to justify changes"
+    );
 
     v.set_alignment(Alignment::Left).unwrap();
     assert_eq!(v.alignment(), Alignment::Left);

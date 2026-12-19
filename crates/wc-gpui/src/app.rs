@@ -7650,10 +7650,9 @@ impl Shell {
                 // caret like editing (batch 163) —
                 // a font change from a scrolled-away
                 // caret must not land off-canvas.
-                // Batch 185: re-picking the family /
-                // size / color already standing is
-                // no change at all, so it keeps the
-                // reading position instead.
+                // Batch 185: an explicit-set font
+                // pick that changed nothing keeps
+                // the reading position instead.
                 if reveal {
                     self.scroll_to_caret();
                 }
@@ -7680,17 +7679,25 @@ impl Shell {
         }
     }
 
-    /// Whether an explicit-set alignment act
-    /// (batch 185) should reveal the caret:
-    /// re-applying the alignment already
-    /// standing changes nothing in a single
-    /// paragraph, so it keeps the reading
-    /// position; a selection spanning
-    /// paragraphs may still change the others
-    /// (the toolbar state reads the caret
-    /// paragraph only), so it always reveals.
-    fn alignment_reveal(&self, already: bool) -> bool {
-        !already || self.doc.borrow().selected_text().contains('\n')
+    /// Bookkeep an explicit-set alignment act
+    /// (batch 185): reveal only when the bridge
+    /// reports the document actually changed —
+    /// the toolbar active state is lossy
+    /// (Distributed reports as Justify), so it
+    /// cannot prove a no-op (Dot PR #203 P2).
+    fn apply_format_changed(&mut self, result: Result<bool, String>) {
+        let reveal = result.as_ref().copied().unwrap_or(false);
+        self.apply_format(result.map(|_| ()), reveal);
+    }
+
+    /// Bookkeep an explicit-set font act
+    /// (batch 185): same actual-change gate
+    /// as alignment — a picked size also
+    /// writes the complex-script size, which
+    /// the active row cannot see.
+    fn apply_font_changed(&mut self, result: Result<bool, String>, close_menu: bool) {
+        let reveal = result.as_ref().copied().unwrap_or(false);
+        self.apply_font(result.map(|_| ()), close_menu, reveal);
     }
 
     /// Caret identity for the batch-183 no-op
@@ -17785,34 +17792,26 @@ impl Shell {
                 // variants are not alignment (Ctrl+Shift+L is
                 // Bullets above).
                 "l" if !extend && !ks.modifiers.alt && !ev.is_held => {
-                    let reveal =
-                        self.alignment_reveal(self.doc.borrow().alignment() == Alignment::Left);
                     let result = self.doc.borrow_mut().set_alignment(Alignment::Left);
-                    self.apply_format(result, reveal);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
                 "e" if !extend && !ks.modifiers.alt && !ev.is_held => {
-                    let reveal =
-                        self.alignment_reveal(self.doc.borrow().alignment() == Alignment::Center);
                     let result = self.doc.borrow_mut().set_alignment(Alignment::Center);
-                    self.apply_format(result, reveal);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
                 "r" if !extend && !ks.modifiers.alt && !ev.is_held => {
-                    let reveal =
-                        self.alignment_reveal(self.doc.borrow().alignment() == Alignment::Right);
                     let result = self.doc.borrow_mut().set_alignment(Alignment::Right);
-                    self.apply_format(result, reveal);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
                 "j" if !extend && !ks.modifiers.alt && !ev.is_held => {
-                    let reveal =
-                        self.alignment_reveal(self.doc.borrow().alignment() == Alignment::Justify);
                     let result = self.doc.borrow_mut().set_alignment(Alignment::Justify);
-                    self.apply_format(result, reveal);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
@@ -18996,7 +18995,7 @@ impl Render for Shell {
                                 } else {
                                     s.doc.borrow_mut().set_font_family(&name)
                                 };
-                                s.apply_font(result, true, !active);
+                                s.apply_font_changed(result, true);
                                 window.focus(&s.focus, cx);
                                 cx.notify();
                             }))
@@ -19074,7 +19073,7 @@ impl Render for Shell {
                                         return;
                                     }
                                     let result = s.doc.borrow_mut().set_font_size(size);
-                                    s.apply_font(result, true, !active);
+                                    s.apply_font_changed(result, true);
                                     window.focus(&s.focus, cx);
                                     cx.notify();
                                 })),
@@ -19125,7 +19124,7 @@ impl Render for Shell {
                                         return;
                                     }
                                     let result = s.doc.borrow_mut().set_font_color(color);
-                                    s.apply_font(result, true, !active);
+                                    s.apply_font_changed(result, true);
                                     window.focus(&s.focus, cx);
                                     cx.notify();
                                 })),
@@ -31482,10 +31481,10 @@ LinksMode::AutoCorrect => {
                                 s.toggle_font_menu(FontMenu::Color, window, cx);
                             })),
                     )
-                    .child(toggle("Left", align == Alignment::Left, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let reveal = s.alignment_reveal(s.doc.borrow().alignment() == Alignment::Left); let result = s.doc.borrow_mut().set_alignment(Alignment::Left); s.apply_format(result, reveal); cx.notify(); })))
-                    .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let reveal = s.alignment_reveal(s.doc.borrow().alignment() == Alignment::Center); let result = s.doc.borrow_mut().set_alignment(Alignment::Center); s.apply_format(result, reveal); cx.notify(); })))
-                    .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let reveal = s.alignment_reveal(s.doc.borrow().alignment() == Alignment::Right); let result = s.doc.borrow_mut().set_alignment(Alignment::Right); s.apply_format(result, reveal); cx.notify(); })))
-                    .child(toggle("Justify", align == Alignment::Justify, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let reveal = s.alignment_reveal(s.doc.borrow().alignment() == Alignment::Justify); let result = s.doc.borrow_mut().set_alignment(Alignment::Justify); s.apply_format(result, reveal); cx.notify(); })))
+                    .child(toggle("Left", align == Alignment::Left, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Left); s.apply_format_changed(result); cx.notify(); })))
+                    .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Center); s.apply_format_changed(result); cx.notify(); })))
+                    .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Right); s.apply_format_changed(result); cx.notify(); })))
+                    .child(toggle("Justify", align == Alignment::Justify, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Justify); s.apply_format_changed(result); cx.notify(); })))
                     .child(toggle("Normal", para_style == ParaStyle::Normal, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Normal); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("H1", para_style == ParaStyle::Heading1, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading1); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("H2", para_style == ParaStyle::Heading2, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading2); s.apply_format(result, true); cx.notify(); })))
@@ -47668,6 +47667,33 @@ mod tests {
         cx.simulate_click(row.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(state(cx), before, "re-picking standing size acts nowhere");
+        // Distributed reports as Justify on the
+        // toolbar but is not Justify (Dot PR
+        // #203 P2): Ctrl+J really changes it, so
+        // it reveals; re-applying Justify then
+        // keeps the position.
+        view.update(cx, |shell, _| {
+            shell
+                .doc
+                .borrow_mut()
+                .run("para.align", serde_json::json!({ "value": "distribute" }))
+                .unwrap();
+            assert_eq!(
+                shell.doc.borrow().alignment(),
+                Alignment::Justify,
+                "setup: distributed reports as justify"
+            );
+        });
+        pan_away(cx);
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert_eq!(state(cx).2, Alignment::Justify, "ctrl-j justifies");
+        assert_revealed(cx, "distributed to justify");
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-j");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "ctrl-j already justify acts nowhere");
         // A real alignment change still reveals.
         cx.simulate_keystrokes("ctrl-l");
         cx.run_until_parked();
