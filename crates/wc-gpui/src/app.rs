@@ -43604,6 +43604,290 @@ mod tests {
         });
     }
 
+    /// Batch 148: Dot PR #165 P3. The batch-147
+    /// grey-click draft retention was pinned only
+    /// for Comments; the same click cleared the
+    /// Picture, Page Setup, Links, and Changes
+    /// panels before that fix. Pin every sibling:
+    /// plain and Shift grey clicks keep each panel
+    /// and its unapplied fields exact, move no
+    /// caret, and a page click still dismisses.
+    #[gpui::test]
+    fn gpui_dispatch_grey_click_keeps_sibling_panels(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 0.25;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let points = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let last = shell.doc.borrow().page_count() - 1;
+                let origin = shell.page_origin(last).expect("canvas painted");
+                let (_, page_h) = shell.doc.borrow().page_size(last);
+                let grey = point(origin.x + px(40.0), origin.y + px(page_h * 0.25 + 60.0));
+                assert!(shell.page_point(grey).is_none(), "grey point hits no page");
+                let origin0 = shell.page_origin(0).expect("canvas painted");
+                let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let page_press = point(
+                    origin0.x + px((r.x + 30.0) * 0.25),
+                    origin0.y + px((r.y + r.h / 2.0) * 0.25),
+                );
+                assert!(
+                    shell.page_point(page_press).is_some(),
+                    "page press hits a page"
+                );
+                (grey, page_press)
+            })
+        };
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.selecting,
+                )
+            })
+        };
+        let grey_clicks = |cx: &mut gpui::VisualTestContext, grey: Point<Pixels>| {
+            for modifiers in [
+                gpui::Modifiers::default(),
+                gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            ] {
+                cx.simulate_click(grey, modifiers);
+                cx.run_until_parked();
+            }
+        };
+
+        // Picture: unapplied alt + width drafts.
+        view.update(cx, |shell, cx| {
+            let mut panel = PicturePanel::capture(&shell.doc.borrow());
+            panel.alt.text = "teal orange".into();
+            panel.alt.cursor = 4;
+            panel.alt.anchor = Some(0);
+            panel.alt.edit_generation = 3;
+            panel.width.text = "180".into();
+            panel.width.cursor = 3;
+            panel.width.edit_generation = 2;
+            panel.field = PictureField::Width;
+            shell.picture_panel = Some(panel);
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (grey, page_press) = points(cx);
+        let before = doc_state(cx);
+        grey_clicks(cx, grey);
+        view.read_with(cx, |shell, _| {
+            let panel = shell.picture_panel.as_ref().expect("picture panel kept");
+            assert_eq!(
+                (
+                    panel.alt.text.as_str(),
+                    panel.alt.cursor,
+                    panel.alt.anchor,
+                    panel.alt.edit_generation,
+                    panel.width.text.as_str(),
+                    panel.width.cursor,
+                    panel.width.edit_generation,
+                    panel.field
+                ),
+                (
+                    "teal orange",
+                    4,
+                    Some(0),
+                    3,
+                    "180",
+                    3,
+                    2,
+                    PictureField::Width
+                ),
+                "grey click leaves the picture draft exact"
+            );
+            assert_eq!(shell.status, "sentinel");
+        });
+        assert_eq!(doc_state(cx), before, "grey click moves no caret");
+        cx.simulate_click(page_press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.picture_panel.is_none(),
+                "page click dismisses picture"
+            );
+        });
+
+        // Page setup: unapplied margin + space drafts.
+        view.update(cx, |shell, cx| {
+            let mut panel = PageSetupPanel::capture(&mut shell.doc.borrow_mut());
+            for (field, text, generation) in [
+                (&mut panel.top, "36", 1),
+                (&mut panel.bottom, "37", 2),
+                (&mut panel.left, "38", 3),
+                (&mut panel.right, "39", 4),
+                (&mut panel.space, "12", 5),
+            ] {
+                field.text = text.into();
+                field.cursor = 2;
+                field.anchor = Some(0);
+                field.edit_generation = generation;
+            }
+            panel.field = PageSetupField::Space;
+            shell.page_setup_panel = Some(panel);
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (grey, page_press) = points(cx);
+        let before = doc_state(cx);
+        grey_clicks(cx, grey);
+        view.read_with(cx, |shell, _| {
+            let panel = shell
+                .page_setup_panel
+                .as_ref()
+                .expect("page setup panel kept");
+            let fields = [
+                &panel.top,
+                &panel.bottom,
+                &panel.left,
+                &panel.right,
+                &panel.space,
+            ]
+            .map(|field| {
+                (
+                    field.text.as_str(),
+                    field.cursor,
+                    field.anchor,
+                    field.edit_generation,
+                )
+            });
+            assert_eq!(
+                fields,
+                [
+                    ("36", 2, Some(0), 1),
+                    ("37", 2, Some(0), 2),
+                    ("38", 2, Some(0), 3),
+                    ("39", 2, Some(0), 4),
+                    ("12", 2, Some(0), 5),
+                ],
+                "grey click leaves the page setup draft exact"
+            );
+            assert_eq!(panel.field, PageSetupField::Space);
+            assert_eq!(shell.status, "sentinel");
+        });
+        assert_eq!(doc_state(cx), before, "grey click moves no caret");
+        cx.simulate_click(page_press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.page_setup_panel.is_none(),
+                "page click dismisses page setup"
+            );
+        });
+
+        // Links: unapplied text/address/name drafts.
+        view.update(cx, |shell, cx| {
+            let mut panel = LinksPanel::capture(&mut shell.doc.borrow_mut(), LinksMode::Link);
+            panel.text.text = "display words".into();
+            panel.text.cursor = 7;
+            panel.text.anchor = Some(0);
+            panel.text.edit_generation = 3;
+            panel.address.text = "https://example.invalid".into();
+            panel.address.cursor = 8;
+            panel.address.edit_generation = 2;
+            panel.name.text = "anchor name".into();
+            panel.name.cursor = 6;
+            panel.name.edit_generation = 1;
+            panel.field = LinksField::Address;
+            shell.links_panel = Some(panel);
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (grey, page_press) = points(cx);
+        let before = doc_state(cx);
+        grey_clicks(cx, grey);
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().expect("links panel kept");
+            assert_eq!(
+                (
+                    panel.text.text.as_str(),
+                    panel.text.cursor,
+                    panel.text.anchor,
+                    panel.text.edit_generation,
+                    panel.address.text.as_str(),
+                    panel.address.cursor,
+                    panel.address.edit_generation,
+                    panel.name.text.as_str(),
+                    panel.name.cursor,
+                    panel.name.edit_generation,
+                    panel.mode,
+                    panel.field
+                ),
+                (
+                    "display words",
+                    7,
+                    Some(0),
+                    3,
+                    "https://example.invalid",
+                    8,
+                    2,
+                    "anchor name",
+                    6,
+                    1,
+                    LinksMode::Link,
+                    LinksField::Address
+                ),
+                "grey click leaves the links draft exact"
+            );
+            assert_eq!(shell.status, "sentinel");
+        });
+        assert_eq!(doc_state(cx), before, "grey click moves no caret");
+        cx.simulate_click(page_press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "page click dismisses links");
+        });
+
+        // Changes: no draft field, but the snapshot
+        // (entries, tracking, target) must survive.
+        view.update(cx, |shell, cx| {
+            let panel = ChangesPanel::capture(&mut shell.doc.borrow_mut());
+            shell.changes_panel = Some(panel);
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let changes_state = view.read_with(cx, |shell, _| {
+            let panel = shell.changes_panel.as_ref().expect("changes open");
+            (panel.entries.len(), panel.tracking, panel.target)
+        });
+        let (grey, page_press) = points(cx);
+        let before = doc_state(cx);
+        grey_clicks(cx, grey);
+        view.read_with(cx, |shell, _| {
+            let panel = shell.changes_panel.as_ref().expect("changes panel kept");
+            assert_eq!(
+                (panel.entries.len(), panel.tracking, panel.target),
+                changes_state,
+                "grey click leaves the changes snapshot exact"
+            );
+            assert_eq!(shell.status, "sentinel");
+        });
+        assert_eq!(doc_state(cx), before, "grey click moves no caret");
+        cx.simulate_click(page_press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.changes_panel.is_none(),
+                "page click dismisses changes"
+            );
+        });
+    }
+
     /// Batch 146: Dot PR #163 P3. The window-level
     /// mouse-up listener (batch 145) must also end
     /// a plain left drag released outside the

@@ -17,7 +17,8 @@ limits, no daily-driver claim.
   modifier-only key ends cleanly, batch 146; a
   plain or Shift click in the grey canvas area
   below the page dismisses menus only and keeps
-  an open panel draft, batch 147),
+  an open panel draft — comments, picture, page
+  setup, links, and changes — batch 147/148),
   keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
