@@ -73,7 +73,7 @@ limits, no daily-driver claim.
   batches 189-190; shrinking the font at
   the 1pt floor or growing it at the
   1638pt ceiling lands nowhere and keeps
-  it too, batch 193)
+  it too, batches 193-194)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
