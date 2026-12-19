@@ -45035,7 +45035,8 @@ mod tests {
             view.read_with(cx, |shell, _| {
                 let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
                 let (pw, _) = shell.doc.borrow().page_size(page);
-                shell.page_x_offset(shell.viewport.get().0, pw, 5.0) + r.x * 5.0
+                let zoom = shell.effective_zoom();
+                shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom
             })
         };
         scroll(cx, point(px(0.0), px(-100000.0)), shift);
@@ -45078,6 +45079,10 @@ mod tests {
         // the panned state directly (render clamps)
         // so this leg isolates Find Next reveal.
         view.update(cx, |shell, cx| {
+            // Zoom deeper so any match x is panned
+            // off-left at the clamp, whatever the
+            // test window width.
+            shell.zoom = 10.0;
             shell.scroll_x = 100000.0;
             cx.notify();
         });
