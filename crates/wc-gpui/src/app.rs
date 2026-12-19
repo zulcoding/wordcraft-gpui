@@ -16746,6 +16746,55 @@ impl Shell {
         }
         let extend = ks.modifiers.shift;
         let cmd_mod = ks.modifiers.control || ks.modifiers.platform;
+        // Batch 152: the non-command panel chords
+        // below (F7 / Shift+F7 proofing and
+        // thesaurus, Shift+F10 suggestions,
+        // Alt+Shift+X/I mark entry/citation,
+        // Alt+= equation, Alt+F8 macros) ran ahead
+        // of the command-chord panel guard, so with
+        // a panel open and the document focused
+        // (toolbar mouse-up refocus) they opened
+        // the links panel over the draft, moved
+        // the selection to the next issue, or
+        // raised suggestions — discarding the
+        // unapplied fields the guard exists to
+        // keep. Alt+F8 even routed into the links
+        // handler and switched its mode. They now
+        // wait for Esc like every other edit
+        // chord, exact modifiers only (the dispatch
+        // arms below carry the same): inexact
+        // variants keep their existing routes, and
+        // a panel holding focus never reaches here
+        // (its handler stops propagation), so the
+        // links panel's own mode switches stand.
+        let noncmd_panel_chord = !cmd_mod
+            && match ks.key.as_str() {
+                "f7" => !ks.modifiers.alt,
+                "f10" => extend && !ks.modifiers.alt,
+                "x" | "i" => extend && ks.modifiers.alt,
+                "=" | "f8" => !extend && ks.modifiers.alt,
+                _ => false,
+            };
+        if noncmd_panel_chord {
+            let panel_status = if self.changes_panel.is_some() {
+                Some("Changes panel open — Esc closes it, then edit")
+            } else if self.links_panel.is_some() {
+                Some("Links panel open — Esc closes it, then edit")
+            } else if self.comments_panel.is_some() {
+                Some("Comments panel open — Esc closes it, then edit")
+            } else if self.picture_panel.is_some() {
+                Some("Picture panel open — Esc closes it, then edit")
+            } else if self.page_setup_panel.is_some() {
+                Some("Page setup panel open — Esc closes it, then edit")
+            } else {
+                None
+            };
+            if let Some(status) = panel_status {
+                self.status = status.into();
+                cx.notify();
+                return;
+            }
+        }
         // Batch 135: same rule for the comments
         // panel, which only links had — a toolbar
         // click's mouse-up refocuses the document
@@ -44255,6 +44304,376 @@ mod tests {
         cx.simulate_mouse_up(drag_edge, MouseButton::Left, gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(!doc_state(cx).3, "release ends the drag");
+    }
+
+    /// Batch 152: the non-command panel chords
+    /// (F7 / Shift+F7, Shift+F10, Alt+Shift+X/I,
+    /// Alt+=, Alt+F8) dispatched ahead of the
+    /// command-chord panel guard, so with a panel
+    /// open and the document focused they opened
+    /// the links panel over the draft (Alt+F8
+    /// routed into the links handler and switched
+    /// its mode), moved the selection to the next
+    /// issue, or raised suggestions. Every panel
+    /// (comments, links, picture, page setup,
+    /// changes) now answers each exact chord with
+    /// its Esc status, draft, selection, and
+    /// document exact; inexact variants keep
+    /// their routes, and with no panel open (or
+    /// the links panel itself focused) the chords
+    /// still act.
+    #[gpui::test]
+    fn gpui_dispatch_noncmd_chords_wait_for_panel_esc(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.doc.borrow().dirty(),
+                    shell.zoom,
+                    shell.fit,
+                )
+            })
+        };
+        const CHORDS: [&str; 7] = [
+            "f7",
+            "shift-f7",
+            "shift-f10",
+            "alt-shift-x",
+            "alt-shift-i",
+            "alt-=",
+            "alt-f8",
+        ];
+        // Sentinel before each chord: the guard
+        // itself must set the Esc status, so a
+        // silently consumed chord cannot pass on
+        // the previous iteration's status.
+        macro_rules! guarded_chords {
+            ($status:expr, $check:expr) => {{
+                let before = doc_state(cx);
+                for key in CHORDS {
+                    view.update(cx, |shell, _| shell.status = "sentinel".into());
+                    cx.simulate_keystrokes(key);
+                    cx.run_until_parked();
+                    view.read_with(cx, |shell, _| {
+                        assert_eq!(shell.status, $status, "{key} waits for Esc");
+                        assert!(!shell.suggestions_menu, "{key} raises no suggestions");
+                        assert!(shell.find_bar.is_none(), "{key} opens no Find");
+                        ($check)(shell, key);
+                    });
+                    assert_eq!(doc_state(cx), before, "{key} moves no selection or document");
+                    assert!(
+                        cx.update(|window, _| doc_focus.is_focused(window)),
+                        "{key} keeps the document focus"
+                    );
+                }
+            }};
+        }
+
+        // --- Comments panel, document focused. ---
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        guarded_chords!(
+            "Comments panel open — Esc closes it, then edit",
+            |shell: &Shell, key: &str| {
+                let panel = shell
+                    .comments_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the comments panel open"));
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the draft exact"
+                );
+                assert!(shell.links_panel.is_none(), "{key} opens no links panel");
+            }
+        );
+        // Inexact variants are not the chords: no
+        // Esc status, no act, draft exact.
+        let before = doc_state(cx);
+        for key in ["alt-f7", "f10", "alt-f10", "shift-f8", "alt-shift-f8"] {
+            view.update(cx, |shell, _| shell.status = "sentinel".into());
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell.comments_panel.as_ref().expect("panel stands");
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "{key} leaves the draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "{key} is not a guarded chord");
+                assert!(!shell.suggestions_menu, "{key} raises no suggestions");
+                assert!(shell.links_panel.is_none(), "{key} opens no links panel");
+            });
+            assert_eq!(doc_state(cx), before, "{key} changes no document");
+        }
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_none(), "Esc closes comments explicitly");
+        });
+
+        // --- Links panel, document focused. ---
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().expect("links open");
+            panel.field = LinksField::Text;
+            panel.text.text = "alpha beta".into();
+            panel.text.cursor = 10;
+            panel.text.anchor = Some(6);
+            panel.text.edit_generation = 1;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        guarded_chords!(
+            "Links panel open — Esc closes it, then edit",
+            |shell: &Shell, key: &str| {
+                let panel = shell
+                    .links_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the links panel open"));
+                assert_eq!(panel.mode, LinksMode::Link, "{key} switches no mode");
+                assert_eq!(panel.field, LinksField::Text, "{key} switches no field");
+                assert_eq!(
+                    (
+                        panel.text.text.as_str(),
+                        panel.text.cursor,
+                        panel.text.anchor,
+                        panel.text.edit_generation
+                    ),
+                    ("alpha beta", 10, Some(6), 1),
+                    "{key} leaves the draft exact"
+                );
+            }
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "Esc closes links explicitly");
+        });
+
+        // --- Page setup panel, document focused. ---
+        click(cx, "toolbar-Page setup");
+        view.update(cx, |shell, cx| {
+            let panel = shell.page_setup_panel.as_mut().expect("page setup open");
+            panel.field = PageSetupField::Top;
+            panel.top.text = "36pt".into();
+            panel.top.cursor = 4;
+            panel.top.anchor = Some(1);
+            panel.top.edit_generation = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        guarded_chords!(
+            "Page setup panel open — Esc closes it, then edit",
+            |shell: &Shell, key: &str| {
+                let panel = shell
+                    .page_setup_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the page setup panel open"));
+                assert_eq!(
+                    (
+                        panel.top.text.as_str(),
+                        panel.top.cursor,
+                        panel.top.anchor,
+                        panel.top.edit_generation,
+                        panel.field
+                    ),
+                    ("36pt", 4, Some(1), 2, PageSetupField::Top),
+                    "{key} leaves the margin draft exact"
+                );
+                assert!(shell.links_panel.is_none(), "{key} opens no links panel");
+            }
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.page_setup_panel.is_none(),
+                "Esc closes page setup explicitly"
+            );
+        });
+
+        // --- Changes panel, document focused. ---
+        click(cx, "toolbar-Changes");
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let (tracking, entries, target) = view.read_with(cx, |shell, _| {
+            let panel = shell.changes_panel.as_ref().expect("changes open");
+            (panel.tracking, panel.entries.len(), panel.target)
+        });
+        guarded_chords!(
+            "Changes panel open — Esc closes it, then edit",
+            |shell: &Shell, key: &str| {
+                let panel = shell
+                    .changes_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the changes panel open"));
+                assert_eq!(
+                    (panel.tracking, panel.entries.len(), panel.target),
+                    (tracking, entries, target),
+                    "{key} leaves the panel snapshot exact"
+                );
+                assert_eq!(
+                    shell.doc.borrow().track_changes_enabled(),
+                    tracking,
+                    "{key} toggles no tracking"
+                );
+                assert!(shell.links_panel.is_none(), "{key} opens no links panel");
+            }
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.changes_panel.is_none(), "Esc closes changes explicitly");
+        });
+
+        // --- Picture panel, document focused. ---
+        let image = fixture_image_path().expect("fixture bmp");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        view.update(cx, |shell, cx| {
+            let panel = shell.picture_panel.as_mut().expect("picture open");
+            panel.field = PictureField::Alt;
+            panel.alt.text = "tealx".into();
+            panel.alt.cursor = 5;
+            panel.alt.anchor = Some(1);
+            panel.alt.edit_generation = 2;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let width = view.read_with(cx, |shell, _| {
+            let panel = shell.picture_panel.as_ref().expect("picture stands");
+            (
+                panel.width.text.clone(),
+                panel.width.cursor,
+                panel.width.anchor,
+                panel.width.edit_generation,
+            )
+        });
+        guarded_chords!(
+            "Picture panel open — Esc closes it, then edit",
+            |shell: &Shell, key: &str| {
+                let panel = shell
+                    .picture_panel
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("{key} keeps the picture panel open"));
+                assert_eq!(
+                    (
+                        panel.alt.text.as_str(),
+                        panel.alt.cursor,
+                        panel.alt.anchor,
+                        panel.alt.edit_generation,
+                        panel.field
+                    ),
+                    ("tealx", 5, Some(1), 2, PictureField::Alt),
+                    "{key} leaves the alt draft exact"
+                );
+                assert_eq!(
+                    (
+                        panel.width.text.clone(),
+                        panel.width.cursor,
+                        panel.width.anchor,
+                        panel.width.edit_generation
+                    ),
+                    width,
+                    "{key} leaves the width draft exact"
+                );
+                assert!(shell.links_panel.is_none(), "{key} opens no links panel");
+            }
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.picture_panel.is_none(), "Esc closes picture explicitly");
+        });
+
+        // Positive controls: with no panel open the
+        // chords still act, and the links panel's
+        // own focused mode switch still acts.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("alt-shift-x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().expect("Alt+Shift+X opens links");
+            assert_eq!(panel.mode, LinksMode::Index, "Alt+Shift+X opens the index mode");
+        });
+        cx.simulate_keystrokes("alt-=");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.links_panel.as_ref().expect("links stands");
+            assert_eq!(
+                panel.mode,
+                LinksMode::Equations,
+                "focused links panel still switches mode on Alt+="
+            );
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.links_panel.is_none(), "Esc closes links explicitly");
+        });
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("shift-f10");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.suggestions_menu, "Shift+F10 still raises suggestions");
+        });
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
