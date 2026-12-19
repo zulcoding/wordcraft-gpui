@@ -48732,6 +48732,85 @@ mod tests {
         });
     }
 
+    /// Batch 223 (Dot PR #240 P3): the keyboard
+    /// field walk in a document with no fields
+    /// at all refuses — and the refusal must not
+    /// steal a panned reading position either,
+    /// in both directions.
+    #[gpui::test]
+    fn gpui_dispatch_field_go_no_fields_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        // The sample body carries no field (its
+        // PAGE field lives in the footer story).
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .fields_state()
+                .body_fields),
+            0,
+            "setup: no body fields"
+        );
+        // Open then close the panel so the
+        // document holds focus, like batch 222.
+        click(cx, "toolbar-Fields");
+        click(cx, "toolbar-Fields");
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            shell.scroll_y = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            assert!(x < 40.0, "caret panned off left x={x}");
+        });
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().selection_key(),
+                )
+            })
+        };
+        let before = state(cx);
+        cx.simulate_keystrokes("alt-f1");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "Alt+F1 with no fields acts nowhere");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "the document has no fields",
+            "Alt+F1 refusal status honest"
+        );
+        cx.simulate_keystrokes("alt-shift-f1");
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            before,
+            "Alt+Shift+F1 with no fields acts nowhere too"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "the document has no fields",
+            "Alt+Shift+F1 refusal status honest"
+        );
+    }
+
     /// Batch 200: re-applying the form
     /// properties that already stand returns
     /// Ok yet changes no control state, and
