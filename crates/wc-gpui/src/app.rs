@@ -52935,6 +52935,18 @@ mod tests {
                 Some("studio"),
                 "{name}: cut fills the clipboard"
             );
+            // Batch 237 (Dot PR #254 P3): run the
+            // panel-specific positive-cut state now,
+            // immediately after the fresh cut, and
+            // snapshot `extra`. Running it only after
+            // the held repeat could not distinguish a
+            // fresh Find cut leaving stale matches
+            // from the held retry clearing them
+            // without touching the field tuple or
+            // clipboard. The snapshot must then stand
+            // exact through the held repeat below.
+            after_cut(cx);
+            let extra_after_cut = extra(cx);
             // Batch 236: seed a sentinel distinct from
             // the cut text before the held repeat. The
             // field now stands empty and collapsed, so
@@ -52954,12 +52966,11 @@ mod tests {
                 Some("EXTERNAL"),
                 "{name}: held Ctrl+X keeps the clipboard"
             );
-            // Panel-specific positive-cut state (find:
-            // results/current/highlights cleared). Run
-            // after the held repeat: a refused repeat
-            // cannot clear anything, so a cleared state
-            // here proves the fresh cut cleared it.
-            after_cut(cx);
+            assert_eq!(
+                extra(cx),
+                extra_after_cut,
+                "{name}: held Ctrl+X repeat changes no panel state"
+            );
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         };
