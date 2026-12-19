@@ -66,7 +66,8 @@ limits, no daily-driver claim.
   keeps it too, batches 187-188; re-selecting
   the table cell, row, column, or table
   already selected changes neither content
-  nor selection and keeps it too, batch 189)
+  nor selection and keeps it too,
+  batches 189-190)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
