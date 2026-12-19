@@ -43411,7 +43411,11 @@ mod tests {
                     "modifier-only {key} keeps the pending capture"
                 );
             });
-            assert_eq!(state(cx), before_modifier, "modifier-only {key} acts nowhere");
+            assert_eq!(
+                state(cx),
+                before_modifier,
+                "modifier-only {key} acts nowhere"
+            );
         }
         cx.simulate_mouse_up(
             bold.center(),
