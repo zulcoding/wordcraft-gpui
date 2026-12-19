@@ -54,8 +54,9 @@ limits, no daily-driver claim.
   width at the 50%/200% bound still leaves
   fit mode and reveals, batch 182; an
   indent/outdent at a list level boundary
-  and Shift+Tab outside a list or table
-  land nowhere and keep it too, batch 183)
+  (floor and ceiling) and Shift+Tab outside
+  a list or table land nowhere and keep it
+  too, batches 183-184)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the

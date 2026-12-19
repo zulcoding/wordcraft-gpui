@@ -47535,7 +47535,10 @@ mod tests {
     /// empty-history undo before batch 179.
     /// They keep the reading position now; a
     /// real indent/promote still reveals
-    /// (batch 165).
+    /// (batch 165). Batch 184 pins the level
+    /// ceiling (Dot PR #201 P3), not just the
+    /// floor: Ctrl+M, Tab, and toolbar Indent
+    /// at level 8 land nowhere too.
     #[gpui::test]
     fn gpui_dispatch_indent_noop_keeps_position(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -47618,6 +47621,34 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(state(cx).4, Some(0), "shift-tab promotes");
         assert_revealed(cx, "shift-tab promote");
+        // Indent at the level ceiling (Dot PR #201
+        // P3), every route: demote to the cap,
+        // pan away, and each indent route must
+        // land nowhere and keep the position.
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            for _ in 0..8 {
+                doc.indent().unwrap();
+            }
+            assert_eq!(doc.list_level(), Some(8), "setup: bullet at ceiling");
+        });
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-m");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "indent at ceiling acts nowhere");
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "tab at ceiling acts nowhere");
+        let indent = cx.debug_bounds("toolbar-Indent").expect("Indent painted");
+        cx.simulate_click(indent.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "toolbar Indent at ceiling acts nowhere");
+        // A real outdent from the ceiling reveals.
+        cx.simulate_keystrokes("ctrl-shift-m");
+        cx.run_until_parked();
+        assert_eq!(state(cx).4, Some(7), "real outdent promotes");
+        assert_revealed(cx, "real outdent");
         // Shift+Tab outside a list does nothing.
         cx.simulate_keystrokes("ctrl-shift-l");
         cx.run_until_parked();
