@@ -49723,7 +49723,11 @@ mod tests {
         );
         // Positive control: a landed match moved
         // the selection, so Esc restoring the
-        // pre-open caret reveals it.
+        // pre-open caret reveals it. Batch 221:
+        // pin the exact pre-open selection key —
+        // collapsing to either end of the found
+        // word must not pass as restoration.
+        let pre_open = view.read_with(cx, |shell, _| shell.doc.borrow().selection_key());
         cx.simulate_keystrokes("ctrl-f");
         cx.run_until_parked();
         cx.simulate_keystrokes("q u i k");
@@ -49740,6 +49744,11 @@ mod tests {
             view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
             "",
             "Esc restores the collapsed pre-open caret"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selection_key()),
+            pre_open,
+            "Esc restores the exact pre-open selection key"
         );
         let (x, y, w, h) = caret_xy(cx);
         assert!(
