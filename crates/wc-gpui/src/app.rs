@@ -7043,6 +7043,11 @@ struct Shell {
     zoom: f32,
     fit: bool,
     scroll_y: f32,
+    /// Batch 159: horizontal scroll for pages
+    /// wider than the canvas (zoom past fit).
+    /// Shift+wheel and trackpad delta.x move it;
+    /// clamped in render like scroll_y.
+    scroll_x: f32,
     viewport: Rc<Cell<(f32, f32)>>,
     painter: Rc<RefCell<Painter>>,
     status: String,
@@ -7464,6 +7469,7 @@ impl Shell {
             },
             fit: false,
             scroll_y: 0.0,
+            scroll_x: 0.0,
             viewport: Rc::new(Cell::new((900.0, 700.0))),
             painter: Rc::new(RefCell::new(Painter::new())),
             status: if let Some(error) = [dictionary_error, preferences_error]
@@ -7504,6 +7510,14 @@ impl Shell {
         (offsets, heights, y)
     }
 
+    /// Canvas-local x of a page's left edge: centered
+    /// (16px floor) minus horizontal scroll (batch
+    /// 159). Paint, hit-test, and page_origin share
+    /// this so they cannot drift apart.
+    fn page_x_offset(&self, canvas_w: f32, pw: f32, zoom: f32) -> f32 {
+        ((canvas_w - pw * zoom) / 2.0).max(16.0) - self.scroll_x
+    }
+
     /// Window point -> (page, page-point x, y) using current layout.
     fn page_point(&self, pos: Point<Pixels>) -> Option<(usize, f32, f32)> {
         let bounds = self.canvas_bounds.get()?;
@@ -7515,7 +7529,7 @@ impl Shell {
         })?;
         let (pw, _) = self.doc.borrow().page_size(page);
         let page_x =
-            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0));
+            bounds.origin.x + px(self.page_x_offset(f32::from(bounds.size.width), pw, zoom));
         Some((
             page,
             f32::from(pos.x - page_x) / zoom,
@@ -16184,6 +16198,19 @@ impl Shell {
         if y < self.scroll_y + 40.0 || y > self.scroll_y + viewport_h - 80.0 {
             self.scroll_y = (y - 120.0).max(0.0);
         }
+        // Batch 159 (Dot PR #177 P2): reveal must
+        // also un-hide a caret panned off either
+        // horizontal edge — Find Next / navigation
+        // to a left-margin target after panning
+        // right left typing apparently dead. Adjust
+        // X only when the caret is outside, landing
+        // it 120px from the left; render clamps.
+        let viewport_w = self.viewport.get().0;
+        let (pw, _) = self.doc.borrow().page_size(page);
+        let caret_x = self.page_x_offset(viewport_w, pw, zoom) + r.x * zoom;
+        if caret_x < 40.0 || caret_x > viewport_w - 80.0 {
+            self.scroll_x = (self.scroll_x + caret_x - 120.0).max(0.0);
+        }
     }
 
     /// Re-run the query after typing / match-case toggle.
@@ -17636,6 +17663,10 @@ impl Shell {
             if let Err(e) = self.doc.borrow_mut().nav(cmd, extend) {
                 self.status = e;
             }
+            // Batch 159 (Dot PR #177 P2): navigation
+            // reveals the caret on both axes — a
+            // panned-away target must reappear.
+            self.scroll_to_caret();
             cx.notify();
         }
     }
@@ -17676,6 +17707,7 @@ impl Shell {
         *self.active_doc.borrow_mut() = self.doc.clone();
         self.selecting = false;
         self.scroll_y = 0.0;
+        self.scroll_x = 0.0;
         // The find bar's saved selection belongs to the old
         // document; the bar never carries across a switch.
         if let Some(bar) = self.find_bar.take() {
@@ -18229,6 +18261,14 @@ impl Render for Shell {
         let viewport_h = self.viewport.get().1;
         let max_scroll = (total_h - viewport_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        // Batch 159: horizontal clamp from the widest
+        // page; 32px keeps both edges reachable with
+        // the same grey margin the centering uses.
+        let widest = (0..self.doc.borrow().page_count())
+            .map(|p| self.doc.borrow().page_size(p).0 * zoom)
+            .fold(0.0f32, f32::max);
+        let max_scroll_x = (widest + 32.0 - self.viewport.get().0).max(0.0);
+        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
         let pages = visible_pages(&offsets, &heights, self.scroll_y, viewport_h);
         let first_visible = pages.first().copied().unwrap_or(0);
         let zoom_label = if self.fit {
@@ -18351,6 +18391,7 @@ impl Render for Shell {
         let painter = self.painter.clone();
         let viewport = self.viewport.clone();
         let scroll_y = self.scroll_y;
+        let scroll_x = self.scroll_x;
         let doc = self.doc.clone();
 
         // Every control is a real accessible button (batch
@@ -31452,19 +31493,28 @@ LinksMode::AutoCorrect => {
                             // Batch 142: Ctrl/Alt/Cmd scroll
                             // is not document scroll (zoom
                             // is the keyboard chord). Batch
-                            // 154: Shift scroll is horizontal
-                            // intent on most platforms and
-                            // there is no horizontal scroll,
-                            // so it acts nowhere too instead
-                            // of scrolling vertically.
+                            // 159: Shift scroll is horizontal
+                            // intent — it now scrolls
+                            // horizontally (batch 154 acted
+                            // nowhere, before scroll_x
+                            // existed); trackpad delta.x
+                            // scrolls horizontally too.
                             if ev.modifiers.control
                                 || ev.modifiers.alt
                                 || ev.modifiers.platform
-                                || ev.modifiers.shift
                             {
                                 return;
                             }
-                            s.scroll_y -= f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                            let delta = ev.delta.pixel_delta(px(20.0));
+                            if ev.modifiers.shift {
+                                // GPUI may already swap
+                                // shift-wheel delta into x;
+                                // sum so either form works.
+                                s.scroll_x -= f32::from(delta.y) + f32::from(delta.x);
+                            } else {
+                                s.scroll_y -= f32::from(delta.y);
+                                s.scroll_x -= f32::from(delta.x);
+                            }
                             cx.notify();
                         },
                     ))
@@ -31514,7 +31564,8 @@ LinksMode::AutoCorrect => {
                                         + px(((f32::from(bounds.size.width)
                                             - pw * zoom)
                                             / 2.0)
-                                            .max(16.0));
+                                            .max(16.0)
+                                            - scroll_x);
                                     let y = bounds.origin.y + px(off - scroll_y);
                                     // Paper + shadow. The
                                     // paper stands in the
@@ -31690,7 +31741,7 @@ impl Shell {
         let (offsets, _, _) = self.page_offsets(zoom);
         let (pw, _) = self.doc.borrow().page_size(page);
         Some(point(
-            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0)),
+            bounds.origin.x + px(self.page_x_offset(f32::from(bounds.size.width), pw, zoom)),
             bounds.origin.y + px(offsets.get(page)? - self.scroll_y),
         ))
     }
@@ -44884,6 +44935,124 @@ mod tests {
         view.read_with(cx, |shell, _| {
             assert!(shell.suggestions_menu, "Shift+F10 still raises suggestions");
         });
+    }
+
+    /// Batch 159: horizontal scroll. Shift+wheel
+    /// (batch 154: acted nowhere) and trackpad
+    /// delta.x now move scroll_x when the page is
+    /// wider than the canvas; paint, hit-test, and
+    /// page_origin share the offset, render clamps
+    /// both ends, Ctrl+Shift still acts nowhere.
+    #[gpui::test]
+    fn gpui_dispatch_horizontal_scroll(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 5.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let origin0 = view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 0.0);
+            shell.page_origin(0).expect("canvas painted")
+        });
+        let scroll = |cx: &mut gpui::VisualTestContext,
+                      delta: gpui::Point<gpui::Pixels>,
+                      modifiers: gpui::Modifiers| {
+            let position = point(origin0.x + px(300.0), origin0.y + px(300.0));
+            cx.simulate_mouse_move(position, None, modifiers);
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(delta),
+                modifiers,
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::default(),
+            });
+            cx.run_until_parked();
+        };
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        scroll(cx, point(px(0.0), px(-40.0)), shift);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 40.0, "shift wheel scrolls horizontally");
+            assert_eq!(shell.scroll_y, 0.0, "shift wheel scrolls no vertical");
+            let origin = shell.page_origin(0).expect("canvas painted");
+            assert_eq!(origin.x, origin0.x - px(40.0), "origin follows scroll_x");
+            // Dot PR #177 P3: pin page + local coords
+            // exact (20px at zoom 5 = 4pt); a mapping
+            // ignoring scroll_x would report x=12pt.
+            assert_eq!(
+                shell.press_page_point(point(origin.x + px(20.0), origin.y + px(20.0))),
+                Some((0, 4.0, 4.0)),
+                "hit-test follows scroll_x exact"
+            );
+        });
+        // Trackpad horizontal delta, plain modifiers.
+        scroll(cx, point(px(-25.0), px(0.0)), gpui::Modifiers::default());
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 65.0, "delta.x scrolls horizontally");
+            assert_eq!(shell.scroll_y, 0.0);
+        });
+        // Ctrl+Shift acts nowhere.
+        scroll(
+            cx,
+            point(px(0.0), px(-40.0)),
+            gpui::Modifiers {
+                shift: true,
+                control: true,
+                ..Default::default()
+            },
+        );
+        view.read_with(cx, |shell, _| assert_eq!(shell.scroll_x, 65.0));
+        // Overscroll clamps at the widest page edge.
+        scroll(cx, point(px(0.0), px(-100000.0)), shift);
+        let max = view.read_with(cx, |shell, _| {
+            let widest = shell.doc.borrow().page_size(0).0 * 5.0;
+            assert_eq!(
+                shell.scroll_x,
+                (widest + 32.0 - shell.viewport.get().0).max(0.0),
+                "scroll_x clamps at right edge"
+            );
+            shell.scroll_x
+        });
+        assert!(max > 65.0, "zoomed page wider than canvas: {max}");
+        scroll(cx, point(px(0.0), px(100000.0)), shift);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 0.0, "scroll_x clamps at left edge")
+        });
+
+        // Dot PR #177 P2: reveal un-hides a caret
+        // panned off either edge. Pan far right,
+        // navigate Home (left-margin caret): X must
+        // follow. Then End, pan back left, End
+        // again: right-side caret must reappear.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let caret_x = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                shell.page_x_offset(shell.viewport.get().0, pw, 5.0) + r.x * 5.0
+            })
+        };
+        scroll(cx, point(px(0.0), px(-100000.0)), shift);
+        assert!(caret_x(cx) < 40.0, "caret panned off left");
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        let w = view.read_with(cx, |shell, _| shell.viewport.get().0);
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "home reveal x={x} w={w}");
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        scroll(cx, point(px(0.0), px(100000.0)), shift);
+        assert!(caret_x(cx) > w - 80.0, "caret panned off right");
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "end reveal x={x} w={w}");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
