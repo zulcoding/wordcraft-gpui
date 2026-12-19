@@ -49277,7 +49277,20 @@ mod tests {
                     shell.scroll_y,
                     shell.doc.borrow().selection_key(),
                     shell.doc.borrow().body_text(),
+                    shell.doc.borrow().body_field_instrs(),
                 )
+            })
+        };
+        let field_line = |cx: &mut gpui::VisualTestContext, name: &'static str| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow()
+                    .body_field_instrs()
+                    .lines()
+                    .find(|line| line.trim_start().starts_with(name))
+                    .unwrap_or_default()
+                    .to_string()
             })
         };
         click(cx, "toolbar-TOC");
@@ -49287,6 +49300,11 @@ mod tests {
                 .contains("Table of contents inserted"),
             "first TOC insert reports: {}",
             view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        let toc_saved = field_line(cx, "TOC");
+        assert!(
+            toc_saved.contains("1-3"),
+            "saved TOC levels exact 1-3: {toc_saved}"
         );
         pan(cx);
         assert_off_screen(cx, "before same-levels TOC re-insert");
@@ -49309,6 +49327,11 @@ mod tests {
             view.read_with(cx, |shell, _| shell.status.clone())
         );
         assert_revealed(cx, "levels-change TOC re-insert");
+        let toc_saved = field_line(cx, "TOC");
+        assert!(
+            toc_saved.contains("1-1") && !toc_saved.contains("1-3"),
+            "saved TOC levels exact 1-1 after change: {toc_saved}"
+        );
         click(cx, "toolbar-Index");
         click(cx, "index-insert");
         assert!(
@@ -49316,6 +49339,11 @@ mod tests {
                 .contains("Index inserted"),
             "first index insert reports: {}",
             view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        let index_saved = field_line(cx, "INDEX");
+        assert!(
+            !index_saved.contains("\\c"),
+            "saved index columns exact 1 (no \\c switch): {index_saved}"
         );
         pan(cx);
         assert_off_screen(cx, "before same-settings index re-set");
@@ -49332,6 +49360,11 @@ mod tests {
         assert_off_screen(cx, "before columns-change index re-set");
         click(cx, "index-insert");
         assert_revealed(cx, "columns-change index re-set");
+        let index_saved = field_line(cx, "INDEX");
+        assert!(
+            index_saved.contains("\\c \"2\""),
+            "saved index columns exact 2 after change: {index_saved}"
+        );
     }
 
     /// Batch 187: re-applying the picture width
