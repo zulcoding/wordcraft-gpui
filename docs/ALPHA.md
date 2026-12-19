@@ -9,7 +9,9 @@ limits, no daily-driver claim.
 - Click/drag selection (double-click word, triple-click
   paragraph, unit-wise drag; Ctrl/Alt/Cmd click, drag, and
   scroll act nowhere, batch 142; modified clicks on controls
-  act nowhere, batch 143), keyboard navigation, ordinary
+  act nowhere, batch 143; right/middle/navigate clicks act
+  nowhere and keep exact focus, batch 144 — no context menu
+  or autoscroll yet), keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
 - Rich font formatting from the toolbar: separate Latin
