@@ -48933,6 +48933,23 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-a");
         cx.run_until_parked();
+        let field_view = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                shell
+                    .doc
+                    .borrow_mut()
+                    .fields_state()
+                    .selected
+                    .iter()
+                    .map(|f| (f.instr.clone(), f.code))
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            field_view(cx),
+            vec![("PAGE".to_string(), false)],
+            "setup: PAGE field shows its result"
+        );
         pan(cx);
         view.update(cx, |shell, _| {
             shell.status = "seed before landed Shift+F9".into();
@@ -48943,6 +48960,11 @@ mod tests {
             view.read_with(cx, |shell, _| shell.status.clone()),
             "Toggled code view for 1 selected field (Shift+F9)",
             "landed toggle status exact"
+        );
+        assert_eq!(
+            field_view(cx),
+            vec![("PAGE".to_string(), true)],
+            "same PAGE field switched result to code view"
         );
         let (x, y, w, h) = caret_xy(cx);
         assert!(
