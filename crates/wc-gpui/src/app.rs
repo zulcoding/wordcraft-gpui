@@ -49289,7 +49289,7 @@ mod tests {
                     .body_field_instrs()
                     .lines()
                     .find(|line| line.trim_start().starts_with(name))
-                    .unwrap_or_default()
+                    .unwrap_or_else(|| panic!("{name} field instruction must be present"))
                     .to_string()
             })
         };
