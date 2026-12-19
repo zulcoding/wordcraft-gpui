@@ -31,9 +31,14 @@ limits, no daily-driver claim.
   print markup/export — keep it too,
   batch 169; page setup — margins,
   orientation, columns — is document-wide
-  and keeps it too, batch 171)
+  and keeps it too, batch 171; themes,
+  templates, building-block save/delete,
+  AutoCorrect, options, macro
+  delete/define/record, version save, and
+  source save/remove keep it too,
+  batch 173)
   follows the pan so the target reappears,
-  batches 159-165/167-172 (an orientation
+  batches 159-165/167-173 (an orientation
   change that shrinks the page clamps the
   offset to the new extent, batch 172);
   a refused edit, format,
