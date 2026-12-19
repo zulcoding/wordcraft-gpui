@@ -18,7 +18,10 @@ limits, no daily-driver claim.
   plain or Shift click in the grey canvas area
   below the page dismisses menus only and keeps
   an open panel draft — comments, picture, page
-  setup, links, and changes — batch 147/148),
+  setup, links, and changes — batch 147/148; a
+  grey press also cancels a stale drag and a
+  grey click keeps the find bar's saved
+  selection, batch 149),
   keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo

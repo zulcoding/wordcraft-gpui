@@ -15985,6 +15985,15 @@ impl Shell {
                 bar.saved = self.doc.borrow().save_selection();
             }
             cx.notify();
+        } else {
+            // Batch 149: a grey press starts no
+            // gesture, so it must end any stale one
+            // (release unseen outside the window):
+            // dragging from grey onto the page must
+            // not extend a selection from the old
+            // press anchor.
+            self.cancel_gesture();
+            cx.notify();
         }
     }
 
@@ -43600,6 +43609,158 @@ mod tests {
             assert!(
                 shell.comments_panel.is_none(),
                 "page click still dismisses the panel"
+            );
+        });
+    }
+
+    /// Batch 149: a grey press started no gesture
+    /// but also ended none — after an unseen
+    /// release (outside the window) the stale drag
+    /// stayed armed, so pressing in the grey area
+    /// and dragging onto the page extended the
+    /// selection from the old anchor. A grey press
+    /// now cancels the gesture; a grey click with
+    /// the find bar open keeps query, status, and
+    /// the saved pre-open selection exact, and Esc
+    /// still restores it.
+    #[gpui::test]
+    fn gpui_dispatch_grey_press_cancels_stale_drag(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 0.25;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let points = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let last = shell.doc.borrow().page_count() - 1;
+                let origin = shell.page_origin(last).expect("canvas painted");
+                let (_, page_h) = shell.doc.borrow().page_size(last);
+                let grey = point(origin.x + px(40.0), origin.y + px(page_h * 0.25 + 60.0));
+                assert!(shell.page_point(grey).is_none(), "grey point hits no page");
+                let origin0 = shell.page_origin(0).expect("canvas painted");
+                let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let press = point(
+                    origin0.x + px((r.x + 30.0) * 0.25),
+                    origin0.y + px((r.y + r.h / 2.0) * 0.25),
+                );
+                let drag = point(
+                    origin0.x + px((r.x + 230.0) * 0.25),
+                    origin0.y + px((r.y + r.h / 2.0) * 0.25),
+                );
+                assert!(shell.page_point(press).is_some(), "press hits a page");
+                assert!(shell.page_point(drag).is_some(), "drag hits a page");
+                (grey, press, drag)
+            })
+        };
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.selecting,
+                    shell.doc.borrow().drag_active(),
+                )
+            })
+        };
+        let (grey, press, drag) = points(cx);
+
+        // Page press arms the drag; the release is
+        // never seen (no mouse-up dispatched).
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.selecting),
+            "page press arms the drag"
+        );
+        let armed = doc_state(cx);
+        // Grey press, then drag onto the page: the
+        // stale anchor must not extend anything.
+        cx.simulate_mouse_down(grey, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(drag, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let after = doc_state(cx);
+        assert_eq!(
+            (after.0, after.1, after.2),
+            (armed.0, armed.1, armed.2),
+            "grey drag extends no selection"
+        );
+        assert!(
+            !after.3 && !after.4,
+            "grey press cancels the stale gesture"
+        );
+        cx.simulate_mouse_up(drag, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+
+        // Find bar open: grey clicks keep the bar
+        // and its saved selection exact.
+        view.update(cx, |shell, cx| {
+            shell.find_bar = Some(FindBar {
+                replace_mode: false,
+                query: TextField::new("studio".into()),
+                replacement: TextField::new("atelier".into()),
+                field: FindField::Query,
+                match_case: true,
+                status: FindStatus {
+                    count: 2,
+                    current: Some(1),
+                    total: 2,
+                },
+                saved: shell.doc.borrow().save_selection(),
+                message: None,
+            });
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let saved = view.read_with(cx, |shell, _| {
+            shell.find_bar.as_ref().expect("bar open").saved.clone()
+        });
+        let selected_before =
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        let (grey, _, _) = points(cx);
+        let before = doc_state(cx);
+        for modifiers in [
+            gpui::Modifiers::default(),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ] {
+            cx.simulate_click(grey, modifiers);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let bar = shell.find_bar.as_ref().expect("grey click keeps find bar");
+                assert_eq!(
+                    (
+                        bar.query.text.as_str(),
+                        bar.replacement.text.as_str(),
+                        bar.match_case,
+                        bar.status.count,
+                        bar.status.current,
+                        bar.status.total,
+                        &bar.saved,
+                    ),
+                    ("studio", "atelier", true, 2, Some(1), 2, &saved),
+                    "grey click leaves the find bar exact"
+                );
+                assert_eq!(shell.status, "sentinel");
+            });
+            assert_eq!(doc_state(cx), before, "grey click moves no caret");
+        }
+        // Esc after the grey clicks still restores
+        // the saved pre-open selection.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_none(), "esc closes the find bar");
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                selected_before,
+                "esc restores the saved selection"
             );
         });
     }
