@@ -9902,6 +9902,22 @@ impl Shell {
             LinkDestination::Bookmark(name) => format!("bookmark {name}"),
             LinkDestination::Heading(_) => "the heading".into(),
         };
+        // Batch 195: re-applying the address
+        // the selection already carries, with
+        // its own text, is a bridge no-op (no
+        // revision bump, redo kept) yet returned
+        // Ok and revealed an unrelated caret
+        // from a panned viewport. Gate reveal
+        // on the actual content/selection
+        // change, like the table select acts
+        // (batch 189); a real link edit — new
+        // address, retyped text, a heading
+        // destination creating its bookmark —
+        // still reveals.
+        let before = {
+            let doc = self.doc.borrow();
+            (doc.content_revision(), doc.selection_key())
+        };
         let result = self
             .doc
             .borrow_mut()
@@ -9910,7 +9926,15 @@ impl Shell {
                 Some(warning) => warning,
                 None => format!("Linked to {label}"),
             });
-        self.apply_links(result, false, false, true);
+        let changed = result.is_ok() && {
+            let doc = self.doc.borrow();
+            (doc.content_revision(), doc.selection_key()) != before
+        };
+        if changed {
+            self.apply_links(result, false, false, true);
+        } else {
+            self.apply_links_keep(result, false, false, true);
+        }
     }
 
     fn link_remove_click(&mut self) {
@@ -47924,6 +47948,108 @@ mod tests {
             "shrink off ceiling lands"
         );
         assert_revealed(cx, "shrink off ceiling");
+    }
+
+    /// Batch 195: re-applying the link address
+    /// the selection already carries, with its
+    /// own display text, is a bridge no-op yet
+    /// returned Ok and revealed an unrelated
+    /// caret from a panned viewport. A real
+    /// address change still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_link_reapply_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        // Link "The" in the title through the panel.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.set_paragraph_selection_bytes(0, 3);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Link");
+        cx.simulate_keystrokes("example.com");
+        cx.run_until_parked();
+        click(cx, "link-apply");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().link_state()),
+            LinkState::One("example.com".into()),
+            "setup: linked"
+        );
+        // The refreshed panel prefills the standing
+        // text and address, so Apply again is the
+        // same-address no-op.
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .map(|panel| (panel.text.text.clone(), panel.address.text.clone()))),
+            Some(("The".to_string(), "example.com".to_string())),
+            "setup: panel prefills standing link"
+        );
+        let pan_away = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().link_state(),
+                    shell.doc.borrow().paragraph_text(),
+                )
+            })
+        };
+        pan_away(cx);
+        let before = state(cx);
+        click(cx, "link-apply");
+        assert_eq!(state(cx), before, "re-applying standing link acts nowhere");
+        // Positive control: a real address change
+        // from the pan lands exactly and reveals.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("example.org");
+        cx.run_until_parked();
+        click(cx, "link-apply");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().link_state()),
+            LinkState::One("example.org".into()),
+            "address change lands exactly"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "real address change reveals x={x} w={w}"
+            );
+        });
     }
 
     /// Batch 187: re-applying the picture width
