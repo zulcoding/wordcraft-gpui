@@ -30744,40 +30744,13 @@ LinksMode::AutoCorrect => {
                 s.press_focus_restore
                     .push((ev.button, window.focused(cx), rejected));
             }))
-            // Mouse-up at the root: releasing over the toolbar
-            // or banner ends the drag too, not only releasing
-            // over the canvas (Dot PR #26 P2). Non-left
-            // releases restore captured focus (batch 144).
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Navigate(gpui::NavigationDirection::Back),
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Navigate(gpui::NavigationDirection::Forward),
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
+            // Mouse-up is handled by a window listener
+            // registered in the canvas paint (batch
+            // 145): element on_mouse_up is hover-gated,
+            // and GPUI suppresses hover after keyboard
+            // input, so a release after a keystroke
+            // while the button was held never reached
+            // the root element.
             .child(
                 div()
                     .id("toolbar")
@@ -31424,6 +31397,30 @@ LinksMode::AutoCorrect => {
                                     &focus,
                                     ElementInputHandler::new(bounds, entity.clone()),
                                     cx,
+                                );
+                                // Batch 145: window-level
+                                // mouse-up, not hover-gated.
+                                // Element on_mouse_up checks
+                                // is_hovered, which GPUI
+                                // suppresses after keyboard
+                                // input — releasing a held
+                                // rejected button after a
+                                // modifier-only key (or any
+                                // keystroke) never restored
+                                // the captured focus. Bubble
+                                // phase, after child handlers;
+                                // the restore itself defers
+                                // past click focus handling.
+                                let shell = entity.clone();
+                                window.on_mouse_event(
+                                    move |ev: &MouseUpEvent, phase, window, cx| {
+                                        if phase == gpui::DispatchPhase::Bubble {
+                                            let ev = ev.clone();
+                                            shell.update(cx, |s, cx| {
+                                                s.on_root_mouse_up(&ev, window, cx)
+                                            });
+                                        }
+                                    },
                                 );
                                 let mut painter = painter.borrow_mut();
                                 painter.flush_drops(cx);
@@ -43341,6 +43338,109 @@ mod tests {
         cx.simulate_keystrokes("y");
         cx.run_until_parked();
         assert_ne!(state(cx).0, revision, "typing after panel Esc edits");
+        // Dot PR #162 P3 (batch 145): a
+        // modifier-only key while the rejected
+        // button is held is not a deliberate
+        // keystroke — the pending capture record
+        // survives every pure modifier, and the
+        // release still restores the exact
+        // pre-press comments focus. An
+        // unconditional clear in the capture-phase
+        // handler would drop the record here.
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "comments refocused for modifier-only pin"
+        );
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        let before_modifier = state(cx);
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        for (key, modifiers) in [
+            (
+                "shift",
+                gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "control",
+                gpui::Modifiers {
+                    control: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "alt",
+                gpui::Modifiers {
+                    alt: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "platform",
+                gpui::Modifiers {
+                    platform: true,
+                    ..Default::default()
+                },
+            ),
+            ("capslock", gpui::Modifiers::default()),
+        ] {
+            // Real modifier presses arrive as
+            // ModifiersChanged; GPUI synthesizes
+            // the modifier-only keystroke when the
+            // last modifier is released. Capslock
+            // has no such synthesis, so dispatch
+            // its key event directly.
+            if key == "capslock" {
+                cx.update(|window, cx| {
+                    window.dispatch_event(
+                        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                            keystroke: gpui::Keystroke {
+                                modifiers,
+                                key: key.into(),
+                                key_char: None,
+                            },
+                            is_held: false,
+                            prefer_character_input: false,
+                        }),
+                        cx,
+                    );
+                });
+            } else {
+                cx.simulate_modifiers_change(modifiers);
+                cx.simulate_modifiers_change(gpui::Modifiers::default());
+            }
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(
+                    shell.press_focus_restore,
+                    vec![(MouseButton::Right, Some(comments_focus.clone()), true)],
+                    "modifier-only {key} keeps the pending capture"
+                );
+            });
+            assert_eq!(
+                state(cx),
+                before_modifier,
+                "modifier-only {key} acts nowhere"
+            );
+        }
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.run_until_parked();
+        assert_eq!(state(cx), before_modifier, "right release toggles nothing");
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "right release after modifier-only keys restores comments focus, focused={:?} record={:?}",
+            cx.update(|window, cx| window.focused(cx)),
+            view.read_with(cx, |shell, _| shell.press_focus_restore.clone())
+        );
         // Unfocused stays unfocused across a
         // non-left control click; plain left acts.
         cx.update(|window, cx| window.blur(cx));
