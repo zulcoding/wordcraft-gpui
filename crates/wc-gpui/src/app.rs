@@ -30744,40 +30744,13 @@ LinksMode::AutoCorrect => {
                 s.press_focus_restore
                     .push((ev.button, window.focused(cx), rejected));
             }))
-            // Mouse-up at the root: releasing over the toolbar
-            // or banner ends the drag too, not only releasing
-            // over the canvas (Dot PR #26 P2). Non-left
-            // releases restore captured focus (batch 144).
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Right,
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Navigate(gpui::NavigationDirection::Back),
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
-            .on_mouse_up(
-                MouseButton::Navigate(gpui::NavigationDirection::Forward),
-                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_root_mouse_up(ev, window, cx)
-                }),
-            )
+            // Mouse-up is handled by a window listener
+            // registered in the canvas paint (batch
+            // 145): element on_mouse_up is hover-gated,
+            // and GPUI suppresses hover after keyboard
+            // input, so a release after a keystroke
+            // while the button was held never reached
+            // the root element.
             .child(
                 div()
                     .id("toolbar")
@@ -31424,6 +31397,30 @@ LinksMode::AutoCorrect => {
                                     &focus,
                                     ElementInputHandler::new(bounds, entity.clone()),
                                     cx,
+                                );
+                                // Batch 145: window-level
+                                // mouse-up, not hover-gated.
+                                // Element on_mouse_up checks
+                                // is_hovered, which GPUI
+                                // suppresses after keyboard
+                                // input — releasing a held
+                                // rejected button after a
+                                // modifier-only key (or any
+                                // keystroke) never restored
+                                // the captured focus. Bubble
+                                // phase, after child handlers;
+                                // the restore itself defers
+                                // past click focus handling.
+                                let shell = entity.clone();
+                                window.on_mouse_event(
+                                    move |ev: &MouseUpEvent, phase, window, cx| {
+                                        if phase == gpui::DispatchPhase::Bubble {
+                                            let ev = ev.clone();
+                                            shell.update(cx, |s, cx| {
+                                                s.on_root_mouse_up(&ev, window, cx)
+                                            });
+                                        }
+                                    },
                                 );
                                 let mut painter = painter.borrow_mut();
                                 painter.flush_drops(cx);
