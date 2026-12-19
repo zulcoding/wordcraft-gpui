@@ -44440,7 +44440,14 @@ mod tests {
         // still extends the selection (legacy drag
         // mapping), and the page press itself still
         // dismisses the panel.
-        let before_drag = doc_state(cx);
+        // Batch 158 (Dot #175 P3): take the baseline
+        // after the mouse-down, not before it — the
+        // triple-click paragraph selection was still
+        // live before the press, so comparing against
+        // it passed even if the move was ignored.
+        // The press collapses the caret inside the
+        // unique word; the drag must end at the exact
+        // span from that caret to the paragraph end.
         cx.simulate_mouse_down(unique_press, MouseButton::Left, gpui::Modifiers::default());
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
@@ -44449,6 +44456,15 @@ mod tests {
                 "page press still dismisses the panel"
             );
         });
+        let before_drag = doc_state(cx);
+        assert_eq!(
+            before_drag.1.0, before_drag.1.1,
+            "page press collapses the selection to a caret"
+        );
+        assert!(
+            (6..18).contains(&before_drag.1.0),
+            "drag caret starts inside the unique word"
+        );
         cx.simulate_mouse_move(
             unique_drag_edge,
             Some(MouseButton::Left),
@@ -44457,10 +44473,23 @@ mod tests {
         cx.run_until_parked();
         let dragged = doc_state(cx);
         assert!(dragged.3, "drag past the edge stays armed");
-        assert_ne!(
-            dragged.1, before_drag.1,
-            "drag past the edge extends the selection"
+        assert_eq!(
+            dragged.1,
+            (before_drag.1.0, 22),
+            "drag past the edge extends from the press caret to the paragraph end exact"
         );
+        assert_eq!(
+            (dragged.0, dragged.2.as_str()),
+            (before_drag.0, before_drag.2.as_str()),
+            "drag past the edge mutates nothing"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                &"alpha zxquniquezz beta"[before_drag.1.0..],
+                "dragged text is the exact suffix from the press caret"
+            );
+        });
         cx.simulate_mouse_up(
             unique_drag_edge,
             MouseButton::Left,

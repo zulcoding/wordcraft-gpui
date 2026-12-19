@@ -20,7 +20,7 @@ limits, no daily-driver claim.
   around the page — below, beside, or in the gap
   between pages — dismisses menus only and keeps
   an open panel draft — comments, picture, page
-  setup, links, and changes — batch 147/148/151/153/155/156/157;
+  setup, links, and changes — batch 147/148/151/153/155/156/157/158;
   a grey press also cancels a stale drag and a
   grey click keeps the find bar's saved
   selection, batch 149/150; dragging from the
