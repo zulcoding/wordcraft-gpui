@@ -40116,19 +40116,26 @@ mod tests {
         let before = state(cx);
         assert_eq!(before.1, "", "caret collapsed");
         assert_eq!(before.2, (8, 8), "collapsed caret pinned mid-paragraph");
+        // Batch 235 (Dot PR #252 P3): seed the
+        // external sentinel before the held leg
+        // too — asserting "alpha" here cannot tell
+        // a refused held copy from one that
+        // rewrites the engine's stale clipboard
+        // text over another app's content.
+        cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
         held(cx, "ctrl-c");
         assert_eq!(state(cx), before, "held Ctrl+C collapsed changes nothing");
         assert_eq!(
             clipboard(cx).as_deref(),
-            Some("alpha"),
-            "held Ctrl+C keeps clipboard"
+            Some("EXTERNAL"),
+            "held Ctrl+C must not rewrite stale clipboard text"
         );
         cx.simulate_keystrokes("ctrl-c");
         cx.run_until_parked();
         assert_eq!(state(cx), before, "fresh Ctrl+C collapsed changes nothing");
         assert_eq!(
             clipboard(cx).as_deref(),
-            Some("alpha"),
+            Some("EXTERNAL"),
             "fresh Ctrl+C keeps clipboard"
         );
 
@@ -40165,21 +40172,25 @@ mod tests {
         assert_eq!(before.1, "", "cut collapsed the selection");
         assert_eq!(before.2, (6, 6), "cut caret pinned at the cut site");
 
-        // Held and fresh cut repeats refuse: the cut
-        // text survives on the clipboard, state exact.
+        // Held and fresh cut repeats refuse, state
+        // exact. Batch 235: seed the external
+        // sentinel before the held leg too —
+        // asserting "beta" cannot tell a refused
+        // held cut from a stale-text rewrite.
+        cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
         held(cx, "ctrl-x");
         assert_eq!(state(cx), before, "held Ctrl+X repeat changes nothing");
         assert_eq!(
             clipboard(cx).as_deref(),
-            Some("beta"),
-            "held Ctrl+X keeps clipboard"
+            Some("EXTERNAL"),
+            "held Ctrl+X must not rewrite stale clipboard text"
         );
         cx.simulate_keystrokes("ctrl-x");
         cx.run_until_parked();
         assert_eq!(state(cx), before, "fresh Ctrl+X collapsed changes nothing");
         assert_eq!(
             clipboard(cx).as_deref(),
-            Some("beta"),
+            Some("EXTERNAL"),
             "fresh Ctrl+X keeps clipboard"
         );
 
