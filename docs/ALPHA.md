@@ -21,9 +21,17 @@ limits, no daily-driver claim.
   and panel applies that edit at the caret —
   applying a spelling suggestion, adding a
   comment; reply/edit/resolve/delete keep
-  the reading position)
+  the reading position; links applies that
+  edit or move nothing at the caret — already
+  at a bookmark/heading/finding, no link or
+  table of contents, bookmark delete, TOC
+  update/remove, generated-list/field
+  updates, document properties, citation
+  style, mail-merge setup/preview/finish,
+  print markup/export — keep it too,
+  batch 169)
   follows the pan so the target reappears,
-  batches 159-165/167-168; a refused edit, format,
+  batches 159-165/167-169; a refused edit, format,
   suggestion, or comment (e.g. in a protected
   document) keeps the reading position and
   reports its reason, batches 163/166/167;

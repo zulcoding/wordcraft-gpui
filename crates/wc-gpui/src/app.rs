@@ -9652,6 +9652,41 @@ impl Shell {
         preserve_address: bool,
         preserve_name: bool,
     ) {
+        self.apply_links_reveal(result, preserve_text, preserve_address, preserve_name, true);
+    }
+
+    /// Batch 169: a links apply that edits or moves
+    /// nothing at the caret — a no-op outcome
+    /// ("already at", "no link", "no table of
+    /// contents"), deleting a bookmark, mail-merge
+    /// setup/preview, print markup/export — keeps
+    /// the reading position. Revealing the
+    /// unrelated caret from a panned viewport
+    /// jumped pages, the Dot PR #185 P2 shape.
+    fn apply_links_keep(
+        &mut self,
+        result: Result<String, String>,
+        preserve_text: bool,
+        preserve_address: bool,
+        preserve_name: bool,
+    ) {
+        self.apply_links_reveal(
+            result,
+            preserve_text,
+            preserve_address,
+            preserve_name,
+            false,
+        );
+    }
+
+    fn apply_links_reveal(
+        &mut self,
+        result: Result<String, String>,
+        preserve_text: bool,
+        preserve_address: bool,
+        preserve_name: bool,
+        reveal: bool,
+    ) {
         match result {
             Ok(status) => {
                 self.status = status;
@@ -9663,7 +9698,9 @@ impl Shell {
                         preserve_name,
                     );
                 }
-                self.scroll_to_caret();
+                if reveal {
+                    self.scroll_to_caret();
+                }
             }
             Err(e) => self.status = e,
         }
@@ -9722,14 +9759,20 @@ impl Shell {
         if !self.links_pin_current() {
             return;
         }
-        let result = self.doc.borrow_mut().remove_link().map(|removed| {
+        let outcome = self.doc.borrow_mut().remove_link();
+        let removed = outcome.as_ref().copied().unwrap_or(false);
+        let result = outcome.map(|removed| {
             if removed {
                 "Link removed — text kept".to_string()
             } else {
                 "No link at the selection to remove".to_string()
             }
         });
-        self.apply_links(result, false, false, true);
+        if removed {
+            self.apply_links(result, false, false, true);
+        } else {
+            self.apply_links_keep(result, false, false, true);
+        }
     }
 
     fn bookmark_add_click(&mut self) {
@@ -9749,7 +9792,9 @@ impl Shell {
             .links_panel
             .as_ref()
             .is_some_and(|panel| panel.targets.bookmarks.contains(&name));
-        let result = self.doc.borrow_mut().add_bookmark(&name).map(|changed| {
+        let outcome = self.doc.borrow_mut().add_bookmark(&name);
+        let changed = outcome.as_ref().copied().unwrap_or(false);
+        let result = outcome.map(|changed| {
             if !changed {
                 format!("Bookmark {name} already covers the selection")
             } else if existed {
@@ -9760,21 +9805,31 @@ impl Shell {
         });
         // The name was consumed; the field clears for
         // the next bookmark.
-        self.apply_links(result, true, true, false);
+        if changed {
+            self.apply_links(result, true, true, false);
+        } else {
+            self.apply_links_keep(result, true, true, false);
+        }
     }
 
     fn bookmark_goto_click(&mut self, name: &str) {
         if !self.links_pin_current() {
             return;
         }
-        let result = self.doc.borrow_mut().goto_bookmark(name).map(|moved| {
+        let outcome = self.doc.borrow_mut().goto_bookmark(name);
+        let moved = outcome.as_ref().copied().unwrap_or(false);
+        let result = outcome.map(|moved| {
             if moved {
                 format!("Jumped to bookmark {name} — its text is selected")
             } else {
                 format!("Already at bookmark {name}")
             }
         });
-        self.apply_links(result, true, true, true);
+        if moved {
+            self.apply_links(result, true, true, true);
+        } else {
+            self.apply_links_keep(result, true, true, true);
+        }
     }
 
     fn bookmark_delete_click(&mut self, name: &str) {
@@ -9786,7 +9841,7 @@ impl Shell {
             .borrow_mut()
             .delete_bookmark(name)
             .map(|()| format!("Bookmark {name} deleted — text kept"));
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     fn toc_insert_click(&mut self) {
@@ -9819,7 +9874,7 @@ impl Shell {
                 "No table of contents to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     fn toc_remove_click(&mut self) {
@@ -9833,7 +9888,7 @@ impl Shell {
                 "No table of contents to remove".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Insert caption (batch 24): the chosen label
@@ -9968,7 +10023,7 @@ impl Shell {
                 "No table of figures to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Mark an index entry (batch 25): the entry,
@@ -10066,7 +10121,7 @@ impl Shell {
                 "No index to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Mark a citation for the table of authorities
@@ -10152,7 +10207,7 @@ impl Shell {
                 "No table of authorities to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Insert the field as a new equation at the
@@ -10342,12 +10397,24 @@ impl Shell {
     /// move, and its stale heading is the honest
     /// signal there.
     fn apply_merge(&mut self, result: Result<String, String>) {
+        self.apply_merge_reveal(result, true);
+    }
+
+    fn apply_merge_keep(&mut self, result: Result<String, String>) {
+        self.apply_merge_reveal(result, false);
+    }
+
+    fn apply_merge_reveal(&mut self, result: Result<String, String>, reveal: bool) {
         if self
             .links_panel
             .as_ref()
             .is_some_and(|panel| panel.mode == LinksMode::MailMerge)
         {
-            self.apply_links(result, true, true, true);
+            if reveal {
+                self.apply_links(result, true, true, true);
+            } else {
+                self.apply_links_keep(result, true, true, true);
+            }
         } else {
             match result {
                 Ok(status) => self.status = status,
@@ -10372,7 +10439,7 @@ impl Shell {
                 format!("Mail merge: {}", kind.label())
             }
         });
-        self.apply_merge(result);
+        self.apply_merge_keep(result);
     }
 
     /// Select recipients (batch 29): the file picker,
@@ -10439,7 +10506,7 @@ impl Shell {
                     Some(sheet) => format!(" from sheet {sheet}"),
                     None => String::new(),
                 };
-                self.apply_merge(Ok(format!(
+                self.apply_merge_keep(Ok(format!(
                     "Recipients selected{from}: {records} record{}, fields {}",
                     if records == 1 { "" } else { "s" },
                     fields.join(", ")
@@ -10463,7 +10530,7 @@ impl Shell {
                 }
                 self.caret_on.set(true);
             }
-            Err(e) => self.apply_merge(Err(e)),
+            Err(e) => self.apply_merge_keep(Err(e)),
         }
     }
 
@@ -10596,7 +10663,7 @@ impl Shell {
                     "Preview off — merge fields show their names".to_string()
                 }
             });
-        self.apply_merge(result);
+        self.apply_merge_keep(result);
     }
 
     /// Record navigation (batch 29): first / previous
@@ -10611,7 +10678,7 @@ impl Shell {
             .borrow_mut()
             .go_to_mail_merge_record(target)
             .map(|state| format!("Previewing record {} of {}", state.record, state.records));
-        self.apply_merge(result);
+        self.apply_merge_keep(result);
     }
 
     /// Find a recipient by the panel field's text
@@ -10639,7 +10706,7 @@ impl Shell {
                     state.record, state.records
                 )
             });
-        self.apply_merge(result);
+        self.apply_merge_keep(result);
     }
 
     /// Check for errors (batch 29): the snapshot's
@@ -10739,20 +10806,28 @@ impl Shell {
                     )
                 }
             });
-        self.apply_merge(result);
+        self.apply_merge_keep(result);
     }
 
     /// Bookkeep one print apply (batch 30): like
     /// `apply_merge`, a dialog landing after the
     /// panel closed (or switched mode) only sets the
     /// status.
-    fn apply_print(&mut self, result: Result<String, String>) {
+    fn apply_print_keep(&mut self, result: Result<String, String>) {
+        self.apply_print_reveal(result, false);
+    }
+
+    fn apply_print_reveal(&mut self, result: Result<String, String>, reveal: bool) {
         if self
             .links_panel
             .as_ref()
             .is_some_and(|panel| panel.mode == LinksMode::Print)
         {
-            self.apply_links(result, true, true, true);
+            if reveal {
+                self.apply_links(result, true, true, true);
+            } else {
+                self.apply_links_keep(result, true, true, true);
+            }
         } else {
             match result {
                 Ok(status) => self.status = status,
@@ -10877,7 +10952,7 @@ impl Shell {
         {
             panel.print_settings.markup = want;
         }
-        self.apply_print(result);
+        self.apply_print_keep(result);
     }
 
     /// Print to PDF (batch 30): the save picker,
@@ -10944,7 +11019,7 @@ impl Shell {
                     outcome.bytes,
                 )
             });
-        self.apply_print(result);
+        self.apply_print_keep(result);
     }
 
     /// Whether a fields action may run (batch 31):
@@ -11335,14 +11410,20 @@ impl Shell {
         }
         let label = label.to_string();
         let heading = heading.clone();
-        let result = self.doc.borrow_mut().goto_heading(&heading).map(|moved| {
+        let outcome = self.doc.borrow_mut().goto_heading(&heading);
+        let moved = outcome.as_ref().copied().unwrap_or(false);
+        let result = outcome.map(|moved| {
             if moved {
                 format!("Jumped to {label}")
             } else {
                 format!("Already at {label}")
             }
         });
-        self.apply_links(result, true, true, true);
+        if moved {
+            self.apply_links(result, true, true, true);
+        } else {
+            self.apply_links_keep(result, true, true, true);
+        }
     }
 
     /// Jump to where a checker finding stands (batch
@@ -11361,18 +11442,23 @@ impl Shell {
             return;
         };
         let issue = shown.issue.clone();
-        let result = self
+        let outcome = self
             .doc
             .borrow_mut()
-            .goto_accessibility_issue(index, &shown)
-            .map(|moved| {
-                if moved {
-                    format!("At the finding: {issue}")
-                } else {
-                    format!("Already at the finding: {issue}")
-                }
-            });
-        self.apply_links(result, true, true, true);
+            .goto_accessibility_issue(index, &shown);
+        let moved = outcome.as_ref().copied().unwrap_or(false);
+        let result = outcome.map(|moved| {
+            if moved {
+                format!("At the finding: {issue}")
+            } else {
+                format!("Already at the finding: {issue}")
+            }
+        });
+        if moved {
+            self.apply_links(result, true, true, true);
+        } else {
+            self.apply_links_keep(result, true, true, true);
+        }
     }
 
     /// Run a finding's one-click fix (batch 33): the
@@ -11523,7 +11609,7 @@ impl Shell {
                     "Document properties already stand as typed — nothing changed".to_string()
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Add or update the custom text property in
@@ -11554,7 +11640,7 @@ impl Shell {
             .set_custom_document_property(&name, &value)
             .map(|prop| format!("Custom property {} set", prop.name));
         let saved = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if saved && let Some(panel) = &mut self.links_panel {
             panel.prop_custom_name = TextField::new(String::new());
             panel.prop_custom_value = TextField::new(String::new());
@@ -11609,7 +11695,7 @@ impl Shell {
             .borrow_mut()
             .remove_custom_document_property(&name)
             .map(|()| format!("Custom property {name} deleted (Undo restores)"));
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Page the custom list (batch 34), pin-gated
@@ -11725,7 +11811,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Look again (batch 37; Enter in the thesaurus
@@ -15196,7 +15282,7 @@ impl Shell {
                     format!("Citation style already {}", style.name())
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Insert a bibliography at the caret (batch 26).
@@ -15257,7 +15343,7 @@ impl Shell {
                 "No bibliography to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Update the document's fields (batch 24): caption
@@ -15272,7 +15358,7 @@ impl Shell {
         let result = self.doc.borrow_mut().update_fields().map(|()| {
             "Fields updated — caption numbers and cross-references refreshed".to_string()
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Keys while the links panel holds focus. Typing
@@ -46167,6 +46253,178 @@ mod tests {
             Some("edited note"),
             "edit text exact"
         );
+        // Batch 169: links applies that edit or
+        // move nothing at the caret keep the
+        // reading position. Bookmark add at the
+        // caret still reveals; Go while already
+        // there and Delete from a panned viewport
+        // land exact without jumping to the
+        // unrelated caret. Print Markup and mail
+        // merge kind likewise.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-home");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Bookmark");
+        click(cx, "bookmark-name-field");
+        cx.simulate_keystrokes("panmark");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().bookmarks()),
+            ["panmark"],
+            "bookmark added at caret"
+        );
+        assert!(
+            caret_x(cx) >= 40.0,
+            "bookmark add reveals caret x={}",
+            caret_x(cx)
+        );
+        // Go from a different caret (doc end)
+        // moves and reveals: routing both
+        // outcomes through keep would fail here
+        // (Dot PR #187 P3).
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-end");
+        cx.run_until_parked();
+        assert!(caret_y(cx).0 > 0, "caret at doc end page");
+        pan_away(cx);
+        click(cx, "toolbar-Bookmark");
+        click(cx, "bookmark-go-panmark");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Jumped to bookmark panmark — its text is selected"
+            );
+            assert_eq!(shell.doc.borrow().selected_text(), "");
+        });
+        assert_eq!(caret_y(cx).0, 0, "bookmark go lands on first page");
+        assert!(
+            caret_x(cx) >= 40.0,
+            "bookmark go reveals caret x={}",
+            caret_x(cx)
+        );
+        pan_away(cx);
+        assert_hidden(cx, "before bookmark go");
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "bookmark-go-panmark");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "already-at bookmark go keeps reading position"
+            );
+            assert_eq!(shell.status, "Already at bookmark panmark");
+        });
+        assert_hidden(cx, "after bookmark go");
+        click(cx, "bookmark-delete-panmark");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "bookmark delete keeps reading position"
+            );
+            assert_eq!(shell.status, "Bookmark panmark deleted — text kept");
+        });
+        assert_hidden(cx, "after bookmark delete");
+        assert!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().bookmarks())
+                .is_empty(),
+            "bookmark deleted exact"
+        );
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Print");
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "print-markup");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "print markup keeps reading position"
+            );
+            assert!(
+                shell.status.contains("Print Markup"),
+                "markup status: {}",
+                shell.status
+            );
+        });
+        assert_hidden(cx, "after print markup");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Merge");
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "merge-kind-letters");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "merge kind keeps reading position"
+            );
+            assert_eq!(shell.status, "Mail merge: Letters");
+        });
+        assert_hidden(cx, "after merge kind");
+        // Inventory/metadata applies keep the
+        // reading position too (Dot PR #187 P2):
+        // figures Update with none standing is a
+        // no-op, and applying document properties
+        // edits metadata, never the caret.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Figures");
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "figures-update");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "figures update no-op keeps reading position"
+            );
+            assert_eq!(shell.status, "No table of figures to update");
+        });
+        assert_hidden(cx, "after figures update");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Properties");
+        click(cx, "props-title-field");
+        cx.simulate_keystrokes("pan space title");
+        cx.run_until_parked();
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "props-apply");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "properties apply keeps reading position"
+            );
+            assert!(
+                shell.status.contains("properties applied"),
+                "props status: {}",
+                shell.status
+            );
+            assert!(
+                shell
+                    .doc
+                    .borrow()
+                    .document_properties()
+                    .title
+                    .contains("pan title"),
+                "title landed: {:?}",
+                shell.doc.borrow().document_properties().title
+            );
+        });
+        assert_hidden(cx, "after properties apply");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
