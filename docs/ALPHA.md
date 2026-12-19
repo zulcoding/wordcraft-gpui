@@ -29,9 +29,11 @@ limits, no daily-driver claim.
   updates, document properties, citation
   style, mail-merge setup/preview/finish,
   print markup/export — keep it too,
-  batch 169)
+  batch 169; page setup — margins,
+  orientation, columns — is document-wide
+  and keeps it too, batch 171)
   follows the pan so the target reappears,
-  batches 159-165/167-170; a refused edit, format,
+  batches 159-165/167-171; a refused edit, format,
   suggestion, or comment (e.g. in a protected
   document) keeps the reading position and
   reports its reason, batches 163/166/167;
