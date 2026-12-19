@@ -47942,7 +47942,12 @@ mod tests {
     /// panned viewport, like a standing picture
     /// apply before batch 187. A select that
     /// really widens the selection still
-    /// reveals (Dot PR #30 P2).
+    /// reveals (Dot PR #30 P2). Batch 190 pins
+    /// the exact cells each fresh widening
+    /// lands on (Dot PR #207 P3): distinct
+    /// labels in every cell, so a wrong but
+    /// stable range cannot pass by comparing a
+    /// repeat against the command's own output.
     #[gpui::test]
     fn gpui_dispatch_table_select_noop_keeps_position(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -47962,7 +47967,20 @@ mod tests {
         cx.simulate_click(press, gpui::Modifiers::default());
         click(cx, "toolbar-Table");
         click(cx, "table-picker-2x3");
-        cx.simulate_keystrokes("a 1");
+        // Distinct label per cell (batch 190),
+        // then back to the first cell.
+        for (i, label) in ["a 1", "a 2", "a 3", "b 1", "b 2", "b 3"]
+            .iter()
+            .enumerate()
+        {
+            if i > 0 {
+                cx.simulate_keystrokes("tab");
+            }
+            cx.simulate_keystrokes(label);
+        }
+        for _ in 0..5 {
+            cx.simulate_keystrokes("shift-tab");
+        }
         click(cx, "toolbar-Table");
         assert!(
             view.read_with(cx, |shell, _| shell.table_menu),
@@ -48006,30 +48024,55 @@ mod tests {
                 assert!((40.0..=w - 80.0).contains(&x), "{what} reveal x={x} w={w}");
             });
         };
+        // Exact selected cells (batch 190):
+        // the label set in the selected text
+        // plus one shade rect per picked cell.
+        let cells = |cx: &mut gpui::VisualTestContext, want: &[&str], what: &str| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                let text = doc.selected_text();
+                for label in ["a1", "a2", "a3", "b1", "b2", "b3"] {
+                    assert_eq!(
+                        text.contains(label),
+                        want.contains(&label),
+                        "{what}: {label} in {text:?}"
+                    );
+                }
+                assert_eq!(
+                    doc.selection_rects().len(),
+                    want.len(),
+                    "{what}: one rect per cell"
+                );
+            });
+        };
         // Select Cell lands, then standing
         // re-selects of cell, row, and table
         // each keep the exact panned position;
         // widening to row, then table, reveals.
         click(cx, "toolbar-Select Cell");
         assert_eq!(state(cx).4, "a1", "cell selected exact");
+        cells(cx, &["a1"], "cell");
         pan(cx);
         let before = state(cx);
         click(cx, "toolbar-Select Cell");
         assert_eq!(state(cx), before, "standing cell select acts nowhere");
         click(cx, "toolbar-Select Column");
         revealed(cx, "column select");
+        cells(cx, &["a1", "b1"], "column");
         pan(cx);
         let before = state(cx);
         click(cx, "toolbar-Select Column");
         assert_eq!(state(cx), before, "standing column select acts nowhere");
         click(cx, "toolbar-Select Row");
         revealed(cx, "row select");
+        cells(cx, &["b1", "b2", "b3"], "row");
         pan(cx);
         let before = state(cx);
         click(cx, "toolbar-Select Row");
         assert_eq!(state(cx), before, "standing row select acts nowhere");
         click(cx, "toolbar-Select Table");
         revealed(cx, "table select");
+        cells(cx, &["a1", "a2", "a3", "b1", "b2", "b3"], "table");
         pan(cx);
         let before = state(cx);
         click(cx, "toolbar-Select Table");
