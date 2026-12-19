@@ -43429,8 +43429,9 @@ mod tests {
         assert_eq!(state(cx), before_modifier, "right release toggles nothing");
         assert!(
             cx.update(|window, _| comments_focus.is_focused(window)),
-            "right release after modifier-only keys restores comments focus, focused={:?}",
-            cx.update(|window, cx| window.focused(cx))
+            "right release after modifier-only keys restores comments focus, focused={:?} record={:?}",
+            cx.update(|window, cx| window.focused(cx)),
+            view.read_with(cx, |shell, _| shell.press_focus_restore.clone())
         );
         // Unfocused stays unfocused across a
         // non-left control click; plain left acts.
