@@ -73,7 +73,11 @@ limits, no daily-driver claim.
   batches 189-190; shrinking the font at
   the 1pt floor or growing it at the
   1638pt ceiling lands nowhere and keeps
-  it too, batches 193-194)
+  it too, batches 193-194; re-applying
+  the link address a selection already
+  carries, with its own display text,
+  changes neither content nor selection
+  and keeps it too, batch 195)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
