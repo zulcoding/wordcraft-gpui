@@ -3134,6 +3134,58 @@ fn write_fixture_image(
     Ok(guard)
 }
 
+/// Batch 243: a save target for tests that must earn
+/// a clean baseline with a real save. Like the
+/// fixture image, the document lives in its own
+/// exclusively created private directory (0700 in
+/// the Unix mkdir call itself, batch 215), never a
+/// PID-derived shared pathname a reused PID could
+/// collide with. The guard owns the directory, so
+/// dropping it — including on unwind from a failed
+/// assertion — removes the saved document, its
+/// `.bak`, and any save side files with it, instead
+/// of cleanup code after the assertions that a
+/// panic would skip.
+#[cfg(test)]
+struct FixtureSaveDir {
+    dir: PathBuf,
+    path: PathBuf,
+}
+
+#[cfg(test)]
+impl Drop for FixtureSaveDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[cfg(test)]
+fn fixture_save_dir() -> Option<FixtureSaveDir> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    for _ in 0..128 {
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("wc-batch243-save-{}-{unique}", std::process::id()));
+        let mut builder = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        match builder.create(&dir) {
+            Ok(()) => {
+                return Some(FixtureSaveDir {
+                    path: dir.join("clean.docx"),
+                    dir,
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
 /// Apply the scripted screenshot state to the fixture
 /// document. Called once from `Shell::new`, only with a
 /// `DemoFixture` produced by `demo_fixture` — there is no
@@ -37267,6 +37319,41 @@ mod tests {
     /// Batch 211: the guard owns each file — dropping
     /// it deletes the BMP, so callers that discard the
     /// path (demo fixtures) leak nothing.
+    /// Batch 243: each save fixture owns an
+    /// exclusively created directory, and dropping
+    /// the guard removes the saved document, its
+    /// `.bak`, and the directory — the cleanup a
+    /// failed assertion's unwind must not skip.
+    #[test]
+    fn fixture_save_dir_unique_per_call_and_cleaned_up() {
+        let first = fixture_save_dir().expect("first save dir");
+        let second = fixture_save_dir().expect("second save dir");
+        assert_ne!(first.dir, second.dir, "each call owns its own directory");
+        assert_eq!(
+            first.path.parent(),
+            Some(first.dir.as_path()),
+            "document lives inside the owned directory"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&first.dir)
+                .expect("save dir metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "save dir is private from creation");
+        }
+        std::fs::write(&first.path, b"docx").expect("write saved document");
+        std::fs::write(first.path.with_extension("docx.bak"), b"bak").expect("write backup");
+        let first_dir = first.dir.clone();
+        drop(first);
+        assert!(
+            !first_dir.exists(),
+            "drop removes document, backup, and dir"
+        );
+        assert!(second.dir.exists(), "sibling guard untouched");
+    }
+
     #[test]
     fn fixture_image_unique_per_call_and_cleaned_up() {
         let first = fixture_image().expect("first fixture bmp");
@@ -53673,7 +53760,8 @@ mod tests {
         let exercise =
             |cx: &mut gpui::VisualTestContext,
              name: &str,
-             state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple| {
+             state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
+             closed: &dyn Fn(&mut gpui::VisualTestContext) -> bool| {
                 let clean = doc_state(cx);
                 assert!(!clean.1, "{name} clean: document starts clean");
                 assert!(!clean.3, "{name} clean: no redo armed at start");
@@ -53765,8 +53853,14 @@ mod tests {
                     clean,
                     "{name} clean: held Ctrl+X keeps document clean exact"
                 );
+                // Batch 243: Esc must actually close
+                // the panel, asserted before the
+                // document state — an Escape that did
+                // nothing for the panel would otherwise
+                // pass the clean-close check below.
                 cx.simulate_keystrokes("escape");
                 cx.run_until_parked();
+                assert!(closed(cx), "{name} clean: Esc closes the panel");
                 let after = doc_state(cx);
                 assert_eq!(
                     (after.0, after.1, after.2, after.3),
@@ -53788,7 +53882,9 @@ mod tests {
                 tuple(&shell.comments_panel.as_ref().unwrap().field)
             })
         };
-        exercise(cx, "comments", &comments_state);
+        exercise(cx, "comments", &comments_state, &|cx| {
+            view.read_with(cx, |shell, _| shell.comments_panel.is_none())
+        });
 
         // Links panel (Ctrl+K) text field.
         cx.simulate_keystrokes("ctrl-k");
@@ -53805,7 +53901,9 @@ mod tests {
                 tuple(&shell.links_panel.as_ref().unwrap().text)
             })
         };
-        exercise(cx, "links", &links_state);
+        exercise(cx, "links", &links_state, &|cx| {
+            view.read_with(cx, |shell, _| shell.links_panel.is_none())
+        });
 
         // Page-setup top-margin field.
         click(cx, "toolbar-Page setup");
@@ -53820,7 +53918,9 @@ mod tests {
                 tuple(&shell.page_setup_panel.as_ref().unwrap().top)
             })
         };
-        exercise(cx, "page setup", &page_state);
+        exercise(cx, "page setup", &page_state, &|cx| {
+            view.read_with(cx, |shell, _| shell.page_setup_panel.is_none())
+        });
 
         // Picture alt field. Inserting the image
         // is a real edit, so earn the clean
@@ -53828,9 +53928,13 @@ mod tests {
         // temp .docx first; the save itself is
         // asserted to land clean.
         let image = fixture_image().expect("fixture bmp");
-        let save_path =
-            std::env::temp_dir().join(format!("wc-batch242-clean-{}.docx", std::process::id()));
-        let _ = std::fs::remove_file(&save_path);
+        // Batch 243: exclusively created private
+        // directory owned by a guard, so the saved
+        // document and its backup are removed on
+        // drop/unwind, not by cleanup after the
+        // assertions a panic would skip.
+        let save_dir = fixture_save_dir().expect("fixture save dir");
+        let save_path = save_dir.path.clone();
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -53863,9 +53967,11 @@ mod tests {
                 tuple(&shell.picture_panel.as_ref().unwrap().alt)
             })
         };
-        exercise(cx, "picture", &picture_state);
-        let _ = std::fs::remove_file(&save_path);
-        let _ = std::fs::remove_file(save_path.with_extension("docx.bak"));
+        exercise(cx, "picture", &picture_state, &|cx| {
+            view.read_with(cx, |shell, _| shell.picture_panel.is_none())
+        });
+        // `save_dir` guard drops here, removing the
+        // saved document, backup, and directory.
     }
 
     /// Batch 21 notes/comments through real GPUI
