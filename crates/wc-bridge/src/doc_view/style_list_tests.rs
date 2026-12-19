@@ -179,6 +179,38 @@ fn para_style_other_is_report_only() {
 }
 
 #[test]
+fn para_style_reports_actual_change() {
+    // Batch 191: the shell gates reveal on this
+    // bool, like alignment (batch 185).
+    // Re-applying the standing style changes
+    // nothing rendered; a real style change and
+    // Normal over a list item (which clears its
+    // numbering) both count.
+    let mut v = view(THREE);
+    nav(&mut v, "caret.docStart", false);
+    assert!(
+        !v.set_para_style(ParaStyle::Normal).unwrap(),
+        "standing Normal is no change"
+    );
+    assert!(
+        v.set_para_style(ParaStyle::Heading1).unwrap(),
+        "Normal to Heading1 changes"
+    );
+    assert!(
+        !v.set_para_style(ParaStyle::Heading1).unwrap(),
+        "standing Heading1 is no change"
+    );
+    v.toggle_list(ListKind::Bullet).unwrap();
+    assert_eq!(v.list_kind(), Some(ListKind::Bullet));
+    assert!(
+        v.set_para_style(ParaStyle::Normal).unwrap(),
+        "Normal over a list item clears numbering"
+    );
+    assert_eq!(v.list_kind(), None, "numbering cleared");
+    assert_eq!(v.para_style(), ParaStyle::Normal);
+}
+
+#[test]
 fn headings_survive_save_reopen() {
     let dir = std::env::temp_dir().join(format!("wc-heading-accept-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

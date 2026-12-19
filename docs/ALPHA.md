@@ -57,9 +57,10 @@ limits, no daily-driver claim.
   (floor and ceiling) and Shift+Tab outside
   a list or table land nowhere and keep it
   too, batches 183-184; re-applying the
-  alignment or font family/size/color
-  already standing changes nothing and
-  keeps it too, batches 185-186; re-applying
+  alignment, font family/size/color, or
+  paragraph style already standing changes
+  nothing and keeps it too,
+  batches 185-186/191; re-applying
   the picture width or alt text already
   standing, or restoring an already-original
   picture size, changes nothing rendered and
