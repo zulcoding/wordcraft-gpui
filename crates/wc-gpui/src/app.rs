@@ -7776,14 +7776,28 @@ impl Shell {
     /// column / select action must not leave its result
     /// off-screen. Scrolling is shell-only state — it
     /// adds no undo step and never dirties the document.
-    fn apply_table(&mut self, result: Result<(), String>, close_menu: bool) {
+    fn table_snapshot(&self) -> (u64, String) {
+        let doc = self.doc.borrow();
+        (doc.content_revision(), doc.selection_key())
+    }
+
+    fn apply_table(&mut self, result: Result<(), String>, close_menu: bool, before: (u64, String)) {
         match result {
             Ok(()) => {
                 if close_menu {
                     self.table_menu = false;
                     self.table_hover = None;
                 }
-                self.scroll_to_caret();
+                // Batch 189: re-selecting the cell,
+                // row, column, or table already
+                // selected changes neither content
+                // nor selection, yet returned Ok
+                // and revealed an unrelated caret
+                // from a panned viewport. Reveal
+                // only when the act landed.
+                if self.table_snapshot() != before {
+                    self.scroll_to_caret();
+                }
             }
             Err(e) => self.status = e,
         }
@@ -19222,8 +19236,9 @@ impl Render for Shell {
                                 if modified_control_click(ev) {
                                     return;
                                 }
+                                let before = s.table_snapshot();
                                 let result = s.doc.borrow_mut().insert_table(row, col);
-                                s.apply_table(result, true);
+                                s.apply_table(result, true, before);
                                 window.focus(&s.focus, cx);
                                 cx.notify();
                             })),
@@ -19289,8 +19304,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().insert_row_above();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19302,8 +19318,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().insert_row_below();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19315,8 +19332,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().insert_column_left();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19328,8 +19346,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().insert_column_right();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19341,8 +19360,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().delete_row();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19354,8 +19374,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().delete_column();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19374,8 +19395,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().select_cell();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19387,8 +19409,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().select_row();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19400,8 +19423,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().select_column();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -19413,8 +19437,9 @@ impl Render for Shell {
                                     return;
                                 }
                                 if s.doc.borrow().table_state().is_some() {
+                                    let before = s.table_snapshot();
                                     let result = s.doc.borrow_mut().select_table();
-                                    s.apply_table(result, false);
+                                    s.apply_table(result, false, before);
                                 }
                                 window.focus(&s.focus, cx);
                                 cx.notify();
@@ -47908,6 +47933,107 @@ mod tests {
                 "real resize reveal x={x} w={w}"
             );
         });
+    }
+
+    /// Batch 189: re-selecting the cell, row,
+    /// or table already selected changes neither
+    /// content nor selection, yet returned Ok
+    /// and revealed an unrelated caret from a
+    /// panned viewport, like a standing picture
+    /// apply before batch 187. A select that
+    /// really widens the selection still
+    /// reveals (Dot PR #30 P2).
+    #[gpui::test]
+    fn gpui_dispatch_table_select_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        click(cx, "toolbar-Table");
+        click(cx, "table-picker-2x3");
+        cx.simulate_keystrokes("a 1");
+        click(cx, "toolbar-Table");
+        assert!(
+            view.read_with(cx, |shell, _| shell.table_menu),
+            "panel reopened"
+        );
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().selected_text(),
+                )
+            })
+        };
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            });
+        };
+        let revealed = |cx: &mut gpui::VisualTestContext, what: &str| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                let w = shell.viewport.get().0;
+                assert!((40.0..=w - 80.0).contains(&x), "{what} reveal x={x} w={w}");
+            });
+        };
+        // Select Cell lands, then standing
+        // re-selects of cell, row, and table
+        // each keep the exact panned position;
+        // widening to row, then table, reveals.
+        click(cx, "toolbar-Select Cell");
+        assert_eq!(state(cx).4, "a1", "cell selected exact");
+        pan(cx);
+        let before = state(cx);
+        click(cx, "toolbar-Select Cell");
+        assert_eq!(state(cx), before, "standing cell select acts nowhere");
+        click(cx, "toolbar-Select Column");
+        revealed(cx, "column select");
+        pan(cx);
+        let before = state(cx);
+        click(cx, "toolbar-Select Column");
+        assert_eq!(state(cx), before, "standing column select acts nowhere");
+        click(cx, "toolbar-Select Row");
+        revealed(cx, "row select");
+        pan(cx);
+        let before = state(cx);
+        click(cx, "toolbar-Select Row");
+        assert_eq!(state(cx), before, "standing row select acts nowhere");
+        click(cx, "toolbar-Select Table");
+        revealed(cx, "table select");
+        pan(cx);
+        let before = state(cx);
+        click(cx, "toolbar-Select Table");
+        assert_eq!(state(cx), before, "standing table select acts nowhere");
     }
 
     /// Batch 183: indent/outdent at a list

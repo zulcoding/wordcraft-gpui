@@ -63,7 +63,10 @@ limits, no daily-driver claim.
   the picture width or alt text already
   standing, or restoring an already-original
   picture size, changes nothing rendered and
-  keeps it too, batches 187-188)
+  keeps it too, batches 187-188; re-selecting
+  the table cell, row, column, or table
+  already selected changes neither content
+  nor selection and keeps it too, batch 189)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the

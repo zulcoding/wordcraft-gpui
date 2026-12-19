@@ -6710,6 +6710,18 @@ impl DocumentView {
         format!("{:?}:{}", focus.story, focus.path)
     }
 
+    /// Opaque identity of the whole selection
+    /// (anchor, focus, and any cell range), for
+    /// proving a select act changed nothing
+    /// (batch 189).
+    pub fn selection_key(&self) -> String {
+        // Whole-cell selection lives beside the
+        // stream selection: Select Table from a
+        // column selection widens the cell range
+        // while anchor/focus stand.
+        format!("{:?}|{:?}", self.session.sel, self.session.cell_range())
+    }
+
     pub fn page_count(&self) -> usize {
         self.layout.pages.len()
     }
