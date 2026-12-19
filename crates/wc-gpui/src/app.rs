@@ -43694,34 +43694,61 @@ mod tests {
 
         // Find bar open: grey clicks keep the bar
         // and its saved selection exact.
-        view.update(cx, |shell, cx| {
+        // Batch 150 (Dot PR #167 P3): capture the
+        // distinct pre-Find selection BEFORE find
+        // moves it to a match, so Esc restoration
+        // is proven against different coordinates,
+        // not the match already selected.
+        let pre_find = view.update(cx, |shell, cx| {
+            let pre = (
+                shell.doc.borrow().save_selection(),
+                shell.doc.borrow().paragraph_selection_bytes(),
+                shell.doc.borrow().paragraph_text(),
+                shell.doc.borrow().selected_text(),
+            );
             // Real bridge status: render re-syncs the
             // bar from the bridge, so a seeded count
             // the bridge does not hold would not stand.
             let status = shell
                 .doc
                 .borrow_mut()
-                .find("studio", true)
+                .find("studio", false)
                 .expect("find studio");
+            assert!(status.count > 0, "sample holds a studio match");
             shell.find_bar = Some(FindBar {
                 replace_mode: false,
                 query: TextField::new("studio".into()),
                 replacement: TextField::new("atelier".into()),
                 field: FindField::Query,
-                match_case: true,
+                match_case: false,
                 status,
-                saved: shell.doc.borrow().save_selection(),
+                saved: pre.0.clone(),
                 message: None,
             });
             shell.status = "sentinel".into();
             cx.notify();
+            pre
         });
         cx.run_until_parked();
         let (saved, status) = view.read_with(cx, |shell, _| {
             let bar = shell.find_bar.as_ref().expect("bar open");
             (bar.saved.clone(), bar.status)
         });
-        let selected_before = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
+        // The live match differs from the saved
+        // pre-Find selection in text and coordinates.
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert!(
+                doc.selected_text().eq_ignore_ascii_case("studio"),
+                "live selection is the match: {:?}",
+                doc.selected_text()
+            );
+            assert_ne!(
+                (doc.paragraph_selection_bytes(), doc.paragraph_text()),
+                (pre_find.1, pre_find.2.clone()),
+                "live match coordinates differ from saved"
+            );
+        });
         let (grey, _, _) = points(cx);
         let before = doc_state(cx);
         for modifiers in [
@@ -43748,7 +43775,7 @@ mod tests {
                     (
                         "studio",
                         "atelier",
-                        true,
+                        false,
                         status.count,
                         status.current,
                         status.total,
@@ -43766,10 +43793,15 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             assert!(shell.find_bar.is_none(), "esc closes the find bar");
+            let doc = shell.doc.borrow();
             assert_eq!(
-                shell.doc.borrow().selected_text(),
-                selected_before,
-                "esc restores the saved selection"
+                (
+                    doc.paragraph_selection_bytes(),
+                    doc.paragraph_text(),
+                    doc.selected_text()
+                ),
+                (pre_find.1, pre_find.2.clone(), pre_find.3.clone()),
+                "esc restores the distinct pre-find selection exact"
             );
         });
     }
