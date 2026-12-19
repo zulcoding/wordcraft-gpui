@@ -53337,6 +53337,252 @@ mod tests {
         verify_redo(cx, "picture", false);
     }
 
+    /// Batch 241 (Dot PR #258 P3): batch 240 armed
+    /// redo before the find leg above, and the
+    /// arming undo marks the document dirty, so
+    /// that leg's dirty oracle became
+    /// true-equals-true: a find seed or cut that
+    /// marked a clean document dirty without
+    /// bumping the revision would now pass. This
+    /// separate clean pass restores the
+    /// clean-document premise without touching the
+    /// armed-redo proof: dirty stands false before
+    /// seeding, after seeding, and after every
+    /// collapsed, held, and real cut/copy chord,
+    /// with revision, undo mark, and redo
+    /// availability exact throughout.
+    #[gpui::test]
+    fn gpui_dispatch_find_clean_cut_stays_clean(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        };
+        // The document channel that must not move:
+        // revision, dirty, undo mark, redo
+        // availability. Dirty false is the premise
+        // batch 240's arming took away from the find
+        // leg above.
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.content_revision(),
+                    doc.dirty(),
+                    doc.undo_mark(),
+                    doc.can_redo(),
+                )
+            })
+        };
+        let query_tuple = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let query = &shell.find_bar.as_ref().unwrap().query;
+                (
+                    query.text.clone(),
+                    query.cursor,
+                    query.anchor,
+                    query.edit_generation,
+                )
+            })
+        };
+        let clean = doc_state(cx);
+        assert!(!clean.1, "find clean: document starts clean");
+        assert!(!clean.3, "find clean: no redo armed at start");
+
+        // Seed a real match, caret parked collapsed
+        // mid-query as in the armed leg. Seeding the
+        // search itself must not dirty the document.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_keystrokes("s t u d i o");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let bar = shell.find_bar.as_mut().unwrap();
+            bar.query.cursor = 3;
+            bar.query.anchor = None;
+            bar.query.edit_generation = 0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let seeded_selection = view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
+            assert!(
+                bar.status.count > 1,
+                "find clean: seeded studio matches: {:?}",
+                bar.status
+            );
+            assert!(
+                bar.status.current.is_some(),
+                "find clean: seeded current match: {:?}",
+                bar.status
+            );
+            assert!(
+                doc.selected_text().eq_ignore_ascii_case("studio"),
+                "find clean: seeded current match selected: {:?}",
+                doc.selected_text()
+            );
+            doc.paragraph_selection_bytes()
+        });
+        assert_eq!(
+            doc_state(cx),
+            clean,
+            "find clean: seeding search edits nothing"
+        );
+        assert_eq!(
+            query_tuple(cx),
+            ("studio".to_string(), 3, None, 0),
+            "find clean: seeded collapsed mid-query caret"
+        );
+
+        // Collapsed fresh and held cut/copy refuse
+        // and leave the clean document exact.
+        cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+        for chord in ["ctrl-x", "ctrl-c"] {
+            cx.simulate_keystrokes(chord);
+            cx.run_until_parked();
+            assert_eq!(
+                query_tuple(cx),
+                ("studio".to_string(), 3, None, 0),
+                "find clean: fresh {chord} collapsed"
+            );
+            assert_eq!(
+                clipboard(cx).as_deref(),
+                Some("SENTINEL"),
+                "find clean: fresh {chord} keeps clipboard"
+            );
+            assert_eq!(
+                doc_state(cx),
+                clean,
+                "find clean: fresh {chord} keeps document clean exact"
+            );
+            held(cx, chord);
+            assert_eq!(
+                query_tuple(cx),
+                ("studio".to_string(), 3, None, 0),
+                "find clean: held {chord} collapsed"
+            );
+            assert_eq!(
+                clipboard(cx).as_deref(),
+                Some("SENTINEL"),
+                "find clean: held {chord} keeps clipboard"
+            );
+            assert_eq!(
+                doc_state(cx),
+                clean,
+                "find clean: held {chord} keeps document clean exact"
+            );
+        }
+
+        // A real selection still cuts exactly, the
+        // results clear, and clearing is not a
+        // document edit: dirty stands false, not
+        // merely unchanged.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        assert_eq!(
+            query_tuple(cx),
+            ("studio".to_string(), 6, Some(0), 0),
+            "find clean: Ctrl+A selects the query exact"
+        );
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        assert_eq!(
+            query_tuple(cx),
+            (String::new(), 0, None, 1),
+            "find clean: fresh Ctrl+X cuts the selection exact"
+        );
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("studio"),
+            "find clean: cut fills the clipboard"
+        );
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().unwrap();
+            let doc = shell.doc.borrow();
+            assert_eq!(
+                (bar.status.count, bar.status.current, bar.status.total),
+                (0, None, 0),
+                "find clean: cut clears shell results/current/total"
+            );
+            assert_eq!(
+                doc.find_status(),
+                bar.status,
+                "find clean: cut clears bridge results/current/total"
+            );
+            assert!(
+                doc.find_match_rects().is_empty(),
+                "find clean: cut clears every highlight rect"
+            );
+            assert_eq!(
+                doc.paragraph_selection_bytes(),
+                seeded_selection,
+                "find clean: cut leaves the document selection exact"
+            );
+        });
+        assert_eq!(
+            doc_state(cx),
+            clean,
+            "find clean: real cut keeps document clean exact"
+        );
+
+        // The held repeat on the empty collapsed
+        // field cuts nothing more and dirties
+        // nothing; the sentinel proves it did not
+        // rewrite the stale cut text either.
+        cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
+        held(cx, "ctrl-x");
+        assert_eq!(
+            query_tuple(cx),
+            (String::new(), 0, None, 1),
+            "find clean: held Ctrl+X repeat cuts nothing more"
+        );
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("EXTERNAL"),
+            "find clean: held Ctrl+X keeps the clipboard"
+        );
+        assert_eq!(
+            doc_state(cx),
+            clean,
+            "find clean: held Ctrl+X keeps document clean exact"
+        );
+
+        // Closing the bar restores the pre-open
+        // selection; it is not an edit either.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_none(), "find clean: Esc closes the bar");
+        });
+        assert_eq!(
+            doc_state(cx),
+            clean,
+            "find clean: closing keeps document clean exact"
+        );
+    }
+
     /// Batch 21 notes/comments through real GPUI
     /// dispatch: insert a footnote from the toolbar,
     /// type it, Esc back to the body; then the comments
