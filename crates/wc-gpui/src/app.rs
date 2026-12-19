@@ -43522,11 +43522,17 @@ mod tests {
             let (_, page_h) = shell.doc.borrow().page_size(last);
             let grey = point(origin.x + px(40.0), origin.y + px(page_h * 0.25 + 60.0));
             assert!(shell.page_point(grey).is_none(), "grey point hits no page");
+            let origin0 = shell.page_origin(0).expect("canvas painted");
             let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
-            (
-                grey,
-                point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0)),
-            )
+            let page_press = point(
+                origin0.x + px((r.x + 30.0) * 0.25),
+                origin0.y + px((r.y + r.h / 2.0) * 0.25),
+            );
+            assert!(
+                shell.page_point(page_press).is_some(),
+                "page press hits a page"
+            );
+            (grey, page_press)
         });
         let doc_state = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
