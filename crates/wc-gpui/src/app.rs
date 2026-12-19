@@ -7043,6 +7043,11 @@ struct Shell {
     zoom: f32,
     fit: bool,
     scroll_y: f32,
+    /// Batch 159: horizontal scroll for pages
+    /// wider than the canvas (zoom past fit).
+    /// Shift+wheel and trackpad delta.x move it;
+    /// clamped in render like scroll_y.
+    scroll_x: f32,
     viewport: Rc<Cell<(f32, f32)>>,
     painter: Rc<RefCell<Painter>>,
     status: String,
@@ -7464,6 +7469,7 @@ impl Shell {
             },
             fit: false,
             scroll_y: 0.0,
+            scroll_x: 0.0,
             viewport: Rc::new(Cell::new((900.0, 700.0))),
             painter: Rc::new(RefCell::new(Painter::new())),
             status: if let Some(error) = [dictionary_error, preferences_error]
@@ -7504,6 +7510,14 @@ impl Shell {
         (offsets, heights, y)
     }
 
+    /// Canvas-local x of a page's left edge: centered
+    /// (16px floor) minus horizontal scroll (batch
+    /// 159). Paint, hit-test, and page_origin share
+    /// this so they cannot drift apart.
+    fn page_x_offset(&self, canvas_w: f32, pw: f32, zoom: f32) -> f32 {
+        ((canvas_w - pw * zoom) / 2.0).max(16.0) - self.scroll_x
+    }
+
     /// Window point -> (page, page-point x, y) using current layout.
     fn page_point(&self, pos: Point<Pixels>) -> Option<(usize, f32, f32)> {
         let bounds = self.canvas_bounds.get()?;
@@ -7515,7 +7529,7 @@ impl Shell {
         })?;
         let (pw, _) = self.doc.borrow().page_size(page);
         let page_x =
-            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0));
+            bounds.origin.x + px(self.page_x_offset(f32::from(bounds.size.width), pw, zoom));
         Some((
             page,
             f32::from(pos.x - page_x) / zoom,
@@ -17676,6 +17690,7 @@ impl Shell {
         *self.active_doc.borrow_mut() = self.doc.clone();
         self.selecting = false;
         self.scroll_y = 0.0;
+        self.scroll_x = 0.0;
         // The find bar's saved selection belongs to the old
         // document; the bar never carries across a switch.
         if let Some(bar) = self.find_bar.take() {
@@ -18229,6 +18244,14 @@ impl Render for Shell {
         let viewport_h = self.viewport.get().1;
         let max_scroll = (total_h - viewport_h).max(0.0);
         self.scroll_y = self.scroll_y.clamp(0.0, max_scroll);
+        // Batch 159: horizontal clamp from the widest
+        // page; 32px keeps both edges reachable with
+        // the same grey margin the centering uses.
+        let widest = (0..self.doc.borrow().page_count())
+            .map(|p| self.doc.borrow().page_size(p).0 * zoom)
+            .fold(0.0f32, f32::max);
+        let max_scroll_x = (widest + 32.0 - self.viewport.get().0).max(0.0);
+        self.scroll_x = self.scroll_x.clamp(0.0, max_scroll_x);
         let pages = visible_pages(&offsets, &heights, self.scroll_y, viewport_h);
         let first_visible = pages.first().copied().unwrap_or(0);
         let zoom_label = if self.fit {
@@ -18351,6 +18374,7 @@ impl Render for Shell {
         let painter = self.painter.clone();
         let viewport = self.viewport.clone();
         let scroll_y = self.scroll_y;
+        let scroll_x = self.scroll_x;
         let doc = self.doc.clone();
 
         // Every control is a real accessible button (batch
@@ -31452,19 +31476,28 @@ LinksMode::AutoCorrect => {
                             // Batch 142: Ctrl/Alt/Cmd scroll
                             // is not document scroll (zoom
                             // is the keyboard chord). Batch
-                            // 154: Shift scroll is horizontal
-                            // intent on most platforms and
-                            // there is no horizontal scroll,
-                            // so it acts nowhere too instead
-                            // of scrolling vertically.
+                            // 159: Shift scroll is horizontal
+                            // intent — it now scrolls
+                            // horizontally (batch 154 acted
+                            // nowhere, before scroll_x
+                            // existed); trackpad delta.x
+                            // scrolls horizontally too.
                             if ev.modifiers.control
                                 || ev.modifiers.alt
                                 || ev.modifiers.platform
-                                || ev.modifiers.shift
                             {
                                 return;
                             }
-                            s.scroll_y -= f32::from(ev.delta.pixel_delta(px(20.0)).y);
+                            let delta = ev.delta.pixel_delta(px(20.0));
+                            if ev.modifiers.shift {
+                                // GPUI may already swap
+                                // shift-wheel delta into x;
+                                // sum so either form works.
+                                s.scroll_x -= f32::from(delta.y) + f32::from(delta.x);
+                            } else {
+                                s.scroll_y -= f32::from(delta.y);
+                                s.scroll_x -= f32::from(delta.x);
+                            }
                             cx.notify();
                         },
                     ))
@@ -31514,7 +31547,8 @@ LinksMode::AutoCorrect => {
                                         + px(((f32::from(bounds.size.width)
                                             - pw * zoom)
                                             / 2.0)
-                                            .max(16.0));
+                                            .max(16.0)
+                                            - scroll_x);
                                     let y = bounds.origin.y + px(off - scroll_y);
                                     // Paper + shadow. The
                                     // paper stands in the
@@ -31690,7 +31724,7 @@ impl Shell {
         let (offsets, _, _) = self.page_offsets(zoom);
         let (pw, _) = self.doc.borrow().page_size(page);
         Some(point(
-            bounds.origin.x + px(((f32::from(bounds.size.width) - pw * zoom) / 2.0).max(16.0)),
+            bounds.origin.x + px(self.page_x_offset(f32::from(bounds.size.width), pw, zoom)),
             bounds.origin.y + px(offsets.get(page)? - self.scroll_y),
         ))
     }
@@ -44883,6 +44917,91 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             assert!(shell.suggestions_menu, "Shift+F10 still raises suggestions");
+        });
+    }
+
+    /// Batch 159: horizontal scroll. Shift+wheel
+    /// (batch 154: acted nowhere) and trackpad
+    /// delta.x now move scroll_x when the page is
+    /// wider than the canvas; paint, hit-test, and
+    /// page_origin share the offset, render clamps
+    /// both ends, Ctrl+Shift still acts nowhere.
+    #[gpui::test]
+    fn gpui_dispatch_horizontal_scroll(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 5.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let origin0 = view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 0.0);
+            shell.page_origin(0).expect("canvas painted")
+        });
+        let scroll = |cx: &mut gpui::VisualTestContext,
+                      delta: gpui::Point<gpui::Pixels>,
+                      modifiers: gpui::Modifiers| {
+            let position = point(origin0.x + px(300.0), origin0.y + px(300.0));
+            cx.simulate_mouse_move(position, None, modifiers);
+            cx.simulate_event(gpui::ScrollEvent {
+                position,
+                delta: gpui::ScrollDelta::Pixels(delta),
+                modifiers,
+                touch_phase: gpui::TouchPhase::Moved,
+                source: gpui::ScrollSource::default(),
+            });
+            cx.run_until_parked();
+        };
+        let shift = gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        scroll(cx, point(px(0.0), px(-40.0)), shift);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 40.0, "shift wheel scrolls horizontally");
+            assert_eq!(shell.scroll_y, 0.0, "shift wheel scrolls no vertical");
+            let origin = shell.page_origin(0).expect("canvas painted");
+            assert_eq!(origin.x, origin0.x - px(40.0), "origin follows scroll_x");
+            assert!(
+                shell
+                    .press_page_point(point(origin.x + px(20.0), origin.y + px(20.0)))
+                    .is_some(),
+                "hit-test follows scroll_x"
+            );
+        });
+        // Trackpad horizontal delta, plain modifiers.
+        scroll(cx, point(px(-25.0), px(0.0)), gpui::Modifiers::default());
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 65.0, "delta.x scrolls horizontally");
+            assert_eq!(shell.scroll_y, 0.0);
+        });
+        // Ctrl+Shift acts nowhere.
+        scroll(
+            cx,
+            point(px(0.0), px(-40.0)),
+            gpui::Modifiers {
+                shift: true,
+                control: true,
+                ..Default::default()
+            },
+        );
+        view.read_with(cx, |shell, _| assert_eq!(shell.scroll_x, 65.0));
+        // Overscroll clamps at the widest page edge.
+        scroll(cx, point(px(0.0), px(-100000.0)), shift);
+        let max = view.read_with(cx, |shell, _| {
+            let widest = shell.doc.borrow().page_size(0).0 * 5.0;
+            assert_eq!(
+                shell.scroll_x,
+                (widest + 32.0 - shell.viewport.get().0).max(0.0),
+                "scroll_x clamps at right edge"
+            );
+            shell.scroll_x
+        });
+        assert!(max > 65.0, "zoomed page wider than canvas: {max}");
+        scroll(cx, point(px(0.0), px(100000.0)), shift);
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.scroll_x, 0.0, "scroll_x clamps at left edge")
         });
     }
 
