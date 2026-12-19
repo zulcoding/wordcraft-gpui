@@ -2992,7 +2992,14 @@ fn demo_fixture(
 /// creation before the guard owns it, so a leftover
 /// file from a reused PID/temp dir is never truncated
 /// or deleted — the caller retries the next name.
+/// Batch 214: the BMP lives in its own exclusively
+/// created private directory and is written through
+/// the original reserved handle, never reopened by
+/// pathname — another process swapping names in the
+/// shared temp dir cannot redirect the write or the
+/// cleanup onto a file this call does not own.
 struct FixtureImage {
+    dir: PathBuf,
     path: PathBuf,
 }
 
@@ -3013,6 +3020,7 @@ impl AsRef<Path> for FixtureImage {
 impl Drop for FixtureImage {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_dir(&self.dir);
     }
 }
 
@@ -3047,11 +3055,14 @@ fn fixture_image() -> Option<FixtureImage> {
     // retry the next name.
     for _ in 0..128 {
         let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "wc-batch18-fixture-{}-{unique}.bmp",
+        let dir = std::env::temp_dir().join(format!(
+            "wc-batch18-fixture-{}-{unique}",
             std::process::id()
         ));
-        match write_fixture_image(path, |path| std::fs::write(path, &bmp)) {
+        match write_fixture_image(dir, |file| {
+            use std::io::Write as _;
+            file.write_all(&bmp)
+        }) {
             Ok(guard) => return Some(guard),
             Err(FixtureImageError::Exists) => continue,
             Err(FixtureImageError::Failed) => return None,
@@ -3081,23 +3092,42 @@ enum FixtureImageError {
 /// already exists it belongs to someone else (a
 /// leftover from a reused PID), so it is neither
 /// truncated nor deleted and `write` never runs.
+/// Batch 214: `dir` is created exclusively (and made
+/// private on Unix) before anything is written, the
+/// BMP inside it is reserved with `create_new`, and
+/// `write` receives that original handle — the file
+/// is never reopened by pathname, so a name swap in
+/// the shared temp dir cannot redirect the write.
+/// The guard owns both file and directory; every
+/// error exit drops it and removes both.
 fn write_fixture_image(
-    path: PathBuf,
-    write: impl FnOnce(&Path) -> std::io::Result<()>,
+    dir: PathBuf,
+    write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> Result<FixtureImage, FixtureImageError> {
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&path)
-    {
-        Ok(_reserved) => {}
+    match std::fs::create_dir(&dir) {
+        Ok(()) => {}
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
             return Err(FixtureImageError::Exists);
         }
         Err(_) => return Err(FixtureImageError::Failed),
     }
-    let guard = FixtureImage { path };
-    write(&guard.path).map_err(|_| FixtureImageError::Failed)?;
+    let guard = FixtureImage {
+        path: dir.join("fixture.bmp"),
+        dir,
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&guard.dir, std::fs::Permissions::from_mode(0o700))
+            .map_err(|_| FixtureImageError::Failed)?;
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&guard.path)
+        .map_err(|_| FixtureImageError::Failed)?;
+    write(&mut file).map_err(|_| FixtureImageError::Failed)?;
+    drop(file);
     Ok(guard)
 }
 
@@ -37190,12 +37220,37 @@ mod tests {
         );
         let first_path = first.path.clone();
         let second_path = second.path.clone();
+        let first_dir = first.dir.clone();
+        let second_dir = second.dir.clone();
+        assert_ne!(first_dir, second_dir, "each call owns its own directory");
+        assert_eq!(
+            first_path.parent(),
+            Some(first_dir.as_path()),
+            "BMP lives inside the owned directory"
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&first_dir)
+                .expect("fixture dir metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "fixture directory is private");
+        }
         assert!(first_path.exists(), "first stands while guard lives");
         drop(first);
         assert!(!first_path.exists(), "dropping the guard deletes its BMP");
+        assert!(
+            !first_dir.exists(),
+            "dropping the guard deletes its directory"
+        );
         assert!(second_path.exists(), "the other guard's file is untouched");
         drop(second);
         assert!(!second_path.exists(), "second guard deletes its BMP too");
+        assert!(
+            !second_dir.exists(),
+            "second guard deletes its directory too"
+        );
     }
 
     /// Batch 212 (Dot #229 P3): a write that creates
@@ -37204,11 +37259,11 @@ mod tests {
     /// write starts, so the error exit deletes it.
     #[test]
     fn fixture_image_write_error_cleans_up_partial_file() {
-        let path =
-            std::env::temp_dir().join(format!("wc-batch212-partial-{}.bmp", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        let result = write_fixture_image(path.clone(), |path| {
-            std::fs::write(path, b"BM partial")?;
+        let dir = std::env::temp_dir().join(format!("wc-batch212-partial-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let result = write_fixture_image(dir.clone(), |file| {
+            use std::io::Write as _;
+            file.write_all(b"BM partial")?;
             Err(std::io::Error::other("simulated disk full"))
         });
         assert_eq!(
@@ -37216,9 +37271,12 @@ mod tests {
             Some(FixtureImageError::Failed),
             "failed write yields no guard"
         );
-        assert!(!path.exists(), "partial BMP deleted on write error");
-        // Error before creating anything is equally clean.
-        let result = write_fixture_image(path.clone(), |_| {
+        assert!(
+            !dir.exists(),
+            "partial BMP and its directory deleted on write error"
+        );
+        // Error before writing anything is equally clean.
+        let result = write_fixture_image(dir.clone(), |_| {
             Err(std::io::Error::other("simulated open failure"))
         });
         assert_eq!(
@@ -37226,7 +37284,7 @@ mod tests {
             Some(FixtureImageError::Failed),
             "open failure yields no guard"
         );
-        assert!(!path.exists(), "nothing created, nothing left");
+        assert!(!dir.exists(), "nothing created, nothing left");
     }
 
     /// Batch 213 (Dot #230 P3): a pre-existing file at
@@ -37234,25 +37292,31 @@ mod tests {
     /// is not this call's to truncate or delete.
     /// Exclusive reservation reports `Exists`, the write
     /// never runs, and the sentinel stands byte-exact.
+    /// Batch 214: the reservation is the private
+    /// directory itself, so a pre-existing directory
+    /// with a sentinel inside is equally untouched.
     #[test]
     fn fixture_image_preexisting_file_preserved() {
-        let path =
-            std::env::temp_dir().join(format!("wc-batch213-sentinel-{}.bmp", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        std::fs::write(&path, b"sentinel leftover").expect("seed sentinel");
-        let result =
-            write_fixture_image(path.clone(), |path| std::fs::write(path, b"BM overwritten"));
+        let dir = std::env::temp_dir().join(format!("wc-batch213-sentinel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).expect("seed sentinel dir");
+        let sentinel = dir.join("fixture.bmp");
+        std::fs::write(&sentinel, b"sentinel leftover").expect("seed sentinel");
+        let result = write_fixture_image(dir.clone(), |file| {
+            use std::io::Write as _;
+            file.write_all(b"BM overwritten")
+        });
         assert_eq!(
             result.err(),
             Some(FixtureImageError::Exists),
             "taken name reports Exists, no guard"
         );
         assert_eq!(
-            std::fs::read(&path).expect("sentinel readable"),
+            std::fs::read(&sentinel).expect("sentinel readable"),
             b"sentinel leftover",
             "pre-existing file neither truncated nor deleted"
         );
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Batch 18 through real GPUI dispatch: Suggestions
