@@ -52915,7 +52915,7 @@ mod tests {
                 "{name}: collapsed chords act nowhere"
             );
             // A real selection still cuts exactly, and
-            // its held repeat preserves the cut text.
+            // its held repeat preserves the clipboard.
             cx.simulate_keystrokes("ctrl-a");
             cx.run_until_parked();
             assert_eq!(
@@ -52935,6 +52935,14 @@ mod tests {
                 Some("studio"),
                 "{name}: cut fills the clipboard"
             );
+            // Batch 236: seed a sentinel distinct from
+            // the cut text before the held repeat. The
+            // field now stands empty and collapsed, so
+            // a held Ctrl+X that rewrote the stale cut
+            // text over another app's clipboard would
+            // pass an assert against "studio" itself;
+            // the sentinel must survive instead.
+            cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
             held(cx, "ctrl-x");
             assert_eq!(
                 state(cx),
@@ -52943,8 +52951,8 @@ mod tests {
             );
             assert_eq!(
                 clipboard(cx).as_deref(),
-                Some("studio"),
-                "{name}: held Ctrl+X keeps the cut text"
+                Some("EXTERNAL"),
+                "{name}: held Ctrl+X keeps the clipboard"
             );
             // Panel-specific positive-cut state (find:
             // results/current/highlights cleared). Run
