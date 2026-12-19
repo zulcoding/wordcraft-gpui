@@ -47667,6 +47667,32 @@ mod tests {
         cx.simulate_click(row.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_eq!(state(cx), before, "re-picking standing size acts nowhere");
+        // Batch 186 (Dot PR #203 P3): a real
+        // font-menu pick from the pan reveals.
+        // The leg above only proved the standing
+        // pick keeps position; a menu route that
+        // suppressed reveal for every pick would
+        // pass it.
+        pan_away(cx);
+        let target = if size == 18.0 { 20.0 } else { 18.0 };
+        let target_selector: &'static str =
+            Box::leak(format!("font-size-{}", font_size_label(target)).into_boxed_str());
+        let font_size = cx
+            .debug_bounds("toolbar-FontSize")
+            .expect("FontSize painted");
+        cx.simulate_click(font_size.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let row = cx
+            .debug_bounds(target_selector)
+            .expect("target size painted");
+        cx.simulate_click(row.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(
+            view.update(cx, |shell, _| shell.doc.borrow_mut().font_state().size),
+            Some(target),
+            "font menu pick lands exactly"
+        );
+        assert_revealed(cx, "real font menu pick");
         // Distributed reports as Justify on the
         // toolbar but is not Justify (Dot PR
         // #203 P2): Ctrl+J really changes it, so

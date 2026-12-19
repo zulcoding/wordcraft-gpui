@@ -958,12 +958,52 @@ fn font_size_textbox_complex_script_change_reported() {
         focus: Pos::body(0, wordcraft_engine::doc::para::OBJ.len_utf8()),
     };
     assert_eq!(v.font_state().size, Some(12.0), "box size reported");
+    // Batch 186 (Dot PR #203 P3): pin the exact
+    // before/after complex-script size and that
+    // the body formatting is untouched, not just
+    // the changed flag.
+    use wordcraft_engine::doc::Path;
+    let box_sizes = |v: &DocumentView| {
+        let para = v
+            .session
+            .doc
+            .para(StoryRef::Part(textbox), &Path::top(0))
+            .expect("box paragraph");
+        para.runs
+            .iter()
+            .map(|run| (run.len, run.props.size, run.props.size_cs))
+            .collect::<Vec<_>>()
+    };
+    let body_before = match &*v.session.doc.body[0] {
+        Block::Para(para) => para.clone(),
+        _ => panic!("body paragraph"),
+    };
+    assert_eq!(
+        box_sizes(&v),
+        [(8, Some(12.0), Some(20.0))],
+        "setup: box size 12, complex-script 20"
+    );
     assert!(
         v.set_font_size(12.0).unwrap(),
         "complex-script size change is real"
     );
+    assert_eq!(
+        box_sizes(&v),
+        [(8, Some(12.0), Some(12.0))],
+        "picking 12 writes complex-script 12 exactly"
+    );
+    let body_after = match &*v.session.doc.body[0] {
+        Block::Para(para) => para.clone(),
+        _ => panic!("body paragraph"),
+    };
+    assert_eq!(body_after, body_before, "body formatting unchanged");
     assert!(
         !v.set_font_size(12.0).unwrap(),
         "re-picking standing size is a no-op"
+    );
+    assert_eq!(
+        box_sizes(&v),
+        [(8, Some(12.0), Some(12.0))],
+        "no-op re-pick leaves both sizes standing"
     );
 }
