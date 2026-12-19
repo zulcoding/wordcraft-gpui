@@ -43695,17 +43695,21 @@ mod tests {
         // Find bar open: grey clicks keep the bar
         // and its saved selection exact.
         view.update(cx, |shell, cx| {
+            // Real bridge status: render re-syncs the
+            // bar from the bridge, so a seeded count
+            // the bridge does not hold would not stand.
+            let status = shell
+                .doc
+                .borrow_mut()
+                .find("studio", true)
+                .expect("find studio");
             shell.find_bar = Some(FindBar {
                 replace_mode: false,
                 query: TextField::new("studio".into()),
                 replacement: TextField::new("atelier".into()),
                 field: FindField::Query,
                 match_case: true,
-                status: FindStatus {
-                    count: 2,
-                    current: Some(1),
-                    total: 2,
-                },
+                status,
                 saved: shell.doc.borrow().save_selection(),
                 message: None,
             });
@@ -43713,8 +43717,9 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
-        let saved = view.read_with(cx, |shell, _| {
-            shell.find_bar.as_ref().expect("bar open").saved.clone()
+        let (saved, status) = view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("bar open");
+            (bar.saved.clone(), bar.status)
         });
         let selected_before = view.read_with(cx, |shell, _| shell.doc.borrow().selected_text());
         let (grey, _, _) = points(cx);
@@ -43740,7 +43745,15 @@ mod tests {
                         bar.status.total,
                         &bar.saved,
                     ),
-                    ("studio", "atelier", true, 2, Some(1), 2, &saved),
+                    (
+                        "studio",
+                        "atelier",
+                        true,
+                        status.count,
+                        status.current,
+                        status.total,
+                        &saved,
+                    ),
                     "grey click leaves the find bar exact"
                 );
                 assert_eq!(shell.status, "sentinel");
