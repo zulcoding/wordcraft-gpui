@@ -12,7 +12,9 @@ limits, no daily-driver claim.
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
   or autoscroll yet; releasing such a button after a
-  modifier-only key still restores that focus, batch 145),
+  modifier-only key still restores that focus, batch 145;
+  a plain drag released over the toolbar after a
+  modifier-only key ends cleanly, batch 146),
   keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo

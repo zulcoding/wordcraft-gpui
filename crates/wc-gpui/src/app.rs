@@ -43477,6 +43477,96 @@ mod tests {
         );
     }
 
+    /// Batch 146: Dot PR #163 P3. The window-level
+    /// mouse-up listener (batch 145) must also end
+    /// a plain left drag released outside the
+    /// canvas: hover suppression after a
+    /// modifier-only key while held must not leak
+    /// the gesture, and moving back over the canvas
+    /// with the button reported held must not
+    /// resurrect it. A mutant dispatching only
+    /// non-left releases, masked on-canvas by the
+    /// canvas-local Left handler, fails here.
+    #[gpui::test]
+    fn gpui_dispatch_left_drag_release_over_toolbar(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        let drag = point(press.x + px(120.0), press.y);
+        cx.simulate_mouse_down(press, MouseButton::Left, gpui::Modifiers::default());
+        cx.simulate_mouse_move(drag, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.run_until_parked();
+        let (selected, revision) = view.read_with(cx, |shell, _| {
+            assert!(shell.selecting, "plain drag armed");
+            assert!(shell.doc.borrow().drag_active(), "drag gesture active");
+            (
+                shell.doc.borrow().selected_text(),
+                shell.doc.borrow().content_revision(),
+            )
+        });
+        assert!(!selected.is_empty(), "plain drag selects: {selected:?}");
+        // Modifier-only input while held: keyboard
+        // modality suppresses hover, which is what
+        // used to swallow the release.
+        cx.simulate_modifiers_change(gpui::Modifiers {
+            shift: true,
+            ..Default::default()
+        });
+        cx.simulate_modifiers_change(gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.selecting, "modifier-only keeps drag armed");
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                selected,
+                "modifier-only keeps selection exact"
+            );
+        });
+        // Release over the toolbar, outside canvas.
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        cx.simulate_mouse_up(bold.center(), MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.selecting, "toolbar release clears selecting");
+            assert!(
+                !shell.doc.borrow().drag_active(),
+                "toolbar release clears drag gesture"
+            );
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                selected,
+                "toolbar release keeps selection exact"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "toolbar release edits nothing"
+            );
+        });
+        // No resurrection: moving back over the
+        // canvas with Left reported held extends
+        // nothing.
+        cx.simulate_mouse_move(
+            point(drag.x + px(120.0), drag.y),
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.selecting, "no drag resurrection");
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                selected,
+                "resurrected move extends nothing"
+            );
+        });
+    }
+
     /// Batch 142: pointer modifiers matched by
     /// button alone. A Ctrl/Alt/Cmd canvas click
     /// stole focus, closed every panel (losing
