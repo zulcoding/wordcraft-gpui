@@ -15,9 +15,11 @@ limits, no daily-driver claim.
   and caret reveal (navigation, Find Next,
   zoom step/fit by keyboard or toolbar, and
   editing — typing, Enter, Backspace/Delete,
-  cut/paste, undo/redo by keyboard or toolbar)
+  cut/paste, undo/redo by keyboard or toolbar —
+  and formatting: B/I/U, alignment, style,
+  list, indent, font by keyboard or toolbar)
   follows the pan so the target reappears,
-  batches 159-164;
+  batches 159-165;
   modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
