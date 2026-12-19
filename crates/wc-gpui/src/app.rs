@@ -16814,11 +16814,19 @@ impl Shell {
         // moves nothing; revealing the unrelated
         // caret from a panned viewport jumped
         // pages, the Dot PR #185 P2 shape.
+        // Batch 227: a match already selected
+        // whole (the prefilled selection itself)
+        // moves nothing either, so reveal only
+        // when the selection actually changed,
+        // like the field/F7 wraps (198/216).
+        let before = self.doc.borrow().selection_key();
         let mut reveal = false;
         if !bar.query.text.is_empty() {
-            match self.doc.borrow_mut().find(&bar.query.text, match_case) {
+            let result = self.doc.borrow_mut().find(&bar.query.text, match_case);
+            match result {
                 Ok(status) => {
-                    reveal = status.current.is_some();
+                    reveal =
+                        status.current.is_some() && self.doc.borrow().selection_key() != before;
                     bar.status = status;
                 }
                 Err(e) => bar.message = Some(e),
@@ -16903,10 +16911,14 @@ impl Shell {
         let match_case = bar.match_case;
         // Batch 176: a query with no match keeps
         // the reading position (see open_find_bar).
+        // Batch 227: so does a query whose match
+        // already stands selected whole.
+        let before = self.doc.borrow().selection_key();
         let mut reveal = false;
-        match self.doc.borrow_mut().find(&query, match_case) {
+        let result = self.doc.borrow_mut().find(&query, match_case);
+        match result {
             Ok(status) => {
-                reveal = status.current.is_some();
+                reveal = status.current.is_some() && self.doc.borrow().selection_key() != before;
                 if let Some(bar) = &mut self.find_bar {
                     bar.status = status;
                 }
@@ -16923,6 +16935,7 @@ impl Shell {
     }
 
     fn find_step(&mut self, next: bool) {
+        let before = self.doc.borrow().selection_key();
         let result = if next {
             self.doc.borrow_mut().find_next()
         } else {
@@ -16930,11 +16943,17 @@ impl Shell {
         };
         // Batch 176: stepping with no match keeps
         // the reading position (see open_find_bar).
+        // Batch 227: stepping that wraps onto the
+        // one match already selected moves
+        // nothing and keeps it too, like the
+        // field/F7 wraps (batches 198/216); a
+        // step landing on another match reveals.
         let mut reveal = false;
         if let Some(bar) = &mut self.find_bar {
             match result {
                 Ok(status) => {
-                    reveal = status.current.is_some();
+                    reveal =
+                        status.current.is_some() && self.doc.borrow().selection_key() != before;
                     bar.status = status;
                     bar.message = None;
                 }
@@ -50053,6 +50072,136 @@ mod tests {
             "restored caret reveals x={x} w={w}"
         );
         assert!((0.0..=h).contains(&y), "restored caret reveals y={y} h={h}");
+    }
+
+    /// Batch 227: Find Next/Previous wrapping
+    /// onto the one match already selected
+    /// moves nothing, yet revealed it from a
+    /// panned viewport (the batch 198/216
+    /// wrap shape). A step landing on another
+    /// match is a changed selection and
+    /// still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_find_step_wrap_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new(
+                DocumentView::from_document(
+                    wordcraft_engine::doc::Document::from_text(
+                        "The quik brown fox jumps over the lazy dog.",
+                    ),
+                    "batch227".into(),
+                ),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+        });
+        cx.run_until_parked();
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().content_revision(),
+                    shell
+                        .find_bar
+                        .as_ref()
+                        .map(|bar| (bar.status.count, bar.status.current)),
+                )
+            })
+        };
+        // Sole match selected, then pan away:
+        // Enter and Shift+Enter wrap onto it.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("q u i k");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "quik",
+            "sole match selected"
+        );
+        assert_eq!(state(cx).4, Some((1, Some(0))), "one match, current");
+        pan(cx);
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+            "match off-screen before Enter x={x} y={y} w={w} h={h}"
+        );
+        let before = state(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "Find Next wrap acts nowhere");
+        cx.simulate_keystrokes("shift-enter");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "Find Previous wrap acts nowhere");
+        // Positive control: a query with several
+        // matches steps to another one and
+        // reveals it.
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("o");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "o",
+            "first o selected"
+        );
+        assert!(
+            state(cx).4.is_some_and(|(count, _)| count > 1),
+            "several o matches: {:?}",
+            state(cx).4
+        );
+        pan(cx);
+        let stepped_from = state(cx).2;
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_ne!(state(cx).2, stepped_from, "step lands on another match");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "o",
+            "next o selected"
+        );
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "landed match reveals x={x} w={w}"
+        );
+        assert!((0.0..=h).contains(&y), "landed match reveals y={y} h={h}");
     }
 
     /// Batch 217: re-clicking Header while the
