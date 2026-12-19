@@ -9036,6 +9036,12 @@ impl Shell {
     /// close panels, and say how to get back. Typing
     /// then edits the story like body text; clicks
     /// reposition inside it (bridge hit story).
+    /// Batch 217: re-clicking the story already being
+    /// edited lands the caret where it already stands;
+    /// revealing it stole a panned reading position
+    /// for a click that navigated nowhere (the batch
+    /// 216 F7-wrap shape). Reveal only when the
+    /// selection actually changed.
     fn edit_header_footer_click(
         &mut self,
         kind: HeaderFooterKind,
@@ -9052,6 +9058,7 @@ impl Shell {
         self.comments_panel = None;
         self.changes_panel = None;
         self.links_panel = None;
+        let before = self.doc.borrow().selection_key();
         let result = self.doc.borrow_mut().edit_header_footer(kind);
         match result {
             Ok(()) => {
@@ -9059,7 +9066,9 @@ impl Shell {
                     "Editing {} — type to edit, Close H/F or Esc returns to the body",
                     kind.label()
                 );
-                self.scroll_to_caret();
+                if self.doc.borrow().selection_key() != before {
+                    self.scroll_to_caret();
+                }
             }
             Err(e) => self.status = e,
         }
@@ -49601,6 +49610,102 @@ mod tests {
             "landed F7 reveals x={x} w={w}"
         );
         assert!((0.0..=h).contains(&y), "landed F7 reveals y={y} h={h}");
+    }
+
+    /// Batch 217: re-clicking Header while the
+    /// header is already being edited lands the
+    /// caret where it already stands; the shell
+    /// revealed it from a panned viewport.
+    /// Switching to the footer is a changed
+    /// selection and still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_header_reclick_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        click(cx, "toolbar-Header");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().header_footer_kind()),
+            Some(HeaderFooterKind::Header),
+            "header editing stands"
+        );
+        pan(cx);
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+            "caret off-screen before re-click x={x} y={y} w={w} h={h}"
+        );
+        let before = view.read_with(cx, |shell, _| {
+            (
+                shell.scroll_x,
+                shell.scroll_y,
+                shell.doc.borrow().selection_key(),
+                shell.doc.borrow().content_revision(),
+            )
+        });
+        click(cx, "toolbar-Header");
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().content_revision(),
+                )
+            }),
+            before,
+            "re-clicking the standing header acts nowhere"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().header_footer_kind()),
+            Some(HeaderFooterKind::Header),
+            "still editing the header exact"
+        );
+        // Positive control: switching to the footer
+        // from the pan is a changed selection that
+        // reveals.
+        click(cx, "toolbar-Footer");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().header_footer_kind()),
+            Some(HeaderFooterKind::Footer),
+            "footer switch lands exact"
+        );
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "landed footer reveals x={x} w={w}"
+        );
+        assert!((0.0..=h).contains(&y), "landed footer reveals y={y} h={h}");
     }
 
     /// Batch 207: re-inserting the standing
