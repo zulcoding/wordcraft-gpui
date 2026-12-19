@@ -287,9 +287,10 @@ limits, no daily-driver claim.
   changes) is open with the document focused,
   instead of opening the links panel over the
   draft, moving the selection, or raising
-  suggestions (batch 152); with no panel open,
-  or inside the focused links panel, they
-  still act.
+  suggestions (batch 152); with no panel open
+  they still act, and inside the focused links
+  panel only its own existing mode shortcuts
+  (Shift+F7, Alt+Shift+X) still act.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
