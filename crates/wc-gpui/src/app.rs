@@ -43347,13 +43347,23 @@ mod tests {
         // keystroke — the pending capture record
         // survives every pure modifier, and the
         // release still restores the exact
-        // pre-press document focus. An
+        // pre-press comments focus. An
         // unconditional clear in the capture-phase
         // handler would drop the record here.
-        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "comments refocused for modifier-only pin"
+        );
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
         let before_modifier = state(cx);
         cx.simulate_mouse_down(
-            bold.center(),
+            press,
             MouseButton::Right,
             gpui::Modifiers::default(),
         );
@@ -43407,7 +43417,7 @@ mod tests {
             view.read_with(cx, |shell, _| {
                 assert_eq!(
                     shell.press_focus_restore,
-                    vec![(MouseButton::Right, Some(doc_focus.clone()), true)],
+                    vec![(MouseButton::Right, Some(comments_focus.clone()), true)],
                     "modifier-only {key} keeps the pending capture"
                 );
             });
@@ -43417,17 +43427,13 @@ mod tests {
                 "modifier-only {key} acts nowhere"
             );
         }
-        cx.simulate_mouse_up(
-            bold.center(),
-            MouseButton::Right,
-            gpui::Modifiers::default(),
-        );
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         cx.run_until_parked();
         assert_eq!(state(cx), before_modifier, "right release toggles nothing");
         assert!(
-            cx.update(|window, _| doc_focus.is_focused(window)),
-            "right release after modifier-only keys restores document focus, focused={:?}",
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "right release after modifier-only keys restores comments focus, focused={:?}",
             cx.update(|window, cx| window.focused(cx))
         );
         // Unfocused stays unfocused across a
