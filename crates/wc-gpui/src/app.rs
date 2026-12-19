@@ -17308,6 +17308,7 @@ impl Shell {
                     if let Ok(text) = self.doc.borrow_mut().cut_plain() {
                         cx.write_to_clipboard(ClipboardItem::new_string(text));
                     }
+                    self.scroll_to_caret();
                     self.caret_on.set(true);
                     cx.notify();
                     return;
@@ -17323,6 +17324,7 @@ impl Shell {
                     if let Err(e) = result {
                         self.status = e;
                     }
+                    self.scroll_to_caret();
                     self.caret_on.set(true);
                     cx.notify();
                     return;
@@ -17493,16 +17495,19 @@ impl Shell {
                 }
                 "z" if extend && !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().redo();
+                    self.scroll_to_caret();
                     cx.notify();
                     return;
                 }
                 "z" if !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().undo();
+                    self.scroll_to_caret();
                     cx.notify();
                     return;
                 }
                 "y" if !extend && !ks.modifiers.alt => {
                     let _ = self.doc.borrow_mut().redo();
+                    self.scroll_to_caret();
                     cx.notify();
                     return;
                 }
@@ -17526,20 +17531,31 @@ impl Shell {
             return;
         }
         match ks.key.as_str() {
+            // Batch 163: editing reveals the caret
+            // like navigation / Find Next / zoom
+            // (batches 159-162). Scrolling or
+            // panning away and then typing left
+            // the edit off-canvas, typing
+            // apparently dead. Reveal adjusts
+            // only when the caret is outside, so
+            // an edit in view never scrolls.
             "backspace" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 let _ = self.doc.borrow_mut().backspace();
+                self.scroll_to_caret();
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "delete" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 let _ = self.doc.borrow_mut().delete_forward();
+                self.scroll_to_caret();
                 self.caret_on.set(true);
                 cx.notify();
                 return;
             }
             "enter" if !extend && !cmd_mod && !ks.modifiers.alt => {
                 let _ = self.doc.borrow_mut().new_paragraph();
+                self.scroll_to_caret();
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -17648,6 +17664,7 @@ impl Shell {
             if let Err(e) = insert_plain_text(&mut self.doc.borrow_mut(), None, &text) {
                 self.status = e;
             }
+            self.scroll_to_caret();
             self.caret_on.set(true);
             cx.notify();
             return;
@@ -31259,11 +31276,13 @@ LinksMode::AutoCorrect => {
                     })))
                     .child(toggle("Undo", false, can_undo).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         if undo_redo_click(&mut s.doc.borrow_mut(), false) {
+                            s.scroll_to_caret();
                             cx.notify();
                         }
                     })))
                     .child(toggle("Redo", false, can_redo).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
                         if undo_redo_click(&mut s.doc.borrow_mut(), true) {
+                            s.scroll_to_caret();
                             cx.notify();
                         }
                     })))
@@ -45258,6 +45277,95 @@ mod tests {
             (0.0..=viewport_h).contains(&y),
             "Fit width button reveal y={y} h={viewport_h}"
         );
+
+        // Batch 163: editing reveals the caret
+        // too. Hide the doc-end caret below the
+        // viewport (setup above), then each
+        // edit route must bring it back:
+        // typing, Backspace, Enter, paste,
+        // undo, redo. Without reveal the edit
+        // lands off-canvas, typing apparently
+        // dead. Focus returns to the document
+        // first (the Fit width click took it).
+        let assert_edit_reveal = |cx: &mut gpui::VisualTestContext, what: &str| {
+            let (_, y) = caret_y(cx);
+            assert!(
+                (0.0..=viewport_h).contains(&y),
+                "{what} reveal y={y} h={viewport_h}"
+            );
+        };
+        hide_caret_y(cx);
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "typing");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "backspace");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "enter");
+        hide_caret_y(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string("q".into()));
+        cx.simulate_keystrokes("ctrl-v");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "paste");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "undo");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-shift-z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "redo ctrl-shift-z");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "undo again");
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "redo ctrl-y");
+        // Delete at doc end is a no-op edit;
+        // reveal still follows, like
+        // navigation.
+        hide_caret_y(cx);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "delete");
+        // Cut: select the last word (navigation
+        // reveals), hide by scroll only, then
+        // Ctrl+X must reveal again.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-shift-left");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 2.0;
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (page, y) = caret_y(cx);
+        assert!(page > 0 && y > viewport_h, "cut caret hidden y={y}");
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "cut");
+        // Toolbar Undo/Redo share the route.
+        hide_caret_y(cx);
+        let undo = cx.debug_bounds("toolbar-Undo").expect("Undo painted");
+        cx.simulate_click(undo.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "toolbar undo");
+        hide_caret_y(cx);
+        let redo = cx.debug_bounds("toolbar-Redo").expect("Redo painted");
+        cx.simulate_click(redo.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "toolbar redo");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level

@@ -13,9 +13,11 @@ limits, no daily-driver claim.
   when zoomed past fit, clamped at both page
   edges, batch 159 (batch 154 acted nowhere),
   and caret reveal (navigation, Find Next,
-  and zoom step/fit by keyboard or toolbar)
+  zoom step/fit by keyboard or toolbar, and
+  editing — typing, Enter, Backspace/Delete,
+  cut/paste, undo/redo by keyboard or toolbar)
   follows the pan so the target reappears,
-  batches 159-162;
+  batches 159-163;
   modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
