@@ -8118,7 +8118,14 @@ impl Shell {
     /// F7 (Word): select the next spelling/grammar issue
     /// and open the suggestions panel over it; when the
     /// check completes, say so and keep the panel closed.
+    /// Batch 216: with a single issue standing, F7 wraps
+    /// back to that same issue and the selection does
+    /// not move — revealing it stole a panned reading
+    /// position for a key that navigated nowhere (the
+    /// batch 198 field-wrap shape). Reveal only when
+    /// the selection actually changed.
     fn next_issue(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.doc.borrow().selection_key();
         let result = self.doc.borrow_mut().next_proofing_issue();
         match result {
             Ok(Some(issue)) => {
@@ -8133,7 +8140,9 @@ impl Shell {
                 self.comments_panel = None;
                 self.changes_panel = None;
                 self.links_panel = None;
-                self.scroll_to_caret();
+                if self.doc.borrow().selection_key() != before {
+                    self.scroll_to_caret();
+                }
                 self.status = suggestions_heading(Some(&issue));
             }
             Ok(None) => {
@@ -49470,6 +49479,128 @@ mod tests {
             (0.0..=h).contains(&y),
             "landed Mark All reveals y={y} h={h}"
         );
+    }
+
+    /// Batch 216: F7 with a single proofing
+    /// issue standing wraps back to that same
+    /// issue; the selection does not move, yet
+    /// the shell revealed it from a panned
+    /// viewport. A wrap that lands on a
+    /// changed selection still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_f7_single_issue_wrap_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new(
+                DocumentView::from_document(
+                    wordcraft_engine::doc::Document::from_text(
+                        "The quik brown fox jumps over the lazy dog.",
+                    ),
+                    "batch216".into(),
+                ),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("f7");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "quik",
+            "F7 selects the only issue"
+        );
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        pan(cx);
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+            "caret off-screen before wrap x={x} y={y} w={w} h={h}"
+        );
+        let before = view.read_with(cx, |shell, _| {
+            (
+                shell.scroll_x,
+                shell.scroll_y,
+                shell.doc.borrow().selection_key(),
+                shell.doc.borrow().content_revision(),
+            )
+        });
+        cx.simulate_keystrokes("f7");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().content_revision(),
+                )
+            }),
+            before,
+            "F7 wrap to the same issue acts nowhere"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "quik",
+            "wrap keeps the issue selected exact"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.suggestions_menu),
+            "wrap keeps the suggestions panel open"
+        );
+        // Positive control: park the caret at the
+        // start, pan away, and F7 landing on the
+        // issue is a changed selection that reveals.
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+        });
+        cx.run_until_parked();
+        pan(cx);
+        cx.simulate_keystrokes("f7");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "quik",
+            "F7 from the start lands on the issue"
+        );
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "landed F7 reveals x={x} w={w}"
+        );
+        assert!((0.0..=h).contains(&y), "landed F7 reveals y={y} h={h}");
     }
 
     /// Batch 207: re-inserting the standing
