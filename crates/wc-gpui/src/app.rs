@@ -7523,6 +7523,22 @@ impl Shell {
         ))
     }
 
+    /// Press-path page hit (batch 151): the point must
+    /// lie on the paper itself. `page_point` never
+    /// checks X and tolerates half the inter-page gap
+    /// in Y, so a press in the grey beside a page (or
+    /// in the gap between pages) used to count as a
+    /// page click and discard panel drafts exactly
+    /// like the below-page grey click of batch 147.
+    /// Drag and the character-index probe keep the
+    /// tolerant mapping so dragging past an edge
+    /// still clamps to the nearest text.
+    fn press_page_point(&self, pos: Point<Pixels>) -> Option<(usize, f32, f32)> {
+        let (page, x, y) = self.page_point(pos)?;
+        let (pw, ph) = self.doc.borrow().page_size(page);
+        ((0.0..=pw).contains(&x) && (0.0..=ph).contains(&y)).then_some((page, x, y))
+    }
+
     // --- Font dropdowns/palette (batch 12) ---
 
     /// Open/close a font menu from its toolbar button.
@@ -15956,15 +15972,15 @@ impl Shell {
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
         // or table panel. A click in the grey canvas area
-        // (no page hit, batch 147) dismisses menus only:
-        // it places no caret, so it must not discard a
-        // panel draft (comments/links/picture/page setup)
-        // the way a page click does.
+        // around the page (no paper hit, batch 147/151)
+        // dismisses menus only: it places no caret, so it
+        // must not discard a panel draft (comments/links/
+        // picture/page setup) the way a page click does.
         self.font_menu = None;
         self.table_menu = false;
         self.proofing_menu = false;
         self.suggestions_menu = false;
-        if let Some((page, x, y)) = self.page_point(ev.position) {
+        if let Some((page, x, y)) = self.press_page_point(ev.position) {
             self.picture_panel = None;
             self.page_setup_panel = None;
             self.comments_panel = None;
@@ -44088,6 +44104,157 @@ mod tests {
                 "page click dismisses changes"
             );
         });
+    }
+
+    /// Batch 151: batch 147 only pinned grey below
+    /// the page. The press mapping never checked X
+    /// and tolerated half the inter-page gap in Y,
+    /// so a plain/Shift click in the grey beside
+    /// the page — or in the gap between pages —
+    /// still counted as a page click and discarded
+    /// the comments draft. Presses now require the
+    /// paper rect; dragging past the edge still
+    /// clamps and extends (legacy drag mapping).
+    #[gpui::test]
+    fn gpui_dispatch_grey_side_and_gap_keep_panel_draft(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 0.25;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(
+                origin.x + px((r.x + 30.0) * 0.25),
+                origin.y + px((r.y + r.h / 2.0) * 0.25),
+            )
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (grey_points, page_press, drag_edge) = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (page_w, page_h) = shell.doc.borrow().page_size(0);
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let row_y = origin.y + px((r.y + r.h / 2.0) * 0.25);
+            let grey_points = [
+                point(origin.x - px(60.0), row_y),
+                point(origin.x + px(page_w * 0.25 + 60.0), row_y),
+                // Centre of the 24px gap below page 0:
+                // legacy mapping tolerates it, paper
+                // rect does not.
+                point(
+                    origin.x + px(40.0),
+                    origin.y + px(page_h * 0.25 + PAGE_GAP / 2.0),
+                ),
+            ];
+            for grey in grey_points {
+                assert!(
+                    shell.page_point(grey).is_some(),
+                    "legacy mapping claims the grey point"
+                );
+                assert!(
+                    shell.press_page_point(grey).is_none(),
+                    "grey point hits no paper"
+                );
+            }
+            let page_press = point(
+                origin.x + px((r.x + 30.0) * 0.25),
+                origin.y + px((r.y + r.h / 2.0) * 0.25),
+            );
+            assert!(
+                shell.press_page_point(page_press).is_some(),
+                "page press hits paper"
+            );
+            (grey_points, page_press, grey_points[1])
+        });
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.selecting,
+                )
+            })
+        };
+        let before = doc_state(cx);
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        for grey in grey_points {
+            for modifiers in [
+                gpui::Modifiers::default(),
+                gpui::Modifiers {
+                    shift: true,
+                    ..Default::default()
+                },
+            ] {
+                cx.simulate_click(grey, modifiers);
+                cx.run_until_parked();
+                view.read_with(cx, |shell, _| {
+                    let panel = shell
+                        .comments_panel
+                        .as_ref()
+                        .expect("grey click keeps the comments panel open");
+                    assert_eq!(
+                        (
+                            panel.field.text.as_str(),
+                            panel.field.cursor,
+                            panel.field.anchor,
+                            panel.field.edit_generation
+                        ),
+                        ("alpha beta", 5, Some(0), 0),
+                        "grey click leaves the draft exact"
+                    );
+                    assert_eq!(shell.status, "sentinel", "grey click acts on nothing");
+                });
+                assert_eq!(doc_state(cx), before, "grey click moves no caret");
+                assert!(
+                    cx.update(|window, _| doc_focus.is_focused(window)),
+                    "grey click focuses the document"
+                );
+            }
+        }
+        // Dragging from the page past the right edge
+        // still extends the selection (legacy drag
+        // mapping), and the page press itself still
+        // dismisses the panel.
+        cx.simulate_mouse_down(page_press, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.comments_panel.is_none(),
+                "page press still dismisses the panel"
+            );
+        });
+        cx.simulate_mouse_move(
+            drag_edge,
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        let dragged = doc_state(cx);
+        assert!(dragged.3, "drag past the edge stays armed");
+        assert_ne!(
+            dragged.1, before.1,
+            "drag past the edge extends the selection"
+        );
+        cx.simulate_mouse_up(drag_edge, MouseButton::Left, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(!doc_state(cx).3, "release ends the drag");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
