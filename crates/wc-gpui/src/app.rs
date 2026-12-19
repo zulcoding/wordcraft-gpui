@@ -40132,6 +40132,25 @@ mod tests {
             "fresh Ctrl+C keeps clipboard"
         );
 
+        // Batch 234: the legs above cannot tell a
+        // refused collapsed copy from one that
+        // rewrites the engine's stale clipboard
+        // text ("alpha") over the system clipboard
+        // — the value asserted equals the stale
+        // value. Seed a sentinel distinct from
+        // anything the engine last copied, as
+        // another app would leave it, and require
+        // collapsed Ctrl+C to leave it standing.
+        cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
+        cx.simulate_keystrokes("ctrl-c");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "collapsed Ctrl+C changes nothing");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("EXTERNAL"),
+            "collapsed Ctrl+C must not rewrite stale clipboard text"
+        );
+
         // Fresh cut removes beta and fills the clipboard.
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().set_paragraph_selection_bytes(6, 10);
@@ -40162,6 +40181,20 @@ mod tests {
             clipboard(cx).as_deref(),
             Some("beta"),
             "fresh Ctrl+X keeps clipboard"
+        );
+
+        // Batch 234, cut twin: "beta" above is the
+        // engine's own last cut text, so a stale
+        // rewrite would pass. A distinct external
+        // sentinel must survive collapsed Ctrl+X.
+        cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "collapsed Ctrl+X changes nothing");
+        assert_eq!(
+            clipboard(cx).as_deref(),
+            Some("EXTERNAL"),
+            "collapsed Ctrl+X must not rewrite stale clipboard text"
         );
 
         // Undo restores text + the exact cut range;
