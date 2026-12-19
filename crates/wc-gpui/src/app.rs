@@ -43493,7 +43493,7 @@ mod tests {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
         cx.run_until_parked();
         view.update(cx, |shell, cx| {
-            shell.zoom = 0.5;
+            shell.zoom = 0.25;
             cx.notify();
         });
         cx.run_until_parked();
@@ -43517,9 +43517,10 @@ mod tests {
         });
         cx.run_until_parked();
         let (grey, page_press) = view.read_with(cx, |shell, _| {
-            let origin = shell.page_origin(0).expect("canvas painted");
-            let (_, page_h) = shell.doc.borrow().page_size(0);
-            let grey = point(origin.x + px(40.0), origin.y + px(page_h * 0.5 + 60.0));
+            let last = shell.doc.borrow().page_count() - 1;
+            let origin = shell.page_origin(last).expect("canvas painted");
+            let (_, page_h) = shell.doc.borrow().page_size(last);
+            let grey = point(origin.x + px(40.0), origin.y + px(page_h * 0.25 + 60.0));
             assert!(shell.page_point(grey).is_none(), "grey point hits no page");
             let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
             (
