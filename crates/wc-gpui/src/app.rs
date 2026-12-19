@@ -2693,8 +2693,9 @@ fn undo_redo_click(doc: &mut DocumentView, redo: bool) -> bool {
     if !(if redo { doc.can_redo() } else { doc.can_undo() }) {
         return false;
     }
-    let _ = if redo { doc.redo() } else { doc.undo() };
-    true
+    // Batch 179: report the act's own outcome, so
+    // a refused undo/redo reveals nothing either.
+    if redo { doc.redo() } else { doc.undo() }.is_ok()
 }
 
 /// Boolean env flag for the screenshot harness: only a
@@ -8425,13 +8426,17 @@ impl Shell {
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
                 "z" | "y" if ks.key == "z" || !extend => {
+                    // Batch 179: reveal only when the
+                    // undo/redo actually landed. An
+                    // empty history is an Ok no-op in
+                    // the bridge, so gating on is_ok
+                    // alone stole the panned reading
+                    // position for a key that edited
+                    // and moved nothing.
                     let redo = ks.key == "y" || extend;
-                    let _ = if redo {
-                        self.doc.borrow_mut().redo()
-                    } else {
-                        self.doc.borrow_mut().undo()
-                    };
-                    self.scroll_to_caret();
+                    if undo_redo_click(&mut self.doc.borrow_mut(), redo) {
+                        self.scroll_to_caret();
+                    }
                 }
                 "a" if !extend => {
                     if let Some(panel) = &mut self.page_setup_panel {
@@ -8590,13 +8595,17 @@ impl Shell {
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
                 "z" | "y" if ks.key == "z" || !extend => {
+                    // Batch 179: reveal only when the
+                    // undo/redo actually landed. An
+                    // empty history is an Ok no-op in
+                    // the bridge, so gating on is_ok
+                    // alone stole the panned reading
+                    // position for a key that edited
+                    // and moved nothing.
                     let redo = ks.key == "y" || extend;
-                    let _ = if redo {
-                        self.doc.borrow_mut().redo()
-                    } else {
-                        self.doc.borrow_mut().undo()
-                    };
-                    self.scroll_to_caret();
+                    if undo_redo_click(&mut self.doc.borrow_mut(), redo) {
+                        self.scroll_to_caret();
+                    }
                 }
                 "a" if !extend => {
                     if let Some(panel) = &mut self.picture_panel {
@@ -9181,13 +9190,17 @@ impl Shell {
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
                 "z" | "y" if ks.key == "z" || !extend => {
+                    // Batch 179: reveal only when the
+                    // undo/redo actually landed. An
+                    // empty history is an Ok no-op in
+                    // the bridge, so gating on is_ok
+                    // alone stole the panned reading
+                    // position for a key that edited
+                    // and moved nothing.
                     let redo = ks.key == "y" || extend;
-                    let _ = if redo {
-                        self.doc.borrow_mut().redo()
-                    } else {
-                        self.doc.borrow_mut().undo()
-                    };
-                    self.scroll_to_caret();
+                    if undo_redo_click(&mut self.doc.borrow_mut(), redo) {
+                        self.scroll_to_caret();
+                    }
                 }
                 "a" if !extend => {
                     if let Some(panel) = &mut self.comments_panel {
@@ -9559,13 +9572,17 @@ impl Shell {
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
                 "z" | "y" if ks.key == "z" || !extend => {
+                    // Batch 179: reveal only when the
+                    // undo/redo actually landed. An
+                    // empty history is an Ok no-op in
+                    // the bridge, so gating on is_ok
+                    // alone stole the panned reading
+                    // position for a key that edited
+                    // and moved nothing.
                     let redo = ks.key == "y" || extend;
-                    let _ = if redo {
-                        self.doc.borrow_mut().redo()
-                    } else {
-                        self.doc.borrow_mut().undo()
-                    };
-                    self.scroll_to_caret();
+                    if undo_redo_click(&mut self.doc.borrow_mut(), redo) {
+                        self.scroll_to_caret();
+                    }
                 }
                 _ => {}
             }
@@ -15510,13 +15527,17 @@ impl Shell {
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
                 "z" | "y" if ks.key == "z" || !extend => {
+                    // Batch 179: reveal only when the
+                    // undo/redo actually landed. An
+                    // empty history is an Ok no-op in
+                    // the bridge, so gating on is_ok
+                    // alone stole the panned reading
+                    // position for a key that edited
+                    // and moved nothing.
                     let redo = ks.key == "y" || extend;
-                    let _ = if redo {
-                        self.doc.borrow_mut().redo()
-                    } else {
-                        self.doc.borrow_mut().undo()
-                    };
-                    self.scroll_to_caret();
+                    if undo_redo_click(&mut self.doc.borrow_mut(), redo) {
+                        self.scroll_to_caret();
+                    }
                 }
                 "a" if !extend => {
                     if let Some(panel) = &mut self.links_panel
@@ -16606,19 +16627,20 @@ impl Shell {
                 // undo/redo by design, not field
                 // undo; it can stale the pin.
                 "z" | "y" if ks.key == "z" || !extend => {
+                    // Batch 179: see the panel handlers
+                    // — empty-history undo/redo keeps
+                    // the reading position.
                     let redo = ks.key == "y" || extend;
-                    let _ = if redo {
-                        self.doc.borrow_mut().redo()
-                    } else {
-                        self.doc.borrow_mut().undo()
-                    };
+                    let edited = undo_redo_click(&mut self.doc.borrow_mut(), redo);
                     if let Ok(status) = self.doc.borrow_mut().find_refresh()
                         && let Some(bar) = &mut self.find_bar
                     {
                         bar.status = status;
                         bar.message = None;
                     }
-                    self.scroll_to_caret();
+                    if edited {
+                        self.scroll_to_caret();
+                    }
                     cx.notify();
                     return;
                 }
@@ -17702,7 +17724,7 @@ impl Shell {
                     return;
                 }
                 "z" if extend && !ks.modifiers.alt => {
-                    let edited = self.doc.borrow_mut().redo().is_ok();
+                    let edited = undo_redo_click(&mut self.doc.borrow_mut(), true);
                     if edited {
                         self.scroll_to_caret();
                     }
@@ -17710,7 +17732,7 @@ impl Shell {
                     return;
                 }
                 "z" if !ks.modifiers.alt => {
-                    let edited = self.doc.borrow_mut().undo().is_ok();
+                    let edited = undo_redo_click(&mut self.doc.borrow_mut(), false);
                     if edited {
                         self.scroll_to_caret();
                     }
@@ -17718,7 +17740,7 @@ impl Shell {
                     return;
                 }
                 "y" if !extend && !ks.modifiers.alt => {
-                    let edited = self.doc.borrow_mut().redo().is_ok();
+                    let edited = undo_redo_click(&mut self.doc.borrow_mut(), true);
                     if edited {
                         self.scroll_to_caret();
                     }
@@ -47100,6 +47122,70 @@ mod tests {
         );
         let (_, y) = caret_y(cx);
         assert!((0.0..=h).contains(&y), "refresh-failure reveal y={y} h={h}");
+        // Batch 179: panel/find undo-redo reveals
+        // only when it lands. Empty-history redo is
+        // an Ok no-op in the bridge, and every
+        // panel handler revealed unconditionally,
+        // stealing the panned reading position for
+        // a key that edited nothing. Redo stands
+        // empty after the landed replace above.
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.doc.borrow().can_redo(), "redo empty before leg");
+            assert!(shell.doc.borrow().can_undo(), "undo armed before leg");
+        });
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let standing = pan_away(cx);
+        assert_hidden(cx, "before empty redo in find bar");
+        click(cx, "find-query");
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "empty redo keeps reading position"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "empty redo books no revision"
+            );
+            assert!(!shell.doc.borrow().can_redo(), "redo still empty");
+        });
+        assert_hidden(cx, "after empty redo in find bar");
+        // Positive controls: a real undo from the
+        // find bar arms redo and reveals; the redo
+        // spends it and reveals again.
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow().can_redo(), "find-bar undo arms redo");
+        });
+        let (w, h) = view.read_with(cx, |shell, _| shell.viewport.get());
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "find-bar undo reveal x={x} w={w}"
+        );
+        let (_, y) = caret_y(cx);
+        assert!((0.0..=h).contains(&y), "find-bar undo reveal y={y} h={h}");
+        pan_away(cx);
+        assert_hidden(cx, "before find-bar redo");
+        click(cx, "find-query");
+        cx.simulate_keystrokes("ctrl-y");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.doc.borrow().can_redo(), "find-bar redo spent");
+            assert!(shell.doc.borrow().can_undo(), "find-bar redo keeps undo");
+        });
+        let (w, h) = view.read_with(cx, |shell, _| shell.viewport.get());
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "find-bar redo reveal x={x} w={w}"
+        );
+        let (_, y) = caret_y(cx);
+        assert!((0.0..=h).contains(&y), "find-bar redo reveal y={y} h={h}");
         // Protected refusal control: the same click
         // on a read-only document edits nothing and
         // keeps the panned reading position exact.
