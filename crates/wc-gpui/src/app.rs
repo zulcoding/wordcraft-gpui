@@ -52974,11 +52974,18 @@ mod tests {
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         };
+        // Batch 238 (Dot PR #255 P3): the snapshot
+        // carries `dirty` beside the revision. A held
+        // cut/copy retry that only marked the document
+        // dirty without bumping the revision would pass
+        // a revision-only snapshot and still trigger a
+        // save prompt on close.
         let doc_extra = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
                 format!(
                     "{:?}",
-                    (shell.doc.borrow().content_revision(), shell.status.clone())
+                    (doc.content_revision(), doc.dirty(), shell.status.clone())
                 )
             })
         };
@@ -53024,6 +53031,10 @@ mod tests {
                         bar.message.clone(),
                         doc.paragraph_selection_bytes(),
                         doc.content_revision(),
+                        // Batch 238 (Dot PR #255 P3):
+                        // dirty beside revision, as in
+                        // `doc_extra` above.
+                        doc.dirty(),
                         shell.status.clone(),
                     )
                 )
