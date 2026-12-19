@@ -2988,6 +2988,10 @@ fn demo_fixture(
 /// fallible write, so a write that creates the file
 /// then errors (disk full) drops the guard and deletes
 /// the partial BMP instead of leaving it ownerless.
+/// Batch 213: the path is reserved with exclusive
+/// creation before the guard owns it, so a leftover
+/// file from a reused PID/temp dir is never truncated
+/// or deleted — the caller retries the next name.
 struct FixtureImage {
     path: PathBuf,
 }
@@ -3036,12 +3040,35 @@ fn fixture_image() -> Option<FixtureImage> {
         }
         bmp.resize(bmp.len() + (row - w * 3), 0);
     }
-    let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let path = std::env::temp_dir().join(format!(
-        "wc-batch18-fixture-{}-{unique}.bmp",
-        std::process::id()
-    ));
-    write_fixture_image(path, |path| std::fs::write(path, bmp))
+    // Batch 213: a name can collide with a leftover
+    // from a previous process whose PID was reused
+    // (the counter restarts at 0). Exclusive creation
+    // reports that instead of truncating the leftover;
+    // retry the next name.
+    for _ in 0..128 {
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "wc-batch18-fixture-{}-{unique}.bmp",
+            std::process::id()
+        ));
+        match write_fixture_image(path, |path| std::fs::write(path, &bmp)) {
+            Ok(guard) => return Some(guard),
+            Err(FixtureImageError::Exists) => continue,
+            Err(FixtureImageError::Failed) => return None,
+        }
+    }
+    None
+}
+
+/// Batch 213: why a fixture image was not created.
+/// `Exists` means the name was already taken by a file
+/// this call does not own — untouched, retry another
+/// name. `Failed` means this call reserved the file
+/// and the write then errored — already cleaned up.
+#[derive(Debug, PartialEq, Eq)]
+enum FixtureImageError {
+    Exists,
+    Failed,
 }
 
 /// Batch 212: ownership first, write second. The guard
@@ -3049,13 +3076,29 @@ fn fixture_image() -> Option<FixtureImage> {
 /// success, error before creating the file, or error
 /// after a partial write — either hands the caller the
 /// owning guard or deletes whatever was created.
+/// Batch 213: ownership is proven first by reserving
+/// the path with exclusive creation. If the file
+/// already exists it belongs to someone else (a
+/// leftover from a reused PID), so it is neither
+/// truncated nor deleted and `write` never runs.
 fn write_fixture_image(
     path: PathBuf,
     write: impl FnOnce(&Path) -> std::io::Result<()>,
-) -> Option<FixtureImage> {
+) -> Result<FixtureImage, FixtureImageError> {
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+    {
+        Ok(_reserved) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            return Err(FixtureImageError::Exists);
+        }
+        Err(_) => return Err(FixtureImageError::Failed),
+    }
     let guard = FixtureImage { path };
-    write(&guard.path).ok()?;
-    Some(guard)
+    write(&guard.path).map_err(|_| FixtureImageError::Failed)?;
+    Ok(guard)
 }
 
 /// Apply the scripted screenshot state to the fixture
@@ -37168,14 +37211,48 @@ mod tests {
             std::fs::write(path, b"BM partial")?;
             Err(std::io::Error::other("simulated disk full"))
         });
-        assert!(result.is_none(), "failed write yields no guard");
+        assert_eq!(
+            result.err(),
+            Some(FixtureImageError::Failed),
+            "failed write yields no guard"
+        );
         assert!(!path.exists(), "partial BMP deleted on write error");
         // Error before creating anything is equally clean.
         let result = write_fixture_image(path.clone(), |_| {
             Err(std::io::Error::other("simulated open failure"))
         });
-        assert!(result.is_none(), "open failure yields no guard");
+        assert_eq!(
+            result.err(),
+            Some(FixtureImageError::Failed),
+            "open failure yields no guard"
+        );
         assert!(!path.exists(), "nothing created, nothing left");
+    }
+
+    /// Batch 213 (Dot #230 P3): a pre-existing file at
+    /// the fixture path — a leftover from a reused PID —
+    /// is not this call's to truncate or delete.
+    /// Exclusive reservation reports `Exists`, the write
+    /// never runs, and the sentinel stands byte-exact.
+    #[test]
+    fn fixture_image_preexisting_file_preserved() {
+        let path =
+            std::env::temp_dir().join(format!("wc-batch213-sentinel-{}.bmp", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::write(&path, b"sentinel leftover").expect("seed sentinel");
+        let result =
+            write_fixture_image(path.clone(), |path| std::fs::write(path, b"BM overwritten"));
+        assert_eq!(
+            result.err(),
+            Some(FixtureImageError::Exists),
+            "taken name reports Exists, no guard"
+        );
+        assert_eq!(
+            std::fs::read(&path).expect("sentinel readable"),
+            b"sentinel leftover",
+            "pre-existing file neither truncated nor deleted"
+        );
+        let _ = std::fs::remove_file(&path);
     }
 
     /// Batch 18 through real GPUI dispatch: Suggestions
