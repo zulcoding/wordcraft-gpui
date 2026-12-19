@@ -53583,6 +53583,291 @@ mod tests {
         );
     }
 
+    /// Batch 242: batch 241 restored the
+    /// clean-document premise for the find leg
+    /// only. The other four panels in
+    /// `gpui_dispatch_panel_collapsed_cut_eats_nothing`
+    /// still run on a dirty baseline (the
+    /// redo-arming undo, and for picture the image
+    /// insert), so a collapsed/held chord in
+    /// comments, links, page setup, or picture
+    /// that only marked the document dirty —
+    /// no revision bump, no undo step — would
+    /// pass true-equals-true there and still
+    /// trigger a save prompt. This clean pass
+    /// runs those four panels on a document
+    /// asserted clean first (picture: insert,
+    /// then an explicit save to a temp .docx so
+    /// clean is earned, not assumed), with dirty
+    /// false as a value and revision, undo mark,
+    /// redo availability, and status exact
+    /// through collapsed, held, and real
+    /// cut/copy chords. The armed-redo proof
+    /// above is untouched. Test-only.
+    #[gpui::test]
+    fn gpui_dispatch_panels_clean_cut_stays_clean(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let held = |cx: &mut gpui::VisualTestContext, chord: &'static str| {
+            let keystroke = gpui::Keystroke::parse(chord).unwrap();
+            cx.update(|window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke,
+                        is_held: true,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            });
+            cx.run_until_parked();
+        };
+        let clipboard = |cx: &mut gpui::VisualTestContext| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text().map(|t| t.to_string()))
+        };
+        let seed = |field: &mut TextField| {
+            field.text = "studio".into();
+            field.cursor = 3;
+            field.anchor = None;
+            field.edit_generation = 0;
+        };
+        let tuple = |field: &TextField| {
+            (
+                field.text.clone(),
+                field.cursor,
+                field.anchor,
+                field.edit_generation,
+            )
+        };
+        type FieldTuple = (String, usize, Option<usize>, u64);
+        // The document channel that must not move.
+        // Dirty false is asserted as a value at
+        // each leg's baseline, not merely exact.
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    doc.content_revision(),
+                    doc.dirty(),
+                    doc.undo_mark(),
+                    doc.can_redo(),
+                    shell.status.clone(),
+                )
+            })
+        };
+        let exercise =
+            |cx: &mut gpui::VisualTestContext,
+             name: &str,
+             state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple| {
+                let clean = doc_state(cx);
+                assert!(!clean.1, "{name} clean: document starts clean");
+                assert!(!clean.3, "{name} clean: no redo armed at start");
+                assert_eq!(
+                    state(cx),
+                    ("studio".to_string(), 3, None, 0),
+                    "{name} clean: seeded collapsed mid-field caret"
+                );
+                cx.write_to_clipboard(ClipboardItem::new_string("SENTINEL".into()));
+                for chord in ["ctrl-x", "ctrl-c"] {
+                    cx.simulate_keystrokes(chord);
+                    cx.run_until_parked();
+                    assert_eq!(
+                        state(cx),
+                        ("studio".to_string(), 3, None, 0),
+                        "{name} clean: fresh {chord} collapsed"
+                    );
+                    assert_eq!(
+                        clipboard(cx).as_deref(),
+                        Some("SENTINEL"),
+                        "{name} clean: fresh {chord} keeps clipboard"
+                    );
+                    assert_eq!(
+                        doc_state(cx),
+                        clean,
+                        "{name} clean: fresh {chord} keeps document clean exact"
+                    );
+                    held(cx, chord);
+                    assert_eq!(
+                        state(cx),
+                        ("studio".to_string(), 3, None, 0),
+                        "{name} clean: held {chord} collapsed"
+                    );
+                    assert_eq!(
+                        clipboard(cx).as_deref(),
+                        Some("SENTINEL"),
+                        "{name} clean: held {chord} keeps clipboard"
+                    );
+                    assert_eq!(
+                        doc_state(cx),
+                        clean,
+                        "{name} clean: held {chord} keeps document clean exact"
+                    );
+                }
+                // A real selection still cuts exactly;
+                // cutting a panel field is not a
+                // document edit.
+                cx.simulate_keystrokes("ctrl-a");
+                cx.run_until_parked();
+                assert_eq!(
+                    state(cx),
+                    ("studio".to_string(), 6, Some(0), 0),
+                    "{name} clean: Ctrl+A selects the field exact"
+                );
+                cx.simulate_keystrokes("ctrl-x");
+                cx.run_until_parked();
+                assert_eq!(
+                    state(cx),
+                    (String::new(), 0, None, 1),
+                    "{name} clean: fresh Ctrl+X cuts the selection exact"
+                );
+                assert_eq!(
+                    clipboard(cx).as_deref(),
+                    Some("studio"),
+                    "{name} clean: cut fills the clipboard"
+                );
+                assert_eq!(
+                    doc_state(cx),
+                    clean,
+                    "{name} clean: real cut keeps document clean exact"
+                );
+                // Held repeat on the empty collapsed
+                // field: sentinel proves no stale-text
+                // rewrite, doc tuple proves no dirty.
+                cx.write_to_clipboard(ClipboardItem::new_string("EXTERNAL".into()));
+                held(cx, "ctrl-x");
+                assert_eq!(
+                    state(cx),
+                    (String::new(), 0, None, 1),
+                    "{name} clean: held Ctrl+X repeat cuts nothing more"
+                );
+                assert_eq!(
+                    clipboard(cx).as_deref(),
+                    Some("EXTERNAL"),
+                    "{name} clean: held Ctrl+X keeps the clipboard"
+                );
+                assert_eq!(
+                    doc_state(cx),
+                    clean,
+                    "{name} clean: held Ctrl+X keeps document clean exact"
+                );
+                cx.simulate_keystrokes("escape");
+                cx.run_until_parked();
+                let after = doc_state(cx);
+                assert_eq!(
+                    (after.0, after.1, after.2, after.3),
+                    (clean.0, false, clean.2, clean.3),
+                    "{name} clean: closing keeps document clean exact"
+                );
+            };
+
+        // Comments panel field.
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.comments_panel.as_mut().unwrap().field);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let comments_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.comments_panel.as_ref().unwrap().field)
+            })
+        };
+        exercise(cx, "comments", &comments_state);
+
+        // Links panel (Ctrl+K) text field.
+        cx.simulate_keystrokes("ctrl-k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.links_panel.as_mut().unwrap();
+            panel.field = LinksField::Text;
+            seed(&mut panel.text);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let links_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.links_panel.as_ref().unwrap().text)
+            })
+        };
+        exercise(cx, "links", &links_state);
+
+        // Page-setup top-margin field.
+        click(cx, "toolbar-Page setup");
+        click(cx, "page-margin-top-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.page_setup_panel.as_mut().unwrap().top);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let page_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.page_setup_panel.as_ref().unwrap().top)
+            })
+        };
+        exercise(cx, "page setup", &page_state);
+
+        // Picture alt field. Inserting the image
+        // is a real edit, so earn the clean
+        // baseline with an explicit save to a
+        // temp .docx first; the save itself is
+        // asserted to land clean.
+        let image = fixture_image().expect("fixture bmp");
+        let save_path =
+            std::env::temp_dir().join(format!("wc-batch242-clean-{}.docx", std::process::id()));
+        let _ = std::fs::remove_file(&save_path);
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            let pin = ImagePickerPin::capture(&shell.doc.borrow());
+            shell.insert_image_path(&image, &pin);
+            assert!(
+                shell.doc.borrow().dirty(),
+                "picture clean: insert dirties before save"
+            );
+            shell
+                .doc
+                .borrow_mut()
+                .save_to(&save_path)
+                .expect("save temp docx");
+            assert!(
+                !shell.doc.borrow().dirty(),
+                "picture clean: explicit save lands clean"
+            );
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Picture");
+        click(cx, "picture-alt-field");
+        view.update(cx, |shell, cx| {
+            seed(&mut shell.picture_panel.as_mut().unwrap().alt);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let picture_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                tuple(&shell.picture_panel.as_ref().unwrap().alt)
+            })
+        };
+        exercise(cx, "picture", &picture_state);
+        let _ = std::fs::remove_file(&save_path);
+        let _ = std::fs::remove_file(save_path.with_extension("docx.bak"));
+    }
+
     /// Batch 21 notes/comments through real GPUI
     /// dispatch: insert a footnote from the toolbar,
     /// type it, Esc back to the body; then the comments
