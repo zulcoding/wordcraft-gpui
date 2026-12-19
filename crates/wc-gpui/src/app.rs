@@ -44240,7 +44240,11 @@ mod tests {
                 "page press still dismisses the panel"
             );
         });
-        cx.simulate_mouse_move(drag_edge, Some(MouseButton::Left), gpui::Modifiers::default());
+        cx.simulate_mouse_move(
+            drag_edge,
+            Some(MouseButton::Left),
+            gpui::Modifiers::default(),
+        );
         cx.run_until_parked();
         let dragged = doc_state(cx);
         assert!(dragged.3, "drag past the edge stays armed");
