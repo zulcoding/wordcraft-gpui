@@ -45200,6 +45200,64 @@ mod tests {
         });
         let x = caret_x(cx);
         assert!((40.0..=w - 80.0).contains(&x), "fit reveal x={x} w={w}");
+
+        // Batch 162 (Dot PR #179 P3): the fit leg
+        // above only proves horizontal clamp on a
+        // page that already fits — deleting the
+        // reveal from zoom_fit would still pass.
+        // Pin the vertical axis on the multi-page
+        // sample: caret at doc end (later page),
+        // scrolled to the top at fixed zoom, then
+        // Ctrl+0 and the Fit width button must
+        // each bring the caret into the viewport.
+        let caret_y = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (page, offsets[page] + r.y * zoom - shell.scroll_y)
+            })
+        };
+        let viewport_h = view.read_with(cx, |shell, _| shell.viewport.get().1);
+        let hide_caret_y = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+                shell.fit = false;
+                shell.zoom = 2.0;
+                shell.scroll_y = 0.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let (page, y) = caret_y(cx);
+            assert!(page > 0, "doc end on a later page: {page}");
+            assert!(
+                y > viewport_h,
+                "caret below viewport before fit: y={y} h={viewport_h}"
+            );
+        };
+        hide_caret_y(cx);
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-0");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| assert!(shell.fit, "ctrl-0 fits width"));
+        let (_, y) = caret_y(cx);
+        assert!(
+            (0.0..=viewport_h).contains(&y),
+            "ctrl-0 fit reveal y={y} h={viewport_h}"
+        );
+        hide_caret_y(cx);
+        let fit_button = cx
+            .debug_bounds("toolbar-Fit width")
+            .expect("Fit width button painted");
+        cx.simulate_click(fit_button.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| assert!(shell.fit, "button fits width"));
+        let (_, y) = caret_y(cx);
+        assert!(
+            (0.0..=viewport_h).contains(&y),
+            "Fit width button reveal y={y} h={viewport_h}"
+        );
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level

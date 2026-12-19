@@ -15,7 +15,7 @@ limits, no daily-driver claim.
   and caret reveal (navigation, Find Next,
   and zoom step/fit by keyboard or toolbar)
   follows the pan so the target reappears,
-  batches 159-161;
+  batches 159-162;
   modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
