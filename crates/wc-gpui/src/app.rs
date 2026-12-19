@@ -15955,17 +15955,21 @@ impl Shell {
             .retain(|(button, _, _)| *button != MouseButton::Left);
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
-        // or table panel.
+        // or table panel. A click in the grey canvas area
+        // (no page hit, batch 147) dismisses menus only:
+        // it places no caret, so it must not discard a
+        // panel draft (comments/links/picture/page setup)
+        // the way a page click does.
         self.font_menu = None;
         self.table_menu = false;
         self.proofing_menu = false;
         self.suggestions_menu = false;
-        self.picture_panel = None;
-        self.page_setup_panel = None;
-        self.comments_panel = None;
-        self.changes_panel = None;
-        self.links_panel = None;
         if let Some((page, x, y)) = self.page_point(ev.position) {
+            self.picture_panel = None;
+            self.page_setup_panel = None;
+            self.comments_panel = None;
+            self.changes_panel = None;
+            self.links_panel = None;
             self.caret_on.set(true);
             // GPUI click_count: 1 = caret, 2 = select word,
             // 3+ = select paragraph; shift extends (bridge).
@@ -43475,6 +43479,125 @@ mod tests {
             before_plain.1,
             "plain Bold click still toggles"
         );
+    }
+
+    /// Batch 147: a plain (or Shift) click in the
+    /// grey canvas area below the page hit no page,
+    /// placed no caret, yet closed every panel —
+    /// discarding a comments draft exactly like a
+    /// page click. Grey clicks now dismiss menus
+    /// only and keep panel drafts, selection, and
+    /// revision exact; a page click still dismisses.
+    #[gpui::test]
+    fn gpui_dispatch_grey_click_keeps_panel_draft(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 0.5;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("comments open");
+            panel.field.text = "alpha beta".into();
+            panel.field.cursor = 5;
+            panel.field.anchor = Some(0);
+            panel.field.edit_generation = 0;
+            shell.status = "sentinel".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (grey, page_press) = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, page_h) = shell.doc.borrow().page_size(0);
+            let grey = point(origin.x + px(40.0), origin.y + px(page_h * 0.5 + 60.0));
+            assert!(
+                shell.page_point(grey).is_none(),
+                "grey point hits no page"
+            );
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            (
+                grey,
+                point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0)),
+            )
+        });
+        let doc_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().paragraph_selection_bytes(),
+                    shell.doc.borrow().paragraph_text(),
+                    shell.selecting,
+                )
+            })
+        };
+        let before = doc_state(cx);
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        for modifiers in [
+            gpui::Modifiers::default(),
+            gpui::Modifiers {
+                shift: true,
+                ..Default::default()
+            },
+        ] {
+            cx.simulate_click(grey, modifiers);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .comments_panel
+                    .as_ref()
+                    .expect("grey click keeps the comments panel open");
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "grey click leaves the draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "grey click acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "grey click moves no caret");
+            assert!(
+                cx.update(|window, _| doc_focus.is_focused(window)),
+                "grey click focuses the document"
+            );
+        }
+        // Typing after the grey click still routes
+        // to the open panel (batch 135), not the page.
+        view.update(cx, |shell, cx| {
+            let panel = shell.comments_panel.as_mut().expect("panel open");
+            panel.field.anchor = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let panel = shell.comments_panel.as_ref().expect("panel still open");
+            assert_eq!(panel.field.text, "alphaz beta", "typing edits the draft");
+        });
+        assert_eq!(doc_state(cx), before, "typing edits no document");
+        // A page click still dismisses the panel.
+        cx.simulate_click(page_press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.comments_panel.is_none(),
+                "page click still dismisses the panel"
+            );
+        });
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
