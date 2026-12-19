@@ -13572,7 +13572,7 @@ impl Shell {
                 self.persist_preferences("exceptions")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Switch the AutoCorrect section shown
@@ -15240,7 +15240,7 @@ impl Shell {
             }
         });
         let removed = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if removed
             && let Some(panel) = &mut self.links_panel
             && panel.src_editing.as_deref() == Some(tag.as_str())
@@ -15267,7 +15267,7 @@ impl Shell {
             .borrow_mut()
             .insert_citation(tag, &pages)
             .map(|inserted| format!("Citation inserted: {inserted}"));
-        self.apply_links_keep(result, true, true, true);
+        self.apply_links(result, true, true, true);
     }
 
     /// Give the document a citation style (batch 26):
@@ -46637,6 +46637,151 @@ mod tests {
             );
         });
         assert_hidden(cx, "after standing theme apply");
+        // Dot PR #191 round 1: Cite inserts at
+        // the caret, so it reveals (not keep);
+        // source Remove and AutoCorrect
+        // exception Delete are inventory acts
+        // and keep. Pin all three panned.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let standing = pan_away(cx);
+        click(cx, "toolbar-Sources");
+        cx.simulate_keystrokes("Rivera, Alex");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("Shared Spaces");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("2021");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "source save keeps reading position"
+            );
+            assert!(
+                shell.status.contains("Source added (riv21)"),
+                "source save status: {}",
+                shell.status
+            );
+        });
+        assert_hidden(cx, "after source save");
+        click(cx, "sources-author-field");
+        cx.simulate_keystrokes("Chen, Li");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("Other Work");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("2022");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("sources-remove-1").is_some(),
+            "second source row rendered"
+        );
+        let standing = pan_away(cx);
+        click(cx, "sources-remove-1");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "source remove keeps reading position"
+            );
+            assert!(
+                shell.status.contains("removed") && !shell.status.contains("No source"),
+                "source remove status: {}",
+                shell.status
+            );
+        });
+        assert_hidden(cx, "after source remove");
+        assert!(
+            cx.debug_bounds("sources-cite-1").is_none(),
+            "removed source row gone"
+        );
+        click(cx, "sources-cite-0");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("Citation inserted: (rivera, 2021)"),
+                "cite status: {}",
+                shell.status
+            );
+            assert!(
+                shell
+                    .doc
+                    .borrow()
+                    .paragraph_text()
+                    .contains("(rivera, 2021)"),
+                "citation landed at caret: {}",
+                shell.doc.borrow().paragraph_text()
+            );
+        });
+        let w = view.read_with(cx, |shell, _| shell.viewport.get().0);
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "cite reveals caret x={x} w={w}"
+        );
+        let (_, y) = caret_y(cx);
+        assert!(y >= 0.0, "cite reveals caret y={y}");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-AutoCorrect");
+        click(cx, "autocorrect-section-exceptions");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().ac_exception = TextField::new("xyz.".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-exception-add-first");
+        let index = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.autocorrect_state.clone())
+                .expect("autocorrect captured")
+                .expect("autocorrect state stands")
+                .exceptions
+                .iter()
+                .position(|row| row.word == "xyz.")
+                .expect("added exception stands")
+        });
+        view.update(cx, |shell, cx| {
+            shell
+                .links_panel
+                .as_mut()
+                .unwrap()
+                .autocorrect_exceptions_page = index / AUTOCORRECT_PAGE_ROWS;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let standing = pan_away(cx);
+        click(
+            cx,
+            Box::leak(format!("autocorrect-exceptions-{index}-delete").into_boxed_str()),
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "exception delete keeps reading position"
+            );
+            assert!(
+                shell.status.starts_with("Deleted \u{201c}xyz.\u{201d}"),
+                "exception delete status: {}",
+                shell.status
+            );
+            let state = shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.autocorrect_state.clone())
+                .expect("autocorrect captured")
+                .expect("autocorrect state stands");
+            assert!(
+                !state.exceptions.iter().any(|row| row.word == "xyz."),
+                "deleted exception gone"
+            );
+        });
+        assert_hidden(cx, "after exception delete");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
