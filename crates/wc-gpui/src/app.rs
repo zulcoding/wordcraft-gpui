@@ -48658,6 +48658,15 @@ mod tests {
         click(cx, "toolbar-Fields");
         pan_away(cx);
         let before = state(cx);
+        // Seed a distinct status before each
+        // key (batch 224, Dot #241 P3): the
+        // refusal asserted after must be
+        // written by that key's own dispatch,
+        // not read back stale from the
+        // previous leg.
+        view.update(cx, |shell, _| {
+            shell.status = "seed before Alt+F1".into();
+        });
         cx.simulate_keystrokes("alt-f1");
         cx.run_until_parked();
         assert_eq!(state(cx), before, "Alt+F1 wrap acts nowhere");
@@ -48666,9 +48675,17 @@ mod tests {
             "Already at field: { AUTHOR }",
             "Alt+F1 wrap status honest"
         );
+        view.update(cx, |shell, _| {
+            shell.status = "seed before Alt+Shift+F1".into();
+        });
         cx.simulate_keystrokes("alt-shift-f1");
         cx.run_until_parked();
         assert_eq!(state(cx), before, "Alt+Shift+F1 wrap acts nowhere too");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Already at field: { AUTHOR }",
+            "Alt+Shift+F1 wrap status honest"
+        );
         // Positive control: a second field makes
         // the walk land elsewhere and reveal.
         // (Panel already closed by the keyboard
@@ -48789,6 +48806,15 @@ mod tests {
             })
         };
         let before = state(cx);
+        // Seed a distinct status before each
+        // key (batch 224, Dot #241 P3): the
+        // refusal asserted after must be
+        // written by that key's own dispatch,
+        // not read back stale from the
+        // previous leg.
+        view.update(cx, |shell, _| {
+            shell.status = "seed before Alt+F1".into();
+        });
         cx.simulate_keystrokes("alt-f1");
         cx.run_until_parked();
         assert_eq!(state(cx), before, "Alt+F1 with no fields acts nowhere");
@@ -48797,6 +48823,9 @@ mod tests {
             "the document has no fields",
             "Alt+F1 refusal status honest"
         );
+        view.update(cx, |shell, _| {
+            shell.status = "seed before Alt+Shift+F1".into();
+        });
         cx.simulate_keystrokes("alt-shift-f1");
         cx.run_until_parked();
         assert_eq!(
