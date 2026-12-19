@@ -7510,8 +7510,7 @@ impl Shell {
     /// stands.
     fn zoom_step(&mut self, up: bool) {
         let current = self.effective_zoom();
-        self.fit = false;
-        self.zoom = if up {
+        let next = if up {
             ZOOM_STEPS
                 .iter()
                 .find(|z| **z > current + 0.01)
@@ -7525,10 +7524,28 @@ impl Shell {
                 .copied()
                 .unwrap_or(0.5)
         };
+        // Batch 181: a step at the bound (Ctrl+=
+        // at 200%, Ctrl+- at 50%) changes no zoom,
+        // so it keeps the reading position like an
+        // empty-history undo (batches 179-180)
+        // instead of revealing an unrelated caret.
+        // Leaving fit mode is a real change and
+        // still reveals.
+        if !self.fit && (next - self.zoom).abs() < 0.001 {
+            return;
+        }
+        self.fit = false;
+        self.zoom = next;
         self.scroll_to_caret();
     }
 
     fn zoom_fit(&mut self) {
+        // Batch 181: Fit width while already
+        // fitted is likewise a no-op and keeps
+        // the reading position.
+        if self.fit {
+            return;
+        }
         self.fit = true;
         self.scroll_to_caret();
     }
@@ -47321,6 +47338,99 @@ mod tests {
                 (40.0..=w - 80.0).contains(&x),
                 "real undo reveal x={x} w={w}"
             );
+        });
+    }
+
+    /// Batch 181: a zoom step at the bound and
+    /// Fit width while already fitted change no
+    /// zoom, so they keep the reading position
+    /// like an empty-history undo (batches
+    /// 179-180) instead of revealing an
+    /// unrelated caret. A real step still
+    /// reveals (batch 161).
+    #[gpui::test]
+    fn gpui_dispatch_zoom_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        // Pan both axes to the clamped edge at
+        // the given zoom mode; the page-one caret
+        // must end up above the viewport, so an
+        // accidental reveal would move scroll_y.
+        let pan_away = |cx: &mut gpui::VisualTestContext, fit: bool, zoom: f32| {
+            view.update(cx, |shell, cx| {
+                shell.fit = fit;
+                shell.zoom = zoom;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                let y = offsets[page] + r.y * zoom - shell.scroll_y;
+                assert!(y < 0.0, "caret panned above viewport y={y}");
+                (shell.scroll_x, shell.scroll_y)
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.fit,
+                    shell.zoom,
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                )
+            })
+        };
+        // Ctrl+= at the 200% bound.
+        pan_away(cx, false, 2.0);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "zoom-in at bound acts nowhere");
+        // Toolbar + at the bound shares the route.
+        let plus = cx.debug_bounds("toolbar-+").expect("zoom plus painted");
+        cx.simulate_click(plus.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "toolbar + at bound acts nowhere");
+        // Ctrl+- at the 50% bound.
+        pan_away(cx, false, 0.5);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl--");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "zoom-out at bound acts nowhere");
+        // Ctrl+0 while already fitted.
+        pan_away(cx, true, 1.0);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-0");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "fit while fitted acts nowhere");
+        // Fit width button while already fitted.
+        let fit = cx
+            .debug_bounds("toolbar-Fit width")
+            .expect("fit width painted");
+        cx.simulate_click(fit.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "fit button while fitted acts nowhere");
+        // Positive control: a real step from a
+        // pan reveals the caret in the viewport.
+        pan_away(cx, false, 1.75);
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.zoom, 2.0, "real step reaches the bound");
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let zoom = shell.effective_zoom();
+            let (offsets, _, _) = shell.page_offsets(zoom);
+            let y = offsets[page] + r.y * zoom - shell.scroll_y;
+            let h = shell.viewport.get().1;
+            assert!((0.0..=h).contains(&y), "real step reveal y={y} h={h}");
         });
     }
 
