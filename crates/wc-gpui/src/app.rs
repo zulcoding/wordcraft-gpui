@@ -44379,7 +44379,11 @@ mod tests {
                         assert!(shell.find_bar.is_none(), "{key} opens no Find");
                         ($check)(shell, key);
                     });
-                    assert_eq!(doc_state(cx), before, "{key} moves no selection or document");
+                    assert_eq!(
+                        doc_state(cx),
+                        before,
+                        "{key} moves no selection or document"
+                    );
                     assert!(
                         cx.update(|window, _| doc_focus.is_focused(window)),
                         "{key} keeps the document focus"
@@ -44450,7 +44454,10 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            assert!(shell.comments_panel.is_none(), "Esc closes comments explicitly");
+            assert!(
+                shell.comments_panel.is_none(),
+                "Esc closes comments explicitly"
+            );
         });
 
         // --- Links panel, document focused. ---
@@ -44570,7 +44577,10 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            assert!(shell.changes_panel.is_none(), "Esc closes changes explicitly");
+            assert!(
+                shell.changes_panel.is_none(),
+                "Esc closes changes explicitly"
+            );
         });
 
         // --- Picture panel, document focused. ---
@@ -44638,7 +44648,10 @@ mod tests {
         cx.simulate_keystrokes("escape");
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            assert!(shell.picture_panel.is_none(), "Esc closes picture explicitly");
+            assert!(
+                shell.picture_panel.is_none(),
+                "Esc closes picture explicitly"
+            );
         });
 
         // Positive controls: with no panel open the
@@ -44650,7 +44663,11 @@ mod tests {
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
             let panel = shell.links_panel.as_ref().expect("Alt+Shift+X opens links");
-            assert_eq!(panel.mode, LinksMode::Index, "Alt+Shift+X opens the index mode");
+            assert_eq!(
+                panel.mode,
+                LinksMode::Index,
+                "Alt+Shift+X opens the index mode"
+            );
         });
         cx.simulate_keystrokes("alt-=");
         cx.run_until_parked();
