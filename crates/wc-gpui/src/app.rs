@@ -52979,13 +52979,28 @@ mod tests {
         // cut/copy retry that only marked the document
         // dirty without bumping the revision would pass
         // a revision-only snapshot and still trigger a
-        // save prompt on close.
+        // save prompt on close. Batch 239: it also
+        // carries the undo mark and redo availability.
+        // A retry that pushed (or popped) an undo step
+        // without touching revision or dirty — or
+        // silently cleared the redo stack — would
+        // otherwise pass, and Ctrl+Z afterwards would
+        // undo a step the user never took. The mark
+        // moves on any push/undo/redo even where
+        // `can_undo` already stood true (picture leg,
+        // whose insert precedes the baseline).
         let doc_extra = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
                 let doc = shell.doc.borrow();
                 format!(
                     "{:?}",
-                    (doc.content_revision(), doc.dirty(), shell.status.clone())
+                    (
+                        doc.content_revision(),
+                        doc.dirty(),
+                        doc.undo_mark(),
+                        doc.can_redo(),
+                        shell.status.clone(),
+                    )
                 )
             })
         };
@@ -53033,8 +53048,12 @@ mod tests {
                         doc.content_revision(),
                         // Batch 238 (Dot PR #255 P3):
                         // dirty beside revision, as in
-                        // `doc_extra` above.
+                        // `doc_extra` above. Batch 239:
+                        // undo mark + redo availability
+                        // likewise.
                         doc.dirty(),
+                        doc.undo_mark(),
+                        doc.can_redo(),
                         shell.status.clone(),
                     )
                 )

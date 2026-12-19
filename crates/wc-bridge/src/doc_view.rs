@@ -27400,6 +27400,13 @@ impl DocumentView {
         }
     }
 
+    /// The engine's undo-history position. Any step
+    /// pushed, undone, or redone moves it, even when
+    /// `can_undo` already stood true — the exact
+    /// oracle no-mutation snapshots need (batch 239).
+    pub fn undo_mark(&self) -> u64 {
+        self.session.undo_mark()
+    }
     pub fn can_undo(&self) -> bool {
         self.session.can_undo()
     }
