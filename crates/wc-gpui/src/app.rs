@@ -16198,6 +16198,19 @@ impl Shell {
         if y < self.scroll_y + 40.0 || y > self.scroll_y + viewport_h - 80.0 {
             self.scroll_y = (y - 120.0).max(0.0);
         }
+        // Batch 159 (Dot PR #177 P2): reveal must
+        // also un-hide a caret panned off either
+        // horizontal edge — Find Next / navigation
+        // to a left-margin target after panning
+        // right left typing apparently dead. Adjust
+        // X only when the caret is outside, landing
+        // it 120px from the left; render clamps.
+        let viewport_w = self.viewport.get().0;
+        let (pw, _) = self.doc.borrow().page_size(page);
+        let caret_x = self.page_x_offset(viewport_w, pw, zoom) + r.x * zoom;
+        if caret_x < 40.0 || caret_x > viewport_w - 80.0 {
+            self.scroll_x = (self.scroll_x + caret_x - 120.0).max(0.0);
+        }
     }
 
     /// Re-run the query after typing / match-case toggle.
@@ -17650,6 +17663,10 @@ impl Shell {
             if let Err(e) = self.doc.borrow_mut().nav(cmd, extend) {
                 self.status = e;
             }
+            // Batch 159 (Dot PR #177 P2): navigation
+            // reveals the caret on both axes — a
+            // panned-away target must reappear.
+            self.scroll_to_caret();
             cx.notify();
         }
     }
@@ -44963,11 +44980,13 @@ mod tests {
             assert_eq!(shell.scroll_y, 0.0, "shift wheel scrolls no vertical");
             let origin = shell.page_origin(0).expect("canvas painted");
             assert_eq!(origin.x, origin0.x - px(40.0), "origin follows scroll_x");
-            assert!(
-                shell
-                    .press_page_point(point(origin.x + px(20.0), origin.y + px(20.0)))
-                    .is_some(),
-                "hit-test follows scroll_x"
+            // Dot PR #177 P3: pin page + local coords
+            // exact (20px at zoom 5 = 4pt); a mapping
+            // ignoring scroll_x would report x=12pt.
+            assert_eq!(
+                shell.press_page_point(point(origin.x + px(20.0), origin.y + px(20.0))),
+                Some((0, 4.0, 4.0)),
+                "hit-test follows scroll_x exact"
             );
         });
         // Trackpad horizontal delta, plain modifiers.
@@ -45003,6 +45022,37 @@ mod tests {
         view.read_with(cx, |shell, _| {
             assert_eq!(shell.scroll_x, 0.0, "scroll_x clamps at left edge")
         });
+
+        // Dot PR #177 P2: reveal un-hides a caret
+        // panned off either edge. Pan far right,
+        // navigate Home (left-margin caret): X must
+        // follow. Then End, pan back left, End
+        // again: right-side caret must reappear.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let caret_x = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                shell.page_x_offset(shell.viewport.get().0, pw, 5.0) + r.x * 5.0
+            })
+        };
+        scroll(cx, point(px(0.0), px(-100000.0)), shift);
+        assert!(caret_x(cx) < 40.0, "caret panned off left");
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        let w = view.read_with(cx, |shell, _| shell.viewport.get().0);
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "home reveal x={x} w={w}");
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        scroll(cx, point(px(0.0), px(100000.0)), shift);
+        assert!(caret_x(cx) > w - 80.0, "caret panned off right");
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "end reveal x={x} w={w}");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
