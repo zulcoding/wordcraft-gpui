@@ -48953,6 +48953,95 @@ mod tests {
             "changed code lands exact"
         );
         revealed(cx);
+        // Batch 204 (Dot PR #221 P3): the positive
+        // control above changes instruction and
+        // result together, so a snapshot blind to
+        // result-only refresh would still pass.
+        // Same instruction, different result: a
+        // NUMWORDS field whose count goes stale
+        // after three words land elsewhere, then
+        // the standing code is re-set from the pan
+        // and must refresh the exact count and
+        // reveal. Controlled data, no wall clock.
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.text.text = "NUMWORDS".into();
+                panel.text.cursor = 8;
+                panel.text.anchor = None;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "fields-set-code");
+        let count = view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(
+                doc.fields_state()
+                    .selected
+                    .first()
+                    .map(|field| field.instr.clone()),
+                Some("NUMWORDS".to_string()),
+                "setup: NUMWORDS field selected exact"
+            );
+            doc.selected_text()
+                .trim()
+                .parse::<u64>()
+                .expect("setup: NUMWORDS result is a count")
+        });
+        click(cx, "toolbar-Fields");
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_text(" one two three").unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Fields");
+        click(cx, "fields-previous");
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(
+                doc.fields_state()
+                    .selected
+                    .first()
+                    .map(|field| field.instr.clone()),
+                Some("NUMWORDS".to_string()),
+                "setup: stale NUMWORDS reselected exact"
+            );
+            assert_eq!(
+                doc.selected_text().trim(),
+                count.to_string(),
+                "setup: result stands stale before re-set"
+            );
+        });
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.text.text = "NUMWORDS".into();
+                panel.text.cursor = 8;
+                panel.text.anchor = None;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        pan(cx);
+        click(cx, "fields-set-code");
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(
+                doc.fields_state()
+                    .selected
+                    .first()
+                    .map(|field| field.instr.clone()),
+                Some("NUMWORDS".to_string()),
+                "instruction stands exact"
+            );
+            assert_eq!(
+                doc.selected_text().trim(),
+                (count + 3).to_string(),
+                "same code refreshes the exact new count"
+            );
+        });
+        revealed(cx);
     }
 
     /// Batch 187: re-applying the picture width
