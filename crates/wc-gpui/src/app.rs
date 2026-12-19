@@ -7032,10 +7032,13 @@ struct Shell {
     save_as_prompts: usize,
     canvas_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     selecting: bool,
-    /// Focus before a modified press (batch 143):
+    /// Focus before each press (batch 143/144):
     /// restored after release so a rejected
-    /// modified click changes no keyboard routing.
-    modified_press_focus: Option<(FocusHandle, bool)>,
+    /// modified or non-left click changes no
+    /// keyboard routing. Per button, so chorded
+    /// presses restore independently; `None`
+    /// restores the unfocused state.
+    press_focus_restore: Vec<(MouseButton, Option<FocusHandle>, bool)>,
     caret_on: Rc<Cell<bool>>,
     zoom: f32,
     fit: bool,
@@ -7440,7 +7443,7 @@ impl Shell {
             save_as_prompts: 0,
             canvas_bounds: Rc::new(Cell::new(None)),
             selecting: false,
-            modified_press_focus: None,
+            press_focus_restore: Vec::new(),
             caret_on: Rc::new(Cell::new(true)),
             zoom: if fixture.is_some_and(|f| f.batch15) {
                 1.25
@@ -15948,7 +15951,8 @@ impl Shell {
         // root capture must not restore pre-press
         // focus on release (Dot PR #161 P2) — the
         // document keeps focus and typing edits.
-        self.modified_press_focus = None;
+        self.press_focus_restore
+            .retain(|(button, _, _)| *button != MouseButton::Left);
         window.focus(&self.focus, cx);
         // Clicking into the page dismisses an open font menu
         // or table panel.
@@ -15992,6 +15996,33 @@ impl Shell {
 
     fn on_mouse_up(&mut self) {
         self.cancel_gesture();
+    }
+
+    /// Root mouse-up for every button (batch 144):
+    /// a left release ends the drag; a rejected
+    /// press (modified left, or any non-left
+    /// button — there is no context menu or
+    /// autoscroll to run) restores the exact focus
+    /// captured before it, including unfocused.
+    fn on_root_mouse_up(&mut self, ev: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ev.button == MouseButton::Left {
+            self.on_mouse_up();
+        }
+        let m = ev.modifiers;
+        let release_modified = m.control || m.alt || m.platform || m.shift;
+        if let Some(index) = self
+            .press_focus_restore
+            .iter()
+            .position(|(button, _, _)| *button == ev.button)
+        {
+            let (_, previous, press_rejected) = self.press_focus_restore.remove(index);
+            if press_rejected || release_modified {
+                cx.defer_in(window, move |_, window, cx| match previous {
+                    Some(handle) => window.focus(&handle, cx),
+                    None => window.blur(cx),
+                });
+            }
+        }
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -30667,41 +30698,84 @@ LinksMode::AutoCorrect => {
             .flex_col()
             .bg(rgb(palette::APP_BG))
             .track_focus(&self.focus)
+            // Batch 144 (Dot PR #162 P2): a deliberate
+            // keystroke while a rejected button is
+            // held supersedes its focus capture —
+            // releasing the button must not undo the
+            // newer keyboard focus transition
+            // (F6/Tab/Esc) or move routing after
+            // typing. Capture phase, before focused
+            // panels stop propagation. Pure modifier
+            // presses keep the capture, so modified
+            // press/release mixes still restore.
+            .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, _, _| {
+                if !matches!(
+                    ev.keystroke.key.as_str(),
+                    "shift" | "control" | "alt" | "platform" | "capslock"
+                ) {
+                    s.press_focus_restore.clear();
+                }
+            }))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                 s.on_key_down(ev, window, cx)
             }))
-            // Batch 143: capture focus before a
-            // modified press anywhere; GPUI
-            // focus-on-click and container mouse-up
-            // handlers would otherwise move it even
-            // though the click itself is rejected.
+            // Batch 143/144: capture focus before a
+            // press anywhere; GPUI focus-on-click and
+            // container mouse-up handlers would
+            // otherwise move it even though a modified
+            // or non-left click itself is rejected.
             .capture_any_mouse_down(cx.listener(|s, ev: &MouseDownEvent, window, cx| {
-                if ev.button != MouseButton::Left {
-                    return;
-                }
                 let m = ev.modifiers;
-                    let modified = m.control || m.alt || m.platform || m.shift;
-                s.modified_press_focus =
-                    window.focused(cx).map(|handle| (handle, modified));
+                let rejected = ev.button != MouseButton::Left
+                    || m.control
+                    || m.alt
+                    || m.platform
+                    || m.shift;
+                if ev.button == MouseButton::Left && !m.control && !m.alt && !m.platform {
+                    // A legitimate left gesture
+                    // supersedes earlier rejected
+                    // captures: releasing a chorded
+                    // non-left button afterwards must
+                    // not steal its focus back.
+                    s.press_focus_restore.clear();
+                }
+                s.press_focus_restore
+                    .retain(|(button, _, _)| *button != ev.button);
+                s.press_focus_restore
+                    .push((ev.button, window.focused(cx), rejected));
             }))
             // Mouse-up at the root: releasing over the toolbar
             // or banner ends the drag too, not only releasing
-            // over the canvas (Dot PR #26 P2).
+            // over the canvas (Dot PR #26 P2). Non-left
+            // releases restore captured focus (batch 144).
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|s, ev: &MouseUpEvent, window, cx| {
-                    s.on_mouse_up();
-                    let m = ev.modifiers;
-                    let release_modified =
-                        m.control || m.alt || m.platform || m.shift;
-                    if let Some((previous, press_modified)) =
-                        s.modified_press_focus.take()
-                        && (press_modified || release_modified)
-                    {
-                        cx.defer_in(window, move |_, window, cx| {
-                            window.focus(&previous, cx);
-                        });
-                    }
+                    s.on_root_mouse_up(ev, window, cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Right,
+                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                    s.on_root_mouse_up(ev, window, cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                    s.on_root_mouse_up(ev, window, cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Navigate(gpui::NavigationDirection::Back),
+                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                    s.on_root_mouse_up(ev, window, cx)
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                cx.listener(|s, ev: &MouseUpEvent, window, cx| {
+                    s.on_root_mouse_up(ev, window, cx)
                 }),
             )
             .child(
@@ -43080,6 +43154,227 @@ mod tests {
         cx.simulate_keystrokes("x");
         cx.run_until_parked();
         assert_ne!(state(cx).0, revision, "typing after Shift-click edits");
+    }
+
+    /// Batch 144: non-left buttons matched by
+    /// modifier alone. Right/middle/navigate
+    /// presses had no handler and no focus
+    /// capture, so GPUI focus-on-click could move
+    /// keyboard routing even though nothing ran
+    /// (there is no context menu or autoscroll).
+    /// They now act nowhere and restore the exact
+    /// prior focus, including unfocused; a plain
+    /// left click still acts.
+    #[gpui::test]
+    fn gpui_dispatch_nonleft_pointer_inert(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_keystrokes("z");
+        cx.simulate_keystrokes("shift-left");
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let revision = shell.doc.borrow().content_revision();
+                let bold = shell.doc.borrow_mut().format_state().bold;
+                let selected = shell.doc.borrow().selected_text();
+                (
+                    revision,
+                    bold,
+                    selected,
+                    shell.page_setup_panel.is_some(),
+                    shell.comments_panel.as_ref().map(|p| p.field.text.clone()),
+                )
+            })
+        };
+        let before = state(cx);
+        // Toolbar focus stands across non-left
+        // clicks on a control.
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        let toolbar_focus = cx
+            .update(|window, cx| window.focused(cx))
+            .expect("toolbar control focused");
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        for button in [
+            MouseButton::Right,
+            MouseButton::Middle,
+            MouseButton::Navigate(gpui::NavigationDirection::Back),
+            MouseButton::Navigate(gpui::NavigationDirection::Forward),
+        ] {
+            cx.simulate_mouse_down(bold.center(), button, gpui::Modifiers::default());
+            cx.simulate_mouse_up(bold.center(), button, gpui::Modifiers::default());
+            cx.run_until_parked();
+            assert_eq!(state(cx), before, "non-left Bold click toggles nothing");
+            assert!(
+                cx.update(|window, _| toolbar_focus.is_focused(window)),
+                "non-left Bold click keeps exact toolbar focus"
+            );
+        }
+        // Comments draft + focus stand across
+        // non-left clicks on canvas and toolbar.
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-alt-m");
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            shell
+                .comments_panel
+                .as_mut()
+                .expect("comments open")
+                .field
+                .text = "alpha beta".into();
+        });
+        let comments_focus = view.read_with(cx, |shell, _| shell.comments_focus.clone());
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "comments focused"
+        );
+        let with_draft = state(cx);
+        assert_eq!(with_draft.4.as_deref(), Some("alpha beta"));
+        // The open panel shrinks the canvas; the
+        // pre-panel press point may now sit over it.
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), with_draft, "right canvas click changes nothing");
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "right canvas click keeps exact comments focus"
+        );
+        let page_setup = cx
+            .debug_bounds("toolbar-Page setup")
+            .expect("Page setup painted");
+        cx.simulate_mouse_down(
+            page_setup.center(),
+            MouseButton::Middle,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            page_setup.center(),
+            MouseButton::Middle,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            with_draft,
+            "middle Page setup click opens nothing"
+        );
+        assert!(
+            cx.update(|window, _| comments_focus.is_focused(window)),
+            "middle toolbar click keeps exact comments focus"
+        );
+        // Chorded: right held, plain left canvas
+        // click is legitimate; releasing right
+        // must not steal document focus back.
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_click(press, gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "right release after plain left click keeps document focus"
+        );
+        // Dot PR #162 P2: held right button, F6
+        // moves focus deliberately, right release
+        // must not restore the pre-press handle.
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        let keyboard_focus = cx
+            .update(|window, cx| window.focused(cx))
+            .expect("F6 focused a toolbar control");
+        assert!(
+            !cx.update(|window, _| doc_focus.is_focused(window)),
+            "F6 left the document while right held"
+        );
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| keyboard_focus.is_focused(window)),
+            "right release keeps deliberate keyboard focus"
+        );
+        // Dot PR #162 round 2: focused Find stops
+        // key propagation; Esc while right held
+        // closes it to the document, and right
+        // release must not refocus the closed bar.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let find_focus = view.read_with(cx, |shell, _| shell.find_focus.clone());
+        assert!(
+            cx.update(|window, _| find_focus.is_focused(window)),
+            "find bar focused"
+        );
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_none(), "Esc closed find bar");
+        });
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "Esc returned to document while right held"
+        );
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "right release keeps document focus after panel Esc"
+        );
+        let revision = state(cx).0;
+        cx.simulate_keystrokes("y");
+        cx.run_until_parked();
+        assert_ne!(state(cx).0, revision, "typing after panel Esc edits");
+        // Unfocused stays unfocused across a
+        // non-left control click; plain left acts.
+        cx.update(|window, cx| window.blur(cx));
+        cx.run_until_parked();
+        assert!(cx.update(|window, cx| window.focused(cx)).is_none());
+        let bold = cx.debug_bounds("toolbar-B").expect("B button painted");
+        let before_plain = state(cx);
+        cx.simulate_mouse_down(
+            bold.center(),
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            bold.center(),
+            MouseButton::Right,
+            gpui::Modifiers::default(),
+        );
+        cx.run_until_parked();
+        assert_eq!(
+            state(cx),
+            before_plain,
+            "unfocused right click toggles nothing"
+        );
+        assert!(
+            cx.update(|window, cx| window.focused(cx)).is_none(),
+            "unfocused right click stays unfocused"
+        );
+        cx.simulate_click(bold.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_ne!(
+            state(cx).1,
+            before_plain.1,
+            "plain Bold click still toggles"
+        );
     }
 
     /// Batch 142: pointer modifiers matched by
