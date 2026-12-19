@@ -44340,6 +44340,64 @@ mod tests {
             });
             assert_eq!(doc_state(cx), before, "grey multi-click selects nothing");
         }
+        // Batch 156 (Dot #173 P3): positive controls
+        // through the same injection on paper, so a
+        // dispatch that dropped click_count to 1
+        // cannot pass the grey assertions above.
+        // Count 2 selects exactly one word (a proper
+        // sub-span of the paragraph); count 3 selects
+        // the whole paragraph exactly. The first
+        // paper press also dismisses the panel.
+        for click_count in [2, 3] {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: page_press,
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.run_until_parked();
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: page_press,
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell.comments_panel.is_none(),
+                    "paper multi-click dismisses the panel"
+                );
+                let doc = shell.doc.borrow();
+                let para = doc.paragraph_text();
+                let (a, b) = doc.paragraph_selection_bytes();
+                let (start, end) = (a.min(b), a.max(b));
+                assert_eq!(
+                    &para[start..end],
+                    doc.selected_text().as_str(),
+                    "selected span is exact in its paragraph"
+                );
+                if click_count == 2 {
+                    assert!(
+                        start < end && end - start < para.len(),
+                        "double-click selects one word, not caret or paragraph: {start}..{end} of {}",
+                        para.len()
+                    );
+                    assert!(
+                        !doc.selected_text().trim().is_empty()
+                            && !doc.selected_text().contains('\n'),
+                        "double-click word is one line of text"
+                    );
+                } else {
+                    assert_eq!(
+                        (start, end),
+                        (0, para.len()),
+                        "triple-click selects the whole paragraph exactly"
+                    );
+                }
+            });
+        }
         // Dragging from the page past the right edge
         // still extends the selection (legacy drag
         // mapping), and the page press itself still
