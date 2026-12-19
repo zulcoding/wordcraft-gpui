@@ -50576,6 +50576,124 @@ mod tests {
         revealed(cx, "landed Backspace");
     }
 
+    /// Batch 230 (Dot PR #247 P3): batch 229's
+    /// positive controls delete a character, so
+    /// a selection-only landed oracle would pass
+    /// them while missing a structural edit
+    /// whose caret stands still. Backspace at
+    /// the start of a numbered list item removes
+    /// the numbering and nothing else — text and
+    /// selection stand exact — yet it landed, so
+    /// the revision rises and the shell reveals
+    /// the caret from the pan on both axes.
+    #[gpui::test]
+    fn gpui_dispatch_structural_backspace_reveals_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        // Number the first paragraph and stand at
+        // its start, where Backspace edits the
+        // numbering, not a character.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.toggle_list(ListKind::Numbered).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    doc.selection_key(),
+                    doc.content_revision(),
+                    doc.body_text(),
+                    doc.list_kind(),
+                    doc.list_level(),
+                    doc.paragraph_text(),
+                    doc.paragraph_selection_bytes(),
+                )
+            })
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        let setup = state(cx);
+        assert_eq!(
+            (setup.5, setup.6, setup.8),
+            (Some(ListKind::Numbered), Some(0), (0, 0)),
+            "setup: numbered item, caret at its start"
+        );
+        // Pan far away on both axes; the caret
+        // starts off-screen left and above.
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            shell.scroll_y = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 && y < 0.0,
+            "caret off-screen both axes before Backspace x={x} y={y} w={w} h={h}"
+        );
+        let before = state(cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        let after = state(cx);
+        // The structure really changed: numbering
+        // gone, while text and selection stand
+        // exact — the case a selection-only
+        // oracle would call a no-op.
+        assert_eq!(
+            (after.5, after.6),
+            (None, None),
+            "Backspace removes the numbering"
+        );
+        assert_eq!(after.2, before.2, "selection stands exact");
+        assert_eq!(after.8, (0, 0), "caret stands at the item start");
+        assert_eq!(after.4, before.4, "body text stands exact");
+        assert_eq!(after.7, before.7, "paragraph text stands exact");
+        // Landed, not a boundary no-op: exactly
+        // one mutation revision.
+        assert_eq!(
+            after.3,
+            before.3 + 1,
+            "structural Backspace bumps the revision once"
+        );
+        // And the shell reveals: both scroll
+        // offsets move and the caret lands inside
+        // the viewport on both axes.
+        assert_ne!(after.0, before.0, "reveal moves scroll_x");
+        assert_ne!(after.1, before.1, "reveal moves scroll_y");
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "structural Backspace reveals x={x} w={w}"
+        );
+        assert!(
+            (0.0..=h).contains(&y),
+            "structural Backspace reveals y={y} h={h}"
+        );
+    }
+
     /// Batch 207: re-inserting the standing
     /// table of contents with the same levels,
     /// or re-setting the standing index with
