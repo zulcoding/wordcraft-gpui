@@ -45053,6 +45053,44 @@ mod tests {
         cx.run_until_parked();
         let x = caret_x(cx);
         assert!((40.0..=w - 80.0).contains(&x), "end reveal x={x} w={w}");
+
+        // Batch 160 (Dot PR #177 P3): Find Next
+        // from a pan hiding the match reveals it
+        // too — find_step shares scroll_to_caret,
+        // but only navigation was pinned. Open
+        // find on a common letter (first match near
+        // the left margin), pan far right so the
+        // match is off-canvas, then Enter steps:
+        // the next match must land in range with
+        // the current index advanced exactly one.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("e");
+        cx.run_until_parked();
+        let (current, total) = view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            assert_eq!(bar.query.text, "e");
+            assert_eq!(shell.doc.borrow().selected_text(), "e");
+            (bar.status.current.expect("current match"), bar.status.total)
+        });
+        assert!(total > 1, "many matches: {total}");
+        scroll(cx, point(px(0.0), px(-100000.0)), shift);
+        assert!(caret_x(cx) < 40.0, "match panned off left");
+        let panned = view.read_with(cx, |shell, _| shell.scroll_x);
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("find bar still open");
+            assert_eq!(
+                bar.status.current,
+                Some(current + 1),
+                "find next advanced exactly one"
+            );
+            assert_eq!(shell.doc.borrow().selected_text(), "e");
+            assert!(shell.scroll_x < panned, "reveal panned back");
+        });
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "find reveal x={x} w={w}");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
