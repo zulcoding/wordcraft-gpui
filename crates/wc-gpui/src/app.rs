@@ -7496,6 +7496,42 @@ impl Shell {
         }
     }
 
+    /// Batch 161: every zoom change (keyboard
+    /// chord or toolbar button, step or fit)
+    /// reveals the caret afterwards, like
+    /// navigation and Find Next (batches
+    /// 159-160). Zooming with a pan standing
+    /// otherwise scaled the page around the
+    /// old scroll offsets and could leave the
+    /// caret off either edge, typing apparently
+    /// dead. Reveal adjusts only when the caret
+    /// is outside, so a pan that still shows it
+    /// stands.
+    fn zoom_step(&mut self, up: bool) {
+        let current = self.effective_zoom();
+        self.fit = false;
+        self.zoom = if up {
+            ZOOM_STEPS
+                .iter()
+                .find(|z| **z > current + 0.01)
+                .copied()
+                .unwrap_or(2.0)
+        } else {
+            ZOOM_STEPS
+                .iter()
+                .rev()
+                .find(|z| **z < current - 0.01)
+                .copied()
+                .unwrap_or(0.5)
+        };
+        self.scroll_to_caret();
+    }
+
+    fn zoom_fit(&mut self) {
+        self.fit = true;
+        self.scroll_to_caret();
+    }
+
     fn page_offsets(&self, zoom: f32) -> (Vec<f32>, Vec<f32>, f32) {
         let mut offsets = Vec::new();
         let mut heights = Vec::new();
@@ -17221,32 +17257,19 @@ impl Shell {
                 // the discrete zoom, Ctrl+0 fits page width —
                 // the toolbar buttons' keyboard equivalents.
                 "=" | "+" if !ks.modifiers.alt => {
-                    let current = self.effective_zoom();
-                    self.fit = false;
-                    self.zoom = ZOOM_STEPS
-                        .iter()
-                        .find(|z| **z > current + 0.01)
-                        .copied()
-                        .unwrap_or(2.0);
+                    self.zoom_step(true);
                     self.status = format!("Zoom {:.0}%", self.zoom * 100.0);
                     cx.notify();
                     return;
                 }
                 "-" if !ks.modifiers.alt => {
-                    let current = self.effective_zoom();
-                    self.fit = false;
-                    self.zoom = ZOOM_STEPS
-                        .iter()
-                        .rev()
-                        .find(|z| **z < current - 0.01)
-                        .copied()
-                        .unwrap_or(0.5);
+                    self.zoom_step(false);
                     self.status = format!("Zoom {:.0}%", self.zoom * 100.0);
                     cx.notify();
                     return;
                 }
                 "0" if !extend && !ks.modifiers.alt => {
-                    self.fit = true;
+                    self.zoom_fit();
                     self.status = "Zoom fit page width".into();
                     cx.notify();
                     return;
@@ -31315,14 +31338,7 @@ LinksMode::AutoCorrect => {
                         }
                     })))
                     .child(button("−").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
-                        let current = s.effective_zoom();
-                        s.fit = false;
-                        s.zoom = ZOOM_STEPS
-                            .iter()
-                            .rev()
-                            .find(|z| **z < current - 0.01)
-                            .copied()
-                            .unwrap_or(0.5);
+                        s.zoom_step(false);
                         cx.notify();
                     })))
                     .child(
@@ -31334,17 +31350,11 @@ LinksMode::AutoCorrect => {
                             .child(zoom_label.clone()),
                     )
                     .child(button("+").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
-                        let current = s.effective_zoom();
-                        s.fit = false;
-                        s.zoom = ZOOM_STEPS
-                            .iter()
-                            .find(|z| **z > current + 0.01)
-                            .copied()
-                            .unwrap_or(2.0);
+                        s.zoom_step(true);
                         cx.notify();
                     })))
                     .child(button("Fit width").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; }
-                        s.fit = true;
+                        s.zoom_fit();
                         cx.notify();
                     })))
                     .child(
@@ -45103,6 +45113,93 @@ mod tests {
         });
         let x = caret_x(cx);
         assert!((40.0..=w - 80.0).contains(&x), "find reveal x={x} w={w}");
+
+        // Batch 161: a zoom change reveals the
+        // caret too. Pan far right at deep zoom
+        // (state set directly, pan dispatch is
+        // pinned above), then zoom out by
+        // keyboard: without reveal the render
+        // clamp alone leaves the home caret
+        // off-canvas left at the new zoom.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(caret_x(cx) < 40.0, "caret panned off left");
+        cx.simulate_keystrokes("ctrl--");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| assert_eq!(shell.zoom, 2.0));
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "zoom-out reveal x={x} w={w}"
+        );
+        // The toolbar zoom buttons share the
+        // route: pan deep again, click minus.
+        view.update(cx, |shell, cx| {
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(caret_x(cx) < 40.0, "caret panned off left again");
+        let minus = cx
+            .debug_bounds("toolbar-\u{2212}")
+            .expect("zoom minus painted");
+        cx.simulate_click(minus.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| assert_eq!(shell.zoom, 2.0));
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "toolbar zoom-out reveal x={x} w={w}"
+        );
+        // Zoom in: place the end caret near the
+        // right edge at 175% (pan computed from
+        // the caret rect), then Ctrl+= scales it
+        // past the edge unless reveal follows.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            shell.zoom = 1.75;
+            shell.scroll_x = (16.0 + r.x * 1.75 - (shell.viewport.get().0 - 100.0)).max(0.0);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "pre-zoom caret x={x} w={w}");
+        cx.simulate_keystrokes("ctrl-=");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| assert_eq!(shell.zoom, 2.0));
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "zoom-in reveal x={x} w={w}");
+        // Fit width from a deep pan: fit stands,
+        // the pan is clamped away, caret visible.
+        cx.simulate_keystrokes("home");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.zoom = 10.0;
+            shell.scroll_x = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-0");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.fit, "ctrl-0 fits width");
+            assert_eq!(shell.scroll_x, 0.0, "fit clamps the pan away");
+        });
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "fit reveal x={x} w={w}");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
