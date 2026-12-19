@@ -47225,6 +47225,105 @@ mod tests {
         assert_hidden(cx, "after protected replace refusal");
     }
 
+    /// Batch 180 (Dot PR #197 P3): batch 179
+    /// pinned only the find bar and only empty
+    /// redo. Empty Ctrl+Z from document focus
+    /// and from a focused panel must likewise
+    /// keep the panned reading position,
+    /// revision, and history exact; a real undo
+    /// still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_empty_undo_doc_and_panel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let pan_away = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+                (shell.scroll_x, shell.scroll_y)
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().can_undo(),
+                    shell.doc.borrow().can_redo(),
+                )
+            })
+        };
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.doc.borrow().can_undo(), "undo empty at start");
+            assert!(!shell.doc.borrow().can_redo(), "redo empty at start");
+        });
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let standing = pan_away(cx);
+        let before = state(cx);
+        assert_eq!((before.0, before.1), standing);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "empty document undo acts nowhere");
+        // Focused panel leg.
+        let comments = cx
+            .debug_bounds("toolbar-Comments")
+            .expect("Comments painted");
+        cx.simulate_click(comments.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "comments panel open");
+        });
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "empty panel undo acts nowhere");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "comments panel stays open");
+        });
+        // Positive control: type, pan away, real
+        // undo reveals the caret in the viewport.
+        cx.simulate_click(comments.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("x");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.doc.borrow().can_undo(), "typing arms undo");
+        });
+        pan_away(cx);
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(!shell.doc.borrow().can_undo(), "real undo spent");
+            assert!(shell.doc.borrow().can_redo(), "real undo arms redo");
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "real undo reveal x={x} w={w}"
+            );
+        });
+    }
+
     /// Batch 146: Dot PR #163 P3. The window-level
     /// mouse-up listener (batch 145) must also end
     /// a plain left drag released outside the
