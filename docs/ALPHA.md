@@ -25,8 +25,10 @@ limits, no daily-driver claim.
   edit or move nothing at the caret — already
   at a bookmark/heading/finding, no link or
   table of contents, bookmark delete, TOC
-  update/remove, mail-merge setup/preview/
-  finish, print markup/export — keep it too,
+  update/remove, generated-list/field
+  updates, document properties, citation
+  style, mail-merge setup/preview/finish,
+  print markup/export — keep it too,
   batch 169)
   follows the pan so the target reappears,
   batches 159-165/167-169; a refused edit, format,

@@ -10023,7 +10023,7 @@ impl Shell {
                 "No table of figures to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Mark an index entry (batch 25): the entry,
@@ -10121,7 +10121,7 @@ impl Shell {
                 "No index to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Mark a citation for the table of authorities
@@ -10207,7 +10207,7 @@ impl Shell {
                 "No table of authorities to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Insert the field as a new equation at the
@@ -11609,7 +11609,7 @@ impl Shell {
                     "Document properties already stand as typed — nothing changed".to_string()
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Add or update the custom text property in
@@ -11640,7 +11640,7 @@ impl Shell {
             .set_custom_document_property(&name, &value)
             .map(|prop| format!("Custom property {} set", prop.name));
         let saved = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if saved && let Some(panel) = &mut self.links_panel {
             panel.prop_custom_name = TextField::new(String::new());
             panel.prop_custom_value = TextField::new(String::new());
@@ -11695,7 +11695,7 @@ impl Shell {
             .borrow_mut()
             .remove_custom_document_property(&name)
             .map(|()| format!("Custom property {name} deleted (Undo restores)"));
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Page the custom list (batch 34), pin-gated
@@ -11811,7 +11811,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Look again (batch 37; Enter in the thesaurus
@@ -15282,7 +15282,7 @@ impl Shell {
                     format!("Citation style already {}", style.name())
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Insert a bibliography at the caret (batch 26).
@@ -15343,7 +15343,7 @@ impl Shell {
                 "No bibliography to update".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Update the document's fields (batch 24): caption
@@ -15358,7 +15358,7 @@ impl Shell {
         let result = self.doc.borrow_mut().update_fields().map(|()| {
             "Fields updated — caption numbers and cross-references refreshed".to_string()
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Keys while the links panel holds focus. Typing
@@ -46284,6 +46284,33 @@ mod tests {
             "bookmark add reveals caret x={}",
             caret_x(cx)
         );
+        // Go from a different caret (doc end)
+        // moves and reveals: routing both
+        // outcomes through keep would fail here
+        // (Dot PR #187 P3).
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-end");
+        cx.run_until_parked();
+        assert!(caret_y(cx).0 > 0, "caret at doc end page");
+        pan_away(cx);
+        click(cx, "toolbar-Bookmark");
+        click(cx, "bookmark-go-panmark");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.status,
+                "Jumped to bookmark panmark — its text is selected"
+            );
+            assert_eq!(shell.doc.borrow().selected_text(), "");
+        });
+        assert_eq!(caret_y(cx).0, 0, "bookmark go lands on first page");
+        assert!(
+            caret_x(cx) >= 40.0,
+            "bookmark go reveals caret x={}",
+            caret_x(cx)
+        );
         pan_away(cx);
         assert_hidden(cx, "before bookmark go");
         let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
@@ -46346,6 +46373,58 @@ mod tests {
             assert_eq!(shell.status, "Mail merge: Letters");
         });
         assert_hidden(cx, "after merge kind");
+        // Inventory/metadata applies keep the
+        // reading position too (Dot PR #187 P2):
+        // figures Update with none standing is a
+        // no-op, and applying document properties
+        // edits metadata, never the caret.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Figures");
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "figures-update");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "figures update no-op keeps reading position"
+            );
+            assert_eq!(shell.status, "No table of figures to update");
+        });
+        assert_hidden(cx, "after figures update");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Properties");
+        click(cx, "props-title-field");
+        cx.simulate_keystrokes("pan space title");
+        cx.run_until_parked();
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "props-apply");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "properties apply keeps reading position"
+            );
+            assert!(
+                shell.status.contains("properties applied"),
+                "props status: {}",
+                shell.status
+            );
+            assert!(
+                shell
+                    .doc
+                    .borrow()
+                    .document_properties()
+                    .title
+                    .contains("pan title"),
+                "title landed: {:?}",
+                shell.doc.borrow().document_properties().title
+            );
+        });
+        assert_hidden(cx, "after properties apply");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
