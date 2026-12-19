@@ -43255,18 +43255,10 @@ mod tests {
         // Chorded: right held, plain left canvas
         // click is legitimate; releasing right
         // must not steal document focus back.
-        cx.simulate_mouse_down(
-            bold.center(),
-            MouseButton::Right,
-            gpui::Modifiers::default(),
-        );
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
         cx.simulate_click(press, gpui::Modifiers::default());
         cx.run_until_parked();
-        cx.simulate_mouse_up(
-            bold.center(),
-            MouseButton::Right,
-            gpui::Modifiers::default(),
-        );
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
         cx.run_until_parked();
         assert!(
             cx.update(|window, _| doc_focus.is_focused(window)),
