@@ -16839,14 +16839,24 @@ impl Shell {
     /// (find may have jumped pages away; Esc must not leave
     /// the caret off-screen — Dot PR #28 P3), and return
     /// keyboard focus to the document.
+    /// Batch 220: reveal only when closing actually moved
+    /// the selection. A no-match search never moved it
+    /// (batch 176), so Esc/Close after panning away stole
+    /// the reading position to reveal a caret that had
+    /// stood still the whole time (the batch 216/217
+    /// shape); a restore that lands elsewhere still
+    /// reveals, keeping the Dot PR #28 P3 guarantee.
     fn close_find_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.doc.borrow().selection_key();
         if let Some(bar) = self.find_bar.take() {
             self.last_find = (bar.query.text, bar.replacement.text, bar.match_case);
             let mut doc = self.doc.borrow_mut();
             doc.find_clear();
             doc.restore_selection(&bar.saved);
         }
-        self.scroll_to_caret();
+        if self.doc.borrow().selection_key() != before {
+            self.scroll_to_caret();
+        }
         self.caret_on.set(true);
         window.focus(&self.focus, cx);
         cx.notify();
@@ -49610,6 +49620,133 @@ mod tests {
             "landed F7 reveals x={x} w={w}"
         );
         assert!((0.0..=h).contains(&y), "landed F7 reveals y={y} h={h}");
+    }
+
+    /// Batch 220: closing the find bar after a
+    /// no-match search never moved the selection,
+    /// yet Esc revealed the standing caret from a
+    /// panned viewport. Closing after a landed
+    /// match restores the pre-open selection — a
+    /// changed selection — and still reveals it.
+    #[gpui::test]
+    fn gpui_dispatch_find_close_no_match_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new(
+                DocumentView::from_document(
+                    wordcraft_engine::doc::Document::from_text(
+                        "The quik brown fox jumps over the lazy dog.",
+                    ),
+                    "batch220".into(),
+                ),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let press = view.read_with(cx, |shell, _| {
+            let origin = shell.page_origin(0).expect("canvas painted");
+            let (_, r) = shell.doc.borrow().caret_rect().expect("caret");
+            point(origin.x + px(r.x + 30.0), origin.y + px(r.y + r.h / 2.0))
+        });
+        cx.simulate_click(press, gpui::Modifiers::default());
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+        });
+        cx.run_until_parked();
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        // No-match search: selection never moves.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("9 8 7");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                shell.find_bar.as_ref().map(|bar| bar.status.count)
+            }),
+            Some(0),
+            "987 has no match"
+        );
+        pan(cx);
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+            "caret off-screen before Esc x={x} y={y} w={w} h={h}"
+        );
+        let before = view.read_with(cx, |shell, _| {
+            (
+                shell.scroll_x,
+                shell.scroll_y,
+                shell.doc.borrow().selection_key(),
+                shell.doc.borrow().content_revision(),
+            )
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(
+            view.read_with(cx, |shell, _| shell.find_bar.is_none()),
+            "Esc closes the bar"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().content_revision(),
+                )
+            }),
+            before,
+            "closing a no-match search acts nowhere"
+        );
+        // Positive control: a landed match moved
+        // the selection, so Esc restoring the
+        // pre-open caret reveals it.
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("q u i k");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "quik",
+            "match selected before Esc"
+        );
+        pan(cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.doc.borrow().selected_text()),
+            "",
+            "Esc restores the collapsed pre-open caret"
+        );
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "restored caret reveals x={x} w={w}"
+        );
+        assert!((0.0..=h).contains(&y), "restored caret reveals y={y} h={h}");
     }
 
     /// Batch 217: re-clicking Header while the
