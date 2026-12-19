@@ -43696,7 +43696,16 @@ mod tests {
                     panel.width.edit_generation,
                     panel.field
                 ),
-                ("teal orange", 4, Some(0), 3, "180", 3, 2, PictureField::Width),
+                (
+                    "teal orange",
+                    4,
+                    Some(0),
+                    3,
+                    "180",
+                    3,
+                    2,
+                    PictureField::Width
+                ),
                 "grey click leaves the picture draft exact"
             );
             assert_eq!(shell.status, "sentinel");
@@ -43705,7 +43714,10 @@ mod tests {
         cx.simulate_click(page_press, gpui::Modifiers::default());
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            assert!(shell.picture_panel.is_none(), "page click dismisses picture");
+            assert!(
+                shell.picture_panel.is_none(),
+                "page click dismisses picture"
+            );
         });
 
         // Page setup: unapplied margin + space drafts.
@@ -43869,7 +43881,10 @@ mod tests {
         cx.simulate_click(page_press, gpui::Modifiers::default());
         cx.run_until_parked();
         view.read_with(cx, |shell, _| {
-            assert!(shell.changes_panel.is_none(), "page click dismisses changes");
+            assert!(
+                shell.changes_panel.is_none(),
+                "page click dismisses changes"
+            );
         });
     }
 
