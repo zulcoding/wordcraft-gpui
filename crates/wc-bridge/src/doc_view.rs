@@ -7832,14 +7832,50 @@ impl DocumentView {
         Ok(())
     }
 
-    pub fn backspace(&mut self) -> Result<(), String> {
-        self.run("text.backspace", serde_json::json!({}))?;
-        Ok(())
+    /// Backspace (batch 229): returns whether the
+    /// key actually landed. At the start of a story
+    /// the engine command is Ok yet changes nothing
+    /// — no character, no numbering/indent step, no
+    /// join — and the shell revealed the standing
+    /// caret from a panned viewport for a key that
+    /// edited nowhere. The undo mark is the landed
+    /// oracle, as in `run_header_footer`: the engine
+    /// drops a no-op command's undo step, while a
+    /// numbering removal or section-break removal
+    /// that leaves text and selection standing
+    /// still steps. A selection-only move (into a
+    /// preceding table) lands too. A no-op also
+    /// skips `finish_mutation`, so it bumps no
+    /// revision and schedules no autosave.
+    pub fn backspace(&mut self) -> Result<bool, String> {
+        self.delete_key("text.backspace")
     }
 
-    pub fn delete_forward(&mut self) -> Result<(), String> {
-        self.run("text.delete", serde_json::json!({}))?;
-        Ok(())
+    /// Delete forward (batch 229): as
+    /// [`Self::backspace`] — at the end of the
+    /// document the engine command is Ok yet
+    /// changes nothing, unless a trailing section
+    /// break goes, which the undo mark sees.
+    pub fn delete_forward(&mut self) -> Result<bool, String> {
+        self.delete_key("text.delete")
+    }
+
+    fn delete_key(&mut self, id: &str) -> Result<bool, String> {
+        let undo_mark_before = self.session.undo_mark();
+        let sel_before = self.session.sel.clone();
+        self.note_merge_preview_history();
+        if let Err(e) = self.session.run(id, &serde_json::json!({})) {
+            if self.session.sel != sel_before {
+                self.change_target = None;
+            }
+            return Err(e.to_string());
+        }
+        let landed = self.session.undo_mark() != undo_mark_before || self.session.sel != sel_before;
+        if landed {
+            self.change_target = None;
+            self.finish_mutation();
+        }
+        Ok(landed)
     }
 
     pub fn new_paragraph(&mut self) -> Result<(), String> {

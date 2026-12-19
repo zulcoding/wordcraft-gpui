@@ -2539,8 +2539,7 @@ fn insert_plain_text(
     }
     if text.is_empty() {
         if doc.has_selection() {
-            doc.backspace()?;
-            return Ok(true);
+            return doc.backspace();
         }
         return Ok(false);
     }
@@ -18269,8 +18268,14 @@ impl Shell {
             // apparently dead. Reveal adjusts
             // only when the caret is outside, so
             // an edit in view never scrolls.
+            // Batch 229: Backspace/Delete at a
+            // document boundary are Ok no-ops in
+            // the engine; the bridge reports
+            // whether the key landed, so a
+            // boundary key keeps the panned
+            // reading position.
             "backspace" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let edited = self.doc.borrow_mut().backspace().is_ok();
+                let edited = self.doc.borrow_mut().backspace().unwrap_or(false);
                 if edited {
                     self.scroll_to_caret();
                 }
@@ -18279,7 +18284,7 @@ impl Shell {
                 return;
             }
             "delete" if !extend && !cmd_mod && !ks.modifiers.alt => {
-                let edited = self.doc.borrow_mut().delete_forward().is_ok();
+                let edited = self.doc.borrow_mut().delete_forward().unwrap_or(false);
                 if edited {
                     self.scroll_to_caret();
                 }
@@ -46202,13 +46207,19 @@ mod tests {
         cx.simulate_keystrokes("ctrl-y");
         cx.run_until_parked();
         assert_edit_reveal(cx, "redo ctrl-y");
-        // Delete at doc end is a no-op edit;
-        // reveal still follows, like
-        // navigation.
+        // Batch 229 supersedes the batch-163
+        // leg here: Delete at doc end is a
+        // no-op edit, and a key that lands
+        // nowhere keeps the reading position
+        // like empty-history undo (batch 179)
+        // — navigation boundary reveal (Dot
+        // PR #177) is a different act.
         hide_caret_y(cx);
+        let (_, y_before) = caret_y(cx);
         cx.simulate_keystrokes("delete");
         cx.run_until_parked();
-        assert_edit_reveal(cx, "delete");
+        let (_, y_after) = caret_y(cx);
+        assert_eq!(y_after, y_before, "boundary delete keeps position");
         // Cut: select the last word (navigation
         // reveals), hide by scroll only, then
         // Ctrl+X must reveal again.
@@ -50459,6 +50470,110 @@ mod tests {
             "landed footer reveals x={x} w={w}"
         );
         assert!((0.0..=h).contains(&y), "landed footer reveals y={y} h={h}");
+    }
+
+    /// Batch 229: Backspace at the document start
+    /// and Delete at the document end are Ok
+    /// no-ops in the engine; the shell revealed
+    /// the standing caret from a panned viewport
+    /// for a key that edited nowhere. A landed
+    /// Delete/Backspace still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_boundary_delete_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().body_text(),
+                )
+            })
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        let off_screen = |cx: &mut gpui::VisualTestContext| {
+            let (x, y, w, h) = caret_xy(cx);
+            assert!(
+                x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+                "caret off-screen before boundary key x={x} y={y} w={w} h={h}"
+            );
+        };
+        let revealed = |cx: &mut gpui::VisualTestContext, what: &str| {
+            let (x, y, w, h) = caret_xy(cx);
+            assert!((40.0..=w - 80.0).contains(&x), "{what} reveals x={x} w={w}");
+            assert!((0.0..=h).contains(&y), "{what} reveals y={y} h={h}");
+        };
+
+        // Backspace at the document start edits
+        // nowhere and keeps the pan exact.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        pan(cx);
+        off_screen(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "boundary Backspace acts nowhere");
+
+        // Positive control: Delete at the start
+        // lands, changes the body, and reveals.
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_ne!(state(cx).4, before.4, "landed Delete changes the body");
+        revealed(cx, "landed Delete");
+
+        // Delete at the document end edits nowhere
+        // and keeps the pan exact.
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        pan(cx);
+        off_screen(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("delete");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "boundary Delete acts nowhere");
+
+        // Positive control: Backspace at the end
+        // lands, changes the body, and reveals.
+        cx.simulate_keystrokes("backspace");
+        cx.run_until_parked();
+        assert_ne!(state(cx).4, before.4, "landed Backspace changes the body");
+        revealed(cx, "landed Backspace");
     }
 
     /// Batch 207: re-inserting the standing
