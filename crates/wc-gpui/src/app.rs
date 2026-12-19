@@ -2984,6 +2984,10 @@ fn demo_fixture(
 /// into the temp folder. Insert reads the file
 /// synchronously, so scoping the guard to the insert
 /// call is enough.
+/// Batch 212: the guard is constructed before the
+/// fallible write, so a write that creates the file
+/// then errors (disk full) drops the guard and deletes
+/// the partial BMP instead of leaving it ownerless.
 struct FixtureImage {
     path: PathBuf,
 }
@@ -3037,8 +3041,21 @@ fn fixture_image() -> Option<FixtureImage> {
         "wc-batch18-fixture-{}-{unique}.bmp",
         std::process::id()
     ));
-    std::fs::write(&path, bmp).ok()?;
-    Some(FixtureImage { path })
+    write_fixture_image(path, |path| std::fs::write(path, bmp))
+}
+
+/// Batch 212: ownership first, write second. The guard
+/// exists before `write` runs, so every exit path —
+/// success, error before creating the file, or error
+/// after a partial write — either hands the caller the
+/// owning guard or deletes whatever was created.
+fn write_fixture_image(
+    path: PathBuf,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> Option<FixtureImage> {
+    let guard = FixtureImage { path };
+    write(&guard.path).ok()?;
+    Some(guard)
 }
 
 /// Apply the scripted screenshot state to the fixture
@@ -37136,6 +37153,29 @@ mod tests {
         assert!(second_path.exists(), "the other guard's file is untouched");
         drop(second);
         assert!(!second_path.exists(), "second guard deletes its BMP too");
+    }
+
+    /// Batch 212 (Dot #229 P3): a write that creates
+    /// the file then errors must not leave a partial
+    /// BMP behind — the guard owns the path before the
+    /// write starts, so the error exit deletes it.
+    #[test]
+    fn fixture_image_write_error_cleans_up_partial_file() {
+        let path =
+            std::env::temp_dir().join(format!("wc-batch212-partial-{}.bmp", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let result = write_fixture_image(path.clone(), |path| {
+            std::fs::write(path, b"BM partial")?;
+            Err(std::io::Error::other("simulated disk full"))
+        });
+        assert!(result.is_none(), "failed write yields no guard");
+        assert!(!path.exists(), "partial BMP deleted on write error");
+        // Error before creating anything is equally clean.
+        let result = write_fixture_image(path.clone(), |_| {
+            Err(std::io::Error::other("simulated open failure"))
+        });
+        assert!(result.is_none(), "open failure yields no guard");
+        assert!(!path.exists(), "nothing created, nothing left");
     }
 
     /// Batch 18 through real GPUI dispatch: Suggestions
