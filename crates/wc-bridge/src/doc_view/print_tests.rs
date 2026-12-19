@@ -9,10 +9,8 @@
 use super::style_list_tests::{fixture_view, nested_styles_xml, numbering_xml, read_only_settings};
 use super::*;
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wc-bridge-print-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> super::test_support::TestTempDir {
+    super::test_support::temp_dir(&format!("print-{tag}"))
 }
 
 /// Four pages, one line each, caret at the start.

@@ -11,10 +11,8 @@ use super::style_list_tests::{fixture_view, nested_styles_xml, numbering_xml, re
 use super::*;
 use wordcraft_engine::doc::Document;
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wc-interop-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(name: &str) -> super::test_support::TestTempDir {
+    super::test_support::temp_dir(&format!("interop-{name}"))
 }
 
 #[test]

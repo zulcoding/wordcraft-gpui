@@ -30095,6 +30095,12 @@ pub fn atomic_write_format(
     Ok(())
 }
 
+/// Shared bridge-test fixtures (batch 244): exclusively
+/// created private temp directories owned by a Drop guard,
+/// replacing predictable PID-derived helper paths.
+#[cfg(test)]
+mod test_support;
+
 /// Batch 8 selection/caret expansion (plan Batch 1): hit-test,
 /// drag, keyboard extension, word/line units, replace/delete,
 /// undo restore. Separate module so doc_view tests stay readable.

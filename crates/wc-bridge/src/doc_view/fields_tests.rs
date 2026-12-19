@@ -22,10 +22,8 @@ fn body_text(v: &DocumentView) -> String {
     v.session.doc.plain_text(StoryRef::Body)
 }
 
-fn temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wc-bridge-fields-{tag}-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(tag: &str) -> super::test_support::TestTempDir {
+    super::test_support::temp_dir(&format!("fields-{tag}"))
 }
 
 #[test]
