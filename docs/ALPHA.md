@@ -17,12 +17,15 @@ limits, no daily-driver claim.
   editing — typing, Enter, Backspace/Delete,
   cut/paste, undo/redo by keyboard or toolbar —
   and formatting: B/I/U, alignment, style,
-  list, indent, font by keyboard or toolbar)
+  list, indent, font by keyboard or toolbar,
+  and panel applies that edit at the caret —
+  applying a spelling suggestion, adding,
+  replying to, or editing a comment)
   follows the pan so the target reappears,
-  batches 159-165; a refused edit or format
-  (e.g. in a protected document) keeps the
-  reading position and reports its reason,
-  batches 163/166;
+  batches 159-165/167; a refused edit, format,
+  suggestion, or comment (e.g. in a protected
+  document) keeps the reading position and
+  reports its reason, batches 163/166/167;
   modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
