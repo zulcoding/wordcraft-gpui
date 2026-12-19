@@ -16527,6 +16527,20 @@ impl Shell {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
+        // Batch 144 (Dot PR #162 P2): a deliberate
+        // keystroke while a rejected button is held
+        // supersedes its focus capture — releasing
+        // the button must not undo the newer
+        // keyboard focus transition (F6/Tab/Esc) or
+        // move routing after typing. Pure modifier
+        // presses keep the capture, so modified
+        // press/release mixes still restore.
+        if !matches!(
+            ks.key.as_str(),
+            "shift" | "control" | "alt" | "platform" | "capslock"
+        ) {
+            self.press_focus_restore.clear();
+        }
         // Batch 15 keyboard focus model: F6 moves focus from
         // the document into the toolbar (Shift+F6 backwards),
         // Tab / Shift+Tab move between controls, Enter /
@@ -43270,6 +43284,25 @@ mod tests {
         assert!(
             cx.update(|window, _| doc_focus.is_focused(window)),
             "right release after plain left click keeps document focus"
+        );
+        // Dot PR #162 P2: held right button, F6
+        // moves focus deliberately, right release
+        // must not restore the pre-press handle.
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_keystrokes("f6");
+        cx.run_until_parked();
+        let keyboard_focus = cx
+            .update(|window, cx| window.focused(cx))
+            .expect("F6 focused a toolbar control");
+        assert!(
+            !cx.update(|window, _| doc_focus.is_focused(window)),
+            "F6 left the document while right held"
+        );
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| keyboard_focus.is_focused(window)),
+            "right release keeps deliberate keyboard focus"
         );
         // Unfocused stays unfocused across a
         // non-left control click; plain left acts.
