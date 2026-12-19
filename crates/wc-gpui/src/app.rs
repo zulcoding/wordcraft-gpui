@@ -52879,6 +52879,77 @@ mod tests {
             )
         };
         type FieldTuple = (String, usize, Option<usize>, u64);
+        // Batch 240 (Dot PR #257 P3): batch 239 put
+        // `can_redo` in the snapshots, but no leg ever
+        // armed the redo stack, so that half could stand
+        // vacuous (false before and after every chord).
+        // Arm it with a reversible page-colour edit and
+        // its undo: the colour stands removed, redo
+        // stands armed, and the same edit must still
+        // redo exact after the panel chords. Page colour
+        // touches no panel field, find match, or picture,
+        // so arming disturbs no leg's own state; the
+        // undo marks the document dirty, which the find
+        // leg now records as standing state instead of
+        // asserting a clean document.
+        let arm_redo = |cx: &mut gpui::VisualTestContext, name: &str| {
+            view.update(cx, |shell, cx| {
+                let mut doc = shell.doc.borrow_mut();
+                assert_eq!(
+                    doc.themes().unwrap().page_color,
+                    None,
+                    "{name}: no page colour before arming redo"
+                );
+                assert_eq!(
+                    doc.apply_page_color(Some(0xFF_F2CC)),
+                    Ok(true),
+                    "{name}: page colour edit lands"
+                );
+                assert_eq!(
+                    doc.themes().unwrap().page_color,
+                    Some(0xFF_F2CC),
+                    "{name}: page colour stands after the edit"
+                );
+                doc.undo().unwrap();
+                assert_eq!(
+                    doc.themes().unwrap().page_color,
+                    None,
+                    "{name}: undo removes the page colour"
+                );
+                assert!(doc.can_redo(), "{name}: undo arms redo");
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        // The armed edit itself, not just the flag:
+        // redoing after the chords must re-apply the
+        // exact page colour and spend the redo stack.
+        // `restore` undoes it again to re-arm redo for
+        // the legs still to come.
+        let verify_redo = |cx: &mut gpui::VisualTestContext, name: &str, restore: bool| {
+            view.update(cx, |shell, cx| {
+                let mut doc = shell.doc.borrow_mut();
+                assert!(doc.can_redo(), "{name}: redo still armed after chords");
+                doc.redo().unwrap();
+                assert_eq!(
+                    doc.themes().unwrap().page_color,
+                    Some(0xFF_F2CC),
+                    "{name}: redo re-applies the exact page colour"
+                );
+                assert!(!doc.can_redo(), "{name}: redo spent");
+                if restore {
+                    doc.undo().unwrap();
+                    assert_eq!(
+                        doc.themes().unwrap().page_color,
+                        None,
+                        "{name}: undo removes the page colour again"
+                    );
+                    assert!(doc.can_redo(), "{name}: redo re-armed");
+                }
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
         let exercise = |cx: &mut gpui::VisualTestContext,
                         name: &str,
                         state: &dyn Fn(&mut gpui::VisualTestContext) -> FieldTuple,
@@ -52892,6 +52963,15 @@ mod tests {
                 "{name}: seeded collapsed mid-field caret"
             );
             let extra_before = extra(cx);
+            // Batch 240: redo stands armed before the
+            // chords, so the snapshot's `can_redo` half
+            // is a real oracle, not false-equals-false.
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell.doc.borrow().can_redo(),
+                    "{name}: redo armed before panel chords"
+                );
+            });
             for chord in ["ctrl-x", "ctrl-c"] {
                 cx.simulate_keystrokes(chord);
                 cx.run_until_parked();
@@ -52971,6 +53051,12 @@ mod tests {
                 extra_after_cut,
                 "{name}: held Ctrl+X repeat changes no panel state"
             );
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell.doc.borrow().can_redo(),
+                    "{name}: redo still armed after panel chords"
+                );
+            });
             cx.simulate_keystrokes("escape");
             cx.run_until_parked();
         };
@@ -53004,6 +53090,15 @@ mod tests {
                 )
             })
         };
+
+        // Batch 240: arm redo once for the find,
+        // comments, links, and page-setup legs; none
+        // of their panel opens or field cuts edits the
+        // document, so the same armed edit must survive
+        // all four. The picture leg inserts an image,
+        // which legitimately clears redo, so it re-arms
+        // after the insert below.
+        arm_redo(cx, "find");
 
         // Find bar: typed query, then the caret parked
         // collapsed mid-query; a refused cut must not
@@ -53063,7 +53158,7 @@ mod tests {
         // bridge status agree, a current match is
         // selected in the document, and highlight rects
         // paint with a current one among them.
-        let (find_revision, find_selection) = view.read_with(cx, |shell, _| {
+        let (find_revision, find_selection, find_dirty) = view.read_with(cx, |shell, _| {
             let bar = shell.find_bar.as_ref().unwrap();
             let doc = shell.doc.borrow();
             assert!(
@@ -53097,8 +53192,17 @@ mod tests {
                 "find: seeded current match selected: {:?}",
                 doc.selected_text()
             );
-            assert!(!doc.dirty(), "find: seeding never edits the document");
-            (doc.content_revision(), doc.paragraph_selection_bytes())
+            // Batch 240: the redo-arming undo marked the
+            // document dirty before seeding; record that
+            // standing state exact instead of asserting a
+            // clean document seeding could not produce.
+            assert!(doc.dirty(), "find: redo-arming undo stands dirty");
+            assert!(doc.can_redo(), "find: redo armed at seeding");
+            (
+                doc.content_revision(),
+                doc.paragraph_selection_bytes(),
+                doc.dirty(),
+            )
         });
         let find_after_cut = |cx: &mut gpui::VisualTestContext| {
             view.read_with(cx, |shell, _| {
@@ -53132,7 +53236,11 @@ mod tests {
                     find_revision,
                     "find: cut bumps no document revision"
                 );
-                assert!(!doc.dirty(), "find: cut never edits the document");
+                assert_eq!(
+                    doc.dirty(),
+                    find_dirty,
+                    "find: cut leaves dirty standing exact"
+                );
                 assert_eq!(
                     doc.paragraph_selection_bytes(),
                     find_selection,
@@ -53189,6 +53297,13 @@ mod tests {
         };
         exercise(cx, "page setup", &page_state, &doc_extra, &|_| {});
 
+        // Batch 240: the edit armed before the find
+        // leg is itself still redoable exact after four
+        // panels of collapsed/held chords; undo it
+        // again to re-arm before the picture insert
+        // legitimately clears the stack.
+        verify_redo(cx, "page setup", true);
+
         // Picture alt field.
         let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
@@ -53200,6 +53315,12 @@ mod tests {
         cx.run_until_parked();
         click(cx, "toolbar-Picture");
         click(cx, "picture-alt-field");
+        // Batch 240: the image insert above is a real
+        // document edit and cleared the armed redo;
+        // re-arm with the page-colour edit so the
+        // picture leg's `can_redo` oracle is not
+        // vacuous either.
+        arm_redo(cx, "picture");
         view.update(cx, |shell, cx| {
             seed(&mut shell.picture_panel.as_mut().unwrap().alt);
             cx.notify();
@@ -53211,6 +53332,9 @@ mod tests {
             })
         };
         exercise(cx, "picture", &picture_state, &doc_extra, &|_| {});
+        // Batch 240: the re-armed edit itself still
+        // redoes exact after the picture chords.
+        verify_redo(cx, "picture", false);
     }
 
     /// Batch 21 notes/comments through real GPUI
