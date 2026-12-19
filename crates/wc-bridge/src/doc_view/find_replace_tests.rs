@@ -440,6 +440,52 @@ fn malformed_replace_reply_books_the_landed_act() {
     assert_eq!(all_text(&mut v), "dog dog dog\ndog dog bird\ndog");
 }
 
+#[test]
+fn refresh_failure_after_replace_is_explicit_without_landed_wording() {
+    // Batch 178 (Dot PR #195 P3): the malformed-count
+    // error still contains "may have landed", so a
+    // shell reverting to the old text match would
+    // pass batch 177's leg. This fault fails the
+    // refresh after a replace that really landed,
+    // with different wording; the explicit flag —
+    // never the text — must carry the outcome.
+    let mut v = view(CATS);
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.find("cat", false).unwrap().count, 5);
+    let rev = v.content_revision();
+    v.arm_replace_refresh_fault();
+    let err = v.replace_one("dog").unwrap_err();
+    assert!(
+        !err.message.contains("may have landed"),
+        "differently worded refresh failure: {err}"
+    );
+    assert!(err.may_have_landed, "explicit outcome, not text matching");
+    assert!(!v.replace_refresh_fault, "fault is one shot");
+    assert_eq!(v.paragraph_text(), "dog cat CAT", "the act landed");
+    assert_eq!(v.selected_text(), "cat", "next match selected");
+    assert_eq!(v.content_revision(), rev + 1, "revision booked once");
+    // The fault spent, the next click is ordinary.
+    let st = v.replace_one("dog").unwrap();
+    assert_eq!((st.replaced, st.remaining), (1, 3));
+    assert_eq!(v.paragraph_text(), "dog dog CAT");
+
+    // Replace All, same fault: landed batch, same
+    // explicit outcome, same different wording.
+    let mut v = view(CATS);
+    nav(&mut v, "caret.docStart", false);
+    assert_eq!(v.find("cat", false).unwrap().count, 5);
+    let rev = v.content_revision();
+    v.arm_replace_refresh_fault();
+    let err = v.replace_all("dog").unwrap_err();
+    assert!(
+        !err.message.contains("may have landed"),
+        "differently worded refresh failure: {err}"
+    );
+    assert!(err.may_have_landed, "explicit outcome, not text matching");
+    assert_eq!(all_text(&mut v), "dog dog dog\ndog dog bird\ndog");
+    assert_eq!(v.content_revision(), rev + 1, "revision booked once");
+}
+
 /// Document with a shown header and footer (Dot PR #28 P2):
 /// body, header, and footer each carry matches, so the
 /// body count/highlight scope and the Replace All

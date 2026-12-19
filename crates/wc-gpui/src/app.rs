@@ -47059,6 +47059,84 @@ mod tests {
             (0.0..=h).contains(&y),
             "post-write error reveal y={y} h={h}"
         );
+        // Batch 178 (Dot PR #195 P3): batch 177's
+        // injected error still contains "may have
+        // landed", so reverting the shell to the
+        // old text match would pass it. Inject a
+        // post-refresh failure after a successful
+        // replace instead — differently worded,
+        // act landed — and the reveal must follow
+        // the explicit outcome alone.
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        pan_away(cx);
+        assert_hidden(cx, "before refresh-failure replace");
+        view.update(cx, |shell, _| {
+            shell.doc.borrow_mut().arm_replace_refresh_fault();
+        });
+        click(cx, "find-Replace");
+        view.read_with(cx, |shell, _| {
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            let message = bar.message.as_deref().unwrap_or("");
+            assert!(
+                message.contains("could not be refreshed") && !message.contains("may have landed"),
+                "differently worded refresh failure: {message}"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision + 1,
+                "landed act booked once"
+            );
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                "e",
+                "next match selected"
+            );
+        });
+        let (w, h) = view.read_with(cx, |shell, _| shell.viewport.get());
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "refresh-failure reveal x={x} w={w}"
+        );
+        let (_, y) = caret_y(cx);
+        assert!((0.0..=h).contains(&y), "refresh-failure reveal y={y} h={h}");
+        // Protected refusal control: the same click
+        // on a read-only document edits nothing and
+        // keeps the panned reading position exact.
+        view.update(cx, |shell, cx| {
+            shell
+                .doc
+                .borrow_mut()
+                .run("review.restrict", serde_json::json!({ "mode": "readOnly" }))
+                .expect("restrict read-only");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let revision = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
+        let standing = pan_away(cx);
+        assert_hidden(cx, "before protected replace refusal");
+        click(cx, "find-Replace");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "protected replace refusal keeps reading position"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "refused replace books no revision"
+            );
+            let bar = shell.find_bar.as_ref().expect("find bar open");
+            let message = bar.message.as_deref().unwrap_or("").to_lowercase();
+            assert!(
+                message.contains("protect")
+                    || message.contains("editable")
+                    || message.contains("read"),
+                "refusal names the protection: {message}"
+            );
+        });
+        assert_hidden(cx, "after protected replace refusal");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level

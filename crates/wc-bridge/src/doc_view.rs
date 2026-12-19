@@ -6545,6 +6545,16 @@ pub struct DocumentView {
     /// shipped bridge.
     #[cfg(any(test, feature = "test-support"))]
     replace_reply_fault: Option<&'static str>,
+    /// Test-support fault injection (batch 178, Dot
+    /// PR #195 P3): when armed, the match refresh
+    /// after a replace act that really landed fails
+    /// with wording that never says the act may have
+    /// landed, so the shell's reveal is proven to
+    /// follow the explicit outcome flag, not the
+    /// old error-text match. One shot. Never
+    /// compiled into the shipped bridge.
+    #[cfg(any(test, feature = "test-support"))]
+    replace_refresh_fault: bool,
     /// Navigated tracked-change identity (batch 22, Dot
     /// PR #39 P2): see [`ChangeTarget`].
     change_target: Option<ChangeTarget>,
@@ -6673,6 +6683,8 @@ impl DocumentView {
             dictionary_save_calls: 0,
             #[cfg(any(test, feature = "test-support"))]
             replace_reply_fault: None,
+            #[cfg(any(test, feature = "test-support"))]
+            replace_refresh_fault: false,
             change_target: None,
             merge_preview_history: HashMap::new(),
             merge_recipients_generation: 0,
@@ -26936,6 +26948,28 @@ impl DocumentView {
         }
     }
 
+    /// Test-support (batch 178): arm the one-shot
+    /// post-replace refresh failure from the
+    /// shell's dispatch tests. Its wording never
+    /// says the act may have landed.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn arm_replace_refresh_fault(&mut self) {
+        self.replace_refresh_fault = true;
+    }
+
+    /// The match refresh after a replace act: the
+    /// armed test fault fails it with differently
+    /// worded text, the ordinary path refreshes.
+    fn refresh_after_replace(&mut self) -> Result<(), String> {
+        #[cfg(any(test, feature = "test-support"))]
+        if std::mem::take(&mut self.replace_refresh_fault) {
+            return Err("the match list could not be refreshed after replacing; \
+                 check the document before replacing again"
+                .into());
+        }
+        self.find_refresh_matches()
+    }
+
     /// Collapse the selection to a valid caret at its
     /// start, clamped to its paragraph: after a
     /// Replace All the old selection positions point
@@ -27029,7 +27063,7 @@ impl DocumentView {
         // Batch 177: a refresh failure after the act
         // is explicit too — landed when a replacement
         // or a selected next match stands.
-        self.find_refresh_matches().map_err(|e| {
+        self.refresh_after_replace().map_err(|e| {
             if replaced > 0 || self.find_status().current.is_some() {
                 ReplaceError::landed(e)
             } else {
@@ -27091,7 +27125,7 @@ impl DocumentView {
             self.finish_mutation();
             self.collapse_to_clamped_caret();
         }
-        self.find_refresh_matches().map_err(|e| {
+        self.refresh_after_replace().map_err(|e| {
             if replaced > 0 {
                 ReplaceError::landed(e)
             } else {
