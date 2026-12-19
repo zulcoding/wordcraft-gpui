@@ -9867,6 +9867,45 @@ impl Shell {
         }
     }
 
+    /// Batch 203: replacing the at-caret equation
+    /// with the linear text it already carries, or
+    /// setting a field's code to the code it
+    /// already carries, returns Ok (the engine
+    /// commands are mutating, so the content
+    /// revision bumps either way) yet changes
+    /// nothing rendered — revealing the unrelated
+    /// caret from a panned viewport jumped pages.
+    /// Gate reveal on the actual equation/field
+    /// state at the caret, the selection, and the
+    /// caret paragraph's text (a same-code field
+    /// whose result recomputes, e.g. DATE, still
+    /// reveals), like the form re-apply
+    /// (batch 200) on rendered state.
+    fn caret_object_snapshot(&mut self) -> (EquationState, FieldsState, String, String, String) {
+        let mut doc = self.doc.borrow_mut();
+        (
+            doc.equation_state(),
+            doc.fields_state(),
+            doc.selection_key(),
+            doc.paragraph_text(),
+            doc.selected_text(),
+        )
+    }
+
+    fn apply_links_caret_object(
+        &mut self,
+        before: (EquationState, FieldsState, String, String, String),
+        result: Result<String, String>,
+        preserve_text: bool,
+    ) {
+        let changed = result.is_ok() && self.caret_object_snapshot() != before;
+        if changed {
+            self.apply_links(result, preserve_text, true, true);
+        } else {
+            self.apply_links_keep(result, preserve_text, true, true);
+        }
+    }
+
     fn apply_links_reveal(
         &mut self,
         result: Result<String, String>,
@@ -10501,12 +10540,13 @@ impl Shell {
             self.status = "Type the replacement equation first".into();
             return;
         }
+        let before = self.caret_object_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .replace_equation(&input, format)
             .map(|at| format!("Equation replaced: {}", at.linear));
-        self.apply_links(result, true, true, true);
+        self.apply_links_caret_object(before, result, true);
     }
 
     /// Change the at-caret equation to display or
@@ -11286,12 +11326,13 @@ impl Shell {
             .as_ref()
             .map(|panel| panel.text.text.clone())
             .unwrap_or_default();
+        let before = self.caret_object_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .set_field_code(&code)
             .map(|instr| format!("Field code set to {{ {instr} }} — result updated"));
-        self.apply_links(result, false, true, true);
+        self.apply_links_caret_object(before, result, false);
     }
 
     /// Toggle the selected fields' code view (batch
@@ -48727,6 +48768,189 @@ mod tests {
                 .map(|control| control.date)),
             Some("2027-01-02".to_string()),
             "changed date lands exact"
+        );
+        revealed(cx);
+    }
+
+    /// Batch 203: replacing the at-caret equation
+    /// with its standing linear text, or setting
+    /// a field's standing code again, returns Ok
+    /// yet changes nothing rendered and revealed
+    /// an unrelated caret from a panned viewport.
+    /// A real linear/code change still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_equation_field_reapply_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            });
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let mut doc = shell.doc.borrow_mut();
+                let snapshot = (
+                    doc.equation_state(),
+                    doc.fields_state(),
+                    doc.selection_key(),
+                    doc.paragraph_text(),
+                );
+                drop(doc);
+                (shell.scroll_x, shell.scroll_y, snapshot)
+            })
+        };
+        let revealed = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                let w = shell.viewport.get().0;
+                assert!(
+                    (40.0..=w - 80.0).contains(&x),
+                    "real change reveals x={x} w={w}"
+                );
+            });
+        };
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Energy ").unwrap();
+            doc.insert_equation("E=mc^2", EquationFormat::Linear, Some(false))
+                .unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Equation");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .links_panel
+                .as_ref()
+                .map(|panel| panel.text.text.clone())
+                .unwrap_or_default()),
+            "E=mc^2",
+            "setup: panel prefills standing linear"
+        );
+        pan(cx);
+        let before = state(cx);
+        click(cx, "equations-replace");
+        assert_eq!(
+            state(cx),
+            before,
+            "replacing with standing linear acts nowhere"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Equation replaced: E=mc^2"),
+            "standing replace still reports success"
+        );
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.text.text = "E=mc^3".into();
+                panel.text.cursor = 6;
+                panel.text.anchor = None;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "equations-replace");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .equation_state()
+                .at_caret
+                .map(|at| at.linear)),
+            Some("E=mc^3".to_string()),
+            "changed linear lands exact"
+        );
+        revealed(cx);
+        // Field leg: a fresh AUTHOR field at the
+        // document end, standing code re-set from
+        // the pan. The panel closes around the
+        // caret move so its pin stays current.
+        click(cx, "toolbar-Equation");
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docEnd", false).unwrap();
+            doc.insert_field(FieldKind::Author).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Fields");
+        click(cx, "fields-previous");
+        let standing = view.update(cx, |shell, _| {
+            shell
+                .doc
+                .borrow_mut()
+                .fields_state()
+                .selected
+                .first()
+                .map(|field| field.instr.clone())
+        });
+        assert_eq!(
+            standing.as_deref(),
+            Some("AUTHOR"),
+            "setup: AUTHOR field selected exact"
+        );
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.text.text = "AUTHOR".into();
+                panel.text.cursor = 6;
+                panel.text.anchor = None;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        pan(cx);
+        let before = state(cx);
+        click(cx, "fields-set-code");
+        assert_eq!(state(cx), before, "setting the standing code acts nowhere");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Field code set to { AUTHOR }"),
+            "standing code still reports success"
+        );
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.text.text = "PAGE".into();
+                panel.text.cursor = 4;
+                panel.text.anchor = None;
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "fields-set-code");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .fields_state()
+                .selected
+                .first()
+                .map(|field| field.instr.clone())),
+            Some("PAGE".to_string()),
+            "changed code lands exact"
         );
         revealed(cx);
     }
