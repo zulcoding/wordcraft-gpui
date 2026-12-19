@@ -21,7 +21,7 @@ limits, no daily-driver claim.
   setup, links, and changes — batch 147/148; a
   grey press also cancels a stale drag and a
   grey click keeps the find bar's saved
-  selection, batch 149),
+  selection, batch 149/150),
   keyboard navigation, ordinary
   typing, plain clipboard, B/I/U, paragraph alignment,
   undo/redo
