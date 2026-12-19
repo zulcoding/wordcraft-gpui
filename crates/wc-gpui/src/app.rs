@@ -48216,6 +48216,11 @@ mod tests {
         };
         pan_away(cx);
         let before = state(cx);
+        // Batch 199 (Dot PR #216 P3): the AUTHOR
+        // selection standing now is the exact
+        // range the multi-field walk must land
+        // back on.
+        let author_selection = before.3.clone();
         click(cx, "fields-next");
         assert_eq!(state(cx), before, "wrap onto the one field acts nowhere");
         assert_eq!(
@@ -48237,7 +48242,14 @@ mod tests {
         cx.run_until_parked();
         click(cx, "toolbar-Fields");
         pan_away(cx);
+        let revision_before = state(cx).2;
         click(cx, "fields-next");
+        assert_eq!(
+            state(cx).3,
+            author_selection,
+            "walk lands on the exact AUTHOR range"
+        );
+        assert_eq!(state(cx).2, revision_before, "navigation bumps no revision");
         assert_eq!(
             view.read_with(cx, |shell, _| shell.status.clone()),
             "Next field: { AUTHOR }",
