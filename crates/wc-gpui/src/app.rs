@@ -44301,6 +44301,45 @@ mod tests {
                 );
             }
         }
+        // Batch 155: double/triple click in the grey
+        // is still a grey press — click_count only
+        // selects word/paragraph on paper, so the
+        // draft and selection stay exact.
+        for click_count in [2, 3] {
+            cx.simulate_event(MouseDownEvent {
+                button: MouseButton::Left,
+                position: grey_points[0],
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+                first_mouse: false,
+            });
+            cx.run_until_parked();
+            cx.simulate_event(MouseUpEvent {
+                button: MouseButton::Left,
+                position: grey_points[0],
+                modifiers: gpui::Modifiers::default(),
+                click_count,
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let panel = shell
+                    .comments_panel
+                    .as_ref()
+                    .expect("grey multi-click keeps the comments panel open");
+                assert_eq!(
+                    (
+                        panel.field.text.as_str(),
+                        panel.field.cursor,
+                        panel.field.anchor,
+                        panel.field.edit_generation
+                    ),
+                    ("alpha beta", 5, Some(0), 0),
+                    "grey multi-click leaves the draft exact"
+                );
+                assert_eq!(shell.status, "sentinel", "grey multi-click acts on nothing");
+            });
+            assert_eq!(doc_state(cx), before, "grey multi-click selects nothing");
+        }
         // Dragging from the page past the right edge
         // still extends the selection (legacy drag
         // mapping), and the page press itself still
