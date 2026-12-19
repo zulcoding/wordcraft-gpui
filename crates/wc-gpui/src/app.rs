@@ -45506,6 +45506,123 @@ mod tests {
                 "typed v landed after pan x"
             );
         });
+
+        // Batch 164: Dot PR #181 P3 remainder.
+        // Enter, cut, and toolbar Undo/Redo
+        // above checked reveal position only;
+        // pin their exact results too, each
+        // from a hidden caret. Enter splits
+        // into a new empty paragraph.
+        hide_caret_y(cx);
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let before_enter = view.read_with(cx, |shell, _| {
+            (
+                shell.doc.borrow().paragraph_text(),
+                shell.doc.borrow().revision(),
+            )
+        });
+        assert!(
+            before_enter.0.ends_with("qqv"),
+            "enter fixture paragraph: {:?}",
+            before_enter.0
+        );
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "enter exact");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                "",
+                "enter opened an empty paragraph"
+            );
+            assert!(
+                shell.doc.borrow().revision() > before_enter.1,
+                "enter advanced revision"
+            );
+        });
+        // Cut: type a unique word in the new
+        // paragraph, select it exactly, hide
+        // by scroll only, Ctrl+X removes it
+        // and the clipboard holds it exactly.
+        cx.simulate_keystrokes("z x q");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                "zxq",
+                "cut fixture paragraph"
+            );
+        });
+        cx.simulate_keystrokes("ctrl-shift-left");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                "zxq",
+                "cut selection exact"
+            );
+        });
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 2.0;
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let (page, y) = caret_y(cx);
+        assert!(page > 0 && y > viewport_h, "cut exact caret hidden y={y}");
+        cx.simulate_keystrokes("ctrl-x");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "cut exact");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                "",
+                "cut removed the word"
+            );
+            assert_eq!(
+                shell.doc.borrow().selected_text(),
+                "",
+                "cut collapsed selection"
+            );
+            assert!(!shell.doc.borrow().can_redo(), "cut clears redo");
+        });
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some("zxq".to_string()),
+            "cut clipboard exact"
+        );
+        // Toolbar Undo restores the cut word
+        // exactly and arms redo; toolbar Redo
+        // removes it again exactly.
+        hide_caret_y(cx);
+        let undo = cx.debug_bounds("toolbar-Undo").expect("Undo painted");
+        cx.simulate_click(undo.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "toolbar undo exact");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                "zxq",
+                "toolbar undo restored cut word"
+            );
+            assert!(shell.doc.borrow().can_redo(), "toolbar undo arms redo");
+        });
+        hide_caret_y(cx);
+        let redo = cx.debug_bounds("toolbar-Redo").expect("Redo painted");
+        cx.simulate_click(redo.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "toolbar redo exact");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                "",
+                "toolbar redo removed cut word again"
+            );
+            assert!(!shell.doc.borrow().can_redo(), "toolbar redo spent redo");
+            assert!(shell.doc.borrow().can_undo(), "toolbar redo keeps undo");
+        });
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level

@@ -17,7 +17,7 @@ limits, no daily-driver claim.
   editing — typing, Enter, Backspace/Delete,
   cut/paste, undo/redo by keyboard or toolbar)
   follows the pan so the target reappears,
-  batches 159-163;
+  batches 159-164;
   modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
