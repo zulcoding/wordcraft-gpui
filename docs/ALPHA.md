@@ -50,7 +50,9 @@ limits, no daily-driver claim.
   batches 179-180; a zoom step at the
   50%/200% bound and Fit width while
   already fitted change no zoom and keep
-  it too, batch 181)
+  it too, batch 181; stepping out of Fit
+  width at the 50%/200% bound still leaves
+  fit mode and reveals, batch 182)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the

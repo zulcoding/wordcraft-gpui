@@ -47432,6 +47432,51 @@ mod tests {
             let h = shell.viewport.get().1;
             assert!((0.0..=h).contains(&y), "real step reveal y={y} h={h}");
         });
+        // Batch 182: Dot PR #199 P3. Leaving fit
+        // mode at a bound is a real change even
+        // when the step lands on the standing
+        // zoom: seed fit with its effective zoom
+        // clamped at each bound (wide/narrow
+        // viewport cell, read before the next
+        // paint overwrites it) and the stored
+        // zoom already at that bound, then step
+        // toward the bound. Dropping the
+        // `!self.fit` guard would return early
+        // here, leaving fit standing and the
+        // caret hidden.
+        for (width, bound, keys) in [(5000.0, 2.0, "ctrl-="), (300.0, 0.5, "ctrl--")] {
+            pan_away(cx, true, bound);
+            let revision = view.read_with(cx, |shell, _| {
+                shell.viewport.set((width, 700.0));
+                assert!(shell.fit, "fit stands before bound step");
+                assert_eq!(
+                    shell.effective_zoom(),
+                    bound,
+                    "fit effective zoom clamped at bound"
+                );
+                shell.doc.borrow().content_revision()
+            });
+            cx.simulate_keystrokes(keys);
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert!(!shell.fit, "bound step leaves fit mode");
+                assert_eq!(shell.zoom, bound, "bound step lands on bound");
+                assert_eq!(
+                    shell.doc.borrow().content_revision(),
+                    revision,
+                    "bound step edits nothing"
+                );
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                let y = offsets[page] + r.y * zoom - shell.scroll_y;
+                let h = shell.viewport.get().1;
+                assert!(
+                    (0.0..=h).contains(&y),
+                    "leaving fit at bound reveals y={y} h={h}"
+                );
+            });
+        }
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
