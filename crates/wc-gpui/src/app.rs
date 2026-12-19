@@ -7810,7 +7810,19 @@ impl Shell {
             .borrow_mut()
             .apply_suggestion(expected, suggestion)
             .map(|()| format!("Replaced {expected:?} with {suggestion:?}"));
+        // Batch 167: replacing the word at the
+        // caret reveals it, like editing and
+        // formatting (batches 163/165) — applying
+        // from a panned-away viewport landed the
+        // replacement off-canvas. A refusal keeps
+        // the reading position (Dot PR #181 P2);
+        // Ignore All / Add to Dictionary are
+        // paint-only and keep it too.
+        let applied = result.is_ok();
         self.apply_suggestions(result);
+        if applied {
+            self.scroll_to_caret();
+        }
     }
 
     fn ignore_all_click(&mut self, expected: &str) {
@@ -8979,7 +8991,22 @@ impl Shell {
                     .map(|()| "Comment updated".to_string()),
             }
         };
+        // Batch 167: adding a comment reveals
+        // its anchor caret, like editing (batch
+        // 163) — applying from a panned-away
+        // viewport landed the comment
+        // off-canvas. Reply/Edit select their
+        // target by ID and never position the
+        // caret on it (Dot PR #185 P2), so
+        // saving either keeps the reading
+        // position, like resolve/delete from
+        // the list. A refusal keeps it too and
+        // keeps the draft (Dot PR #181 P2).
+        let applied = result.is_ok() && mode == CommentFieldMode::Add;
         self.apply_comments(result, false);
+        if applied {
+            self.scroll_to_caret();
+        }
     }
 
     /// Reply/Edit row buttons: arm the field for that
@@ -45876,6 +45903,245 @@ mod tests {
         cx.simulate_click(left.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         assert_refused(cx, "para.align");
+
+        // Batch 167: panel applies that edit at
+        // the caret reveal it like editing and
+        // formatting — applying a spelling
+        // suggestion and adding a comment from
+        // a panned-away viewport landed
+        // off-canvas; the other apply helpers
+        // (table, picture, page setup, links)
+        // already revealed. Refusals keep the
+        // reading position exact, like a
+        // refused edit/format above.
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let set_protected = |cx: &mut gpui::VisualTestContext, protected: bool| {
+            view.update(cx, |shell, cx| {
+                let params = if protected {
+                    serde_json::json!({ "mode": "readOnly" })
+                } else {
+                    serde_json::json!({ "stop": true })
+                };
+                shell
+                    .doc
+                    .borrow_mut()
+                    .run("review.restrict", params)
+                    .expect("toggle protection");
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let hide_panel_caret = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 0.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(caret_x(cx) < 40.0, "panel caret panned off left");
+            let (page, y) = caret_y(cx);
+            assert!(
+                page > 0 && y > viewport_h,
+                "panel caret below viewport y={y}"
+            );
+            view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y))
+        };
+        set_protected(cx, false);
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("q u i k");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            assert_eq!(shell.doc.borrow().paragraph_text(), "quik");
+            shell.doc.borrow_mut().set_paragraph_selection_bytes(2, 2);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let panned = hide_panel_caret(cx);
+        click(cx, "toolbar-Suggestions");
+        assert!(
+            cx.debug_bounds("suggestion-0").is_some(),
+            "suggestion offered for quik"
+        );
+        // Dot PR #185 P3: pin the exact selected
+        // suggestion, not just quik's absence.
+        let expected_suggestion = view.update(cx, |shell, _| {
+            shell
+                .suggestions_issue()
+                .expect("issue at caret")
+                .suggestions[0]
+                .clone()
+        });
+        set_protected(cx, true);
+        click(cx, "suggestion-0");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                panned,
+                "refused suggestion keeps reading position"
+            );
+            assert_eq!(shell.doc.borrow().paragraph_text(), "quik");
+            assert!(shell.suggestions_menu, "refused suggestion keeps panel");
+            assert!(
+                shell.status.contains("protected"),
+                "status reports refused suggestion: {}",
+                shell.status
+            );
+        });
+        assert!(caret_x(cx) < 40.0, "refused suggestion caret stays panned");
+        set_protected(cx, false);
+        click(cx, "suggestion-0");
+        assert_edit_reveal(cx, "suggestion apply");
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "suggestion reveal x={x} w={w}"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().paragraph_text(),
+                expected_suggestion,
+                "suggestion replaced quik exact"
+            );
+            assert!(!shell.suggestions_menu, "applied suggestion closes panel");
+            assert!(
+                shell.status.contains("Replaced"),
+                "status reports replacement: {}",
+                shell.status
+            );
+        });
+        // Comments: refused add keeps position,
+        // draft, and inventory; applied add
+        // reveals the anchor and lands exact.
+        let panned = hide_panel_caret(cx);
+        set_protected(cx, true);
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        cx.simulate_keystrokes("pan space note");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                panned,
+                "refused comment keeps reading position"
+            );
+            let panel = shell.comments_panel.as_ref().expect("comments stand");
+            assert_eq!(panel.field.text, "pan note", "refused comment keeps draft");
+            assert!(
+                shell.status.contains("protected"),
+                "status reports refused comment: {}",
+                shell.status
+            );
+        });
+        assert_eq!(
+            view.update(cx, |shell, _| {
+                shell.doc.borrow_mut().comments().unwrap().len()
+            }),
+            0,
+            "refused comment adds nothing"
+        );
+        assert!(caret_x(cx) < 40.0, "refused comment caret stays panned");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        set_protected(cx, false);
+        hide_panel_caret(cx);
+        click(cx, "toolbar-Comments");
+        click(cx, "comment-field");
+        cx.simulate_keystrokes("pan space note");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_edit_reveal(cx, "comment add");
+        let x = caret_x(cx);
+        assert!((40.0..=w - 80.0).contains(&x), "comment reveal x={x} w={w}");
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 1, "comment landed: {comments:?}");
+        assert_eq!(comments[0].text, "pan note", "comment text exact");
+        view.read_with(cx, |shell, _| {
+            assert!(shell.comments_panel.is_some(), "comment panel stands");
+            assert_eq!(shell.status, "Comment added");
+        });
+        // Dot PR #185 P2: Reply/Edit target a
+        // comment by ID, never the caret. The
+        // root stands at doc end (later page);
+        // reopen with the caret at doc start,
+        // reply and edit from the list: both
+        // land exact and keep the reading
+        // position — revealing the unrelated
+        // caret would jump pages.
+        let root_id = comments[0].id;
+        let click_owned = |cx: &mut gpui::VisualTestContext, selector: String| {
+            let selector: &'static str = Box::leak(selector.into_boxed_str());
+            click(cx, selector);
+        };
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-home");
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            shell.fit = false;
+            shell.zoom = 2.0;
+            shell.scroll_x = 0.0;
+            shell.scroll_y = 0.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(caret_y(cx).0, 0, "caret back on first page");
+        click(cx, "toolbar-Comments");
+        click_owned(cx, format!("comment-reply-{root_id}"));
+        cx.simulate_keystrokes("reply space note");
+        cx.run_until_parked();
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "reply keeps reading position"
+            );
+            assert_eq!(shell.status, "Reply added");
+        });
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 2, "reply landed: {comments:?}");
+        assert_eq!(comments[1].parent, Some(root_id), "reply thread exact");
+        assert_eq!(comments[1].text, "reply note", "reply text exact");
+        click_owned(cx, format!("comment-edit-{root_id}"));
+        cx.simulate_keystrokes("edited space note");
+        cx.run_until_parked();
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "edit keeps reading position"
+            );
+            assert_eq!(shell.status, "Comment updated");
+        });
+        let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
+        assert_eq!(comments.len(), 2, "edit adds nothing: {comments:?}");
+        assert_eq!(
+            comments
+                .iter()
+                .find(|c| c.id == root_id)
+                .map(|c| c.text.as_str()),
+            Some("edited note"),
+            "edit text exact"
+        );
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
