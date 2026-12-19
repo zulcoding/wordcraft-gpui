@@ -33,7 +33,10 @@ limits, no daily-driver claim.
   orientation, columns — is document-wide
   and keeps it too, batch 171)
   follows the pan so the target reappears,
-  batches 159-165/167-171; a refused edit, format,
+  batches 159-165/167-172 (an orientation
+  change that shrinks the page clamps the
+  offset to the new extent, batch 172);
+  a refused edit, format,
   suggestion, or comment (e.g. in a protected
   document) keeps the reading position and
   reports its reason, batches 163/166/167;

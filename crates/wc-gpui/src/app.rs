@@ -46521,6 +46521,45 @@ mod tests {
             );
         });
         assert_hidden(cx, "after margins apply");
+        // Batch 172: Dot PR #189 P3. No leg above
+        // shrinks the scrollable extent, so an
+        // invalid offset after reflow could pass.
+        // Go landscape, pan to the far edge, then
+        // portrait narrows every page: scroll_x
+        // must land on the new clamped maximum
+        // exact — not stay invalid, not jump to
+        // the hidden caret. Height grows, so
+        // scroll_y stands exact.
+        click(cx, "page-orientation-landscape");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Orientation: landscape", "landscape status");
+            let (pw, ph) = shell.doc.borrow().page_size(0);
+            assert!(pw > ph, "landscape page wider: {pw}x{ph}");
+        });
+        pan_away(cx);
+        let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
+        click(cx, "page-orientation-portrait");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.status, "Orientation: portrait", "portrait status");
+            let (pw, ph) = shell.doc.borrow().page_size(0);
+            assert!(pw < ph, "portrait page narrower: {pw}x{ph}");
+            let zoom = shell.effective_zoom();
+            let widest = (0..shell.doc.borrow().page_count())
+                .map(|p| shell.doc.borrow().page_size(p).0 * zoom)
+                .fold(0.0f32, f32::max);
+            let max_x = (widest + 32.0 - shell.viewport.get().0).max(0.0);
+            assert!(
+                max_x < standing.0,
+                "portrait shrinks extent: max_x={max_x} standing={}",
+                standing.0
+            );
+            assert_eq!(shell.scroll_x, max_x, "scroll_x clamps to new extent exact");
+            assert_eq!(
+                shell.scroll_y, standing.1,
+                "scroll_y stands when height grows"
+            );
+        });
+        assert_hidden(cx, "after portrait clamp");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
