@@ -2978,7 +2978,37 @@ fn demo_fixture(
 /// truncating the file while another test's insert read
 /// it back partial is the picture/suggestions flake
 /// that kept failing CI attempt 1 and passing reruns.
-fn fixture_image_path() -> Option<PathBuf> {
+/// Batch 211: the returned guard owns the file and
+/// deletes it on drop, so demo/test callers that used
+/// to discard the path no longer leak one BMP per call
+/// into the temp folder. Insert reads the file
+/// synchronously, so scoping the guard to the insert
+/// call is enough.
+struct FixtureImage {
+    path: PathBuf,
+}
+
+impl std::ops::Deref for FixtureImage {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl AsRef<Path> for FixtureImage {
+    fn as_ref(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for FixtureImage {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn fixture_image() -> Option<FixtureImage> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (w, h) = (120usize, 80usize);
     let row = (w * 3 + 3) & !3;
@@ -3008,7 +3038,7 @@ fn fixture_image_path() -> Option<PathBuf> {
         std::process::id()
     ));
     std::fs::write(&path, bmp).ok()?;
-    Some(path)
+    Some(FixtureImage { path })
 }
 
 /// Apply the scripted screenshot state to the fixture
@@ -3110,7 +3140,7 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.set_proofing_language("en-US");
         let _ = doc.set_spellcheck(true);
         doc.set_paragraph_selection_bytes(sentence.len(), sentence.len());
-        if let Some(image) = fixture_image_path() {
+        if let Some(image) = fixture_image() {
             let _ = doc.insert_image(&image);
         }
         // Caret inside "quik" (bytes 4..8).
@@ -3129,7 +3159,7 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         let _ = doc.nav("caret.docStart", false);
         let sentence = "Picture resize and alt text, header above. ";
         let _ = doc.insert_text(sentence);
-        if let Some(image) = fixture_image_path() {
+        if let Some(image) = fixture_image() {
             let _ = doc.insert_image(&image);
         }
         let _ = doc.resize_picture_percent(150.0);
@@ -3445,7 +3475,7 @@ fn apply_demo_fixture(doc: &mut DocumentView, fixture: DemoFixture) {
         doc.set_paragraph_selection_bytes(11, 21);
         let _ = doc.insert_link(&LinkDestination::Url("https://example.com".into()), None);
         let _ = doc.nav("caret.end", false);
-        if let Some(image) = fixture_image_path() {
+        if let Some(image) = fixture_image() {
             let _ = doc.insert_image(&image);
         }
         let _ = doc.new_paragraph();
@@ -37081,11 +37111,14 @@ mod tests {
     /// never truncate the file another test is
     /// inserting from. Both files stand complete
     /// and byte-identical after both calls.
+    /// Batch 211: the guard owns each file — dropping
+    /// it deletes the BMP, so callers that discard the
+    /// path (demo fixtures) leak nothing.
     #[test]
-    fn fixture_image_path_unique_per_call() {
-        let first = fixture_image_path().expect("first fixture bmp");
-        let second = fixture_image_path().expect("second fixture bmp");
-        assert_ne!(first, second, "each call writes its own path");
+    fn fixture_image_unique_per_call_and_cleaned_up() {
+        let first = fixture_image().expect("first fixture bmp");
+        let second = fixture_image().expect("second fixture bmp");
+        assert_ne!(first.path, second.path, "each call writes its own path");
         let first_bytes = std::fs::read(&first).expect("first fixture readable");
         let second_bytes = std::fs::read(&second).expect("second fixture readable");
         assert_eq!(first_bytes, second_bytes, "same gradient bytes");
@@ -37095,8 +37128,14 @@ mod tests {
             54 + ((120 * 3 + 3) & !3) * 80,
             "complete 120x80 BMP, never truncated"
         );
-        let _ = std::fs::remove_file(&first);
-        let _ = std::fs::remove_file(&second);
+        let first_path = first.path.clone();
+        let second_path = second.path.clone();
+        assert!(first_path.exists(), "first stands while guard lives");
+        drop(first);
+        assert!(!first_path.exists(), "dropping the guard deletes its BMP");
+        assert!(second_path.exists(), "the other guard's file is untouched");
+        drop(second);
+        assert!(!second_path.exists(), "second guard deletes its BMP too");
     }
 
     /// Batch 18 through real GPUI dispatch: Suggestions
@@ -37245,7 +37284,7 @@ mod tests {
             cx.debug_bounds("toolbar-Image").is_some(),
             "Image button painted"
         );
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -37306,7 +37345,7 @@ mod tests {
     fn gpui_dispatch_image_picker_stale_pin_refuses(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
         cx.run_until_parked();
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         let images = |cx: &mut gpui::TestAppContext| {
             view.read_with(cx, |shell, _| {
                 shell
@@ -37563,7 +37602,7 @@ mod tests {
             cx.simulate_click(bounds.center(), gpui::Modifiers::default());
             cx.run_until_parked();
         };
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -37753,7 +37792,7 @@ mod tests {
     fn gpui_dispatch_image_picker_pin_survives_paint_only(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
         cx.run_until_parked();
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         let (pin, content, paint) = view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -38685,7 +38724,7 @@ mod tests {
 
         // Picture: one deliberate Enter applies the
         // typed alt text exactly.
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -41159,7 +41198,7 @@ mod tests {
 
         // Picture width: first line only likewise
         // (alt text is prose and joins, batch 129).
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -41572,7 +41611,7 @@ mod tests {
             cx.run_until_parked();
         };
 
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -41959,7 +41998,7 @@ mod tests {
         };
         exercise(cx, "page setup", &page_state, &held);
 
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -43027,7 +43066,7 @@ mod tests {
         cx.run_until_parked();
 
         // --- Picture panel, document focused. ---
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -43431,7 +43470,7 @@ mod tests {
         cx.run_until_parked();
 
         // --- Picture panel, focused. ---
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -45452,7 +45491,7 @@ mod tests {
         });
 
         // --- Picture panel, document focused. ---
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -49421,7 +49460,7 @@ mod tests {
             cx.simulate_click(bounds.center(), gpui::Modifiers::default());
             cx.run_until_parked();
         };
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -50485,7 +50524,7 @@ mod tests {
         cx.run_until_parked();
 
         // --- Picture panel, focused. ---
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -50931,7 +50970,7 @@ mod tests {
         cx.run_until_parked();
 
         // --- Picture panel, focused. ---
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
@@ -51387,7 +51426,7 @@ mod tests {
         exercise(cx, "page setup", &page_state, &doc_extra, &|_| {});
 
         // Picture alt field.
-        let image = fixture_image_path().expect("fixture bmp");
+        let image = fixture_image().expect("fixture bmp");
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
