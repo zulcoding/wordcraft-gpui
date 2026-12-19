@@ -47763,7 +47763,11 @@ mod tests {
     /// an already-original size, changes nothing
     /// rendered yet returned Ok and revealed an
     /// unrelated caret from a panned viewport.
-    /// A real resize still reveals.
+    /// A real resize still reveals. Batch 188
+    /// pins a real alt edit too (Dot PR #205 P3):
+    /// dropping alt from the snapshot would keep
+    /// the no-op legs green while a changed alt
+    /// stopped revealing.
     #[gpui::test]
     fn gpui_dispatch_picture_noop_keeps_position(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -47844,6 +47848,39 @@ mod tests {
             "Picture restored to its original size",
             "original apply still reports"
         );
+        // Positive alt control: a changed alt
+        // from the pan lands exact, dimensions
+        // unchanged, and reveals the caret.
+        click(cx, "picture-alt-field");
+        cx.simulate_keystrokes("ctrl-a");
+        cx.simulate_keystrokes("teal space gradient");
+        click(cx, "picture-alt-apply");
+        let after_alt = state(cx);
+        assert_eq!(after_alt.5, "teal gradient", "changed alt lands exact");
+        assert_eq!(
+            (after_alt.3, after_alt.4),
+            (before.3, before.4),
+            "alt edit leaves dimensions unchanged"
+        );
+        view.read_with(cx, |shell, _| {
+            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+            let (pw, _) = shell.doc.borrow().page_size(page);
+            let zoom = shell.effective_zoom();
+            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+            let w = shell.viewport.get().0;
+            assert!(
+                (40.0..=w - 80.0).contains(&x),
+                "changed alt reveal x={x} w={w}"
+            );
+        });
+        // Pan away again so the resize control
+        // below also starts hidden.
+        view.update(cx, |shell, cx| {
+            shell.scroll_x = 100000.0;
+            shell.scroll_y = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
         // Positive control: a real resize from
         // the pan lands and reveals the caret.
         let width_before = f32::from_bits(before.3);
