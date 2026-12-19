@@ -74,11 +74,8 @@ fn file_identity(path: &Path) -> (u64, Option<std::time::SystemTime>) {
     (meta.len(), meta.modified().ok())
 }
 
-fn temp_dir(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wc-hardening-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp_dir(name: &str) -> super::test_support::TestTempDir {
+    super::test_support::temp_dir(&format!("hardening-{name}"))
 }
 
 /// Whole-document snapshot through the Markdown exporter.
