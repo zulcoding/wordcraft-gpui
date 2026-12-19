@@ -8,7 +8,8 @@ limits, no daily-driver claim.
   native-glyph rendering + hybrid raster slots
 - Click/drag selection (double-click word, triple-click
   paragraph, unit-wise drag; Ctrl/Alt/Cmd click, drag, and
-  scroll act nowhere, batch 142; modified clicks on controls
+  scroll act nowhere, batch 142, and Shift scroll too
+  (no horizontal scroll yet), batch 154; modified clicks on controls
   act nowhere, batch 143; right/middle/navigate clicks act
   nowhere and keep exact focus, batch 144 — no context menu
   or autoscroll yet; releasing such a button after a
