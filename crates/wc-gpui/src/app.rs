@@ -17729,25 +17729,25 @@ impl Shell {
                 // (Ctrl+Shift+N). Plain Ctrl+1/2/3 stay unbound.
                 "1" if ks.modifiers.alt && !extend && !ev.is_held => {
                     let result = self.doc.borrow_mut().set_para_style(ParaStyle::Heading1);
-                    self.apply_format(result, true);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
                 "2" if ks.modifiers.alt && !extend && !ev.is_held => {
                     let result = self.doc.borrow_mut().set_para_style(ParaStyle::Heading2);
-                    self.apply_format(result, true);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
                 "3" if ks.modifiers.alt && !extend && !ev.is_held => {
                     let result = self.doc.borrow_mut().set_para_style(ParaStyle::Heading3);
-                    self.apply_format(result, true);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
                 "n" if extend && !ks.modifiers.alt && !ev.is_held => {
                     let result = self.doc.borrow_mut().set_para_style(ParaStyle::Normal);
-                    self.apply_format(result, true);
+                    self.apply_format_changed(result);
                     cx.notify();
                     return;
                 }
@@ -31541,10 +31541,10 @@ LinksMode::AutoCorrect => {
                     .child(toggle("Center", align == Alignment::Center, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Center); s.apply_format_changed(result); cx.notify(); })))
                     .child(toggle("Right", align == Alignment::Right, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Right); s.apply_format_changed(result); cx.notify(); })))
                     .child(toggle("Justify", align == Alignment::Justify, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_alignment(Alignment::Justify); s.apply_format_changed(result); cx.notify(); })))
-                    .child(toggle("Normal", para_style == ParaStyle::Normal, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Normal); s.apply_format(result, true); cx.notify(); })))
-                    .child(toggle("H1", para_style == ParaStyle::Heading1, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading1); s.apply_format(result, true); cx.notify(); })))
-                    .child(toggle("H2", para_style == ParaStyle::Heading2, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading2); s.apply_format(result, true); cx.notify(); })))
-                    .child(toggle("H3", para_style == ParaStyle::Heading3, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading3); s.apply_format(result, true); cx.notify(); })))
+                    .child(toggle("Normal", para_style == ParaStyle::Normal, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Normal); s.apply_format_changed(result); cx.notify(); })))
+                    .child(toggle("H1", para_style == ParaStyle::Heading1, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading1); s.apply_format_changed(result); cx.notify(); })))
+                    .child(toggle("H2", para_style == ParaStyle::Heading2, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading2); s.apply_format_changed(result); cx.notify(); })))
+                    .child(toggle("H3", para_style == ParaStyle::Heading3, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading3); s.apply_format_changed(result); cx.notify(); })))
                     .child(toggle("Bullets", list_kind == Some(ListKind::Bullet), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_list(ListKind::Bullet); s.apply_format(result, true); cx.notify(); })))
                     .child(toggle("Numbered", list_kind == Some(ListKind::Numbered), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_list(ListKind::Numbered); s.apply_format(result, true); cx.notify(); })))
                     .child(button("Indent").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let before = s.caret_state(); let result = s.doc.borrow_mut().indent(); s.apply_format_moved(result, before); cx.notify(); })))
@@ -47612,8 +47612,9 @@ mod tests {
         }
     }
 
-    /// Batch 185: re-applying the alignment or
-    /// font size already standing changes
+    /// Batch 185: re-applying the alignment,
+    /// font size, or paragraph style (batch
+    /// 191) already standing changes
     /// nothing, so from a panned viewport it
     /// keeps the reading position instead of
     /// revealing the unrelated caret, like an
@@ -47671,6 +47672,49 @@ mod tests {
                 assert!((40.0..=w - 80.0).contains(&x), "{what} reveal x={x} w={w}");
             })
         };
+        // Batch 191: re-applying the paragraph
+        // style already standing keeps the
+        // position too, both routes; a real
+        // style change still reveals. First,
+        // before the font-size leg below sets
+        // direct formatting Normal would clear.
+        let style_state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().para_style(),
+                    shell.doc.borrow().paragraph_text(),
+                )
+            })
+        };
+        assert_eq!(style_state(cx).2, ParaStyle::Normal, "setup: normal");
+        pan_away(cx);
+        let before = style_state(cx);
+        cx.simulate_keystrokes("ctrl-shift-n");
+        cx.run_until_parked();
+        assert_eq!(style_state(cx), before, "ctrl-shift-n already normal");
+        let normal = cx.debug_bounds("toolbar-Normal").expect("Normal painted");
+        cx.simulate_click(normal.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(style_state(cx), before, "toolbar Normal already normal");
+        cx.simulate_keystrokes("ctrl-alt-1");
+        cx.run_until_parked();
+        assert_eq!(style_state(cx).2, ParaStyle::Heading1, "ctrl-alt-1 heads");
+        assert_revealed(cx, "real style change");
+        pan_away(cx);
+        let before = style_state(cx);
+        cx.simulate_keystrokes("ctrl-alt-1");
+        cx.run_until_parked();
+        assert_eq!(style_state(cx), before, "ctrl-alt-1 already heading1");
+        let h1 = cx.debug_bounds("toolbar-H1").expect("H1 painted");
+        cx.simulate_click(h1.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(style_state(cx), before, "toolbar H1 already heading1");
+        cx.simulate_keystrokes("ctrl-shift-n");
+        cx.run_until_parked();
+        assert_eq!(style_state(cx).2, ParaStyle::Normal, "back to normal");
+        assert_revealed(cx, "real style back");
         // Alignment already standing, both routes.
         pan_away(cx);
         let before = state(cx);

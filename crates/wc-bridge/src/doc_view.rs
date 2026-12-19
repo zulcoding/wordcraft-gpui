@@ -6604,6 +6604,14 @@ struct GeneratedScan {
     locked: bool,
 }
 
+/// (align, style, numbering) per paragraph,
+/// merged resolved runs, pending font state.
+type FormattingSnapshot = (
+    Vec<(EngineAlign, String, Option<(u32, u8)>)>,
+    Vec<(usize, wordcraft_engine::doc::resolve::ResolvedChar)>,
+    FontState,
+);
+
 impl DocumentView {
     pub fn sample() -> Self {
         Self::from_session(Session::new(sample::sample_document()), "Sample".into())
@@ -16873,8 +16881,13 @@ impl DocumentView {
     }
 
     /// Resolved formatting of every shown
-    /// story (batch 185): exact alignment per
-    /// paragraph (native Distributed included)
+    /// story (batch 185): exact alignment,
+    /// style, and numbering per paragraph
+    /// (native Distributed included; batch
+    /// 191 adds style/numbering so applying
+    /// Normal over a list item, which clears
+    /// its numbering, counts as the change
+    /// it is)
     /// and resolved character formatting per
     /// run, merged across equal neighbours so
     /// a run split alone is not a change, plus
@@ -16889,13 +16902,7 @@ impl DocumentView {
     /// re-applying the standing alignment
     /// writes a direct prop where the style
     /// already said the same.
-    fn formatting_snapshot(
-        &mut self,
-    ) -> (
-        Vec<EngineAlign>,
-        Vec<(usize, wordcraft_engine::doc::resolve::ResolvedChar)>,
-        FontState,
-    ) {
+    fn formatting_snapshot(&mut self) -> FormattingSnapshot {
         let mut aligns = Vec::new();
         let mut runs: Vec<(usize, wordcraft_engine::doc::resolve::ResolvedChar)> = Vec::new();
         for story in self.session.doc.shown_stories() {
@@ -16903,7 +16910,12 @@ impl DocumentView {
                 let Some(para) = self.session.doc.para(story, &path) else {
                     continue;
                 };
-                aligns.push(self.session.doc.styles.resolve_para(&para.props).align);
+                let resolved_para = self.session.doc.styles.resolve_para(&para.props);
+                aligns.push((
+                    resolved_para.align,
+                    resolved_para.style,
+                    resolved_para.numbering.map(|n| (n.num, n.level)),
+                ));
                 let style = para.props.style.as_deref();
                 let mark = self.session.doc.styles.resolve_char(style, &para.mark);
                 let resolved = para
@@ -26251,11 +26263,16 @@ impl DocumentView {
     /// heading or Normal also clears direct list numbering
     /// (engine behavior, as in Word). `Other` is report-only
     /// and is refused without mutating anything. Undoable.
-    pub fn set_para_style(&mut self, style: ParaStyle) -> Result<(), String> {
+    pub fn set_para_style(&mut self, style: ParaStyle) -> Result<bool, String> {
         let Some(command) = style.command() else {
             return Err("no toolbar style to apply".into());
         };
-        self.run_formatting(command, serde_json::json!({}))
+        // Batch 191: report the actual change,
+        // like alignment (batch 185) — re-applying
+        // the standing style is an explicit set
+        // that changes nothing rendered, so the
+        // shell keeps the reading position.
+        self.run_formatting_changed(command, serde_json::json!({}))
     }
 
     /// List kind of the caret paragraph (toolbar active

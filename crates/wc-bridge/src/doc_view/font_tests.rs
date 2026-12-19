@@ -701,7 +701,10 @@ fn refused_formatting_acts(v: &mut DocumentView, seeded_redo: bool) {
                 v.set_font_color(FontColor::Rgb(0xC0_0000)).map(|_| ()),
             ),
             9 => ("para.align", v.set_alignment(Alignment::Center).map(|_| ())),
-            _ => ("para.heading1", v.set_para_style(ParaStyle::Heading1)),
+            _ => (
+                "para.heading1",
+                v.set_para_style(ParaStyle::Heading1).map(|_| ()),
+            ),
         };
         let err = result.unwrap_err();
         assert!(
