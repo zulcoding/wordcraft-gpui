@@ -7670,6 +7670,49 @@ impl Shell {
         }
     }
 
+    /// Caret identity for the batch-183 no-op
+    /// gate: content revision plus caret
+    /// paragraph and selection bytes.
+    fn caret_state(&self) -> (u64, String, (usize, usize)) {
+        let doc = self.doc.borrow();
+        (
+            doc.content_revision(),
+            doc.paragraph_key(),
+            doc.paragraph_selection_bytes(),
+        )
+    }
+
+    /// Bookkeep an indent/outdent or Tab act
+    /// (batch 183): reveal only when it landed
+    /// — the content revision or the caret
+    /// moved. A list item at its defined level
+    /// boundary is a total no-op in the bridge
+    /// (no dirty flag, no undo step) and
+    /// Shift+Tab outside a list or table does
+    /// nothing at all, yet both returned Ok
+    /// and stole the panned reading position
+    /// to reveal an unrelated caret, like an
+    /// empty-history undo before batch 179.
+    /// Table Tab navigation moves the caret
+    /// without editing, so the caret half of
+    /// the snapshot keeps its reveal (Dot
+    /// PR #30 P2); a refusal keeps the
+    /// position and reports its reason.
+    fn apply_format_moved(
+        &mut self,
+        result: Result<(), String>,
+        before: (u64, String, (usize, usize)),
+    ) {
+        match result {
+            Ok(()) => {
+                if self.caret_state() != before {
+                    self.scroll_to_caret();
+                }
+            }
+            Err(e) => self.status = e,
+        }
+    }
+
     // --- Table panel (batch 13) ---
 
     /// Open/close the table panel from its toolbar button.
@@ -17644,14 +17687,16 @@ impl Shell {
                 // Indent/outdent (Word: Ctrl+M / Ctrl+Shift+M):
                 // list level in a list, paragraph indent outside.
                 "m" if extend && !ks.modifiers.alt => {
+                    let before = self.caret_state();
                     let result = self.doc.borrow_mut().outdent();
-                    self.apply_format(result);
+                    self.apply_format_moved(result, before);
                     cx.notify();
                     return;
                 }
                 "m" if !extend && !ks.modifiers.alt => {
+                    let before = self.caret_state();
                     let result = self.doc.borrow_mut().indent();
-                    self.apply_format(result);
+                    self.apply_format_moved(result, before);
                     cx.notify();
                     return;
                 }
@@ -17829,6 +17874,7 @@ impl Shell {
                 // demotes and Shift+Tab promotes; elsewhere
                 // Tab inserts a tab character and Shift+Tab
                 // does nothing.
+                let before = self.caret_state();
                 let mut doc = self.doc.borrow_mut();
                 let result = if doc.table_state().is_some() {
                     if extend { doc.back_tab() } else { doc.tab() }
@@ -17844,17 +17890,18 @@ impl Shell {
                     Ok(())
                 };
                 drop(doc);
-                match result {
-                    // Tab/Shift+Tab can land pages away in a
-                    // multi-page table (next cell across a
-                    // page break, row added at the end):
-                    // follow the caret into the viewport
-                    // (Dot PR #30 P2). Pure navigation stays
-                    // pure — scrolling is shell-only, no
-                    // undo step, no dirty flag.
-                    Ok(()) => self.scroll_to_caret(),
-                    Err(e) => self.status = e,
-                }
+                // Tab/Shift+Tab can land pages away in a
+                // multi-page table (next cell across a
+                // page break, row added at the end):
+                // follow the caret into the viewport
+                // (Dot PR #30 P2). Pure navigation stays
+                // pure — scrolling is shell-only, no
+                // undo step, no dirty flag. But a Tab
+                // that landed nowhere (Shift+Tab
+                // outside a list or table, a list item
+                // at its level boundary) keeps the
+                // reading position (batch 183).
+                self.apply_format_moved(result, before);
                 self.caret_on.set(true);
                 cx.notify();
                 return;
@@ -31414,8 +31461,8 @@ LinksMode::AutoCorrect => {
                     .child(toggle("H3", para_style == ParaStyle::Heading3, true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().set_para_style(ParaStyle::Heading3); s.apply_format(result); cx.notify(); })))
                     .child(toggle("Bullets", list_kind == Some(ListKind::Bullet), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_list(ListKind::Bullet); s.apply_format(result); cx.notify(); })))
                     .child(toggle("Numbered", list_kind == Some(ListKind::Numbered), true).on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().toggle_list(ListKind::Numbered); s.apply_format(result); cx.notify(); })))
-                    .child(button("Indent").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().indent(); s.apply_format(result); cx.notify(); })))
-                    .child(button("Outdent").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let result = s.doc.borrow_mut().outdent(); s.apply_format(result); cx.notify(); })))
+                    .child(button("Indent").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let before = s.caret_state(); let result = s.doc.borrow_mut().indent(); s.apply_format_moved(result, before); cx.notify(); })))
+                    .child(button("Outdent").on_click(cx.listener(|s, ev, _, cx| { if modified_control_click(ev) { return; } let before = s.caret_state(); let result = s.doc.borrow_mut().outdent(); s.apply_format_moved(result, before); cx.notify(); })))
                     .child(toggle("Table", self.table_menu, true).on_click(cx.listener(|s, ev, window, cx| { if modified_control_click(ev) { return; }
                         s.toggle_table_menu(window, cx);
                     })))
@@ -47477,6 +47524,109 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// Batch 183: indent/outdent at a list
+    /// level boundary is a total no-op in the
+    /// bridge and Shift+Tab outside a list or
+    /// table does nothing at all, yet both
+    /// returned Ok and revealed an unrelated
+    /// caret from a panned viewport, like an
+    /// empty-history undo before batch 179.
+    /// They keep the reading position now; a
+    /// real indent/promote still reveals
+    /// (batch 165).
+    #[gpui::test]
+    fn gpui_dispatch_indent_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let doc_focus = view.read_with(cx, |shell, _| shell.focus.clone());
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.nav("caret.paraDown", false).unwrap();
+            doc.toggle_list(ListKind::Bullet).unwrap();
+            doc.nav("caret.home", false).unwrap();
+            assert_eq!(doc.list_level(), Some(0), "setup: bullet at floor");
+        });
+        let pan_away = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let doc = shell.doc.borrow();
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    doc.content_revision(),
+                    doc.list_kind(),
+                    doc.list_level(),
+                    doc.paragraph_text(),
+                    doc.paragraph_selection_bytes(),
+                )
+            })
+        };
+        let assert_revealed = |cx: &mut gpui::VisualTestContext, what: &str| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                let w = shell.viewport.get().0;
+                assert!((40.0..=w - 80.0).contains(&x), "{what} reveal x={x} w={w}");
+            })
+        };
+        // Outdent at the floor, every route.
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("ctrl-shift-m");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "outdent at floor acts nowhere");
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "shift-tab at floor acts nowhere");
+        let outdent = cx.debug_bounds("toolbar-Outdent").expect("Outdent painted");
+        cx.simulate_click(outdent.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "toolbar Outdent at floor acts nowhere");
+        // Positive control: a real indent from
+        // the pan reveals the caret.
+        cx.simulate_keystrokes("ctrl-m");
+        cx.run_until_parked();
+        assert_eq!(state(cx).4, Some(1), "real indent demotes");
+        assert_revealed(cx, "real indent");
+        // Shift+Tab promote is likewise real.
+        pan_away(cx);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(state(cx).4, Some(0), "shift-tab promotes");
+        assert_revealed(cx, "shift-tab promote");
+        // Shift+Tab outside a list does nothing.
+        cx.simulate_keystrokes("ctrl-shift-l");
+        cx.run_until_parked();
+        assert_eq!(state(cx).3, None, "bullets toggled off");
+        pan_away(cx);
+        let before = state(cx);
+        cx.simulate_keystrokes("shift-tab");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "shift-tab outside list acts nowhere");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
