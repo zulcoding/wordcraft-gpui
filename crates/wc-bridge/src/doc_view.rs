@@ -27408,6 +27408,40 @@ impl DocumentView {
     // and disabled at the shell input boundary; these accessors
     // serve ordinary typing, selection, and clipboard.
 
+    /// Batch 207: every body paragraph's plain
+    /// text, for rendered-state snapshots of
+    /// generated-list re-inserts.
+    pub fn body_text(&self) -> String {
+        self.session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| self.session.doc.para(StoryRef::Body, path))
+            .map(|para| para.plain_text())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Batch 207: every body field instruction,
+    /// so a generated-list settings change that
+    /// leaves the result text standing (index
+    /// columns) still counts as a change.
+    pub fn body_field_instrs(&self) -> String {
+        use wordcraft_engine::doc::InlineObject;
+        self.session
+            .doc
+            .para_paths(StoryRef::Body)
+            .iter()
+            .filter_map(|path| self.session.doc.para(StoryRef::Body, path))
+            .flat_map(|para| para.objects.iter())
+            .filter_map(|object| match object {
+                InlineObject::Field { instr, .. } => Some(instr.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
     pub fn paragraph_text(&self) -> String {
         self.session
             .doc

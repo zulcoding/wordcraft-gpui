@@ -9906,6 +9906,42 @@ impl Shell {
         }
     }
 
+    /// Batch 207: re-inserting the standing
+    /// table of contents with the same levels,
+    /// or re-setting the standing index with
+    /// the same settings, returns Ok (the
+    /// engine commands are mutating, so the
+    /// content revision bumps either way) yet
+    /// changes nothing rendered — revealing
+    /// the unrelated caret from a panned
+    /// viewport jumped pages. Gate reveal on
+    /// the actual body text plus selection,
+    /// like the form re-apply (batch 200) on
+    /// rendered state. A first insert, a
+    /// levels/settings change, or a caret the
+    /// insert actually moves still reveals.
+    fn generated_snapshot(&mut self) -> (String, String, String) {
+        let doc = self.doc.borrow();
+        (
+            doc.body_text(),
+            doc.body_field_instrs(),
+            doc.selection_key(),
+        )
+    }
+
+    fn apply_links_generated(
+        &mut self,
+        before: (String, String, String),
+        result: Result<String, String>,
+    ) {
+        let changed = result.is_ok() && self.generated_snapshot() != before;
+        if changed {
+            self.apply_links(result, true, true, true);
+        } else {
+            self.apply_links_keep(result, true, true, true);
+        }
+    }
+
     fn apply_links_reveal(
         &mut self,
         result: Result<String, String>,
@@ -10104,6 +10140,7 @@ impl Shell {
             .as_ref()
             .map(|panel| panel.levels)
             .unwrap_or(3);
+        let before = self.generated_snapshot();
         let result = self.doc.borrow_mut().insert_toc(levels).map(|replaced| {
             if replaced {
                 format!("Table of contents replaced (levels 1–{levels})")
@@ -10111,7 +10148,7 @@ impl Shell {
                 format!("Table of contents inserted (levels 1–{levels})")
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_generated(before, result);
     }
 
     fn toc_update_click(&mut self) {
@@ -10355,6 +10392,7 @@ impl Shell {
             headings: panel.index_headings,
         };
         let marked = panel.index_state.marked;
+        let before = self.generated_snapshot();
         let result = self.doc.borrow_mut().insert_index(&options).map(|present| {
             if present {
                 "Index settings updated".to_string()
@@ -10367,7 +10405,7 @@ impl Shell {
                 )
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_generated(before, result);
     }
 
     fn index_update_click(&mut self) {
@@ -49175,6 +49213,125 @@ mod tests {
             (0.0..=h).contains(&y),
             "landed Mark All reveals y={y} h={h}"
         );
+    }
+
+    /// Batch 207: re-inserting the standing
+    /// table of contents with the same levels,
+    /// or re-setting the standing index with
+    /// the same settings, changes nothing
+    /// rendered yet returned Ok and revealed
+    /// an unrelated caret from a panned
+    /// viewport. A levels/columns change
+    /// still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_generated_reinsert_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        let assert_off_screen = |cx: &mut gpui::VisualTestContext, what: &str| {
+            let (x, y, w, h) = caret_xy(cx);
+            assert!(
+                x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+                "{what} caret off-screen x={x} y={y} w={w} h={h}"
+            );
+        };
+        let assert_revealed = |cx: &mut gpui::VisualTestContext, what: &str| {
+            let (x, y, w, h) = caret_xy(cx);
+            assert!((40.0..=w - 80.0).contains(&x), "{what} reveals x={x} w={w}");
+            assert!((0.0..=h).contains(&y), "{what} reveals y={y} h={h}");
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().body_text(),
+                )
+            })
+        };
+        click(cx, "toolbar-TOC");
+        click(cx, "toc-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of contents inserted"),
+            "first TOC insert reports: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        pan(cx);
+        assert_off_screen(cx, "before same-levels TOC re-insert");
+        let before = state(cx);
+        click(cx, "toc-insert");
+        assert_eq!(state(cx), before, "same-levels TOC re-insert acts nowhere");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of contents replaced (levels 1–3)"),
+            "same-levels TOC re-insert still reports: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "toc-level-1");
+        assert_off_screen(cx, "before levels-change TOC re-insert");
+        click(cx, "toc-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Table of contents replaced (levels 1–1)"),
+            "levels-change TOC re-insert reports: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        assert_revealed(cx, "levels-change TOC re-insert");
+        click(cx, "toolbar-Index");
+        click(cx, "index-insert");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Index inserted"),
+            "first index insert reports: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        pan(cx);
+        assert_off_screen(cx, "before same-settings index re-set");
+        let before = state(cx);
+        click(cx, "index-insert");
+        assert_eq!(state(cx), before, "same-settings index re-set acts nowhere");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Index settings updated"),
+            "same-settings index re-set still reports: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "index-columns-2");
+        assert_off_screen(cx, "before columns-change index re-set");
+        click(cx, "index-insert");
+        assert_revealed(cx, "columns-change index re-set");
     }
 
     /// Batch 187: re-applying the picture width
