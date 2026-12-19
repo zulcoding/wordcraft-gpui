@@ -36,7 +36,9 @@ limits, no daily-driver claim.
   AutoCorrect, options, macro
   delete/define/record, version save, and
   source save/remove keep it too,
-  batch 173)
+  batch 173; document-wide view toggles —
+  Alt+F9 field codes, Design Mode — keep
+  it too, batch 175)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the

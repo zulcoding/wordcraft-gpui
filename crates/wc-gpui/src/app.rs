@@ -11117,7 +11117,11 @@ impl Shell {
                 "Field results shown (Alt+F9)".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        // Batch 175: showing every field code is a
+        // document-wide view toggle; it edits and
+        // moves nothing at the caret, so it keeps
+        // the reading position like page setup.
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Lock the selected fields, or unlock them when
@@ -11404,7 +11408,10 @@ impl Shell {
                 "Design Mode off".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        // Batch 175: Design Mode is a view
+        // preference (see above); toggling it
+        // keeps the reading position too.
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Jump to an outline heading (batch 33): pure
@@ -46787,6 +46794,73 @@ mod tests {
             );
         });
         assert_hidden(cx, "after exception delete");
+
+        // Batch 175: document-wide view toggles
+        // keep the reading position too. Alt+F9
+        // (every field code) and Design Mode edit
+        // and move nothing at the caret; revealing
+        // it from a panned viewport jumped pages,
+        // the Dot PR #185 P2 shape.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        let codes_before = view.read_with(cx, |shell, _| {
+            shell.doc.borrow_mut().fields_state().field_codes
+        });
+        let standing = pan_away(cx);
+        cx.simulate_keystrokes("alt-f9");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "field codes keep reading position"
+            );
+            assert_eq!(
+                shell.doc.borrow_mut().fields_state().field_codes,
+                !codes_before,
+                "field codes flipped exact"
+            );
+            assert_eq!(
+                shell.status,
+                if codes_before {
+                    "Field results shown (Alt+F9)"
+                } else {
+                    "Field codes shown (Alt+F9)"
+                },
+                "field codes status exact"
+            );
+        });
+        assert_hidden(cx, "after field codes");
+        click(cx, "toolbar-Forms");
+        let design_before = view.read_with(cx, |shell, _| {
+            shell.doc.borrow_mut().forms_state().design_mode
+        });
+        let standing = pan_away(cx);
+        click(cx, "forms-design-mode");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "design mode keeps reading position"
+            );
+            assert_eq!(
+                shell.doc.borrow_mut().forms_state().design_mode,
+                !design_before,
+                "design mode flipped exact"
+            );
+            assert!(
+                shell.status.starts_with(if design_before {
+                    "Design Mode off"
+                } else {
+                    "Design Mode on"
+                }),
+                "design mode status: {}",
+                shell.status
+            );
+        });
+        assert_hidden(cx, "after design mode");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
