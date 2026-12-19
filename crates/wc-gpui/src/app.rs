@@ -16527,20 +16527,6 @@ impl Shell {
 
     fn on_key_down(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
-        // Batch 144 (Dot PR #162 P2): a deliberate
-        // keystroke while a rejected button is held
-        // supersedes its focus capture — releasing
-        // the button must not undo the newer
-        // keyboard focus transition (F6/Tab/Esc) or
-        // move routing after typing. Pure modifier
-        // presses keep the capture, so modified
-        // press/release mixes still restore.
-        if !matches!(
-            ks.key.as_str(),
-            "shift" | "control" | "alt" | "platform" | "capslock"
-        ) {
-            self.press_focus_restore.clear();
-        }
         // Batch 15 keyboard focus model: F6 moves focus from
         // the document into the toolbar (Shift+F6 backwards),
         // Tab / Shift+Tab move between controls, Enter /
@@ -30712,6 +30698,24 @@ LinksMode::AutoCorrect => {
             .flex_col()
             .bg(rgb(palette::APP_BG))
             .track_focus(&self.focus)
+            // Batch 144 (Dot PR #162 P2): a deliberate
+            // keystroke while a rejected button is
+            // held supersedes its focus capture —
+            // releasing the button must not undo the
+            // newer keyboard focus transition
+            // (F6/Tab/Esc) or move routing after
+            // typing. Capture phase, before focused
+            // panels stop propagation. Pure modifier
+            // presses keep the capture, so modified
+            // press/release mixes still restore.
+            .capture_key_down(cx.listener(|s, ev: &KeyDownEvent, _, _| {
+                if !matches!(
+                    ev.keystroke.key.as_str(),
+                    "shift" | "control" | "alt" | "platform" | "capslock"
+                ) {
+                    s.press_focus_restore.clear();
+                }
+            }))
             .on_key_down(cx.listener(|s, ev: &KeyDownEvent, window, cx| {
                 s.on_key_down(ev, window, cx)
             }))
@@ -43304,6 +43308,39 @@ mod tests {
             cx.update(|window, _| keyboard_focus.is_focused(window)),
             "right release keeps deliberate keyboard focus"
         );
+        // Dot PR #162 round 2: focused Find stops
+        // key propagation; Esc while right held
+        // closes it to the document, and right
+        // release must not refocus the closed bar.
+        cx.update(|window, cx| window.focus(&doc_focus, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let find_focus = view.read_with(cx, |shell, _| shell.find_focus.clone());
+        assert!(
+            cx.update(|window, _| find_focus.is_focused(window)),
+            "find bar focused"
+        );
+        cx.simulate_mouse_down(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert!(shell.find_bar.is_none(), "Esc closed find bar");
+        });
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "Esc returned to document while right held"
+        );
+        cx.simulate_mouse_up(press, MouseButton::Right, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert!(
+            cx.update(|window, _| doc_focus.is_focused(window)),
+            "right release keeps document focus after panel Esc"
+        );
+        let revision = state(cx).0;
+        cx.simulate_keystrokes("y");
+        cx.run_until_parked();
+        assert_ne!(state(cx).0, revision, "typing after panel Esc edits");
         // Unfocused stays unfocused across a
         // non-left control click; plain left acts.
         cx.update(|window, cx| window.blur(cx));
