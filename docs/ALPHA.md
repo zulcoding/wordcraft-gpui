@@ -38,7 +38,7 @@ limits, no daily-driver claim.
   source save/remove keep it too,
   batch 173)
   follows the pan so the target reappears,
-  batches 159-165/167-173 (an orientation
+  batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
   offset to the new extent, batch 172);
   a refused edit, format,
