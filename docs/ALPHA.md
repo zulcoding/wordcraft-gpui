@@ -63,7 +63,7 @@ limits, no daily-driver claim.
   the picture width or alt text already
   standing, or restoring an already-original
   picture size, changes nothing rendered and
-  keeps it too, batch 187)
+  keeps it too, batches 187-188)
   follows the pan so the target reappears,
   batches 159-165/167-174 (an orientation
   change that shrinks the page clamps the
