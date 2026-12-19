@@ -280,6 +280,17 @@ limits, no daily-driver claim.
   Plain
   Ctrl+Z/Y in a panel is document undo/redo by
   design, not field undo, and can stale the pin.
+  The non-command panel chords — F7 / Shift+F7,
+  Shift+F10, Alt+Shift+X/I, Alt+=, Alt+F8 —
+  likewise wait for Esc while any panel
+  (comments, links, picture, page setup,
+  changes) is open with the document focused,
+  instead of opening the links panel over the
+  draft, moving the selection, or raising
+  suggestions (batch 152); with no panel open
+  they still act, and inside the focused links
+  panel only its own existing mode shortcuts
+  (Shift+F7, Alt+Shift+X) still act.
 - Atomic save (tmp + fsync + format-magic check + rename),
   first-overwrite `.bak`, Save As, unsaved guard on
   Open/close. `.docx` is the primary, lossless format and
