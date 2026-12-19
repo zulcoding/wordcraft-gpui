@@ -49057,7 +49057,13 @@ mod tests {
     /// unmarked match marks nothing yet
     /// returned Ok and revealed an unrelated
     /// caret from a panned viewport. A Mark
-    /// All that lands still reveals.
+    /// All that lands still reveals. Batch
+    /// 206 pins the caret geometry itself
+    /// (Dot PR #223 P3): large offsets alone
+    /// do not prove the caret is off-screen
+    /// after clamping, so assert it before
+    /// each click and visible after the
+    /// landed mark.
     #[gpui::test]
     fn gpui_dispatch_index_markall_zero_keeps_position(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -49099,6 +49105,28 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        let assert_off_screen = |cx: &mut gpui::VisualTestContext, what: &str| {
+            let (x, y, w, h) = caret_xy(cx);
+            assert!(
+                x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+                "{what} caret off-screen x={x} y={y} w={w} h={h}"
+            );
+        };
+        assert_off_screen(cx, "before zero-match Mark All");
         let before = view.update(cx, |shell, _| {
             (
                 shell.scroll_x,
@@ -49126,6 +49154,7 @@ mod tests {
             "zero mark still reports honestly"
         );
         set_entry(cx, "zxqkilnzz");
+        assert_off_screen(cx, "before landed Mark All");
         click(cx, "index-mark");
         assert!(
             view.read_with(cx, |shell, _| shell.status.clone())
@@ -49137,17 +49166,15 @@ mod tests {
             view.read_with(cx, |shell, _| shell.doc.borrow().index_state().marked) > 0,
             "landed Mark All marks exact"
         );
-        view.read_with(cx, |shell, _| {
-            let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
-            let (pw, _) = shell.doc.borrow().page_size(page);
-            let zoom = shell.effective_zoom();
-            let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
-            let w = shell.viewport.get().0;
-            assert!(
-                (40.0..=w - 80.0).contains(&x),
-                "landed Mark All reveals x={x} w={w}"
-            );
-        });
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "landed Mark All reveals x={x} w={w}"
+        );
+        assert!(
+            (0.0..=h).contains(&y),
+            "landed Mark All reveals y={y} h={h}"
+        );
     }
 
     /// Batch 187: re-applying the picture width
