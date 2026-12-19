@@ -11561,21 +11561,27 @@ impl Shell {
     }
 
     /// Choose the clicked entry in the list at the
-    /// caret (batch 32), by position.
+    /// caret (batch 32), by position. Batch 202:
+    /// choosing the entry already chosen returns
+    /// Ok yet changes no control state, so reveal
+    /// gates on the actual snapshot like the
+    /// properties/items re-apply (batch 200).
     fn form_choose_click(&mut self, index: usize) {
         if !self.links_pin_current() {
             return;
         }
+        let before = self.form_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .choose_form_item(index)
             .map(|item| format!("Chose “{}”", item.display));
-        self.apply_links(result, true, true, true);
+        self.apply_links_form(before, result);
     }
 
     /// Set the date picker's date from the date field
-    /// (batch 32).
+    /// (batch 32). Batch 202: setting the date
+    /// already standing is the same no-op shape.
     fn form_date_click(&mut self) {
         if !self.links_pin_current() {
             return;
@@ -11589,12 +11595,13 @@ impl Shell {
             self.status = "Type a date first — YYYY-MM-DD".into();
             return;
         }
+        let before = self.form_snapshot();
         let result = self
             .doc
             .borrow_mut()
             .set_form_date(&date)
             .map(|shown| format!("Date set — the control shows {shown}"));
-        self.apply_links(result, true, true, true);
+        self.apply_links_form(before, result);
     }
 
     /// Remove the content control at the caret (batch
@@ -48541,6 +48548,187 @@ mod tests {
                 "real entry change reveals x={x} w={w}"
             );
         });
+    }
+
+    /// Batch 202: choosing the list entry already
+    /// chosen, or setting the date already
+    /// standing, returns Ok yet changes no
+    /// control state — revealing the unrelated
+    /// caret from a panned viewport jumped
+    /// pages, the batch-200 shape on the two
+    /// remaining form value routes. A real
+    /// choice/date change still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_form_choose_date_noop_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                assert!(x < 40.0, "caret panned off left x={x}");
+            });
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, _| {
+                let control = shell.doc.borrow_mut().forms_state().at_caret;
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    control,
+                    shell.doc.borrow().selection_key(),
+                    shell.doc.borrow().paragraph_text(),
+                )
+            })
+        };
+        let revealed = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let x = shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom;
+                let w = shell.viewport.get().0;
+                assert!(
+                    (40.0..=w - 80.0).contains(&x),
+                    "real value change reveals x={x} w={w}"
+                );
+            });
+        };
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_text("Size: ").unwrap();
+            doc.set_paragraph_selection_bytes(6, 6);
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Forms");
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.form_items.text = "S | M | L".into();
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "forms-insert-dropDown");
+        click(cx, "forms-choose-1");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .forms_state()
+                .at_caret
+                .map(|control| control.value)),
+            Some("M".to_string()),
+            "setup: M chosen exact"
+        );
+        pan(cx);
+        let before = state(cx);
+        click(cx, "forms-choose-1");
+        assert_eq!(
+            state(cx),
+            before,
+            "choosing the standing entry acts nowhere"
+        );
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Chose “M”"),
+            "standing choice still reports success"
+        );
+        click(cx, "forms-choose-2");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .forms_state()
+                .at_caret
+                .map(|control| control.value)),
+            Some("L".to_string()),
+            "changed choice lands exact"
+        );
+        revealed(cx);
+        // Date leg: a fresh picker at the document
+        // end, same date re-set from the pan. The
+        // panel closes around the caret move so
+        // its pin stays current.
+        click(cx, "toolbar-Forms");
+        view.update(cx, |shell, cx| {
+            shell.doc.borrow_mut().nav("caret.docEnd", false).unwrap();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "toolbar-Forms");
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.form_date.text = "2026-12-19".into();
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "forms-insert-date");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Inserted date"),
+            "date insert status: {}",
+            view.read_with(cx, |shell, _| shell.status.clone())
+        );
+        click(cx, "forms-set-date");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .forms_state()
+                .at_caret
+                .map(|control| control.date)),
+            Some("2026-12-19".to_string()),
+            "setup: date stands exact"
+        );
+        pan(cx);
+        let before = state(cx);
+        click(cx, "forms-set-date");
+        assert_eq!(state(cx), before, "setting the standing date acts nowhere");
+        assert!(
+            view.read_with(cx, |shell, _| shell.status.clone())
+                .contains("Date set"),
+            "standing date still reports success"
+        );
+        view.update(cx, |shell, cx| {
+            if let Some(panel) = &mut shell.links_panel {
+                panel.form_date.text = "2027-01-02".into();
+            }
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "forms-set-date");
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .forms_state()
+                .at_caret
+                .map(|control| control.date)),
+            Some("2027-01-02".to_string()),
+            "changed date lands exact"
+        );
+        revealed(cx);
     }
 
     /// Batch 187: re-applying the picture width
