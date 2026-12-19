@@ -23,7 +23,7 @@ limits, no daily-driver claim.
   comment; reply/edit/resolve/delete keep
   the reading position)
   follows the pan so the target reappears,
-  batches 159-165/167; a refused edit, format,
+  batches 159-165/167-168; a refused edit, format,
   suggestion, or comment (e.g. in a protected
   document) keeps the reading position and
   reports its reason, batches 163/166/167;

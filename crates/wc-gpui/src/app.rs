@@ -46078,7 +46078,12 @@ mod tests {
         // reply and edit from the list: both
         // land exact and keep the reading
         // position — revealing the unrelated
-        // caret would jump pages.
+        // caret would jump pages. Batch 168
+        // (Dot PR #185 P3): pan both axes away
+        // first and assert the caret is hidden
+        // before each submit, so a reveal on
+        // Reply/Edit cannot pass by landing on
+        // an already-visible caret.
         let root_id = comments[0].id;
         let click_owned = |cx: &mut gpui::VisualTestContext, selector: String| {
             let selector: &'static str = Box::leak(selector.into_boxed_str());
@@ -46090,19 +46095,35 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("ctrl-home");
         cx.run_until_parked();
-        view.update(cx, |shell, cx| {
-            shell.fit = false;
-            shell.zoom = 2.0;
-            shell.scroll_x = 0.0;
-            shell.scroll_y = 0.0;
-            cx.notify();
-        });
-        cx.run_until_parked();
         assert_eq!(caret_y(cx).0, 0, "caret back on first page");
+        // Pan far right and far down: the page-1
+        // caret is hidden on both axes before
+        // the panel even opens.
+        let pan_away = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(caret_x(cx) < 40.0, "caret panned off left");
+            let (_, y) = caret_y(cx);
+            assert!(y < 0.0, "caret scrolled above viewport y={y}");
+            view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y))
+        };
+        let assert_hidden = |cx: &mut gpui::VisualTestContext, what: &str| {
+            assert!(caret_x(cx) < 40.0, "{what} caret stays panned");
+            let (_, y) = caret_y(cx);
+            assert!(y < 0.0, "{what} caret stays hidden y={y}");
+        };
+        pan_away(cx);
         click(cx, "toolbar-Comments");
         click_owned(cx, format!("comment-reply-{root_id}"));
         cx.simulate_keystrokes("reply space note");
         cx.run_until_parked();
+        assert_hidden(cx, "before reply submit");
         let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -46114,13 +46135,16 @@ mod tests {
             );
             assert_eq!(shell.status, "Reply added");
         });
+        assert_hidden(cx, "after reply submit");
         let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
         assert_eq!(comments.len(), 2, "reply landed: {comments:?}");
         assert_eq!(comments[1].parent, Some(root_id), "reply thread exact");
         assert_eq!(comments[1].text, "reply note", "reply text exact");
+        pan_away(cx);
         click_owned(cx, format!("comment-edit-{root_id}"));
         cx.simulate_keystrokes("edited space note");
         cx.run_until_parked();
+        assert_hidden(cx, "before edit submit");
         let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
@@ -46132,6 +46156,7 @@ mod tests {
             );
             assert_eq!(shell.status, "Comment updated");
         });
+        assert_hidden(cx, "after edit submit");
         let comments = view.update(cx, |shell, _| shell.doc.borrow_mut().comments().unwrap());
         assert_eq!(comments.len(), 2, "edit adds nothing: {comments:?}");
         assert_eq!(
