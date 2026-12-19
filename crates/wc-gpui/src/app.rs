@@ -45074,7 +45074,14 @@ mod tests {
             (bar.status.current.expect("current match"), bar.status.total)
         });
         assert!(total > 1, "many matches: {total}");
-        scroll(cx, point(px(0.0), px(-100000.0)), shift);
+        // Pan dispatch itself is pinned above; set
+        // the panned state directly (render clamps)
+        // so this leg isolates Find Next reveal.
+        view.update(cx, |shell, cx| {
+            shell.scroll_x = 100000.0;
+            cx.notify();
+        });
+        cx.run_until_parked();
         assert!(caret_x(cx) < 40.0, "match panned off left");
         let panned = view.read_with(cx, |shell, _| shell.scroll_x);
         cx.simulate_keystrokes("enter");
