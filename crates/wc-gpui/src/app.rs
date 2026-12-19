@@ -11928,7 +11928,7 @@ impl Shell {
                 format!("“{name}” is already the current theme — nothing changed")
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply the clicked theme colours (batch
@@ -11955,7 +11955,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply the clicked theme font pair (batch
@@ -11985,7 +11985,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply the clicked style set (batch 50):
@@ -12008,7 +12008,7 @@ impl Shell {
                 )
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply the clicked paragraph-spacing
@@ -12032,7 +12032,7 @@ impl Shell {
                     format!("{label} paragraph spacing already stands — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply the clicked page colour, or No
@@ -12052,7 +12052,7 @@ impl Shell {
                 format!("Page colour {label} already stands — nothing changed")
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply page borders to the whole
@@ -12076,7 +12076,7 @@ impl Shell {
                     format!("Page borders {label} already stand — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply page borders to the caret's
@@ -12109,7 +12109,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Lay the page border box out in the
@@ -12138,7 +12138,7 @@ impl Shell {
                     format!("Page border style {label} already stands — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Set the page border box to the
@@ -12166,7 +12166,7 @@ impl Shell {
                     format!("Page border width {label} already stands — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Colour the page border box the
@@ -12196,7 +12196,7 @@ impl Shell {
                     format!("Page border colour {label} already stands — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Toggle the clicked page border side
@@ -12232,7 +12232,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Toggle the clicked page border
@@ -12277,7 +12277,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Lay the caret section's page border
@@ -12313,7 +12313,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Set the caret section's page border
@@ -12347,7 +12347,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Colour the caret section's page
@@ -12383,7 +12383,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Lay the caret section's page border
@@ -12420,7 +12420,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Lay the page border box at the
@@ -12460,7 +12460,7 @@ impl Shell {
                     )
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply the clicked watermark text, or
@@ -12491,7 +12491,7 @@ impl Shell {
                 (None, true) => "Removed the watermark (Undo restores)".to_string(),
                 (None, false) => "No watermark stands — nothing changed".to_string(),
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Lay the standing watermark out
@@ -12519,7 +12519,7 @@ impl Shell {
                     format!("The watermark already stands {label} — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Colour the standing watermark one
@@ -12546,7 +12546,7 @@ impl Shell {
                     format!("The watermark already stands {label} — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Apply the clicked font-size step
@@ -12573,7 +12573,7 @@ impl Shell {
                     "Style font sizes already stand at the limit — nothing changed".to_string()
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Reload (batch 39): re-snapshot the template
@@ -12640,7 +12640,7 @@ impl Shell {
                 format!("Template “{path}” is already attached — nothing changed")
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Detach the template reference (batch 39):
@@ -12659,7 +12659,7 @@ impl Shell {
                 "No template attached — nothing changed".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Flip "automatically update document
@@ -12685,7 +12685,7 @@ impl Shell {
                 "Auto-update styles already stands as shown — nothing changed".to_string()
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Update styles from the attached template
@@ -12717,7 +12717,7 @@ impl Shell {
                     &report,
                 )
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// List the typed file's styles (batch 39;
@@ -12836,7 +12836,7 @@ impl Shell {
             .borrow_mut()
             .copy_style_from(&file, &style)
             .map(|report| style_copy_status(&format!("Copied “{}”", style.name), &report));
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Select a document style for rename /
@@ -12890,7 +12890,7 @@ impl Shell {
                     format!("Style is already named “{new_name}” — nothing changed")
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Delete the selected custom style
@@ -12919,7 +12919,7 @@ impl Shell {
                 if report.restyled == 1 { "" } else { "s" }
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Page one Organizer list (batch 39),
@@ -13067,7 +13067,7 @@ impl Shell {
                 }
             });
         let saved = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if saved && let Some(panel) = &mut self.links_panel {
             panel.block_name = TextField::new(String::new());
         }
@@ -13149,7 +13149,7 @@ impl Shell {
                     format!("Deleted “{}” from this session{remaining}", report.name)
                 }
             });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Page one building-block list (batch 40),
@@ -13391,7 +13391,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Add the typed AutoCorrect entry (batch
@@ -13435,7 +13435,7 @@ impl Shell {
             )
         });
         let added = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if added && let Some(panel) = &mut self.links_panel {
             panel.ac_from = TextField::new(String::new());
             panel.ac_to = TextField::new(String::new());
@@ -13480,7 +13480,7 @@ impl Shell {
                 )
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Add the typed exception word to one
@@ -13543,7 +13543,7 @@ impl Shell {
             }
         });
         let added = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if added && let Some(panel) = &mut self.links_panel {
             panel.ac_exception = TextField::new(String::new());
         }
@@ -13572,7 +13572,7 @@ impl Shell {
                 self.persist_preferences("exceptions")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Switch the AutoCorrect section shown
@@ -13751,7 +13751,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Add the typed word to the custom
@@ -13823,7 +13823,7 @@ impl Shell {
         {
             panel.options_dictionary_word = TextField::new(String::new());
         }
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Remove one word from the custom
@@ -13867,7 +13867,7 @@ impl Shell {
                 )
             }
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Page the custom-dictionary words
@@ -13956,7 +13956,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose the screen text smoothing
@@ -13976,7 +13976,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Toggle one formatting mark shown
@@ -14007,7 +14007,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose the measurement units lengths
@@ -14033,7 +14033,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose the region (batch 45), or
@@ -14061,7 +14061,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Page the region choices (batch 45):
@@ -14131,7 +14131,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose how inserted text is marked
@@ -14151,7 +14151,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose how deleted text is marked
@@ -14171,7 +14171,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose where the changed-lines bar
@@ -14190,7 +14190,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Switch the Tracking page shown
@@ -14239,7 +14239,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose how moved-from text is
@@ -14259,7 +14259,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose how moved-to text is marked
@@ -14277,7 +14277,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Choose where revisions stand
@@ -14304,7 +14304,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Set the default local file
@@ -14372,7 +14372,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Forget the default local file
@@ -14392,7 +14392,7 @@ impl Shell {
                 self.persist_preferences("options")
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Browse for the default file
@@ -14633,7 +14633,7 @@ impl Shell {
                 row.name
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Add one preset step to the draft
@@ -14721,7 +14721,7 @@ impl Shell {
                 )
             });
         let defined = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if defined && let Some(panel) = &mut self.links_panel {
             panel.macro_name = TextField::new(String::new());
             panel.macro_draft.clear();
@@ -14773,7 +14773,7 @@ impl Shell {
                 )
             });
         let started = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if started && let Some(panel) = &mut self.links_panel {
             panel.macro_name = TextField::new(String::new());
         }
@@ -14812,7 +14812,7 @@ impl Shell {
                 }
             )
         });
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
     }
 
     /// Save a version snapshot (batch 36; Enter in
@@ -14852,7 +14852,7 @@ impl Shell {
                 )
             });
         let saved = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if saved && let Some(panel) = &mut self.links_panel {
             panel.version_label = TextField::new(String::new());
             // The newest snapshot stands on the last
@@ -15186,7 +15186,7 @@ impl Shell {
             }
         });
         let saved = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if saved && let Some(panel) = &mut self.links_panel {
             panel.clear_source_form();
         }
@@ -15240,7 +15240,7 @@ impl Shell {
             }
         });
         let removed = result.is_ok();
-        self.apply_links(result, true, true, true);
+        self.apply_links_keep(result, true, true, true);
         if removed
             && let Some(panel) = &mut self.links_panel
             && panel.src_editing.as_deref() == Some(tag.as_str())
@@ -46560,6 +46560,228 @@ mod tests {
             );
         });
         assert_hidden(cx, "after portrait clamp");
+        // Batch 173: the remaining metadata
+        // families — themes, templates,
+        // building-block save/delete,
+        // AutoCorrect, options, macro
+        // delete/define/record, version save,
+        // source save/remove — edit nothing at
+        // the caret either, so their applies
+        // keep the reading position like page
+        // setup (batch 171) instead of revealing
+        // the unrelated caret. Pin a real theme
+        // apply and its standing no-op from a
+        // panned viewport.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-Themes");
+        let (standing, theme_index, theme_name) = view.read_with(cx, |shell, _| {
+            let state = shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.themes_state.clone())
+                .expect("themes captured")
+                .expect("theme list stands");
+            let index = state
+                .themes
+                .iter()
+                .position(|name| name != &state.current)
+                .expect("a non-current theme stands");
+            (
+                (shell.scroll_x, shell.scroll_y),
+                index,
+                state.themes[index].clone(),
+            )
+        });
+        click(
+            cx,
+            Box::leak(format!("themes-{theme_index}").into_boxed_str()),
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "theme apply keeps reading position"
+            );
+            assert_eq!(
+                shell.status,
+                format!("Applied the \u{201c}{theme_name}\u{201d} theme (Undo restores)"),
+                "theme status exact"
+            );
+            let state = shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.themes_state.clone())
+                .expect("themes captured")
+                .expect("theme list stands");
+            assert_eq!(state.current, theme_name, "theme landed exact");
+        });
+        assert_hidden(cx, "after theme apply");
+        click(
+            cx,
+            Box::leak(format!("themes-{theme_index}").into_boxed_str()),
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "standing theme apply keeps reading position"
+            );
+            assert_eq!(
+                shell.status,
+                format!(
+                    "\u{201c}{theme_name}\u{201d} is already the current theme \u{2014} nothing changed"
+                ),
+                "standing theme status exact"
+            );
+        });
+        assert_hidden(cx, "after standing theme apply");
+        // Dot PR #191 round 1: Cite inserts at
+        // the caret, so it reveals (not keep);
+        // source Remove and AutoCorrect
+        // exception Delete are inventory acts
+        // and keep. Pin all three panned.
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let standing = pan_away(cx);
+        click(cx, "toolbar-Sources");
+        cx.simulate_keystrokes("Rivera, Alex");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("Shared Spaces");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("2021");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "source save keeps reading position"
+            );
+            assert!(
+                shell.status.contains("Source added (riv21)"),
+                "source save status: {}",
+                shell.status
+            );
+        });
+        assert_hidden(cx, "after source save");
+        click(cx, "sources-author-field");
+        cx.simulate_keystrokes("Chen, Li");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("Other Work");
+        cx.simulate_keystrokes("tab");
+        cx.simulate_keystrokes("2022");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("sources-remove-1").is_some(),
+            "second source row rendered"
+        );
+        let standing = pan_away(cx);
+        click(cx, "sources-remove-1");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "source remove keeps reading position"
+            );
+            assert!(
+                shell.status.contains("removed") && !shell.status.contains("No source"),
+                "source remove status: {}",
+                shell.status
+            );
+        });
+        assert_hidden(cx, "after source remove");
+        assert!(
+            cx.debug_bounds("sources-cite-1").is_none(),
+            "removed source row gone"
+        );
+        click(cx, "sources-cite-0");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.status.contains("Citation inserted: (rivera, 2021)"),
+                "cite status: {}",
+                shell.status
+            );
+            assert!(
+                shell
+                    .doc
+                    .borrow()
+                    .paragraph_text()
+                    .contains("(rivera, 2021)"),
+                "citation landed at caret: {}",
+                shell.doc.borrow().paragraph_text()
+            );
+        });
+        let w = view.read_with(cx, |shell, _| shell.viewport.get().0);
+        let x = caret_x(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "cite reveals caret x={x} w={w}"
+        );
+        let (_, y) = caret_y(cx);
+        assert!(y >= 0.0, "cite reveals caret y={y}");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        pan_away(cx);
+        click(cx, "toolbar-AutoCorrect");
+        click(cx, "autocorrect-section-exceptions");
+        view.update(cx, |shell, cx| {
+            shell.links_panel.as_mut().unwrap().ac_exception = TextField::new("xyz.".into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        click(cx, "autocorrect-exception-add-first");
+        let index = view.read_with(cx, |shell, _| {
+            shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.autocorrect_state.clone())
+                .expect("autocorrect captured")
+                .expect("autocorrect state stands")
+                .exceptions
+                .iter()
+                .position(|row| row.word == "xyz.")
+                .expect("added exception stands")
+        });
+        view.update(cx, |shell, cx| {
+            shell
+                .links_panel
+                .as_mut()
+                .unwrap()
+                .autocorrect_exceptions_page = index / AUTOCORRECT_PAGE_ROWS;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        let standing = pan_away(cx);
+        click(
+            cx,
+            Box::leak(format!("autocorrect-exceptions-{index}-delete").into_boxed_str()),
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "exception delete keeps reading position"
+            );
+            assert!(
+                shell.status.starts_with("Deleted \u{201c}xyz.\u{201d}"),
+                "exception delete status: {}",
+                shell.status
+            );
+            let state = shell
+                .links_panel
+                .as_ref()
+                .and_then(|panel| panel.autocorrect_state.clone())
+                .expect("autocorrect captured")
+                .expect("autocorrect state stands");
+            assert!(
+                !state.exceptions.iter().any(|row| row.word == "xyz."),
+                "deleted exception gone"
+            );
+        });
+        assert_hidden(cx, "after exception delete");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
