@@ -31,7 +31,7 @@ limits, no daily-driver claim.
   print markup/export — keep it too,
   batch 169)
   follows the pan so the target reappears,
-  batches 159-165/167-169; a refused edit, format,
+  batches 159-165/167-170; a refused edit, format,
   suggestion, or comment (e.g. in a protected
   document) keeps the reading position and
   reports its reason, batches 163/166/167;

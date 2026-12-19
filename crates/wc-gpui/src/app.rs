@@ -46397,34 +46397,59 @@ mod tests {
         cx.run_until_parked();
         pan_away(cx);
         click(cx, "toolbar-Properties");
+        let title_before = view.read_with(cx, |shell, _| {
+            shell.doc.borrow().document_properties().title
+        });
         click(cx, "props-title-field");
         cx.simulate_keystrokes("pan space title");
         cx.run_until_parked();
         let standing = view.read_with(cx, |shell, _| (shell.scroll_x, shell.scroll_y));
         click(cx, "props-apply");
-        view.read_with(cx, |shell, _| {
+        let revision = view.read_with(cx, |shell, _| {
             assert_eq!(
                 (shell.scroll_x, shell.scroll_y),
                 standing,
                 "properties apply keeps reading position"
             );
-            assert!(
-                shell.status.contains("properties applied"),
-                "props status: {}",
-                shell.status
+            assert_eq!(
+                shell.status, "Document properties applied (Undo restores)",
+                "props status exact"
             );
-            assert!(
-                shell
-                    .doc
-                    .borrow()
-                    .document_properties()
-                    .title
-                    .contains("pan title"),
-                "title landed: {:?}",
-                shell.doc.borrow().document_properties().title
+            assert_eq!(
+                shell.doc.borrow().document_properties().title,
+                format!("{title_before}pan title"),
+                "title landed exact"
             );
+            shell.doc.borrow().content_revision()
         });
         assert_hidden(cx, "after properties apply");
+        // Batch 170: a second, unchanged Apply is
+        // a no-op — it keeps the reading position
+        // and revision, and says nothing changed
+        // (Dot PR #187 P3).
+        click(cx, "props-apply");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                (shell.scroll_x, shell.scroll_y),
+                standing,
+                "unchanged properties apply keeps reading position"
+            );
+            assert_eq!(
+                shell.status, "Document properties already stand as typed — nothing changed",
+                "unchanged props status exact"
+            );
+            assert_eq!(
+                shell.doc.borrow().document_properties().title,
+                format!("{title_before}pan title"),
+                "unchanged apply keeps title exact"
+            );
+            assert_eq!(
+                shell.doc.borrow().content_revision(),
+                revision,
+                "unchanged apply keeps revision exact"
+            );
+        });
+        assert_hidden(cx, "after unchanged properties apply");
     }
 
     /// Batch 146: Dot PR #163 P3. The window-level
