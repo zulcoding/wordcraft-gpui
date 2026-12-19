@@ -48840,6 +48840,121 @@ mod tests {
         );
     }
 
+    /// Batch 225: Shift+F9 with no field
+    /// selected refuses in the engine; the
+    /// refusal must not steal a panned
+    /// reading position either (the batch
+    /// 223 no-fields walk shape). A landed
+    /// toggle still reveals.
+    #[gpui::test]
+    fn gpui_dispatch_field_toggle_zero_keeps_position(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        let click = |cx: &mut gpui::VisualTestContext, selector: &'static str| {
+            let bounds = cx
+                .debug_bounds(selector)
+                .unwrap_or_else(|| panic!("{selector} painted"));
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+        };
+        assert_eq!(
+            view.update(cx, |shell, _| shell
+                .doc
+                .borrow_mut()
+                .fields_state()
+                .body_fields),
+            0,
+            "setup: no body fields"
+        );
+        click(cx, "toolbar-Fields");
+        click(cx, "toolbar-Fields");
+        let pan = |cx: &mut gpui::VisualTestContext| {
+            view.update(cx, |shell, cx| {
+                shell.fit = false;
+                shell.zoom = 10.0;
+                shell.scroll_x = 100000.0;
+                shell.scroll_y = 100000.0;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let caret_xy = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                let (page, r) = shell.doc.borrow().caret_rect().expect("caret");
+                let (pw, _) = shell.doc.borrow().page_size(page);
+                let zoom = shell.effective_zoom();
+                let (offsets, _, _) = shell.page_offsets(zoom);
+                (
+                    shell.page_x_offset(shell.viewport.get().0, pw, zoom) + r.x * zoom,
+                    offsets[page] + r.y * zoom - shell.scroll_y,
+                    shell.viewport.get().0,
+                    shell.viewport.get().1,
+                )
+            })
+        };
+        let state = |cx: &mut gpui::VisualTestContext| {
+            view.read_with(cx, |shell, _| {
+                (
+                    shell.scroll_x,
+                    shell.scroll_y,
+                    shell.doc.borrow().content_revision(),
+                    shell.doc.borrow().selection_key(),
+                )
+            })
+        };
+        pan(cx);
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            x < 40.0 || x > w - 80.0 || y < 0.0 || y > h,
+            "caret off-screen before Shift+F9 x={x} y={y} w={w} h={h}"
+        );
+        let before = state(cx);
+        view.update(cx, |shell, _| {
+            shell.status = "seed before Shift+F9".into();
+        });
+        cx.simulate_keystrokes("shift-f9");
+        cx.run_until_parked();
+        assert_eq!(state(cx), before, "Shift+F9 on zero fields acts nowhere");
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "there is no field in the selection",
+            "zero-toggle refusal status honest"
+        );
+        // Positive control: one field standing,
+        // selected whole, pan away — Shift+F9
+        // lands on it and reveals.
+        view.update(cx, |shell, cx| {
+            let mut doc = shell.doc.borrow_mut();
+            doc.nav("caret.docStart", false).unwrap();
+            doc.insert_field(FieldKind::Page).unwrap();
+            drop(doc);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-a");
+        cx.run_until_parked();
+        pan(cx);
+        view.update(cx, |shell, _| {
+            shell.status = "seed before landed Shift+F9".into();
+        });
+        cx.simulate_keystrokes("shift-f9");
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Toggled code view for 1 selected field (Shift+F9)",
+            "landed toggle status exact"
+        );
+        let (x, y, w, h) = caret_xy(cx);
+        assert!(
+            (40.0..=w - 80.0).contains(&x),
+            "landed Shift+F9 reveals x={x} w={w}"
+        );
+        assert!(
+            (0.0..=h).contains(&y),
+            "landed Shift+F9 reveals y={y} h={h}"
+        );
+    }
+
     /// Batch 200: re-applying the form
     /// properties that already stand returns
     /// Ok yet changes no control state, and
