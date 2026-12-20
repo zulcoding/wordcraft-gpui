@@ -23695,12 +23695,7 @@ impl DocumentView {
         };
         let mut lock_path = path.clone().into_os_string();
         lock_path.push(".lock");
-        let file = match std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(&lock_path)
-        {
+        let file = match open_lock_file(Path::new(&lock_path)) {
             Ok(file) => file,
             Err(_) => return Ok(DictionaryLock::Unavailable),
         };
@@ -29690,12 +29685,7 @@ impl DocumentView {
             // reservation lock on its own autosave slot.
             // Lock unavailable: keep ownership, delete nothing;
             // a later cleanup retries.
-            let Ok(lock) = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(recovery.with_extension("reserve"))
-            else {
+            let Ok(lock) = open_lock_file(&recovery.with_extension("reserve")) else {
                 return true;
             };
             if lock.try_lock().is_err() {
@@ -30015,6 +30005,43 @@ pub fn recovery_path_for(path: Option<&Path>) -> PathBuf {
 /// 30s since the last autosave or 50 edits since save.
 pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u64) -> bool {
     dirty && idle_ms >= 2_000 && (since_autosave_ms >= 30_000 || edits >= 50)
+}
+
+/// Open (creating if missing) an advisory
+/// lock marker file, never blocking
+/// (batch 265): every lock site promises
+/// non-blocking behaviour, but a plain
+/// write open of a FIFO planted at the
+/// predictable `.lock` / `.reserve`
+/// pathname blocks until a reader appears
+/// — the UI thread hangs forever before
+/// `try_lock` is even reached. On Unix
+/// the open is `O_NONBLOCK`, so a FIFO
+/// fails at once instead, and the opened
+/// object must be a regular file: a
+/// symlink to a device or socket is not
+/// a lock marker either. Callers keep
+/// their existing error semantics
+/// (unavailable / refuse / keep), which
+/// already cover an unopenable marker.
+/// `O_NONBLOCK` does not affect locking
+/// or writes on a regular file.
+pub fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "lock marker is not a regular file",
+        ));
+    }
+    Ok(file)
 }
 
 /// Create the first candidate that stands
@@ -30986,6 +31013,44 @@ mod tests {
         let mut again = DocumentView::open_path(&target).unwrap();
         again.nav("caret.docStart", false).unwrap();
         assert!(again.paragraph_text().contains("Third"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn lock_marker_fifo_refuses_at_once_and_stands() {
+        // Batch 265: every lock site promises
+        // non-blocking behaviour, but the plain
+        // write open blocked forever on a FIFO
+        // planted at the predictable marker
+        // pathname, before try_lock was reached.
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("lock-fifo");
+        let fifo = dir.join("custom-dictionary.txt.lock");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        assert!(
+            open_lock_file(&fifo).is_err(),
+            "a FIFO lock marker refuses at once, not a hang"
+        );
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
+        // A symlink to a device is not a lock
+        // marker either.
+        let device = dir.join("device.lock");
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        assert!(open_lock_file(&device).is_err());
+        // The ordinary marker still opens,
+        // creates, and locks.
+        let marker = dir.join("plain.lock");
+        let lock = open_lock_file(&marker).unwrap();
+        assert!(marker.is_file());
+        lock.try_lock().unwrap();
     }
 
     #[test]
