@@ -30713,6 +30713,50 @@ impl DocumentView {
         missing
     }
 
+    /// The recorded current-revision recovery copy that
+    /// stands wider than private, if any (batch 341).
+    /// Batch 330 taught the writer to rewrite such a copy
+    /// privately instead of skipping it, but the shell
+    /// timer never called the writer at an already-
+    /// autosaved revision unless the copy was missing
+    /// (batches 339/340): a copy widened externally while
+    /// the dirty document sat idle stayed group/world-
+    /// readable until the next edit. Only the exact file
+    /// object this session recorded (same file, ctime
+    /// aside — a chmod moves it), with the content hash
+    /// the privacy rewrite verifies, counts; a foreign
+    /// replacement is never claimed. Sorted so several
+    /// widened copies are tightened one per timer pass
+    /// in a stable order.
+    pub fn current_revision_widened_recovery(&self) -> Option<PathBuf> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mut widened: Vec<PathBuf> = self
+                .own_recovery
+                .iter()
+                .filter(|(path, (recorded, revision, hash))| {
+                    *revision == Some(self.content_revision)
+                        && hash.is_some()
+                        && recorded.is_some_and(|recorded| {
+                            recovery_identity(path)
+                                .is_some_and(|standing| recorded.same_file(&standing))
+                        })
+                        && std::fs::metadata(path).is_ok_and(|meta| {
+                            meta.is_file() && meta.permissions().mode() & 0o7077 != 0
+                        })
+                })
+                .map(|(path, _)| path.clone())
+                .collect();
+            widened.sort();
+            widened.into_iter().next()
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
+    }
+
     /// Mark recovery copies as offered-but-undecided: save
     /// cleanup preserves them and they cannot be save targets.
     /// The shell sets this for every candidate it displays and
