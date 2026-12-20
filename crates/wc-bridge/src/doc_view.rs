@@ -30108,6 +30108,20 @@ impl DocumentView {
         self.own_recovery.contains_key(path)
     }
 
+    /// Whether the exact recovery copy this session recorded
+    /// at `path` is still the file standing there (batch
+    /// 298). Pathname ownership alone is not proof: the slot
+    /// file can be replaced after the autosave that recorded
+    /// it, and cleanup/promotion acting on the pathname
+    /// would delete or promote a copy this session never
+    /// wrote. Unknown recorded identity never stands.
+    pub fn own_recovery_standing(&self, path: &Path) -> bool {
+        match self.own_recovery.get(path) {
+            Some((Some(recorded), _)) => recovery_identity(path).as_ref() == Some(recorded),
+            _ => false,
+        }
+    }
+
     /// Mark recovery copies as offered-but-undecided: save
     /// cleanup preserves them and they cannot be save targets.
     /// The shell sets this for every candidate it displays and

@@ -5152,10 +5152,20 @@ impl RecoveryState {
     /// autosave in this slot (round 7 P1).
     fn release_session(&mut self, doc: Option<&mut DocumentView>) {
         if let Some(session) = self.session.take() {
+            // Batch 298: `session_written` proves this session
+            // wrote the slot once, not that the file standing
+            // there now is that copy. A replacement (another
+            // instance's copy, a planted object) must survive
+            // release and be re-offered under its own identity;
+            // only the exact recorded copy is deleted, and
+            // without the document to prove it nothing is.
+            let exact_own = doc
+                .as_deref()
+                .is_some_and(|doc| doc.own_recovery_standing(&session));
             if let Some(doc) = doc {
                 doc.unmark_own_recovery(&session);
             }
-            if self.session_written && !self.offers.iter().any(|o| o.path == session) {
+            if self.session_written && exact_own && !self.offers.iter().any(|o| o.path == session) {
                 let _ = std::fs::remove_file(&session);
             }
         }
@@ -5299,7 +5309,17 @@ impl RecoveryState {
         if self.offers.is_empty() {
             // Promote only a slot this session wrote; a merely
             // reserved slot may hold another instance's file.
-            let promote = self.session_written && self.session.as_ref().is_some_and(|s| s.exists());
+            // Batch 298: the exact recorded copy must still
+            // stand there — renaming a replacement onto the
+            // main path would claim a copy never written here
+            // as this session's recovery and destroy whatever
+            // main held. A replacement stays at the slot and
+            // is re-offered under its own identity.
+            let promote = self.session_written
+                && self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| doc.own_recovery_standing(s));
             if promote {
                 let session = self.session.clone().unwrap();
                 let main = doc.recovery_path();
@@ -33844,6 +33864,61 @@ mod tests {
         state1.after_save(&mut doc1.borrow_mut());
         assert_eq!(std::fs::read(&slot).unwrap(), bytes2);
         drop(state1);
+        drop(state2);
+    }
+
+    #[test]
+    fn replaced_slot_copy_survives_release_and_promotion() {
+        // Batch 298: `session_written` only proves this
+        // session wrote the slot once. If the slot file is
+        // replaced afterwards, release cleanup used to
+        // delete the replacement by pathname, and Discard
+        // promotion used to rename it onto the main recovery
+        // path and claim it as this session's own. Only the
+        // exact recorded copy may be deleted or promoted.
+        let dir = fixture_temp_dir("replaced-slot");
+        let doc_path = dir.join("doc.docx");
+        let doc = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        std::fs::write(&recovery, b"main candidate").unwrap();
+        let mut state = RecoveryState::new(&mut doc.borrow_mut());
+        let slot = state.session.clone().unwrap();
+        doc.borrow_mut().insert_text("One ").unwrap();
+        let target = state.autosave_target(&mut doc.borrow_mut()).unwrap();
+        assert_eq!(target, slot);
+        doc.borrow_mut().autosave_recovery_to(&target).unwrap();
+        state.note_autosave_written(&target);
+        assert!(doc.borrow().own_recovery_standing(&slot));
+
+        // Replacement at the slot pathname: Discard of the
+        // last offer must not promote it onto main, and the
+        // release that follows must not delete it.
+        std::fs::remove_file(&slot).unwrap();
+        std::fs::write(&slot, b"foreign replacement copy").unwrap();
+        assert!(!doc.borrow().own_recovery_standing(&slot));
+        state.discard(&mut doc.borrow_mut(), &recovery).unwrap();
+        assert!(!recovery.exists(), "foreign copy not promoted to main");
+        assert_eq!(
+            std::fs::read(&slot).unwrap(),
+            b"foreign replacement copy",
+            "replacement survives discard + release byte-exact"
+        );
+        assert!(!doc.borrow().is_own_recovery(&slot));
+        drop(state);
+
+        // Positive control: the exact own copy is still
+        // deleted on release after an explicit save.
+        let mut state2 = RecoveryState::new(&mut doc.borrow_mut());
+        let slot2 = state2.session.clone().unwrap();
+        doc.borrow_mut().insert_text("Two ").unwrap();
+        let target2 = state2.autosave_target(&mut doc.borrow_mut()).unwrap();
+        assert_eq!(target2, slot2);
+        doc.borrow_mut().autosave_recovery_to(&target2).unwrap();
+        state2.note_autosave_written(&target2);
+        assert!(doc.borrow().own_recovery_standing(&slot2));
+        state2.after_save(&mut doc.borrow_mut());
+        assert!(!slot2.exists(), "exact own slot copy deleted on release");
         drop(state2);
     }
 
