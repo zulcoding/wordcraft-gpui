@@ -3134,38 +3134,94 @@ fn write_fixture_image(
     Ok(guard)
 }
 
-/// Batch 243: a save target for tests that must earn
-/// a clean baseline with a real save. Like the
-/// fixture image, the document lives in its own
-/// exclusively created private directory (0700 in
-/// the Unix mkdir call itself, batch 215), never a
-/// PID-derived shared pathname a reused PID could
-/// collide with. The guard owns the directory, so
-/// dropping it — including on unwind from a failed
-/// assertion — removes the saved document, its
-/// `.bak`, and any save side files with it, instead
-/// of cleanup code after the assertions that a
-/// panic would skip.
+/// Batch 256: the shell save/recovery tests used
+/// inline PID-derived temp dirs adopted via
+/// `create_dir_all` — a stale doc.docx, recovery
+/// copy, or session slot from a reused PID could be
+/// read as fixture state (these tests assert exact
+/// candidate/slot behaviour) — and deleted by
+/// pathname only after every assertion passed. This
+/// is the bridge `test_support` guard standard
+/// (batches 244-255) for this crate: exclusively
+/// created (collision retries the next name, never
+/// adopts or deletes what stands there), mode 0700
+/// in the Unix mkdir call itself, held handle +
+/// recorded identity on Unix so drop removes the
+/// pathname only while it still names the created
+/// directory, and Drop cleanup including unwind.
 #[cfg(test)]
-struct FixtureSaveDir {
-    dir: PathBuf,
+struct FixtureTempDir {
     path: PathBuf,
+    identity: Option<(u64, u64)>,
+    #[allow(dead_code)]
+    handle: Option<std::fs::File>,
 }
 
 #[cfg(test)]
-impl Drop for FixtureSaveDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+fn fixture_temp_identity(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
     }
 }
 
 #[cfg(test)]
-fn fixture_save_dir() -> Option<FixtureSaveDir> {
+impl std::ops::Deref for FixtureTempDir {
+    type Target = Path;
+
+    fn deref(&self) -> &Path {
+        &self.path
+    }
+}
+
+#[cfg(test)]
+impl Drop for FixtureTempDir {
+    fn drop(&mut self) {
+        // A known identity that no longer matches means
+        // the owned directory is gone or replaced;
+        // deleting by pathname would destroy the
+        // replacement. The held handle pins the inode,
+        // so a replacement can never alias the identity.
+        if self
+            .identity
+            .is_some_and(|identity| fixture_temp_identity(&self.path) != Some(identity))
+        {
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o700));
+        }
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+#[cfg(test)]
+fn fixture_temp_dir(prefix: &str) -> FixtureTempDir {
+    assert!(
+        !prefix.is_empty()
+            && prefix
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+        "temp dir prefix must be a plain name: {prefix:?}"
+    );
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    for _ in 0..128 {
-        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("wc-batch243-save-{}-{unique}", std::process::id()));
+    let first = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    for offset in 0..128u64 {
+        let unique = first.wrapping_add(offset);
+        let dir = std::env::temp_dir().join(format!(
+            "wc-shell-test-{prefix}-{}-{unique}",
+            std::process::id()
+        ));
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -3174,16 +3230,73 @@ fn fixture_save_dir() -> Option<FixtureSaveDir> {
         }
         match builder.create(&dir) {
             Ok(()) => {
-                return Some(FixtureSaveDir {
-                    path: dir.join("clean.docx"),
-                    dir,
-                });
+                // Pin the inode before anything can remove
+                // and recreate this pathname; without the
+                // held handle + recorded identity the guard
+                // could not tell its directory from a
+                // replacement, so fail creation (removing
+                // the still-empty dir) instead of arming a
+                // pathname-only delete.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    let handle = std::fs::File::open(&dir).unwrap_or_else(|error| {
+                        let _ = std::fs::remove_dir(&dir);
+                        panic!("open temp dir {dir:?}: {error}");
+                    });
+                    let identity = handle.metadata().map(|m| (m.dev(), m.ino()));
+                    match identity {
+                        Ok(identity) => {
+                            return FixtureTempDir {
+                                path: dir,
+                                identity: Some(identity),
+                                handle: Some(handle),
+                            };
+                        }
+                        Err(error) => {
+                            drop(handle);
+                            let _ = std::fs::remove_dir(&dir);
+                            panic!("stat temp dir {dir:?}: {error}");
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                return FixtureTempDir {
+                    path: dir,
+                    identity: None,
+                    handle: None,
+                };
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return None,
+            Err(error) => panic!("create temp dir {dir:?}: {error}"),
         }
     }
-    None
+    panic!("128 temp dir candidates for {prefix:?} already exist");
+}
+
+/// Batch 243: a save target for tests that must earn
+/// a clean baseline with a real save. Batch 256: it
+/// now stands on the `FixtureTempDir` guard above, so
+/// its drop is identity-checked like every other
+/// fixture dir instead of a pathname-only delete.
+#[cfg(test)]
+struct FixtureSaveDir {
+    guard: FixtureTempDir,
+    path: PathBuf,
+}
+
+#[cfg(test)]
+impl FixtureSaveDir {
+    fn dir(&self) -> &Path {
+        &self.guard
+    }
+}
+
+#[cfg(test)]
+fn fixture_save_dir() -> Option<FixtureSaveDir> {
+    let guard = fixture_temp_dir("batch243-save");
+    let path = guard.join("clean.docx");
+    Some(FixtureSaveDir { guard, path })
 }
 
 /// Apply the scripted screenshot state to the fixture
@@ -33115,8 +33228,7 @@ mod tests {
     fn save_and_save_as_do_not_panic_and_clear_recovery() {
         // Dot PR #21 P1: Ok arm must not borrow the RefCell
         // while the RefMut from save() is still alive.
-        let dir = std::env::temp_dir().join(format!("wc-shell-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("shell-save");
         let a = dir.join("a.docx");
         let b = dir.join("b.docx");
         let doc = Rc::new(RefCell::new(DocumentView::sample()));
@@ -33143,7 +33255,6 @@ mod tests {
         doc.borrow_mut().insert_text("More ").unwrap();
         assert_eq!(save_active(&doc, Some(&b)).unwrap(), b);
         assert!(!doc.borrow().dirty());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33276,8 +33387,7 @@ mod tests {
         // session autosave both exist after a second crash.
         // Both are candidates, and the next autosave target is
         // a fresh path that overwrites neither.
-        let dir = std::env::temp_dir().join(format!("wc-two-crash-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("two-crash");
         let doc_path = dir.join("doc.docx");
         let recovery = recovery_path_for_test(&doc_path);
         let session = session_recovery_path_n(&recovery, 1);
@@ -33295,7 +33405,6 @@ mod tests {
         // Deciding one candidate leaves the other offered.
         std::fs::remove_file(&recovery).unwrap();
         assert_eq!(recovery_candidates(&recovery), vec![session]);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33329,8 +33438,7 @@ mod tests {
         // Dot PR #21 round 3 P2: discovery and allocation share
         // 1..=64; with every slot undecided there is no fresh
         // path and autosave refuses instead of overwriting.
-        let dir = std::env::temp_dir().join(format!("wc-slots-full-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("slots-full");
         let recovery = recovery_path_for_test(&dir.join("doc.docx"));
         std::fs::write(&recovery, b"main").unwrap();
         for n in 1..=MAX_SESSION_RECOVERY {
@@ -33356,7 +33464,6 @@ mod tests {
         let freed = session_recovery_path_n(&recovery, 17);
         std::fs::remove_file(&freed).unwrap();
         assert_eq!(fresh_session_path(&recovery), Some(freed));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33366,8 +33473,7 @@ mod tests {
         // recovery copy, edit, timer autosave, then Save.
         // B's recovery bytes must survive both writes, and
         // A/B offers keep separate origins.
-        let dir = std::env::temp_dir().join(format!("wc-saveas-target-rec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("saveas-target-rec");
         let a = dir.join("a.docx");
         let b = dir.join("b.docx");
         let a_recovery = recovery_path_for_test(&a);
@@ -33410,7 +33516,6 @@ mod tests {
         assert_eq!(std::fs::read(&b_recovery).unwrap(), b"B crash edits");
         assert_eq!(std::fs::read(&a_recovery).unwrap(), b"A crash edits");
         assert!(state.offer_paths().contains(&b_recovery));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33419,8 +33524,7 @@ mod tests {
         // Open (autosave paused); Discard one while other
         // offers remain, and the timer must write into the
         // freed slot instead of staying paused.
-        let dir = std::env::temp_dir().join(format!("wc-discard-slot-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("discard-slot");
         let doc_path = dir.join("doc.docx");
         let doc = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc, Some(&doc_path)).unwrap();
@@ -33450,7 +33554,6 @@ mod tests {
             std::fs::read(session_recovery_path_n(&recovery, 18)).unwrap(),
             b"candidate"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33460,8 +33563,7 @@ mod tests {
         // used to write over B because origin fell back to the
         // active path. Origin must stay None, so Save opens
         // the Save As dialog and B's bytes never change.
-        let dir = std::env::temp_dir().join(format!("wc-untitled-rec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("untitled-rec");
         let b = dir.join("b.docx");
         let untitled_recovery = dir.join("untitled.wc-recovery.docx");
         let doc = Rc::new(RefCell::new(DocumentView::sample()));
@@ -33485,7 +33587,6 @@ mod tests {
             DocumentView::open_recovery(&untitled_recovery, offer.original.as_deref()).unwrap();
         assert_eq!(recovered.path(), None, "Save must open Save As dialog");
         assert_eq!(std::fs::read(&b).unwrap(), b_bytes);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33494,8 +33595,7 @@ mod tests {
         // same empty slot before either timer writes. Atomic
         // reservation gives them different slots, and cleanup
         // never deletes a slot file this session did not write.
-        let dir = std::env::temp_dir().join(format!("wc-two-inst-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("two-inst");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33520,7 +33620,6 @@ mod tests {
         state2.release_session(Some(&mut doc2));
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33530,8 +33629,7 @@ mod tests {
         // copy; when that rename fails, cleanup used to delete
         // the only autosave copy. File, reservation, and an
         // error must all survive.
-        let dir = std::env::temp_dir().join(format!("wc-promote-fail-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("promote-fail");
         let doc_path = dir.join("doc.docx");
         let doc = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc, Some(&doc_path)).unwrap();
@@ -33566,7 +33664,6 @@ mod tests {
         assert_ne!(state2.session.as_deref(), Some(slot.as_path()));
         drop(state2);
         drop(state);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33576,8 +33673,7 @@ mod tests {
         // reopening with pending offers exhausted slots. Drop
         // releases only the lock: an unwritten slot is
         // reservable again, a written file stays as data.
-        let dir = std::env::temp_dir().join(format!("wc-drop-reserve-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("drop-reserve");
         let doc_path = dir.join("doc.docx");
         let doc = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc, Some(&doc_path)).unwrap();
@@ -33604,7 +33700,6 @@ mod tests {
         assert!(state3.offer_paths().contains(&slot));
         assert_ne!(state3.session.as_deref(), Some(slot.as_path()));
         drop(state3);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33613,8 +33708,7 @@ mod tests {
         // instances both targeted the main recovery path
         // before either wrote; one Save deleted the other's
         // autosave. Targets must differ from the start.
-        let dir = std::env::temp_dir().join(format!("wc-two-no-offer-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("two-no-offer");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33646,7 +33740,6 @@ mod tests {
         assert_eq!(std::fs::read(&target2).unwrap(), bytes2);
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33655,8 +33748,7 @@ mod tests {
         // Discard, lock released, B takes slot1 and writes;
         // A's later Save used to delete B's autosave because
         // slot1 stayed in A's own-recovery set.
-        let dir = std::env::temp_dir().join(format!("wc-promote-own-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("promote-own");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33693,7 +33785,6 @@ mod tests {
         assert_eq!(std::fs::read(&slot).unwrap(), bytes2);
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33701,8 +33792,7 @@ mod tests {
         // Dot PR #21 round 7 P1: B opens after A autosaved
         // into locked slot1; existence-only discovery offered
         // it and B's Discard deleted A's active autosave.
-        let dir = std::env::temp_dir().join(format!("wc-locked-slot-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("locked-slot");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33729,7 +33819,6 @@ mod tests {
         assert_eq!(std::fs::read(&slot).unwrap(), bytes);
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33738,8 +33827,7 @@ mod tests {
         // and deletes slot1, but slot1 stayed in A's
         // own-recovery set; B then took slot1, autosaved, and
         // A's Save deleted B's copy.
-        let dir = std::env::temp_dir().join(format!("wc-rec-own-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("rec-own");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33776,7 +33864,6 @@ mod tests {
         assert_eq!(std::fs::read(&slot1).unwrap(), bytes2);
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33785,8 +33872,7 @@ mod tests {
         // main copy. A discards it and promotes its autosave
         // onto main; B's stale Discard must not delete A's
         // newly promoted copy.
-        let dir = std::env::temp_dir().join(format!("wc-stale-disc-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("stale-disc");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33817,7 +33903,6 @@ mod tests {
         assert!(state2.offer_paths().contains(&recovery));
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33826,8 +33911,7 @@ mod tests {
         // temporary kept it alive into the Err arm, which
         // borrowed again and panicked when the recover
         // autosave write failed. Candidate must stay offered.
-        let dir = std::env::temp_dir().join(format!("wc-rec-fail-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("rec-fail");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33849,7 +33933,6 @@ mod tests {
         assert_eq!(std::fs::read(&recovery).unwrap(), candidate_bytes);
         assert!(!recovered.borrow().is_own_recovery(&recovery));
         drop(state);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33860,8 +33943,7 @@ mod tests {
         // onto main. A's Save cleanup owned the main *path*
         // and deleted B's promotion. Ownership is now the
         // exact file version, checked under the lock.
-        let dir = std::env::temp_dir().join(format!("wc-save-prom-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("save-prom");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33895,7 +33977,6 @@ mod tests {
         assert!(state1.offer_paths().contains(&recovery));
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33905,8 +33986,7 @@ mod tests {
         // mutated unlocked. A .reserve marker that is a
         // directory must stop the operation, candidate and
         // offer intact.
-        let dir = std::env::temp_dir().join(format!("wc-lock-fail-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("lock-fail");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33923,7 +34003,6 @@ mod tests {
         assert_eq!(std::fs::read(&recovery).unwrap(), b"candidate bytes");
         assert!(state.offer_paths().contains(&recovery));
         drop(state);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -33939,8 +34018,7 @@ mod tests {
         // requires both identities present and equal — B's
         // stale click keeps C's bytes, only a fresh decision
         // on the re-offered copy may delete it.
-        let dir = std::env::temp_dir().join(format!("wc-stale-slot-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("stale-slot");
         let doc_path = dir.join("doc.docx");
         let doc1 = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc1, Some(&doc_path)).unwrap();
@@ -33987,7 +34065,6 @@ mod tests {
         assert!(!slot1.exists());
         drop(state1);
         drop(state2);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -34002,8 +34079,7 @@ mod tests {
         // completing at all is the no-deadlock proof), the
         // stale offer revoked, other candidates intact, and
         // B's autosave able to use the slot.
-        let dir = std::env::temp_dir().join(format!("wc-discard-own-slot-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("discard-own-slot");
         let doc_path = dir.join("doc.docx");
         let doc = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc, Some(&doc_path)).unwrap();
@@ -34042,7 +34118,6 @@ mod tests {
         doc.borrow_mut().autosave_recovery_to(&target).unwrap();
         assert!(slot1.exists());
         drop(state);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     fn recovery_path_for_test(doc: &Path) -> PathBuf {
@@ -37328,16 +37403,20 @@ mod tests {
     fn fixture_save_dir_unique_per_call_and_cleaned_up() {
         let first = fixture_save_dir().expect("first save dir");
         let second = fixture_save_dir().expect("second save dir");
-        assert_ne!(first.dir, second.dir, "each call owns its own directory");
+        assert_ne!(
+            first.dir(),
+            second.dir(),
+            "each call owns its own directory"
+        );
         assert_eq!(
             first.path.parent(),
-            Some(first.dir.as_path()),
+            Some(first.dir()),
             "document lives inside the owned directory"
         );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&first.dir)
+            let mode = std::fs::metadata(first.dir())
                 .expect("save dir metadata")
                 .permissions()
                 .mode();
@@ -37345,13 +37424,56 @@ mod tests {
         }
         std::fs::write(&first.path, b"docx").expect("write saved document");
         std::fs::write(first.path.with_extension("docx.bak"), b"bak").expect("write backup");
-        let first_dir = first.dir.clone();
+        let first_dir = first.dir().to_path_buf();
         drop(first);
         assert!(
             !first_dir.exists(),
             "drop removes document, backup, and dir"
         );
-        assert!(second.dir.exists(), "sibling guard untouched");
+        assert!(second.dir().exists(), "sibling guard untouched");
+    }
+
+    /// Batch 256: the shell fixture guard itself —
+    /// unique dirs, private from creation, drop
+    /// cleanup with the sibling untouched, and a
+    /// replacement directory at the owned pathname
+    /// surviving drop byte-exact.
+    #[test]
+    fn fixture_temp_dir_unique_private_and_identity_checked() {
+        let first = fixture_temp_dir("batch256-guard");
+        let second = fixture_temp_dir("batch256-guard");
+        assert_ne!(&*first, &*second, "each call owns its own directory");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&*first)
+                .expect("temp dir metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "temp dir is private from creation");
+        }
+        std::fs::write(first.join("doc.docx"), b"docx").expect("write fixture file");
+        let first_path = first.to_path_buf();
+        drop(first);
+        assert!(!first_path.exists(), "drop removes contents and dir");
+        assert!(second.exists(), "sibling guard untouched");
+        #[cfg(unix)]
+        {
+            // Replace the owned directory with a sentinel
+            // tree; drop must not delete the replacement.
+            let owned = fixture_temp_dir("batch256-replace");
+            let owned_path = owned.to_path_buf();
+            std::fs::remove_dir_all(&owned_path).expect("remove owned dir");
+            std::fs::create_dir_all(&owned_path).expect("create replacement");
+            std::fs::write(owned_path.join("sentinel"), b"keep").expect("write sentinel");
+            drop(owned);
+            assert_eq!(
+                std::fs::read(owned_path.join("sentinel")).expect("sentinel survives"),
+                b"keep",
+                "replacement directory survives guard drop"
+            );
+            std::fs::remove_dir_all(&owned_path).ok();
+        }
     }
 
     #[test]
