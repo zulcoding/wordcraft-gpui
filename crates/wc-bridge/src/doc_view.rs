@@ -30405,7 +30405,19 @@ pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u6
 /// fails at once instead, and the opened
 /// object must be a regular file: a
 /// symlink to a device or socket is not
-/// a lock marker either. Callers keep
+/// a lock marker either. On Unix the
+/// open is also `O_NOFOLLOW` (batch
+/// 303): a symlink planted at the
+/// marker pathname is never followed —
+/// `create(true)` on a dangling link
+/// would create the referent, and a
+/// link to a regular file elsewhere
+/// would take the advisory lock on
+/// that file instead of on a marker
+/// this app owns. A marker this app
+/// creates is a plain regular file,
+/// so no legitimate marker is a link.
+/// Callers keep
 /// their existing error semantics
 /// (unavailable / refuse / keep), which
 /// already cover an unopenable marker.
@@ -30417,7 +30429,7 @@ pub fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW);
     }
     let file = options.open(path)?;
     if !file.metadata()?.is_file() {
@@ -31628,6 +31640,44 @@ mod tests {
         let device = dir.join("device.lock");
         std::os::unix::fs::symlink("/dev/null", &device).unwrap();
         assert!(open_lock_file(&device).is_err());
+        // Batch 303: a symlink planted at
+        // the marker pathname is never
+        // followed. A link to a regular
+        // file elsewhere refuses, the
+        // referent keeps its bytes, and
+        // no lock is taken on it — a
+        // separate handle locks it at
+        // once. A dangling link refuses
+        // too, and its referent is not
+        // created through the link.
+        let referent = dir.join("referent");
+        std::fs::write(&referent, b"sentinel").unwrap();
+        let linked = dir.join("linked.lock");
+        std::os::unix::fs::symlink(&referent, &linked).unwrap();
+        assert!(
+            open_lock_file(&linked).is_err(),
+            "a symlinked lock marker refuses, never locks the referent"
+        );
+        assert_eq!(std::fs::read(&referent).unwrap(), b"sentinel");
+        assert_eq!(std::fs::read_link(&linked).unwrap(), referent);
+        let probe = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&referent)
+            .unwrap();
+        probe.try_lock().expect("no lock was taken on the referent");
+        drop(probe);
+        let dangling_target = dir.join("gone");
+        let dangling = dir.join("dangling.lock");
+        std::os::unix::fs::symlink(&dangling_target, &dangling).unwrap();
+        assert!(
+            open_lock_file(&dangling).is_err(),
+            "a dangling lock marker refuses"
+        );
+        assert!(
+            std::fs::symlink_metadata(&dangling_target).is_err(),
+            "the referent is not created through the link"
+        );
+        assert_eq!(std::fs::read_link(&dangling).unwrap(), dangling_target);
         // The ordinary marker still opens,
         // creates, and locks. Two separate
         // cases (Dot #284 P3): first run, the
