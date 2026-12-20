@@ -32557,6 +32557,8 @@ mod tests {
         v.nav("caret.docStart", false).unwrap();
         v.insert_text("edit ").unwrap();
         v.save_to(&target).unwrap();
+        let second_bytes = std::fs::read(&target).unwrap();
+        assert_ne!(second_bytes, first_bytes, "second save differs");
         assert!(!v.dirty(), "second save lands clean");
         assert_eq!(
             std::fs::read(dir.join("caller.docx.bak")).unwrap(),
@@ -32595,6 +32597,33 @@ mod tests {
                 .file_type()
                 .is_fifo(),
             "the FIFO stands untouched"
+        );
+        // Dot PR #310 round-2 P3: checking
+        // the backup immediately after the
+        // refusal does not prove the caller
+        // retained its backed_up entry. A
+        // refusal that dropped that entry
+        // would take a fresh backup on the
+        // next valid save and replace the
+        // original. Restore the second-save
+        // bytes as a normal destination and
+        // retry: success must land clean
+        // while the first backup still holds
+        // the first save byte-for-byte.
+        std::fs::remove_file(&target).unwrap();
+        std::fs::write(&target, &second_bytes).unwrap();
+        v.save_to(&target).unwrap();
+        assert!(!v.dirty(), "retry save lands clean");
+        assert_eq!(v.path(), Some(target.as_path()), "path stands");
+        assert_ne!(
+            std::fs::read(&target).unwrap(),
+            second_bytes,
+            "retry overwrites the restored destination"
+        );
+        assert_eq!(
+            std::fs::read(dir.join("caller.docx.bak")).unwrap(),
+            first_bytes,
+            "retry retains the first backup byte-exact"
         );
         fifo_child_done("doc_view::tests::refused_followup_save_keeps_dirty_path_and_first_backup");
     }
