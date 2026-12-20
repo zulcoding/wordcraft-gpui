@@ -34283,6 +34283,142 @@ mod tests {
         drop(state);
     }
 
+    #[cfg(unix)]
+    #[gpui::test]
+    fn recover_reprobes_cached_unavailable_main_without_refresh(cx: &mut gpui::TestAppContext) {
+        // Batch 307 (Dot #324 P3): batch 306 made
+        // recover_candidate re-probe a cached unavailable
+        // main offer, but no fixture drove Recover itself
+        // that way — the batch-306 test repaired the marker
+        // and refreshed, so a Recover-only stale-reason
+        // return still passed. Here the marker is repaired
+        // with no refresh in between: the cached reason
+        // must still be standing when Recover is called,
+        // and Recover must re-probe, clear it, and open
+        // the valid copy. The still-unusable control first
+        // proves the same call refuses without mutation
+        // while the marker really is unusable.
+        let dir = fixture_temp_dir("recover-cached-main");
+        let a_path = dir.join("a.docx");
+        let main = recovery_path_for_test(&a_path);
+        let sentinel = dir.join("sentinel");
+        std::fs::write(&sentinel, b"sentinel bytes").unwrap();
+
+        // A real, openable recovery copy whose content is
+        // distinguishable from the active document's.
+        let mut recovered = DocumentView::sample();
+        recovered.nav("caret.docStart", false).unwrap();
+        recovered.insert_text("RecoveredMainMarker ").unwrap();
+        // Save beside, then place: save_to rightly refuses
+        // a recovery-copy pathname as a document target.
+        let staged = dir.join("staged.docx");
+        recovered.save_to(&staged).unwrap();
+        drop(recovered);
+        std::fs::rename(&staged, &main).unwrap();
+        let main_bytes = std::fs::read(&main).unwrap();
+
+        let marker = session_reserve_path(&main);
+        std::os::unix::fs::symlink(&sentinel, &marker).unwrap();
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            save_active(&shell.doc, Some(&a_path)).unwrap();
+            shell.recovery = RecoveryState::new(&mut shell.doc.borrow_mut());
+        });
+
+        let (identity, reason) = view.read_with(cx, |shell, _| {
+            assert_eq!(shell.recovery.offer_paths(), vec![main.clone()]);
+            assert!(!shell.recovery.offers[0].session_slot);
+            assert_eq!(
+                shell.recovery.offers[0].original.as_deref(),
+                Some(a_path.as_path())
+            );
+            assert!(
+                !shell
+                    .doc
+                    .borrow()
+                    .body_text()
+                    .contains("RecoveredMainMarker"),
+                "active document is not the recovery copy yet"
+            );
+            (
+                shell.recovery.offers[0].identity,
+                shell.recovery.offers[0]
+                    .unavailable
+                    .clone()
+                    .expect("main with unusable marker offered unavailable"),
+            )
+        });
+        assert!(identity.is_some());
+        assert!(
+            reason.contains(&marker.display().to_string()),
+            "reason names the marker: {reason}"
+        );
+
+        // Still-unusable control: Recover refuses with the
+        // reason and mutates nothing — copy, marker link,
+        // sentinel, offer, and active document all stand.
+        let err = view
+            .update(cx, |shell, _| shell.recover_candidate(&main))
+            .unwrap_err();
+        assert!(err.contains("unavailable"), "refusal reasoned: {err}");
+        assert!(
+            err.contains(&marker.display().to_string()),
+            "refusal names the marker: {err}"
+        );
+        assert_eq!(std::fs::read(&main).unwrap(), main_bytes);
+        assert_eq!(std::fs::read_link(&marker).unwrap(), sentinel);
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel bytes");
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.recovery.offer_paths(), vec![main.clone()]);
+            assert_eq!(shell.recovery.offers[0].identity, identity);
+            assert!(shell.recovery.offers[0].unavailable.is_some());
+            assert!(
+                !shell
+                    .doc
+                    .borrow()
+                    .body_text()
+                    .contains("RecoveredMainMarker"),
+                "refused Recover did not replace the document"
+            );
+        });
+
+        // Repair the marker and call Recover with NO
+        // refresh: the cached reason is still standing at
+        // call time, so only recover_candidate's own
+        // re-probe can clear it.
+        std::fs::remove_file(&marker).unwrap();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.recovery.offers[0].unavailable.as_deref(),
+                Some(reason.as_str()),
+                "cached reason still standing before Recover"
+            );
+        });
+        view.update(cx, |shell, _| shell.recover_candidate(&main))
+            .unwrap();
+
+        // The recovered copy is now the active document,
+        // bound back to A; the candidate file is settled
+        // (autosaved to the session slot and removed) and
+        // no longer offered; sentinel byte-exact.
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert!(
+                doc.body_text().contains("RecoveredMainMarker"),
+                "recovered content is active"
+            );
+            assert_eq!(doc.path(), Some(a_path.as_path()));
+            assert!(
+                !shell.recovery.offer_paths().contains(&main),
+                "recovered candidate no longer offered"
+            );
+        });
+        assert!(!main.exists(), "candidate settled after recover");
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel bytes");
+    }
+
     #[test]
     fn recover_confirmation_is_bound_to_candidate() {
         // Dot PR #21 round 3 P2: dirty doc, click Recover on
