@@ -6,5 +6,5 @@ mod app;
 mod painter;
 
 fn main() {
-    app::run(std::env::args().nth(1).map(std::path::PathBuf::from));
+    app::run(std::env::args_os().skip(1).collect());
 }
