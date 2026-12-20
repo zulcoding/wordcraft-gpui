@@ -2094,6 +2094,27 @@ fn new_file_dialog_dir(doc: &DocumentView) -> PathBuf {
     )
 }
 
+/// Whether a dictionary pathname stands in
+/// any form, so startup / document swap
+/// must attempt wiring and surface its
+/// refusal instead of silently skipping
+/// it (batch 309). `Path::exists` follows
+/// symlinks, so a dangling link read as
+/// missing and the broken configuration
+/// never reached the status bar, unlike
+/// a FIFO or directory standing there.
+/// Only a truly absent pathname
+/// (`NotFound`) is skipped — launching
+/// still creates no config file; any
+/// other inspection error is attempted,
+/// and wiring names it.
+fn dictionary_path_stands(path: &Path) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
 fn custom_dictionary_path() -> Option<PathBuf> {
     if let Some(path) = std::env::var_os("WC_CUSTOM_DICTIONARY").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(path));
@@ -7795,7 +7816,7 @@ impl Shell {
         // creating — the file (see add_to_dictionary_click).
         let dictionary_error = dictionary_path
             .as_ref()
-            .filter(|path| path.exists())
+            .filter(|path| dictionary_path_stands(path))
             .and_then(|path| {
                 doc.wire_custom_dictionary(path)
                     .err()
@@ -18941,7 +18962,7 @@ impl Shell {
         // added words neither squiggle nor stop persisting
         // after Open/Recover.
         if let Some(path) = self.dictionary_path.clone()
-            && path.exists()
+            && dictionary_path_stands(&path)
             && let Err(e) = doc.wire_custom_dictionary(&path)
         {
             self.status = format!("Custom dictionary unavailable: {e}");
@@ -64266,6 +64287,91 @@ mod tests {
             words_before,
             "invalid draft mutated no dictionary"
         );
+    }
+
+    /// Batch 309: a dangling dictionary
+    /// symlink is a broken configuration,
+    /// not a missing dictionary. Startup
+    /// and document swap must surface the
+    /// wiring refusal instead of silently
+    /// skipping it via `Path::exists`
+    /// (which follows the link), while a
+    /// truly absent dictionary still
+    /// creates nothing and errors nowhere.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn dangling_dictionary_link_surfaces_at_startup_and_swap(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
+        let dir = fixture_temp_dir("batch309-dangling-dict");
+        let dict = dir.join("custom-dictionary.txt");
+        let target = dir.join("gone.txt");
+        // Missing control: no file created,
+        // no dictionary error claimed.
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                Some(dict.clone()),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        assert!(
+            std::fs::symlink_metadata(&dict).is_err(),
+            "startup creates no dictionary file"
+        );
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            !status.contains("Custom dictionary unavailable"),
+            "missing dictionary errors nowhere: {status}"
+        );
+        // Plant the dangling link, then swap
+        // documents: the refusal surfaces.
+        std::os::unix::fs::symlink(&target, &dict).unwrap();
+        assert!(!dict.exists(), "fixture link truly dangles");
+        view.update(cx, |shell, _| shell.replace_doc(DocumentView::sample()));
+        cx.run_until_parked();
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Custom dictionary unavailable")
+                && status.contains("custom-dictionary.txt"),
+            "swap surfaces the dangling dictionary: {status}"
+        );
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell
+                .doc
+                .borrow()
+                .custom_dictionary_path()
+                .map(Path::to_path_buf)),
+            None,
+            "nothing claimed wired"
+        );
+        assert_eq!(std::fs::read_link(&dict).unwrap(), target);
+        assert!(
+            std::fs::symlink_metadata(&target).is_err(),
+            "referent never created through the link"
+        );
+        // Startup over the same dangling link
+        // surfaces it too, before any swap.
+        let (view2, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                Some(dict.clone()),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let status = view2.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Custom dictionary unavailable")
+                && status.contains("custom-dictionary.txt"),
+            "startup surfaces the dangling dictionary: {status}"
+        );
+        assert_eq!(std::fs::read_link(&dict).unwrap(), target);
+        assert!(std::fs::symlink_metadata(&target).is_err());
     }
 
     #[gpui::test]
