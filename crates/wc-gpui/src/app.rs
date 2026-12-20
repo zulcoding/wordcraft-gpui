@@ -5323,6 +5323,15 @@ fn autosave_timer_pass(
     now: std::time::Instant,
 ) {
     let target = recovery.autosave_write_target(&mut doc.borrow_mut());
+    // Batch 345: beside the write, tighten any
+    // older-revision own copy widened externally —
+    // the promoted main copy an edit left behind is
+    // never the write target again, so without this
+    // it stands group/world-readable until a save
+    // happens to delete it. Runs even with no slot
+    // free: tightening needs no slot.
+    let tighten_failure =
+        recovery.tighten_older_widened_recovery(&mut doc.borrow_mut(), target.as_deref());
     match target {
         Some(target) => {
             let result = doc.borrow_mut().autosave_recovery_to(&target);
@@ -5330,18 +5339,46 @@ fn autosave_timer_pass(
                 Ok(_) => {
                     recovery.note_autosave_written(&target);
                     *last_autosave_at = now;
-                    *status = "Autosaved recovery copy".into();
+                    *status = match tighten_failure {
+                        Some(e) => {
+                            format!("Autosaved recovery copy; older copy not tightened: {e}")
+                        }
+                        None => "Autosaved recovery copy".into(),
+                    };
                 }
                 Err(e) => {
                     recovery.note_autosave_failed(&mut doc.borrow_mut(), &target, &e);
-                    *status = format!("Autosave failed: {e}");
+                    // Round 2 (Dot PR #364 P2): the write
+                    // target was skipped above because a
+                    // successful write republishes it
+                    // privately — but when publication
+                    // fails (disk full, read-only folder)
+                    // the older widened copy standing
+                    // there stayed group/world-readable
+                    // across every retry. Tightening
+                    // through the verified handle needs
+                    // no successful publication, so fall
+                    // back to it now, target included.
+                    let fallback_failure =
+                        recovery.tighten_older_widened_recovery(&mut doc.borrow_mut(), None);
+                    *status = match fallback_failure {
+                        Some(t) => {
+                            format!("Autosave failed: {e}; older copy not tightened: {t}")
+                        }
+                        None => format!("Autosave failed: {e}"),
+                    };
                 }
             }
         }
         None => {
             *last_autosave_at = now;
-            *status =
-                "Autosave paused: recovery slots full — Recover or Discard a recovery copy".into();
+            *status = match tighten_failure {
+                Some(e) => {
+                    format!("Autosave paused: recovery slots full; older copy not tightened: {e}")
+                }
+                None => "Autosave paused: recovery slots full — Recover or Discard a recovery copy"
+                    .into(),
+            };
         }
     }
 }
@@ -5963,6 +6000,47 @@ impl RecoveryState {
         self.recovery_rewrite_owed
             || self.recovery_copy_missing(doc)
             || doc.current_revision_widened_recovery().is_some()
+            // Batch 345: an older-revision copy widened
+            // externally (the promoted main copy left
+            // behind by the next edit) re-arms too, or
+            // once the slot holds the current revision
+            // no later pass ever tightens it.
+            || doc.older_revision_widened_recovery().is_some()
+    }
+
+    /// Tighten older-revision own copies widened
+    /// externally (batch 345) in place, beside the
+    /// timer write: their content is superseded, so
+    /// nothing is rewritten — only the mode is made
+    /// private again through the bridge's verified
+    /// handle. The write target itself is skipped;
+    /// the writer republishes it privately. A copy
+    /// whose bytes no longer verify is definitively
+    /// not this session's to tighten: ownership is
+    /// relinquished untouched and the next refresh
+    /// re-offers it for a decision, mirroring the
+    /// writer-refusal path (batch 341 round 3).
+    /// Transient failures keep ownership and are
+    /// reported; the still-wide copy re-arms the
+    /// next pass. Returns the first failure, if any.
+    fn tighten_older_widened_recovery(
+        &mut self,
+        doc: &mut DocumentView,
+        write_target: Option<&Path>,
+    ) -> Option<String> {
+        let mut failure = None;
+        for path in doc.older_revision_widened_recoveries() {
+            if write_target == Some(path.as_path()) || self.offers.iter().any(|o| o.path == path) {
+                continue;
+            }
+            if let Err(e) = doc.tighten_own_recovery_copy(&path) {
+                if e.contains("no longer holds the recovery copy this session wrote") {
+                    doc.unmark_own_recovery(&path);
+                }
+                failure.get_or_insert(e);
+            }
+        }
+        failure
     }
 
     /// Explicit save supersedes this session's autosave only.
@@ -36261,6 +36339,239 @@ mod tests {
             std::fs::read(session_reserve_path(&slot3)).unwrap(),
             b"foreign marker",
             "the foreign marker stands exact"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn widened_promoted_copy_tightened_after_edit() {
+        // Batch 345: a promoted main copy widened
+        // externally and then left behind by the next
+        // edit escaped every earlier leg — the timer
+        // widened rewrite only chooses the current
+        // revision (batch 341), the write lands in the
+        // session slot, and promotion-time tightening
+        // (batch 343) ran while the copy was private.
+        // The older main copy stood group/world-
+        // readable until an explicit save deleted it.
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let widen = |path: &Path| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        };
+        let dir = fixture_temp_dir("batch345-stale-widened");
+        let mut doc = DocumentView::sample();
+        doc.save_to(&dir.join("doc.docx")).unwrap();
+        let main = doc.recovery_path();
+        std::fs::write(&main, b"older main candidate").unwrap();
+        doc.insert_text("Batch 345 revision A. ").unwrap();
+        let mut state = RecoveryState::new(&mut doc);
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+        let slot = state.session.clone().expect("a session slot is reserved");
+        doc.autosave_recovery_to(&slot).unwrap();
+        state.note_autosave_written(&slot);
+        state.discard(&mut doc, &main).unwrap();
+        assert_eq!(mode(&main), 0o600, "the promoted copy starts private");
+
+        // Widened, then edited before any timer pass:
+        // the pass writes revision B to the slot and
+        // tightens main in place, content untouched.
+        widen(&main);
+        doc.insert_text("Batch 345 revision B. ").unwrap();
+        assert!(
+            state.recovery_rewrite_needed(&doc),
+            "a widened older-revision copy re-arms the timer"
+        );
+        let doc = RefCell::new(doc);
+        let mut status = String::new();
+        let mut last = std::time::Instant::now();
+        autosave_timer_pass(
+            &mut state,
+            &doc,
+            &mut status,
+            &mut last,
+            std::time::Instant::now(),
+        );
+        assert_eq!(status, "Autosaved recovery copy");
+        assert_eq!(mode(&main), 0o600, "the older main copy is private again");
+        let main_text = DocumentView::open_path(&main).unwrap().body_text();
+        assert!(main_text.contains("Batch 345 revision A."));
+        assert!(
+            !main_text.contains("Batch 345 revision B."),
+            "tightening never overwrites the older copy"
+        );
+        let slot = state.session.clone().expect("the slot stands reserved");
+        assert_eq!(mode(&slot), 0o600);
+        assert!(
+            DocumentView::open_path(&slot)
+                .unwrap()
+                .body_text()
+                .contains("Batch 345 revision B."),
+            "the slot holds the current revision"
+        );
+        assert!(!state.recovery_rewrite_needed(&doc.borrow()));
+
+        // Widened again with no edit at all: the
+        // same-revision pass still tightens main.
+        widen(&main);
+        assert!(state.recovery_rewrite_needed(&doc.borrow()));
+        autosave_timer_pass(
+            &mut state,
+            &doc,
+            &mut status,
+            &mut last,
+            std::time::Instant::now(),
+        );
+        assert_eq!(status, "Autosaved recovery copy");
+        assert_eq!(mode(&main), 0o600, "the idle pass tightens main");
+        assert!(!state.recovery_rewrite_needed(&doc.borrow()));
+
+        // Control: bytes modified in place with length
+        // and mtime preserved, then widened and edited
+        // past. The hash proof refuses tightening —
+        // byte/mode exact — ownership is relinquished
+        // and the copy is re-offered for a decision,
+        // while the slot still lands the current
+        // revision.
+        let dir2 = fixture_temp_dir("batch345-stale-modified");
+        let mut doc2 = DocumentView::sample();
+        doc2.save_to(&dir2.join("doc.docx")).unwrap();
+        let main2 = doc2.recovery_path();
+        std::fs::write(&main2, b"older main candidate").unwrap();
+        doc2.insert_text("Batch 345 modified A. ").unwrap();
+        let mut state2 = RecoveryState::new(&mut doc2);
+        let slot2 = state2.session.clone().expect("a session slot is reserved");
+        doc2.autosave_recovery_to(&slot2).unwrap();
+        state2.note_autosave_written(&slot2);
+        state2.discard(&mut doc2, &main2).unwrap();
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(&main2).unwrap();
+            let (mtime, mtime_nsec) = (meta.mtime(), meta.mtime_nsec());
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&main2)
+                .unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(b"QK").unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            let c_path = std::ffi::CString::new(main2.as_os_str().as_bytes()).unwrap();
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                },
+                libc::timespec {
+                    tv_sec: mtime,
+                    tv_nsec: mtime_nsec,
+                },
+            ];
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) },
+                0,
+                "mtime restored over modified bytes"
+            );
+        }
+        widen(&main2);
+        let modified = std::fs::read(&main2).unwrap();
+        doc2.insert_text("Batch 345 modified B. ").unwrap();
+        let doc2 = RefCell::new(doc2);
+        let mut status2 = String::new();
+        let mut last2 = std::time::Instant::now();
+        autosave_timer_pass(
+            &mut state2,
+            &doc2,
+            &mut status2,
+            &mut last2,
+            std::time::Instant::now(),
+        );
+        assert!(
+            status2.contains("older copy not tightened"),
+            "the refusal surfaces in status: {status2}"
+        );
+        assert_eq!(std::fs::read(&main2).unwrap(), modified);
+        assert_eq!(mode(&main2), 0o644, "the modified copy mode stands");
+        let slot2 = state2.session.clone().expect("the slot stands reserved");
+        assert!(
+            DocumentView::open_path(&slot2)
+                .unwrap()
+                .body_text()
+                .contains("Batch 345 modified B."),
+            "the slot still lands the current revision"
+        );
+        state2.refresh(&mut doc2.borrow_mut());
+        assert!(
+            state2.offer_paths().contains(&main2),
+            "the refused copy is re-offered for a decision"
+        );
+        assert!(!state2.recovery_rewrite_needed(&doc2.borrow()));
+
+        // Round 2 (Dot PR #364 P2): the older widened
+        // copy is the session slot itself, skipped by
+        // the pre-write tightening because a successful
+        // write republishes it privately. When
+        // publication fails deterministically (read-
+        // only folder), the fallback tightening must
+        // still make the standing older copy private —
+        // it must not stay readable across retries,
+        // and the new revision must not be reported
+        // saved.
+        let dir3 = fixture_temp_dir("batch345-stale-slot-write-fails");
+        let mut doc3 = DocumentView::sample();
+        doc3.save_to(&dir3.join("doc.docx")).unwrap();
+        doc3.insert_text("Batch 345 slot A. ").unwrap();
+        let mut state3 = RecoveryState::new(&mut doc3);
+        let slot3 = state3.session.clone().expect("a session slot is reserved");
+        doc3.autosave_recovery_to(&slot3).unwrap();
+        state3.note_autosave_written(&slot3);
+        assert_eq!(mode(&slot3), 0o600);
+        widen(&slot3);
+        doc3.insert_text("Batch 345 slot B. ").unwrap();
+        let doc3 = RefCell::new(doc3);
+        let mut status3 = String::new();
+        let mut last3 = std::time::Instant::now();
+        std::fs::set_permissions(&*dir3, std::fs::Permissions::from_mode(0o500)).unwrap();
+        autosave_timer_pass(
+            &mut state3,
+            &doc3,
+            &mut status3,
+            &mut last3,
+            std::time::Instant::now(),
+        );
+        std::fs::set_permissions(&*dir3, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            status3.starts_with("Autosave failed"),
+            "the failed publication surfaces, B not saved: {status3}"
+        );
+        assert_eq!(
+            mode(&slot3),
+            0o600,
+            "the standing older copy is tightened despite the failed write"
+        );
+        let slot_text = DocumentView::open_path(&slot3).unwrap().body_text();
+        assert!(slot_text.contains("Batch 345 slot A."));
+        assert!(
+            !slot_text.contains("Batch 345 slot B."),
+            "the failed write landed nothing"
+        );
+        autosave_timer_pass(
+            &mut state3,
+            &doc3,
+            &mut status3,
+            &mut last3,
+            std::time::Instant::now(),
+        );
+        assert_eq!(status3, "Autosaved recovery copy");
+        assert_eq!(mode(&slot3), 0o600);
+        assert!(
+            DocumentView::open_path(&slot3)
+                .unwrap()
+                .body_text()
+                .contains("Batch 345 slot B."),
+            "the retry lands the current revision"
         );
     }
 
