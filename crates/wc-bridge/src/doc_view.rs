@@ -6635,6 +6635,39 @@ impl DocumentView {
                 ));
             }
         }
+        // Batch 282: a non-regular object
+        // standing at a `.docx` / `.md`
+        // pathname — a FIFO planted there,
+        // a device or directory behind a
+        // symlink, a recovery candidate
+        // swapped for one — must refuse
+        // here, before the engine's
+        // pathname reader opens it: a
+        // blocking open of a FIFO hangs
+        // the UI thread until a writer
+        // appears, the same hang batches
+        // 265/268/272 closed for lock
+        // markers, the dictionary, and
+        // the backup source. The metadata
+        // check follows a symlink to a
+        // regular file, which still opens
+        // exactly as before; a missing or
+        // dangling path falls through so
+        // the engine's own error stands.
+        // The check-then-open window a
+        // swap could still win is inherent
+        // to the engine's pathname API; a
+        // planted FIFO standing at check
+        // time — the deterministic hang —
+        // never reaches the reader.
+        if let Ok(meta) = std::fs::metadata(path)
+            && !meta.is_file()
+        {
+            return Err(format!(
+                "{} is not a regular file — it cannot be opened for editing",
+                path.display()
+            ));
+        }
         let doc = io::open_path(path)?;
         let name = path
             .file_name()
@@ -31424,6 +31457,70 @@ mod tests {
             "the swapped-in FIFO stands untouched"
         );
         fifo_child_done("doc_view::tests::dictionary_fifo_refuses_at_once_and_stands");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_path_fifo_refuses_at_once_and_stands() {
+        // Batch 282: a FIFO standing at a
+        // `.docx` pathname reached the
+        // engine's pathname reader, whose
+        // blocking open hangs the UI
+        // thread until a writer appears.
+        if !fifo_deadline_child("doc_view::tests::open_path_fifo_refuses_at_once_and_stands") {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("open-fifo");
+        let fifo = dir.join("planted.docx");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = DocumentView::open_path(&fifo).err().expect("refused");
+        assert!(
+            err.contains("not a regular file"),
+            "FIFO document refuses by name: {err}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
+        // A symlink to a device, and a
+        // directory wearing a document
+        // name, are not documents either.
+        let device = dir.join("device.md");
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        let err = DocumentView::open_path(&device).err().expect("refused");
+        assert!(err.contains("not a regular file"), "{err}");
+        let folder = dir.join("folder.docx");
+        std::fs::create_dir(&folder).unwrap();
+        let err = DocumentView::open_path(&folder).err().expect("refused");
+        assert!(err.contains("not a regular file"), "{err}");
+        // The ordinary paths still open: a
+        // plain file, and a symlink to a
+        // regular file through the link.
+        let plain = dir.join("plain.md");
+        std::fs::write(&plain, "# Title\n\nBody.\n").unwrap();
+        DocumentView::open_path(&plain).unwrap();
+        let linked = dir.join("linked.md");
+        std::os::unix::fs::symlink(&plain, &linked).unwrap();
+        DocumentView::open_path(&linked).unwrap();
+        assert_eq!(
+            std::fs::read(&plain).unwrap(),
+            b"# Title\n\nBody.\n",
+            "opening through the link leaves the referent byte-exact"
+        );
+        // A missing path keeps an error —
+        // never a hang, and never the
+        // non-regular refusal synthesized
+        // for a file that does not stand.
+        let missing = dir.join("missing.md");
+        let err = DocumentView::open_path(&missing).err().expect("refused");
+        assert!(!err.contains("not a regular file"), "{err}");
+        fifo_child_done("doc_view::tests::open_path_fifo_refuses_at_once_and_stands");
     }
 
     #[test]
