@@ -13,3 +13,8 @@ wordcraft-engine.workspace = true
 serde_json.workspace = true
 
 wc-bridge = { path = "../wc-bridge" }
+
+[target.'cfg(unix)'.dev-dependencies]
+# Batch 281: chgrp/getegid in the setgid fixture test so
+# its group membership is proven independent of TMPDIR.
+libc = "0.2"

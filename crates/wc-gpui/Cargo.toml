@@ -27,3 +27,8 @@ wordcraft-engine.workspace = true
 # engine command route in dispatch tests.
 serde_json.workspace = true
 wc-bridge = { path = "../wc-bridge", features = ["test-support"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+# Batch 281: chgrp/getegid in the setgid fixture test so
+# its group membership is proven independent of TMPDIR.
+libc = "0.2"

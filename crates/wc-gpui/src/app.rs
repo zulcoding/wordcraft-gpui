@@ -37652,9 +37652,39 @@ mod tests {
         // where the kernel refuses the setgid bit
         // itself (parent group is not one of this
         // process's groups).
+        // Batch 281 (Dot PR #298 P3): process-owned is
+        // not process-group-owned. A setgid TMPDIR whose
+        // group is outside this process's groups makes
+        // the base inherit that foreign group; clearing
+        // setgid does not change the group, so re-applying
+        // 02700 is silently stripped to 0700 and the
+        // Linux assert below false-reds though the guard
+        // is correct. Chgrp the controlled parent to this
+        // process's egid first and verify the group
+        // stands there — the fixture's group membership
+        // is then proven independent of the ambient
+        // TMPDIR, and a 0700 read-back afterwards is a
+        // real setup regression, not ambient noise.
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt as _;
+            use std::os::unix::ffi::OsStrExt as _;
+            use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+            let egid = unsafe { libc::getegid() };
+            let c_base = std::ffi::CString::new((*base).as_os_str().as_bytes())
+                .expect("controlled parent path has no NUL");
+            assert_eq!(
+                unsafe { libc::chown(c_base.as_ptr(), libc::uid_t::MAX, egid) },
+                0,
+                "chgrp controlled parent to process egid: {}",
+                std::io::Error::last_os_error()
+            );
+            assert_eq!(
+                std::fs::metadata(&*base)
+                    .expect("controlled parent metadata")
+                    .gid(),
+                egid,
+                "controlled parent group is the process egid"
+            );
             std::fs::set_permissions(&*base, std::fs::Permissions::from_mode(0o2700))
                 .expect("make controlled parent setgid");
             let parent_mode = std::fs::metadata(&*base)
