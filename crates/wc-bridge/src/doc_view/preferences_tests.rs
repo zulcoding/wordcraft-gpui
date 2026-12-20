@@ -360,16 +360,31 @@ fn fresh_config_creation_installs_private_modes() {
             0o644,
             "standing preferences stand widened before the re-save"
         );
+        assert_eq!(
+            mode_of(path.parent().unwrap()),
+            0o755,
+            "standing app folder stands widened before the re-save"
+        );
         save_preferences(&path, &Preferences::default()).unwrap();
         assert_eq!(
             mode_of(&path),
             0o600,
             "re-save tightens a widened preferences file"
         );
+        // Batch 349: plain
+        // `save_preferences` claims no
+        // folder ownership — provenance
+        // comes from the resolver (Dot
+        // PR #368 R1) — so even this
+        // app-named folder stands as the
+        // caller left it here. The
+        // resolver-derived default path
+        // tightening is pinned in the
+        // shell entrypoint test.
         assert_eq!(
             mode_of(path.parent().unwrap()),
             0o755,
-            "standing config folder is never chmodded"
+            "unclaimed folder is never chmodded"
         );
         use std::io::Write;
         println!("\nWC_PREFS_MODE_CHILD_DONE {TEST}");

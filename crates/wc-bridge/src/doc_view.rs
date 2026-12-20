@@ -3393,11 +3393,26 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
 /// and words. A folder that already
 /// stands — including a symlink to a
 /// folder, the user's own arrangement —
-/// is left exactly as it stands; only
-/// creation is private, never a chmod
-/// of what was already there.
-fn ensure_private_parent_dir(parent: &Path) -> std::io::Result<()> {
+/// is left exactly as it stands, with
+/// one exception (batch 349, below):
+/// a folder the resolver derived as
+/// this app's own — never one the
+/// user named through an override,
+/// whatever its basename — keeps no
+/// group/world bits through an
+/// acting path. `app_owned` is that
+/// provenance, carried from the
+/// resolver to the writer (Dot
+/// PR #368 R1): a folder name alone
+/// proves nothing, since an override
+/// can name a collaboration folder
+/// that happens to be called
+/// `wordcraft-gpui`.
+fn ensure_private_parent_dir(parent: &Path, app_owned: bool) -> std::io::Result<()> {
     if parent.is_dir() {
+        if app_owned {
+            tighten_standing_app_dir(parent);
+        }
         return Ok(());
     }
     let mut builder = std::fs::DirBuilder::new();
@@ -3415,6 +3430,72 @@ fn ensure_private_parent_dir(parent: &Path) -> std::io::Result<()> {
             std::io::ErrorKind::InvalidData,
             "parent is not a folder",
         ))
+    }
+}
+
+/// Strip group/world bits from this
+/// app's own standing folder (batch
+/// 349): folders this app creates are
+/// private 0700 (batches 318/328), but
+/// one created before those batches
+/// under a permissive umask, or
+/// widened externally since, stood
+/// group/world-accessible forever —
+/// the files inside are 0600, yet
+/// folder write lets another user
+/// unlink or replace the preferences,
+/// dictionary, recovery copies, and
+/// lock markers inside, and folder
+/// read lists them. The lock-marker
+/// half of this hole closed in batch
+/// 348; the folder half is this one.
+/// Callers reach here only with
+/// resolver provenance that the
+/// folder is this app's own default
+/// (Dot PR #368 R1): a parent the
+/// user named through an override —
+/// even one called `wordcraft-gpui`
+/// — and the shared temp folder an
+/// untitled copy can stand in are
+/// never chmodded, because no
+/// caller claims them. A symlink
+/// standing at the folder is the
+/// user's own arrangement and is
+/// left exactly, target included:
+/// the `O_NOFOLLOW` open below
+/// refuses it. The chmod goes
+/// through an `O_NOFOLLOW` handle,
+/// so the object checked is the
+/// object tightened, and is best
+/// effort — a folder owned by
+/// someone else refuses and keeps
+/// its mode, exactly as a
+/// foreign-owned lock marker does
+/// (batch 348). Acting paths only:
+/// discovery stays read-only.
+fn tighten_standing_app_dir(parent: &Path) {
+    #[cfg(not(unix))]
+    let _ = parent;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY | libc::O_CLOEXEC);
+        let Ok(dir) = options.open(parent) else {
+            return;
+        };
+        let Ok(metadata) = dir.metadata() else {
+            return;
+        };
+        if !metadata.is_dir() {
+            return;
+        }
+        let mode = metadata.permissions().mode() & 0o7777;
+        if mode & 0o077 != 0 {
+            let _ = dir.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+        }
     }
 }
 
@@ -3744,6 +3825,26 @@ fn write_preferences_temp(path: &Path, target: &Path, text: &str) -> Result<Path
 /// the change was not saved, never claim
 /// it persisted.
 pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> {
+    save_preferences_owned(path, prefs, false)
+}
+
+/// [`save_preferences`] with the
+/// folder's provenance named (batch
+/// 349, Dot PR #368 R1): only a
+/// resolver-derived default folder
+/// (`app_owned`) keeps no group/world
+/// bits through the save; a folder
+/// the user named through
+/// `WC_PREFERENCES` stands exactly,
+/// even if it is called
+/// `wordcraft-gpui`. The plain
+/// [`save_preferences`] claims no
+/// ownership.
+pub fn save_preferences_owned(
+    path: &Path,
+    prefs: &Preferences,
+    app_owned: bool,
+) -> Result<(), String> {
     let mut cleaned = prefs.clone();
     cleaned.autocorrect = cleaned.autocorrect.cleaned();
     if path.file_name().is_none() {
@@ -3753,7 +3854,7 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
         ));
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        ensure_private_parent_dir(parent).map_err(|e| {
+        ensure_private_parent_dir(parent, app_owned).map_err(|e| {
             format!(
                 "preferences folder {} cannot be created: {e}",
                 parent.display()
@@ -6876,6 +6977,15 @@ pub struct DocumentView {
     /// process's memory — the shell says so honestly
     /// instead of claiming they were saved.
     custom_dictionary: Option<PathBuf>,
+    /// Whether the wired dictionary's
+    /// folder is this app's own default
+    /// (batch 349): only then may an
+    /// acting path strip its
+    /// group/world bits. An override
+    /// path the user named — whatever
+    /// its folder is called — is never
+    /// chmodded (Dot PR #368 R1).
+    custom_dictionary_app_owned: bool,
     /// The wired dictionary file's words
     /// as last verified on disk (batch
     /// 49, Dot PR #66 P2): the baseline
@@ -7102,6 +7212,7 @@ impl DocumentView {
             find_match_case: false,
             find_content_revision: 0,
             custom_dictionary: None,
+            custom_dictionary_app_owned: false,
             dictionary_disk_words: None,
             #[cfg(test)]
             dictionary_read_faults: 0,
@@ -17738,7 +17849,28 @@ impl DocumentView {
     /// than the host named (same rule as image insert,
     /// Dot PR #35 P2). Paint-only: no dirty/undo.
     pub fn wire_custom_dictionary(&mut self, path: &Path) -> Result<(), String> {
+        self.wire_custom_dictionary_owned(path, false)
+    }
+
+    /// [`Self::wire_custom_dictionary`]
+    /// with the folder's provenance
+    /// named (batch 349, Dot PR #368
+    /// R1): only a resolver-derived
+    /// default folder (`app_owned`)
+    /// keeps no group/world bits
+    /// through wiring and later acts; a
+    /// folder the user named through
+    /// `WC_CUSTOM_DICTIONARY` stands
+    /// exactly, even if it is called
+    /// `wordcraft-gpui`. The plain
+    /// wiring claims no ownership.
+    pub fn wire_custom_dictionary_owned(
+        &mut self,
+        path: &Path,
+        app_owned: bool,
+    ) -> Result<(), String> {
         if self.custom_dictionary.as_deref() == Some(path) {
+            self.custom_dictionary_app_owned = app_owned;
             return Ok(());
         }
         let Some(path_str) = path.to_str() else {
@@ -17748,7 +17880,7 @@ impl DocumentView {
             ));
         };
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            ensure_private_parent_dir(parent).map_err(|e| {
+            ensure_private_parent_dir(parent, app_owned).map_err(|e| {
                 format!(
                     "custom dictionary folder {} cannot be created: {e}",
                     parent.display()
@@ -17811,6 +17943,7 @@ impl DocumentView {
             serde_json::json!({ "customDictionary": path_str }),
         )?;
         self.custom_dictionary = Some(path.to_path_buf());
+        self.custom_dictionary_app_owned = app_owned;
         self.dictionary_disk_words = Self::dictionary_disk_state(path);
         self.refresh_proofing_paint();
         Ok(())
@@ -24457,7 +24590,7 @@ impl DocumentView {
         // open below fails, and the act
         // stays memory-only as before.
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            let _ = ensure_private_parent_dir(parent);
+            let _ = ensure_private_parent_dir(parent, self.custom_dictionary_app_owned);
         }
         let mut lock_path = path.clone().into_os_string();
         lock_path.push(".lock");
@@ -30474,12 +30607,12 @@ impl DocumentView {
         home: Option<PathBuf>,
         platform: TempPlatform,
     ) -> Result<PathBuf, String> {
-        let target = match &self.path {
-            Some(p) => p.with_extension("wc-recovery.docx"),
-            None => untitled_recovery_path_in(temp_dir, home, platform),
+        let (target, app_owned) = match &self.path {
+            Some(p) => (p.with_extension("wc-recovery.docx"), false),
+            None => untitled_recovery_resolved_in(temp_dir, home, platform),
         };
         if self.path.is_none() {
-            provision_untitled_recovery_dir(&target)?;
+            provision_untitled_recovery_dir_owned(&target, app_owned)?;
         }
         self.autosave_recovery_to(&target)
     }
@@ -31353,22 +31486,64 @@ fn untitled_recovery_path_in(
     home: Option<PathBuf>,
     platform: TempPlatform,
 ) -> PathBuf {
+    untitled_recovery_resolved_in(temp_dir, home, platform).0
+}
+
+/// [`untitled_recovery_path_in`] with
+/// the folder's provenance (batch
+/// 349, Dot PR #368 R1): only the
+/// private-cache fallback folder
+/// this app derives under an
+/// absolute home is app-owned. A
+/// temp folder the environment named
+/// — even one called
+/// `wordcraft-gpui` — and the shared
+/// `/tmp` are never claimed, so no
+/// acting path chmods them.
+fn untitled_recovery_resolved_in(
+    temp_dir: PathBuf,
+    home: Option<PathBuf>,
+    platform: TempPlatform,
+) -> (PathBuf, bool) {
     let private_home = |sub: &str| {
         home.filter(|home| home.is_absolute())
-            .map(|home| home.join(sub).join("wordcraft-gpui"))
-            .unwrap_or_else(|| PathBuf::from("/dev/null"))
+            .map(|home| (home.join(sub).join("wordcraft-gpui"), true))
+            .unwrap_or_else(|| (PathBuf::from("/dev/null"), false))
     };
-    let dir = if temp_dir.is_absolute() {
-        temp_dir
+    let (dir, app_owned) = if temp_dir.is_absolute() {
+        (temp_dir, false)
     } else {
         match platform {
-            TempPlatform::Linux => PathBuf::from("/tmp"),
+            TempPlatform::Linux => (PathBuf::from("/tmp"), false),
             TempPlatform::MacOs => private_home("Library/Caches"),
             TempPlatform::OtherUnix => private_home(".cache"),
-            TempPlatform::Windows => temp_dir,
+            TempPlatform::Windows => (temp_dir, false),
         }
     };
-    dir.join("wordcraft-gpui-untitled.wc-recovery.docx")
+    (
+        dir.join("wordcraft-gpui-untitled.wc-recovery.docx"),
+        app_owned,
+    )
+}
+
+/// Whether `recovery` is the untitled
+/// recovery path this app derives
+/// from the live environment and its
+/// folder is the app-owned
+/// private-cache fallback (batch
+/// 349): the shell's reservation path
+/// holds only the path, so the
+/// derivation — not the folder's
+/// basename — decides whether an
+/// acting path may strip its
+/// group/world bits.
+pub fn untitled_recovery_app_owned(recovery: &Path) -> bool {
+    let (derived, app_owned) = untitled_recovery_resolved_in(
+        std::env::temp_dir(),
+        std::env::var_os("HOME").map(PathBuf::from),
+        TempPlatform::current(),
+    );
+    app_owned && derived == recovery
 }
 
 /// Provision the untitled recovery
@@ -31385,15 +31560,40 @@ fn untitled_recovery_path_in(
 /// reserve or write provisions.
 /// Created folders are private
 /// (0700 on Unix); an existing folder
-/// stands as it is. A parent that
-/// stands as something else, or
-/// cannot be created, refuses by name
-/// and nothing is written.
+/// stands as it is, except the
+/// app-owned private-cache fallback
+/// folder, whose group/world bits an
+/// acting path strips (batch 349) —
+/// provenance comes from the
+/// derivation
+/// ([`untitled_recovery_resolved_in`]),
+/// never the basename, so the shared
+/// temp folder and a temp folder the
+/// user named are never chmodded. A
+/// parent that stands as something
+/// else, or cannot be created,
+/// refuses by name and nothing is
+/// written.
 pub fn provision_untitled_recovery_dir(recovery: &Path) -> Result<(), String> {
+    provision_untitled_recovery_dir_owned(recovery, false)
+}
+
+/// [`provision_untitled_recovery_dir`]
+/// with the folder's provenance
+/// named (batch 349, Dot PR #368
+/// R1). The plain provision claims
+/// no ownership.
+pub fn provision_untitled_recovery_dir_owned(
+    recovery: &Path,
+    app_owned: bool,
+) -> Result<(), String> {
     let Some(parent) = recovery.parent().filter(|p| !p.as_os_str().is_empty()) else {
         return Ok(());
     };
     if parent.is_dir() {
+        if app_owned {
+            tighten_standing_app_dir(parent);
+        }
         return Ok(());
     }
     let mut builder = std::fs::DirBuilder::new();
@@ -35249,6 +35449,93 @@ mod tests {
         let refused = provision_untitled_recovery_dir(&blocker.join("sub/copy.docx"))
             .expect_err("a file parent cannot provision");
         assert!(refused.contains("cannot be created"), "{refused}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn widened_app_folder_tightened_on_acting_paths() {
+        // Batch 349: this app's own
+        // `wordcraft-gpui` folder created
+        // before batches 318/328 under a
+        // permissive umask, or widened
+        // externally since, stood
+        // group/world-accessible forever
+        // — folder write lets another
+        // user unlink or replace the
+        // preferences, dictionary,
+        // recovery copies, and markers
+        // inside, however private the
+        // files themselves are. Both
+        // acting paths (config parent,
+        // untitled-recovery provision)
+        // strip every group/world bit —
+        // but only with resolver
+        // provenance (Dot PR #368 R1):
+        // basename proves nothing.
+        // Controls: a parent the user
+        // named through an override —
+        // even one called
+        // `wordcraft-gpui` — is never
+        // chmodded, and a symlink
+        // standing at the app folder is
+        // the user's arrangement — its
+        // target keeps its mode exactly.
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let set_mode = |path: &Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let base = super::test_support::temp_dir("widened-app-folder");
+        for (index, widened) in [0o777, 0o775, 0o755, 0o750, 0o705].into_iter().enumerate() {
+            let app_dir = base.join(format!("case{index}")).join("wordcraft-gpui");
+            std::fs::create_dir_all(&app_dir).unwrap();
+            set_mode(&app_dir, widened);
+            assert_eq!(mode_of(&app_dir), widened, "fixture stands widened");
+            if index % 2 == 0 {
+                ensure_private_parent_dir(&app_dir, true).unwrap();
+            } else {
+                provision_untitled_recovery_dir_owned(&app_dir.join("copy.docx"), true).unwrap();
+            }
+            assert_eq!(
+                mode_of(&app_dir),
+                0o700,
+                "widened {widened:o} app folder tightened"
+            );
+        }
+        // A parent the user named stands
+        // exactly, through both paths —
+        // including the collision Dot
+        // named: an override folder
+        // called `wordcraft-gpui`.
+        for named in [
+            base.join("shared-folder"),
+            base.join("collab").join("wordcraft-gpui"),
+        ] {
+            std::fs::create_dir_all(&named).unwrap();
+            set_mode(&named, 0o775);
+            ensure_private_parent_dir(&named, false).unwrap();
+            provision_untitled_recovery_dir_owned(&named.join("copy.docx"), false).unwrap();
+            assert_eq!(mode_of(&named), 0o775, "user-named parent untouched");
+        }
+        // A symlink at the app name: the
+        // target is the user's
+        // arrangement and keeps its mode.
+        let target = base.join("elsewhere");
+        std::fs::create_dir_all(&target).unwrap();
+        set_mode(&target, 0o775);
+        let link = base.join("linked").join("wordcraft-gpui");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        ensure_private_parent_dir(&link, true).unwrap();
+        provision_untitled_recovery_dir_owned(&link.join("copy.docx"), true).unwrap();
+        assert_eq!(mode_of(&target), 0o775, "symlink target untouched");
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link itself stands"
+        );
     }
 
     #[test]
