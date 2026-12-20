@@ -62416,6 +62416,47 @@ mod tests {
             assert_eq!(std::fs::read(legacy_dir.join(standing)).unwrap(), b"saved");
             assert!(!profile.join(".config").exists());
         }
+        // A dangling legacy link still
+        // stands (Dot PR #342 P3): the
+        // pathname is there even while its
+        // target is temporarily missing, so
+        // `exists()` — which follows the
+        // link — must not read it as absent
+        // and silently adopt USERPROFILE,
+        // orphaning the legacy pair when
+        // the target returns. Either file
+        // as the dangling sibling holds
+        // both files under HOME.
+        #[cfg(unix)]
+        for standing in ["preferences.json", "custom-dictionary.txt"] {
+            let profile = fixture_temp_dir("batch325-profile");
+            let legacy = fixture_temp_dir("batch325-legacy");
+            let legacy_dir = legacy.join(".config").join("wordcraft-gpui");
+            std::fs::create_dir_all(&legacy_dir).unwrap();
+            let target = legacy.join("temporarily-missing-target");
+            let link = legacy_dir.join(standing);
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            // Fixture is not vacuous: the link
+            // stands, its target does not, and
+            // following it reads as absent.
+            assert!(std::fs::symlink_metadata(&link).is_ok(), "{standing}");
+            assert!(!link.exists(), "{standing}");
+            assert!(!target.exists(), "{standing}");
+            let homes = [("USERPROFILE", os(&profile)), ("HOME", os(&legacy))];
+            assert_eq!(
+                preferences_path_from(None, None, homes.clone()),
+                Some(legacy_dir.join("preferences.json")),
+                "{standing}"
+            );
+            assert_eq!(
+                custom_dictionary_path_from(None, None, homes),
+                Some(legacy_dir.join("custom-dictionary.txt")),
+                "{standing}"
+            );
+            assert_eq!(std::fs::read_link(&link).unwrap(), target, "{standing}");
+            assert!(!target.exists(), "{standing}");
+            assert!(!profile.join(".config").exists(), "{standing}");
+        }
         // No legacy config standing: the
         // profile folder wins, as above.
         let profile = fixture_temp_dir("batch324-profile-fresh");
