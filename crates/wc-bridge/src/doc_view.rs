@@ -30739,6 +30739,9 @@ fn read_dictionary_words(path: &Path) -> Result<Vec<String>, String> {
 /// Candidates are injected so the collision
 /// and exhaustion legs are testable without
 /// guessing the production counter.
+/// Test-only since batch 326: every
+/// production caller names its mode.
+#[cfg(test)]
 fn create_exclusive_tmp(
     candidates: impl IntoIterator<Item = PathBuf>,
 ) -> Result<(PathBuf, std::fs::File), String> {
@@ -30754,9 +30757,10 @@ fn create_exclusive_tmp(
 /// never sit in a group/world-readable
 /// tmp before the source permissions
 /// are applied (Dot PR #279 P2); the
-/// ordinary document tmp keeps the
-/// default mode its rename has always
-/// published.
+/// document tmp does the same when
+/// overwriting a standing file
+/// (batch 326) and keeps the default
+/// mode only for a new target.
 fn create_exclusive_tmp_with_mode(
     candidates: impl IntoIterator<Item = PathBuf>,
     mode: Option<u32>,
@@ -30883,6 +30887,109 @@ fn write_backup_copy_observed(
     })
 }
 
+/// The standing target an atomic write
+/// is about to replace (batch 326):
+/// device, inode, and ordinary Unix
+/// mode, captured at the metadata
+/// guard and revalidated immediately
+/// before the rename (Dot PR #344
+/// P2). Publishing the captured mode
+/// without rechecking would undo a
+/// concurrent privacy change — a
+/// file tightened from group-readable
+/// to owner-only during a large save
+/// would come back group-readable —
+/// and a target that appeared after
+/// an initial absence would be
+/// replaced at the new-file default
+/// mode sight unseen. On conflict
+/// the write refuses and the tmp
+/// (private, 0600) is removed;
+/// nothing standing is overwritten.
+/// The remaining window — a swap
+/// between this recheck and the
+/// rename itself — is the pathname
+/// atomicity limit every rename
+/// write carries; it cannot tear
+/// the file, and the mode it could
+/// publish is the one just verified.
+#[cfg(unix)]
+type StandingTarget = (u64, u64, u64, i64, i64, u32);
+
+#[cfg(unix)]
+fn standing_target(meta: &std::fs::Metadata) -> StandingTarget {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    (
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        meta.permissions().mode() & 0o777,
+    )
+}
+
+#[cfg(unix)]
+fn revalidate_standing_target(
+    target: &Path,
+    standing: Option<StandingTarget>,
+) -> Result<(), String> {
+    let changed = || {
+        format!(
+            "{} changed while saving — it was not overwritten; save again",
+            target.display()
+        )
+    };
+    match std::fs::metadata(target) {
+        Ok(meta) if meta.is_file() => {
+            if standing == Some(standing_target(&meta)) {
+                Ok(())
+            } else {
+                Err(changed())
+            }
+        }
+        Ok(_) => Err(changed()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if standing.is_none() {
+                Ok(())
+            } else {
+                Err(changed())
+            }
+        }
+        Err(e) => Err(format!(
+            "{} cannot be inspected: {e} — it was not overwritten",
+            target.display()
+        )),
+    }
+}
+
+/// Whether the tmp pathname still
+/// names the object the exclusive
+/// create opened (batch 326 round 4,
+/// Dot PR #344 P2): the late chmod
+/// goes through the kept handle, so
+/// it can only ever reach the created
+/// tmp, and publication refuses if
+/// the directory entry was swapped
+/// for another object meanwhile —
+/// renaming would publish that
+/// object, and cleanup by pathname
+/// would delete it. On mismatch
+/// nothing at the pathname is
+/// touched; the created tmp, if it
+/// still stands under another name,
+/// is the swapper's doing, and the
+/// save refuses honestly.
+#[cfg(unix)]
+fn tmp_still_ours(tmp: &Path, file: &std::fs::File) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(opened) = file.metadata() else {
+        return false;
+    };
+    std::fs::symlink_metadata(tmp)
+        .is_ok_and(|meta| meta.dev() == opened.dev() && meta.ino() == opened.ino())
+}
+
 /// Write docx bytes atomically. `backup` copies an existing
 /// target to `<target>.bak` before the rename (first save only,
 /// decided by the caller).
@@ -30902,6 +31009,28 @@ pub fn atomic_write_format(
     bytes: &[u8],
     format: DocFormat,
     backup: bool,
+) -> Result<(), String> {
+    atomic_write_format_hooked(target, bytes, format, backup, None)
+}
+
+/// [`atomic_write_format`] with a
+/// test seam (batch 326 round 3, Dot
+/// PR #344 P3): `before_revalidate`
+/// runs after the tmp write and the
+/// backup, immediately before the
+/// standing-target revalidation, so
+/// a fixture can land a concurrent
+/// change at exactly that point in
+/// the production write and pin the
+/// refusal, the untouched target,
+/// and the tmp cleanup. Production
+/// passes `None`.
+fn atomic_write_format_hooked(
+    target: &Path,
+    bytes: &[u8],
+    format: DocFormat,
+    backup: bool,
+    before_revalidate: Option<&dyn Fn()>,
 ) -> Result<(), String> {
     match format {
         DocFormat::Docx => {
@@ -30952,6 +31081,29 @@ pub fn atomic_write_format(
     // inherent to pathname writes; the
     // backup source keeps its own
     // opened-object check (batch 272).
+    // Batch 326: an existing target's
+    // Unix mode stands across the
+    // overwrite. The rename publishes
+    // the tmp file, whose default mode
+    // silently widened a private 0600
+    // document to the umask default
+    // (0644 under umask 022) on every
+    // save, export, and autosave — the
+    // backup kept the source mode
+    // (batch 261) while the document
+    // itself did not. The mode is
+    // captured here, following a
+    // symlink to the referent whose
+    // mode the replaced link inherits
+    // (batch 273), special bits
+    // dropped: a document never needs
+    // setuid/setgid/sticky, and
+    // publishing them on fresh bytes
+    // would be a surprise of its own.
+    // A new target keeps the default
+    // mode it has always published.
+    #[cfg(unix)]
+    let mut standing: Option<StandingTarget> = None;
     match std::fs::metadata(target) {
         Ok(meta) if !meta.is_file() => {
             return Err(format!(
@@ -30959,7 +31111,14 @@ pub fn atomic_write_format(
                 target.display()
             ));
         }
-        Ok(_) => {}
+        Ok(meta) => {
+            #[cfg(unix)]
+            {
+                standing = Some(standing_target(&meta));
+            }
+            #[cfg(not(unix))]
+            let _ = meta;
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
             return Err(format!(
@@ -30988,19 +31147,61 @@ pub fn atomic_write_format(
     // Cleanup below only ever removes the
     // file created here.
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
-    let (tmp, mut tmp_file) = create_exclusive_tmp((0..16).map(|_| {
-        dir.join(format!(
-            ".wc-tmp-{}-{}",
-            std::process::id(),
-            NEXT_TMP.fetch_add(1, Ordering::Relaxed)
-        ))
-    }))?;
+    // Batch 326: overwriting a standing
+    // file, the tmp starts private
+    // (0600) so the new bytes never sit
+    // wider than the file they replace
+    // while being written, and stays
+    // private until the freshly
+    // validated standing mode is
+    // applied immediately before the
+    // rename — a read-only standing
+    // mode must not stop the tmp
+    // being written either.
+    #[cfg(unix)]
+    let tmp_mode = standing.map(|_| 0o600);
+    #[cfg(not(unix))]
+    let tmp_mode = None;
+    let (tmp, mut tmp_file) = create_exclusive_tmp_with_mode(
+        (0..16).map(|_| {
+            dir.join(format!(
+                ".wc-tmp-{}-{}",
+                std::process::id(),
+                NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+            ))
+        }),
+        tmp_mode,
+    )?;
+    // The tmp stays private (0600)
+    // through the backup and the
+    // revalidation below (Dot PR #344
+    // round-2 P2): chmod'ing it to the
+    // captured mode here would publish
+    // the filled bytes at the old,
+    // possibly wider mode before a
+    // concurrent tightening is even
+    // checked. The freshly validated
+    // mode is applied immediately
+    // before the rename.
     let written = tmp_file
         .write_all(bytes)
         .and_then(|()| tmp_file.sync_all())
         .map_err(|e| e.to_string());
+    // The handle stands through the
+    // backup and revalidation (Dot PR
+    // #344 round-3 P2): the late chmod
+    // applies to this descriptor, never
+    // by pathname, so it cannot reach
+    // an unrelated file swapped onto
+    // the tmp entry meanwhile.
+    #[cfg(not(unix))]
     drop(tmp_file);
     if let Err(e) = written {
+        #[cfg(unix)]
+        if tmp_still_ours(&tmp, &tmp_file) {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        #[cfg(not(unix))]
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -31027,14 +31228,77 @@ pub fn atomic_write_format(
             }),
         );
         if let Err(e) = backed_up {
+            #[cfg(unix)]
+            if tmp_still_ours(&tmp, &tmp_file) {
+                let _ = std::fs::remove_file(&tmp);
+            }
+            #[cfg(not(unix))]
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("backup failed: {e}"));
         }
     }
+    // Batch 326 round 2 (Dot PR #344
+    // P2): identity and mode are
+    // revalidated immediately before
+    // publication — a concurrent
+    // tightening, swap, disappearance,
+    // or appearance refuses instead
+    // of publishing the stale snapshot
+    // over it. The backup above may
+    // already stand; it holds the
+    // pre-save bytes either way.
+    if let Some(hook) = before_revalidate {
+        hook();
+    }
+    #[cfg(unix)]
+    if let Err(e) = revalidate_standing_target(target, standing) {
+        if tmp_still_ours(&tmp, &tmp_file) {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        return Err(e);
+    }
+    // Only now, on the freshly
+    // validated standing mode, does
+    // the tmp take that mode —
+    // immediately before publication,
+    // through the kept handle, and
+    // only while the tmp pathname
+    // still names the created object.
+    #[cfg(unix)]
+    {
+        if !tmp_still_ours(&tmp, &tmp_file) {
+            return Err(format!(
+                "{} changed while saving — it was not overwritten; save again",
+                target.display()
+            ));
+        }
+        if let Some((_, _, _, _, _, mode)) = standing {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = tmp_file.set_permissions(std::fs::Permissions::from_mode(mode)) {
+                if tmp_still_ours(&tmp, &tmp_file) {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+                return Err(e.to_string());
+            }
+        }
+        if !tmp_still_ours(&tmp, &tmp_file) {
+            return Err(format!(
+                "{} changed while saving — it was not overwritten; save again",
+                target.display()
+            ));
+        }
+    }
     std::fs::rename(&tmp, target).map_err(|e| {
+        #[cfg(unix)]
+        if tmp_still_ours(&tmp, &tmp_file) {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        #[cfg(not(unix))]
         let _ = std::fs::remove_file(&tmp);
         e.to_string()
     })?;
+    #[cfg(unix)]
+    drop(tmp_file);
     #[cfg(unix)]
     if let Ok(d) = std::fs::File::open(&dir) {
         let _ = d.sync_all();
@@ -33237,6 +33501,232 @@ mod tests {
                 "backup keeps source permissions"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_keeps_standing_target_mode() {
+        // Batch 326: the rename publishes
+        // the tmp file, whose default
+        // mode widened a private document
+        // to the umask default on every
+        // overwrite. The standing mode
+        // must stand after the write —
+        // with and without a backup, for
+        // a read-only file, and through a
+        // symlink (the replaced link
+        // inherits the referent's mode,
+        // the referent itself untouched,
+        // batch 273).
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = super::test_support::temp_dir("atomic-mode");
+        let target = dir.join("private.docx");
+        std::fs::write(&target, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write_docx(&target, b"PK\x03\x04new", true).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"PK\x03\x04new");
+        assert_eq!(mode_of(&target), 0o640, "mode stands with backup");
+        assert_eq!(
+            mode_of(&dir.join("private.docx.bak")),
+            0o640,
+            "backup mode stands too"
+        );
+        atomic_write_docx(&target, b"PK\x03\x04newer", false).unwrap();
+        assert_eq!(mode_of(&target), 0o640, "mode stands without backup");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o444)).unwrap();
+        atomic_write_docx(&target, b"PK\x03\x04readonly", false).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"PK\x03\x04readonly");
+        assert_eq!(mode_of(&target), 0o444, "read-only mode stands");
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let referent = dir.join("referent.docx");
+        std::fs::write(&referent, b"PK\x03\x04referent").unwrap();
+        std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let link = dir.join("linked.docx");
+        std::os::unix::fs::symlink(&referent, &link).unwrap();
+        atomic_write_docx(&link, b"PK\x03\x04linked", false).unwrap();
+        assert_eq!(std::fs::read(&link).unwrap(), b"PK\x03\x04linked");
+        assert_eq!(mode_of(&link), 0o600, "link inherits referent mode");
+        assert_eq!(
+            std::fs::read(&referent).unwrap(),
+            b"PK\x03\x04referent",
+            "referent bytes untouched"
+        );
+        assert_eq!(mode_of(&referent), 0o600, "referent mode untouched");
+        // Special bits are not republished
+        // on fresh bytes (Dot PR #344 P3),
+        // conditional on the fixture
+        // filesystem accepting them.
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o4640)).unwrap();
+        if mode_of(&target) == 0o4640 {
+            atomic_write_docx(&target, b"PK\x03\x04special", false).unwrap();
+            assert_eq!(
+                mode_of(&target),
+                0o640,
+                "ordinary bits stand, special bits dropped"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standing_target_revalidation_refuses_concurrent_change() {
+        // Dot PR #344 P2: publication must
+        // not restore a stale mode over a
+        // concurrent privacy change, a
+        // swap, a disappearance, or a
+        // target that appeared after an
+        // initial absence.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = super::test_support::temp_dir("atomic-revalidate");
+        let target = dir.join("doc.docx");
+        std::fs::write(&target, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let standing = Some(super::standing_target(&std::fs::metadata(&target).unwrap()));
+        super::revalidate_standing_target(&target, standing).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let err = super::revalidate_standing_target(&target, standing).unwrap_err();
+        assert!(
+            err.contains("changed while saving"),
+            "tightened mode refuses: {err}"
+        );
+        let standing = Some(super::standing_target(&std::fs::metadata(&target).unwrap()));
+        std::fs::remove_file(&target).unwrap();
+        std::fs::write(&target, b"PK\x03\x04swapped").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(
+            super::revalidate_standing_target(&target, standing).is_err(),
+            "same-mode swap refuses on identity"
+        );
+        std::fs::remove_file(&target).unwrap();
+        assert!(
+            super::revalidate_standing_target(&target, standing).is_err(),
+            "disappearance refuses"
+        );
+        super::revalidate_standing_target(&target, None).unwrap();
+        std::fs::write(&target, b"PK\x03\x04appeared").unwrap();
+        assert!(
+            super::revalidate_standing_target(&target, None).is_err(),
+            "appearance after absence refuses"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_refuses_concurrent_tightening_in_production_path() {
+        // Dot PR #344 round-2 P3: the
+        // helper fixture alone cannot pin
+        // that the production write calls
+        // revalidation after the backup,
+        // refuses, leaves the target
+        // exact, and cleans its tmp. The
+        // seam lands a concurrent
+        // tightening (0640 -> 0600) after
+        // the backup, before
+        // revalidation. The backup refresh
+        // is allowed to stand on refusal:
+        // it holds the pre-save bytes at
+        // the pre-tightening mode, which
+        // is what a first-overwrite backup
+        // is for; the document itself is
+        // never overwritten.
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = super::test_support::temp_dir("atomic-conflict");
+        let target = dir.join("doc.docx");
+        std::fs::write(&target, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let hook_target = target.clone();
+        let hook = move || {
+            std::fs::set_permissions(&hook_target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let err = super::atomic_write_format_hooked(
+            &target,
+            b"PK\x03\x04new",
+            DocFormat::Docx,
+            true,
+            Some(&hook),
+        )
+        .unwrap_err();
+        assert!(err.contains("changed while saving"), "refusal named: {err}");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"PK\x03\x04old",
+            "target bytes unchanged"
+        );
+        assert_eq!(mode_of(&target), 0o600, "tightened mode stands");
+        let bak = dir.join("doc.docx.bak");
+        assert_eq!(
+            std::fs::read(&bak).unwrap(),
+            b"PK\x03\x04old",
+            "backup refresh stands with pre-save bytes"
+        );
+        let mut entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec!["doc.docx".to_string(), "doc.docx.bak".to_string()],
+            "tmp cleaned up, nothing else left"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_refuses_swapped_tmp_entry() {
+        // Dot PR #344 round-3 P2: the late
+        // chmod must go through the kept
+        // handle, and publication must
+        // refuse if the tmp directory
+        // entry was swapped for another
+        // object — chmod, rename, and
+        // cleanup by pathname would all
+        // reach the unrelated file. The
+        // seam swaps the tmp entry for a
+        // sentinel after the backup.
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = super::test_support::temp_dir("atomic-tmp-swap");
+        let target = dir.join("doc.docx");
+        std::fs::write(&target, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let hook_dir = dir.to_path_buf();
+        let swapped = std::rc::Rc::new(std::cell::RefCell::new(None::<PathBuf>));
+        let hook_swapped = swapped.clone();
+        let hook = move || {
+            let tmp = std::fs::read_dir(&hook_dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(".wc-tmp-"))
+                })
+                .expect("tmp entry stands at hook");
+            std::fs::remove_file(&tmp).unwrap();
+            std::fs::write(&tmp, b"sentinel").unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o777)).unwrap();
+            *hook_swapped.borrow_mut() = Some(tmp);
+        };
+        let err = super::atomic_write_format_hooked(
+            &target,
+            b"PK\x03\x04new",
+            DocFormat::Docx,
+            false,
+            Some(&hook),
+        )
+        .unwrap_err();
+        assert!(err.contains("changed while saving"), "refusal named: {err}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"PK\x03\x04old");
+        assert_eq!(mode_of(&target), 0o640, "target mode unchanged");
+        let sentinel = swapped.borrow().clone().expect("hook ran");
+        assert_eq!(
+            std::fs::read(&sentinel).unwrap(),
+            b"sentinel",
+            "swapped entry not renamed over or cleaned up"
+        );
+        assert_eq!(mode_of(&sentinel), 0o777, "swapped entry not chmod'ed");
     }
 
     #[cfg(unix)]
