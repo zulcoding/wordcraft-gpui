@@ -17496,17 +17496,30 @@ impl DocumentView {
         let Some(path) = self.custom_dictionary.clone() else {
             return DictionaryPersistence::SessionOnly;
         };
-        // Test-only transient fault (batch 270):
-        // this one final verification read fails
-        // after the sync and the act's save have
-        // landed, so the indeterminate verdict is
-        // proven against a file that took the act.
+        // Test-only transient fault (batch 270,
+        // Dot PR #288 P3 batch 271): this one
+        // final verification read fails after the
+        // sync and the act's save have landed, so
+        // the indeterminate verdict is proven
+        // against a file that took the act. The
+        // synthetic `Err` is fed through the same
+        // verdict expression a real reader failure
+        // takes below — never returned as a verdict
+        // of its own — so a regression that treats
+        // a failed read as an empty dictionary
+        // (which would claim a removal saved from
+        // that silence) fails the test instead of
+        // slipping past the seam.
         #[cfg(test)]
-        if self.dictionary_verify_read_faults > 0 {
+        let read = if self.dictionary_verify_read_faults > 0 {
             self.dictionary_verify_read_faults -= 1;
-            return DictionaryPersistence::NotSaved;
-        }
-        if read_dictionary_words(&path).is_ok_and(|words| words.iter().any(|w| w == word) == add) {
+            Err("injected final verification read fault".to_string())
+        } else {
+            read_dictionary_words(&path)
+        };
+        #[cfg(not(test))]
+        let read = read_dictionary_words(&path);
+        if read.is_ok_and(|words| words.iter().any(|w| w == word) == add) {
             DictionaryPersistence::SavedToFile
         } else {
             DictionaryPersistence::NotSaved
