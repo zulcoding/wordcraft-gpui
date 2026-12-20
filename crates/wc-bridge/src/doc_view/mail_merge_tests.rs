@@ -934,7 +934,7 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
     ) {
         return;
     }
-    use std::os::unix::fs::FileTypeExt;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
     let dir = temp_dir("finish-fifo");
     let mut v = view("Dear ");
     v.nav("caret.end", false).unwrap();
@@ -942,8 +942,49 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
     v.insert_text(".").unwrap();
     v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
     v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+    // Batch 291 (Dot #308 P3): stand on the
+    // second recipient with a distinct
+    // selection, so a refusal that quietly
+    // moves the current record, replaces the
+    // rows, or moves the caret cannot pass on
+    // count/revision alone.
+    v.set_mail_merge_preview(true).unwrap();
+    v.go_to_mail_merge_record(2).unwrap();
+    v.set_paragraph_selection_bytes(0, 4);
     let template_text = body_text(&v);
     let content = v.content_revision();
+    let merge_snapshot = (
+        v.mail_merge_state(),
+        v.session.merge.rows.clone(),
+        v.paragraph_selection_bytes(),
+        v.save_selection(),
+    );
+    assert_eq!(merge_snapshot.0.record, 2, "second recipient stands");
+    assert!(merge_snapshot.0.preview, "preview stands");
+    assert_eq!(
+        merge_snapshot.1,
+        vec![vec!["Ada".to_string()], vec!["Grace".to_string()]],
+        "loaded rows stand"
+    );
+    assert_eq!(merge_snapshot.2, (0, 4), "distinct selection stands");
+    // Dot #309 P3: assert immediately after
+    // each refusal leg, not only after the
+    // whole sequence — a transient move a
+    // later refusal restores must still fail.
+    macro_rules! assert_snapshot {
+        ($leg:literal) => {
+            assert_eq!(
+                (
+                    v.mail_merge_state(),
+                    v.session.merge.rows.clone(),
+                    v.paragraph_selection_bytes(),
+                    v.save_selection(),
+                ),
+                merge_snapshot,
+                concat!($leg, " keeps record, rows, and selection exact")
+            )
+        };
+    }
 
     let fifo = dir.join("merged.docx");
     let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
@@ -958,6 +999,7 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
         "protected refusal wins: {err}"
     );
     v.session.doc.settings.protection = None;
+    assert_snapshot!("protected refusal");
 
     let err = v.finish_mail_merge(&fifo, false).unwrap_err();
     assert_eq!(
@@ -974,6 +1016,7 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
             .is_fifo(),
         "the FIFO stands"
     );
+    assert_snapshot!("FIFO refusal");
 
     // A device behind a symlink and a folder
     // refuse the same way; a non-.docx FIFO
@@ -987,6 +1030,7 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
             device.display()
         )
     );
+    assert_snapshot!("device refusal");
     let folder = dir.join("folder.docx");
     std::fs::create_dir(&folder).unwrap();
     assert_eq!(
@@ -996,6 +1040,7 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
             folder.display()
         )
     );
+    assert_snapshot!("folder refusal");
     let txt_fifo = dir.join("merged.txt");
     let c_txt = std::ffi::CString::new(txt_fifo.as_os_str().as_encoded_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c_txt.as_ptr(), 0o600) }, 0);
@@ -1006,6 +1051,46 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
             txt_fifo.display()
         )
     );
+    assert_snapshot!("extension refusal");
+
+    // Dot #309 P2: a `.docx` link to a `.txt`
+    // referent must refuse — the engine picks
+    // the format from the referent name it is
+    // handed and would write plain text.
+    // Link and referent stand byte-exact.
+    let txt_referent = dir.join("referent.txt");
+    std::fs::write(&txt_referent, b"seed").unwrap();
+    let txt_linked = dir.join("txt-linked.docx");
+    std::os::unix::fs::symlink(&txt_referent, &txt_linked).unwrap();
+    let txt_link_ino = std::fs::symlink_metadata(&txt_linked).unwrap().ino();
+    assert_eq!(
+        v.finish_mail_merge(&txt_linked, false).unwrap_err(),
+        format!(
+            "{} points to {}: the merged document is written as .docx, \
+             so the link target must be a .docx file",
+            txt_linked.display(),
+            std::fs::canonicalize(&txt_referent).unwrap().display()
+        )
+    );
+    assert!(
+        std::fs::symlink_metadata(&txt_linked)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "txt link stands"
+    );
+    assert_eq!(
+        std::fs::symlink_metadata(&txt_linked).unwrap().ino(),
+        txt_link_ino,
+        "same txt link inode"
+    );
+    assert_eq!(std::fs::read_link(&txt_linked).unwrap(), txt_referent);
+    assert_eq!(
+        std::fs::read(&txt_referent).unwrap(),
+        b"seed",
+        "txt referent byte-exact"
+    );
+    assert_snapshot!("non-docx referent refusal");
 
     assert_eq!(body_text(&v), template_text, "refusals edit nothing");
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
@@ -1014,14 +1099,35 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
     // A symlink to a regular file finishes
     // through the link, and a missing target
     // is created, exactly as before.
-    let referent = dir.join("referent.bin");
+    let referent = dir.join("referent.docx");
     std::fs::write(&referent, b"old").unwrap();
     let linked = dir.join("linked.docx");
     std::os::unix::fs::symlink(&referent, &linked).unwrap();
+    // Batch 291 (Dot #308 P3): pin the link
+    // itself, not just readable bytes through
+    // its name — replacing the symlink with a
+    // regular document must fail.
+    let link_before = std::fs::symlink_metadata(&linked).unwrap();
+    assert!(link_before.file_type().is_symlink(), "link stands before");
+    assert_eq!(std::fs::read_link(&linked).unwrap(), referent);
     assert_eq!(v.finish_mail_merge(&linked, false).unwrap(), 2);
+    let link_after = std::fs::symlink_metadata(&linked).unwrap();
+    assert!(link_after.file_type().is_symlink(), "link itself survives");
+    assert_eq!(link_after.ino(), link_before.ino(), "same link inode");
+    assert_eq!(std::fs::read_link(&linked).unwrap(), referent);
     let text = body_text(&DocumentView::open_path(&linked).unwrap());
     assert!(text.contains("Dear Ada."), "{text:?}");
     assert!(text.contains("Dear Grace."), "{text:?}");
+    // The referent itself took the merged
+    // document; it no longer holds the seed.
+    let referent_text = body_text(&DocumentView::open_path(&referent).unwrap());
+    assert!(referent_text.contains("Dear Ada."), "{referent_text:?}");
+    assert!(referent_text.contains("Dear Grace."), "{referent_text:?}");
+    assert_ne!(
+        std::fs::read(&referent).unwrap(),
+        b"old",
+        "referent updated in place"
+    );
     let fresh = dir.join("fresh.docx");
     assert_eq!(v.finish_mail_merge(&fresh, false).unwrap(), 2);
     assert!(fresh.is_file(), "missing target created");
