@@ -60,6 +60,16 @@
 //! saved .docx from a reused PID would be read as fixture
 //! state — and deleted by pathname only after every
 //! assertion passed.
+//!
+//! Batch 250: the nine inline PID-derived dirs in the
+//! spellcheck/dictionary, image, page-setup, and macro
+//! picture tests move to this guard too. Eight adopted
+//! whatever stood at the predictable pathname via
+//! `create_dir_all`; the dictionary wiring test did not
+//! create its base at all, so a stale nested dictionary
+//! from a reused PID could be loaded as fixture state.
+//! All nine deleted by pathname only after every
+//! assertion passed.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};

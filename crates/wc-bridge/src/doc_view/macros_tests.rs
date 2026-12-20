@@ -1285,8 +1285,7 @@ fn a_recorded_picture_refuses_whole_and_never_rereads_the_file() {
         0, 0, 0, 181, 28, 12, 2, 0, 0, 0, 11, 73, 68, 65, 84, 120, 218, 99, 252, 95, 15, 0, 3, 3,
         2, 0, 239, 162, 167, 91, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
     ];
-    let dir = std::env::temp_dir().join(format!("wc-macro-picture-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("macro-picture");
     let png = dir.join("private-pixel.png");
     std::fs::write(&png, PNG_1X1).unwrap();
     let path = png.to_str().unwrap().to_string();
@@ -1347,7 +1346,6 @@ fn a_recorded_picture_refuses_whole_and_never_rereads_the_file() {
     // And it still deletes.
     let recorded = row(&v.macros_state().unwrap(), "WithPicture");
     v.delete_macro(&recorded).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

@@ -199,8 +199,7 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
     // Autosave once, then plant sentinel bytes: a second
     // autosave at the same content revision must skip the
     // write entirely and leave the sentinel standing.
-    let dir = std::env::temp_dir().join(format!("wc-spell-paint-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("spell-paint");
     let target = dir.join("recovery.docx");
     v.autosave_recovery_to(&target).unwrap();
     assert_eq!(
@@ -244,7 +243,6 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
         b"sentinel",
         "autosave rewrites after a real edit"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 // --- Batch 18: suggestions / ignore / add to dictionary ---
@@ -355,7 +353,7 @@ fn add_to_dictionary_persists_only_when_wired() {
     // Wired: persisted to the file, paint-only, and a
     // fresh view wiring the same file loads it back.
     let word = "zxqdictbatchzz";
-    let dir = std::env::temp_dir().join(format!("wc-dict-{}", std::process::id()));
+    let dir = super::test_support::temp_dir("dict");
     let dict = dir.join("nested").join("custom-dictionary.txt");
     let mut v = view(&format!("A {word} word."));
     v.wire_custom_dictionary(&dict).unwrap();
@@ -394,7 +392,6 @@ fn add_to_dictionary_persists_only_when_wired() {
     reopened
         .run("file.options", serde_json::json!({ "removeWords": [word] }))
         .unwrap();
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Dot PR #35 P2: persistence is an exact dictionary
@@ -411,8 +408,7 @@ fn add_to_dictionary_forced_save_failure_overlapping_entry_not_persisted() {
     let _guard = dictionary_wire_guard();
     let word = "zxqoverlapbatchzz";
     let overlapping = format!("{word}extra");
-    let dir = std::env::temp_dir().join(format!("wc-dict-overlap-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("dict-overlap");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{overlapping}\n")).unwrap();
 
@@ -471,7 +467,6 @@ fn add_to_dictionary_forced_save_failure_overlapping_entry_not_persisted() {
 
     // Clean the process-global dictionary back up.
     reopened.remove_from_dictionary(&overlapping).unwrap();
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Dot PR #35 P2, loader rules directly: exact entries
@@ -481,8 +476,7 @@ fn add_to_dictionary_forced_save_failure_overlapping_entry_not_persisted() {
 #[test]
 fn dictionary_file_contains_exact_loader_entries_only() {
     let word = "zxqexactbatchzz";
-    let dir = std::env::temp_dir().join(format!("wc-dict-exact-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("dict-exact");
     let dict = dir.join("custom-dictionary.txt");
     let contains = |bytes: &[u8]| {
         std::fs::write(&dict, bytes).unwrap();
@@ -537,8 +531,6 @@ fn dictionary_file_contains_exact_loader_entries_only() {
         assert!(!bad.exists(), "refusal creates nothing");
         assert_eq!(v.custom_dictionary_path(), None, "nothing claimed wired");
     }
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
