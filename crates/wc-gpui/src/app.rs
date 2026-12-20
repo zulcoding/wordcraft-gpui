@@ -4893,9 +4893,24 @@ struct RecoveryCandidate {
 fn recovery_candidates(doc_recovery: &Path) -> Vec<RecoveryCandidate> {
     let mut out = Vec::new();
     if recovery_candidate_file(doc_recovery) {
+        // Batch 306: the main copy's marker is an
+        // operation lock, not a reservation, so a held
+        // marker is transient (another instance deciding
+        // right now) and the offer stays decidable — the
+        // operation lock refuses honestly if still held
+        // at decision time (batch 305). But a marker that
+        // cannot be opened at all (symlink since batch
+        // 303, FIFO, directory) refuses Recover and
+        // Discard every time, so like a numbered slot
+        // (batch 304) it is offered unavailable with the
+        // reason instead of looking actionable.
+        let unavailable = match session_slot_lock(doc_recovery) {
+            SessionSlotLock::Unusable(reason) => Some(reason),
+            SessionSlotLock::Locked | SessionSlotLock::Unlocked => None,
+        };
         out.push(RecoveryCandidate {
             path: doc_recovery.to_path_buf(),
-            unavailable: None,
+            unavailable,
             session_slot: false,
         });
     }
@@ -4933,8 +4948,10 @@ fn recovery_candidates(doc_recovery: &Path) -> Vec<RecoveryCandidate> {
     out
 }
 
-/// Reservation-lock state of a session slot, probed
-/// without blocking. Probing takes and immediately
+/// Marker-lock state of a recovery copy, probed
+/// without blocking: the reservation lock for a
+/// numbered slot, the operation lock for the main
+/// copy (batch 306). Probing takes and immediately
 /// releases the lock when free; the marker file stays,
 /// as with reservation itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4958,7 +4975,7 @@ fn session_slot_lock(session: &Path) -> SessionSlotLock {
         Ok(lock) => lock,
         Err(e) => {
             return SessionSlotLock::Unusable(format!(
-                "its reservation marker {} cannot be opened: {e}",
+                "its recovery marker {} cannot be opened: {e}",
                 marker.display()
             ));
         }
@@ -4967,7 +4984,7 @@ fn session_slot_lock(session: &Path) -> SessionSlotLock {
         Ok(()) => SessionSlotLock::Unlocked,
         Err(std::fs::TryLockError::WouldBlock) => SessionSlotLock::Locked,
         Err(std::fs::TryLockError::Error(e)) => SessionSlotLock::Unusable(format!(
-            "its reservation marker {} cannot be locked: {e}",
+            "its recovery marker {} cannot be locked: {e}",
             marker.display()
         )),
     }
@@ -5225,21 +5242,26 @@ impl RecoveryState {
         // foreign offer's cached availability went stale
         // both ways: a repaired marker never cleared its
         // reason, a newly unusable marker kept its buttons.
-        // Re-probe every retained numbered offer by its own
-        // path; identity and origin are not touched. A
-        // locked retained slot was revoked by the retain
-        // above; the Locked arm only covers a race between
+        // Re-probe every retained offer by its own path;
+        // identity and origin are not touched. A locked
+        // retained slot was revoked by the retain above;
+        // the Locked slot arm only covers a race between
         // the two probes and fails closed as unavailable.
+        // Batch 306: a retained main offer re-probes too,
+        // but only an unusable marker disables it — a
+        // held main operation lock is transient and the
+        // offer stays decidable (batch 305).
         for offer in &mut self.offers {
-            if own.as_deref() == Some(offer.path.as_path()) || !offer.session_slot {
+            if own.as_deref() == Some(offer.path.as_path()) {
                 continue;
             }
             offer.unavailable = match session_slot_lock(&offer.path) {
                 SessionSlotLock::Unlocked => None,
                 SessionSlotLock::Unusable(reason) => Some(reason),
-                SessionSlotLock::Locked => {
+                SessionSlotLock::Locked if offer.session_slot => {
                     Some("another instance holds its reservation lock".to_string())
                 }
+                SessionSlotLock::Locked => None,
             };
         }
         let recovery = doc.recovery_path();
@@ -5393,7 +5415,8 @@ impl RecoveryState {
             .map(|o| (o.identity, o.session_slot));
         self.refresh(doc);
         // Batch 304: an offer discovery marked unavailable
-        // (unusable reservation marker) refuses here with
+        // (unusable marker, main copy since batch 306)
+        // refuses here with
         // that reason, before any lock or mutation — the
         // banner shows no Discard button for it, and a
         // stale click must not decide it either. Refresh
@@ -18996,15 +19019,19 @@ impl Shell {
         let offered_identity = offer.identity;
         let session_slot = offer.session_slot;
         // Batch 304: as in discard, an unavailable offer
-        // (unusable reservation marker) refuses with the
-        // discovery reason before any lock or mutation;
-        // the banner shows no Recover button for it.
-        // Round 2 (Dot #322 P2): re-probe a numbered offer
-        // first — a retained foreign offer's cached reason
-        // must not refuse after its marker was repaired
-        // but before the next refresh. A now-locked slot
-        // falls through to the active-elsewhere refusal.
-        if offer.unavailable.is_some() && session_slot {
+        // (unusable marker) refuses with the discovery
+        // reason before any lock or mutation; the banner
+        // shows no Recover button for it. Round 2 (Dot
+        // #322 P2): re-probe first — a retained foreign
+        // offer's cached reason must not refuse after its
+        // marker was repaired but before the next refresh.
+        // A now-locked slot falls through to the
+        // active-elsewhere refusal. Batch 306: the same
+        // re-probe covers the main copy, whose held
+        // operation lock is transient — clear the reason
+        // and let the operation lock below refuse
+        // honestly if it is still held.
+        if offer.unavailable.is_some() {
             match session_slot_lock(recovery) {
                 SessionSlotLock::Unlocked => {
                     if let Some(o) = self.recovery.offers.iter_mut().find(|o| o.path == recovery) {
@@ -19020,13 +19047,13 @@ impl Shell {
                         recovery.display()
                     ));
                 }
+                SessionSlotLock::Locked if !session_slot => {
+                    if let Some(o) = self.recovery.offers.iter_mut().find(|o| o.path == recovery) {
+                        o.unavailable = None;
+                    }
+                }
                 SessionSlotLock::Locked => {}
             }
-        } else if let Some(reason) = &offer.unavailable {
-            return Err(format!(
-                "{} is unavailable: {reason} — not recovered",
-                recovery.display()
-            ));
         }
         // Never take the operation lock on this session's own
         // slot marker (round 11 P2): that is the reservation
@@ -32695,8 +32722,8 @@ LinksMode::AutoCorrect => {
                     .bg(rgb(palette::ALERT_BG))
                     .text_color(rgb(palette::ALERT_TEXT))
                     .child(match &unavailable {
-                        // Batch 304: a copy whose reservation
-                        // marker is unusable is shown with the
+                        // Batch 304: a copy whose marker is
+                        // unusable is shown with the
                         // reason and no Recover/Discard buttons
                         // — both would only refuse at that
                         // marker. The copy stays protected.
@@ -34155,6 +34182,107 @@ mod tests {
         drop(state);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn main_unusable_operation_marker_offers_unavailable_not_actionable() {
+        // Batch 306: batch 304 made a numbered slot with
+        // an unopenable marker unavailable, but the main
+        // copy still looked actionable while Recover and
+        // Discard both refused at its unusable operation
+        // marker every time. A held main marker stays
+        // decidable (transient, batch 305); only an
+        // unusable one disables the offer, and repairing
+        // it — even retained across Save As — re-enables
+        // the same offer under its recorded identity.
+        let dir = fixture_temp_dir("main-unusable-marker");
+        let a_path = dir.join("a.docx");
+        let b_path = dir.join("b.docx");
+        let doc = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc, Some(&a_path)).unwrap();
+        let main = recovery_path_for_test(&a_path);
+        std::fs::write(&main, b"main candidate bytes").unwrap();
+        let sentinel = dir.join("sentinel");
+        std::fs::write(&sentinel, b"sentinel bytes").unwrap();
+        let marker = session_reserve_path(&main);
+        std::os::unix::fs::symlink(&sentinel, &marker).unwrap();
+
+        let candidates = recovery_candidates(&main);
+        assert_eq!(candidates.len(), 1);
+        assert!(!candidates[0].session_slot, "main recorded as main");
+        let reason = candidates[0]
+            .unavailable
+            .clone()
+            .expect("main with unusable marker is unavailable");
+        assert!(
+            reason.contains(&marker.display().to_string()),
+            "reason names the marker: {reason}"
+        );
+
+        let mut state = RecoveryState::new(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+        assert_eq!(
+            state.offers[0].unavailable.as_deref(),
+            Some(reason.as_str())
+        );
+        let identity = state.offers[0].identity;
+        assert!(identity.is_some());
+
+        // Discard refuses with the reason and changes
+        // nothing: copy, marker link, and sentinel stand.
+        let err = state.discard(&mut doc.borrow_mut(), &main).unwrap_err();
+        assert!(err.contains("unavailable"), "refusal reasoned: {err}");
+        assert_eq!(std::fs::read(&main).unwrap(), b"main candidate bytes");
+        assert_eq!(std::fs::read_link(&marker).unwrap(), sentinel);
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel bytes");
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+
+        // Save As B: A's main offer stays, still
+        // unavailable while its marker is a stale link.
+        save_active(&doc, Some(&b_path)).unwrap();
+        state.after_save(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+        assert!(state.offers[0].unavailable.is_some());
+        assert_eq!(state.offers[0].identity, identity);
+        assert_eq!(state.offers[0].original.as_deref(), Some(a_path.as_path()));
+
+        // Repair A's marker; refresh beside B clears the
+        // cached reason, identity and origin untouched.
+        std::fs::remove_file(&marker).unwrap();
+        state.refresh(&mut doc.borrow_mut());
+        assert_eq!(state.offers[0].unavailable, None);
+        assert_eq!(state.offers[0].identity, identity);
+        assert_eq!(state.offers[0].original.as_deref(), Some(a_path.as_path()));
+
+        // A held main operation marker is transient: the
+        // offer stands decidable, never revoked or
+        // disabled (batch 305).
+        let held = open_lock_file(&marker).unwrap();
+        held.try_lock().unwrap();
+        state.refresh(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+        assert_eq!(state.offers[0].unavailable, None, "held main decidable");
+        drop(held);
+
+        // Break the marker again; refresh beside B takes
+        // the buttons away again, same identity/origin.
+        std::fs::remove_file(&marker).unwrap();
+        std::os::unix::fs::symlink(&sentinel, &marker).unwrap();
+        state.refresh(&mut doc.borrow_mut());
+        assert!(state.offers[0].unavailable.is_some());
+        assert_eq!(state.offers[0].identity, identity);
+        assert_eq!(std::fs::read(&main).unwrap(), b"main candidate bytes");
+
+        // Repair once more: the same offer discards
+        // normally, sentinel byte-exact throughout.
+        std::fs::remove_file(&marker).unwrap();
+        state.refresh(&mut doc.borrow_mut());
+        assert_eq!(state.offers[0].unavailable, None);
+        state.discard(&mut doc.borrow_mut(), &main).unwrap();
+        assert!(!main.exists(), "repaired main candidate discards");
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel bytes");
+        drop(state);
+    }
+
     #[test]
     fn recover_confirmation_is_bound_to_candidate() {
         // Dot PR #21 round 3 P2: dirty doc, click Recover on
@@ -34897,10 +35025,21 @@ mod tests {
         assert!(lock_recovery_operation(&recovery).is_err());
         let mut state = RecoveryState::new(&mut doc1.borrow_mut());
         assert!(state.offer_paths().contains(&recovery));
+        // Batch 306: the main copy is offered unavailable
+        // up front, and Discard refuses with that reason
+        // before any lock or mutation.
+        assert!(
+            state
+                .offers
+                .iter()
+                .find(|o| o.path == recovery)
+                .is_some_and(|o| o.unavailable.is_some()),
+            "directory-marker main offered unavailable"
+        );
         let err = state
             .discard(&mut doc1.borrow_mut(), &recovery)
             .unwrap_err();
-        assert!(err.contains("cannot lock"), "{err}");
+        assert!(err.contains("unavailable"), "{err}");
         assert_eq!(std::fs::read(&recovery).unwrap(), b"candidate bytes");
         assert!(state.offer_paths().contains(&recovery));
         drop(state);
