@@ -4880,6 +4880,14 @@ fn recovery_candidate_file(path: &Path) -> bool {
 struct RecoveryCandidate {
     path: PathBuf,
     unavailable: Option<String>,
+    /// Numbered session slot (`true`) vs the main
+    /// recovery copy (`false`), recorded here at
+    /// discovery (batch 305, Dot #322 P3). It must not
+    /// be re-derived from the pathname later: a document
+    /// named `notes.wc-session.docx` has main recovery
+    /// `notes.wc-session.wc-recovery.docx`, which a
+    /// substring test misread as a numbered slot.
+    session_slot: bool,
 }
 
 fn recovery_candidates(doc_recovery: &Path) -> Vec<RecoveryCandidate> {
@@ -4888,6 +4896,7 @@ fn recovery_candidates(doc_recovery: &Path) -> Vec<RecoveryCandidate> {
         out.push(RecoveryCandidate {
             path: doc_recovery.to_path_buf(),
             unavailable: None,
+            session_slot: false,
         });
     }
     for n in 1..=MAX_SESSION_RECOVERY {
@@ -4912,10 +4921,12 @@ fn recovery_candidates(doc_recovery: &Path) -> Vec<RecoveryCandidate> {
             SessionSlotLock::Unlocked => out.push(RecoveryCandidate {
                 path: candidate,
                 unavailable: None,
+                session_slot: true,
             }),
             SessionSlotLock::Unusable(reason) => out.push(RecoveryCandidate {
                 path: candidate,
                 unavailable: Some(reason),
+                session_slot: true,
             }),
         }
     }
@@ -4973,17 +4984,13 @@ fn session_slot_locked(session: &Path) -> bool {
 /// Whether `path` is a session slot actively held by an
 /// instance other than the one owning `own_session`.
 /// Validated again at Discard/Recover time, not only when
-/// candidates are discovered.
-/// Whether `path` is a numbered session recovery slot
-/// (as opposed to the main recovery copy), wherever the
-/// document it belongs to now lives.
-fn is_session_slot_path(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|n| n.to_string_lossy().contains(".wc-session"))
-}
-
-fn candidate_active_elsewhere(path: &Path, own_session: Option<&Path>) -> bool {
-    own_session != Some(path) && is_session_slot_path(path) && session_slot_locked(path)
+/// candidates are discovered. `session_slot` is the kind
+/// recorded at discovery (batch 305): the main recovery
+/// copy is never a numbered slot, whatever its document
+/// was named, so its operation marker being held or
+/// unusable never revokes or disables the main offer.
+fn candidate_active_elsewhere(path: &Path, own_session: Option<&Path>, session_slot: bool) -> bool {
+    own_session != Some(path) && session_slot && session_slot_locked(path)
 }
 
 /// Whether nothing at all stands at a session slot path.
@@ -5146,6 +5153,11 @@ struct RecoveryOffer {
     /// reservation marker makes the same offer decidable
     /// again — while `identity` is never refreshed.
     unavailable: Option<String>,
+    /// Numbered session slot vs main recovery copy,
+    /// recorded at discovery (batch 305) and carried
+    /// with the retained offer across Save As; never
+    /// re-derived from the pathname.
+    session_slot: bool,
 }
 
 /// Recovery offers + this session's autosave slot.
@@ -5203,7 +5215,8 @@ impl RecoveryState {
         // directory, or device is revoked, not retained —
         // it is no longer a copy the user can decide on.
         self.offers.retain(|o| {
-            recovery_candidate_file(&o.path) && !candidate_active_elsewhere(&o.path, own.as_deref())
+            recovery_candidate_file(&o.path)
+                && !candidate_active_elsewhere(&o.path, own.as_deref(), o.session_slot)
         });
         // Batch 304 round 2 (Dot #322 P2): retained offers
         // are global — an offer discovered beside A stays
@@ -5218,7 +5231,7 @@ impl RecoveryState {
         // above; the Locked arm only covers a race between
         // the two probes and fails closed as unavailable.
         for offer in &mut self.offers {
-            if own.as_deref() == Some(offer.path.as_path()) || !is_session_slot_path(&offer.path) {
+            if own.as_deref() == Some(offer.path.as_path()) || !offer.session_slot {
                 continue;
             }
             offer.unavailable = match session_slot_lock(&offer.path) {
@@ -5242,8 +5255,13 @@ impl RecoveryState {
                 // as it stands now — a repaired marker makes
                 // the offer decidable, a newly unusable one
                 // stops it looking actionable. Identity and
-                // origin below are NOT refreshed.
+                // origin below are NOT refreshed. Batch 305:
+                // the recorded kind tracks rediscovery too —
+                // the same path can be a numbered slot beside
+                // one document and the main copy beside
+                // another after Save As.
                 offer.unavailable = candidate.unavailable;
+                offer.session_slot = candidate.session_slot;
                 continue;
             }
             // Identity is captured once, at offer time, and
@@ -5257,6 +5275,7 @@ impl RecoveryState {
                 original: original.clone(),
                 identity,
                 unavailable: candidate.unavailable,
+                session_slot: candidate.session_slot,
             });
         }
         self.ensure_session(doc);
@@ -5371,7 +5390,7 @@ impl RecoveryState {
             .offers
             .iter()
             .find(|o| o.path == recovery)
-            .map(|o| o.identity);
+            .map(|o| (o.identity, o.session_slot));
         self.refresh(doc);
         // Batch 304: an offer discovery marked unavailable
         // (unusable reservation marker) refuses here with
@@ -5412,7 +5431,24 @@ impl RecoveryState {
         // Re-validate identity at decision time (round 7
         // P1): a locked slot belongs to a live instance;
         // Discard must not delete its active autosave.
-        if candidate_active_elsewhere(recovery, self.session.as_deref()) {
+        // Kind recorded at discovery (batch 305). A path
+        // that was never offered has no recorded kind —
+        // a locked slot is exactly that (discovery does
+        // not offer it) — so fail closed: anything but
+        // this document's own main copy is treated as a
+        // slot for the active-elsewhere check. It is
+        // refused by the identity check below anyway;
+        // this only keeps the refusal reason honest.
+        let recorded_slot = pre_offered.is_some_and(|(_, slot)| slot)
+            || self
+                .offers
+                .iter()
+                .find(|o| o.path == recovery)
+                .is_some_and(|o| o.session_slot);
+        let kind_unknown = pre_offered.is_none() && !self.offers.iter().any(|o| o.path == recovery);
+        let session_slot =
+            recorded_slot || (kind_unknown && recovery != doc.recovery_path().as_path());
+        if candidate_active_elsewhere(recovery, self.session.as_deref(), session_slot) {
             self.offers.retain(|o| o.path != recovery);
             let paths = self.offer_paths();
             doc.protect_recovery(&paths);
@@ -5448,7 +5484,7 @@ impl RecoveryState {
         let current = file_identity(recovery);
         let exact = matches!(
             (pre_offered, current),
-            (Some(Some(offered)), Some(now)) if offered == now
+            (Some((Some(offered), _)), Some(now)) if offered == now
         );
         if !exact {
             match current {
@@ -5466,6 +5502,7 @@ impl RecoveryState {
                             // The operation lock above is
                             // held, so the marker is usable.
                             unavailable: None,
+                            session_slot,
                         });
                     }
                 }
@@ -18957,6 +18994,7 @@ impl Shell {
             .ok_or_else(|| "recovery candidate is no longer offered".to_string())?;
         let original = offer.original.clone();
         let offered_identity = offer.identity;
+        let session_slot = offer.session_slot;
         // Batch 304: as in discard, an unavailable offer
         // (unusable reservation marker) refuses with the
         // discovery reason before any lock or mutation;
@@ -18966,7 +19004,7 @@ impl Shell {
         // must not refuse after its marker was repaired
         // but before the next refresh. A now-locked slot
         // falls through to the active-elsewhere refusal.
-        if offer.unavailable.is_some() && is_session_slot_path(recovery) {
+        if offer.unavailable.is_some() && session_slot {
             match session_slot_lock(recovery) {
                 SessionSlotLock::Unlocked => {
                     if let Some(o) = self.recovery.offers.iter_mut().find(|o| o.path == recovery) {
@@ -19003,7 +19041,7 @@ impl Shell {
         }
         // Identity re-validation (round 7 P1): never Recover
         // (and then delete) a live instance's locked slot.
-        if candidate_active_elsewhere(recovery, self.recovery.session.as_deref()) {
+        if candidate_active_elsewhere(recovery, self.recovery.session.as_deref(), session_slot) {
             self.recovery.offers.retain(|o| o.path != recovery);
             return Err(format!(
                 "{} is another instance's active autosave — not recovered",
@@ -34025,6 +34063,98 @@ mod tests {
         drop(state);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn main_recovery_named_like_a_session_slot_keeps_its_kind() {
+        // Batch 305 (Dot #322 P3): slot kind was derived
+        // by `contains(".wc-session")`, so the main
+        // recovery copy of `notes.wc-session.docx`
+        // (`notes.wc-session.wc-recovery.docx`) was treated
+        // as a numbered slot: a held/unusable operation
+        // marker could revoke it on refresh or disable it
+        // with a bogus unavailable reason after Save As.
+        // Kind is now recorded at discovery.
+        let dir = fixture_temp_dir("slot-kind");
+        let a_path = dir.join("notes.wc-session.docx");
+        let b_path = dir.join("b.docx");
+        let doc = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc, Some(&a_path)).unwrap();
+        let main = recovery_path_for_test(&a_path);
+        assert_eq!(
+            main.file_name().unwrap().to_string_lossy(),
+            "notes.wc-session.wc-recovery.docx",
+            "fixture main name really contains the old substring"
+        );
+        let slot = session_recovery_path_n(&main, 1);
+        std::fs::write(&main, b"main candidate bytes").unwrap();
+        std::fs::write(&slot, b"slot candidate bytes").unwrap();
+        let sentinel = dir.join("sentinel");
+        std::fs::write(&sentinel, b"sentinel bytes").unwrap();
+        let slot_marker = session_reserve_path(&slot);
+        std::os::unix::fs::symlink(&sentinel, &slot_marker).unwrap();
+
+        let candidates = recovery_candidates(&main);
+        assert_eq!(candidates.len(), 2);
+        assert!(!candidates[0].session_slot, "main recorded as main");
+        assert_eq!(candidates[0].unavailable, None);
+        assert!(candidates[1].session_slot, "slot recorded as slot");
+        assert!(candidates[1].unavailable.is_some());
+
+        let mut state = RecoveryState::new(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![main.clone(), slot.clone()]);
+        assert!(!state.offers[0].session_slot);
+        assert!(state.offers[1].session_slot);
+        let main_identity = state.offers[0].identity;
+        let slot_identity = state.offers[1].identity;
+        assert!(main_identity.is_some() && slot_identity.is_some());
+
+        // Holding the main copy's operation marker must
+        // not revoke the main offer on refresh (the old
+        // substring test read it as a locked slot), and
+        // Save As must not give it a bogus unavailable
+        // reason while the real slot stays unavailable.
+        let main_lock = open_lock_file(&session_reserve_path(&main)).unwrap();
+        main_lock.try_lock().unwrap();
+        state.refresh(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![main.clone(), slot.clone()]);
+        assert_eq!(state.offers[0].unavailable, None);
+        save_active(&doc, Some(&b_path)).unwrap();
+        state.after_save(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![main.clone(), slot.clone()]);
+        assert_eq!(state.offers[0].unavailable, None, "main stays decidable");
+        assert_eq!(state.offers[0].identity, main_identity);
+        assert_eq!(state.offers[0].original.as_deref(), Some(a_path.as_path()));
+        assert!(
+            state.offers[1].unavailable.is_some(),
+            "slot still unavailable"
+        );
+        drop(main_lock);
+
+        // Repair the slot marker but replace the candidate
+        // file itself: availability clears, yet the
+        // recorded identity must still refuse the
+        // replacement at Discard and re-offer it fresh.
+        std::fs::remove_file(&slot_marker).unwrap();
+        std::fs::remove_file(&slot).unwrap();
+        std::fs::write(&slot, b"replacement slot bytes").unwrap();
+        state.refresh(&mut doc.borrow_mut());
+        assert_eq!(state.offers[1].unavailable, None);
+        assert_eq!(state.offers[1].identity, slot_identity);
+        let err = state.discard(&mut doc.borrow_mut(), &slot).unwrap_err();
+        assert!(err.contains("changed since it was offered"), "{err}");
+        assert_eq!(std::fs::read(&slot).unwrap(), b"replacement slot bytes");
+        assert_ne!(state.offers[1].identity, slot_identity);
+
+        // The main copy discards normally; the replacement
+        // slot offer remains for its own decision.
+        state.discard(&mut doc.borrow_mut(), &main).unwrap();
+        assert!(!main.exists(), "main candidate discarded");
+        assert_eq!(state.offer_paths(), vec![slot.clone()]);
+        assert_eq!(std::fs::read(&slot).unwrap(), b"replacement slot bytes");
+        assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel bytes");
+        drop(state);
+    }
+
     #[test]
     fn recover_confirmation_is_bound_to_candidate() {
         // Dot PR #21 round 3 P2: dirty doc, click Recover on
@@ -34199,6 +34329,7 @@ mod tests {
             original: None,
             identity: file_identity(&untitled_recovery),
             unavailable: None,
+            session_slot: false,
         }];
         let offer = offers.iter().find(|o| o.path == untitled_recovery).unwrap();
         assert_eq!(offer.original, None);
@@ -34556,7 +34687,11 @@ mod tests {
         assert_ne!(state2.session.as_deref(), Some(slot.as_path()));
 
         // Even a forced Discard/Recover validation refuses.
-        assert!(candidate_active_elsewhere(&slot, state2.session.as_deref()));
+        assert!(candidate_active_elsewhere(
+            &slot,
+            state2.session.as_deref(),
+            true
+        ));
         let err = state2.discard(&mut doc2.borrow_mut(), &slot).unwrap_err();
         assert!(err.contains("active autosave"), "error surfaced: {err}");
         assert_eq!(std::fs::read(&slot).unwrap(), bytes);
