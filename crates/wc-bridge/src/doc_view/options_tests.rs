@@ -2510,3 +2510,101 @@ fn dictionary_transient_read_fault_runs_zero_saves() {
         v.remove_custom_dictionary_word(word).unwrap();
     }
 }
+
+#[test]
+fn dictionary_verify_read_fault_reports_not_saved_after_act_lands() {
+    // Batch 270 (Dot PR #287 P3): the batch-269
+    // FIFO legs stopped at the pre-act sync, so
+    // the final post-act verifier never ran
+    // indeterminate. Here the sync succeeds and
+    // the act's save really lands — the file
+    // proves it — but the one final verification
+    // read faults: both entry points, add and
+    // removal, must report NotSaved, never
+    // SavedToFile claimed from a read that could
+    // not establish the file's state. The save
+    // counter rising separates this from the
+    // pre-act unknown-state path, which runs
+    // zero saves.
+    let _guard = dictionary_wire_guard();
+    let alpha = "zxqverifyalphazz";
+    let beta = "zxqverifybetazz";
+    let gamma = "zxqverifygammazz";
+    let delta = "zxqverifydeltazz";
+    let dir = super::test_support::temp_dir("options-dict-verify");
+    let dict = dir.join("custom-dictionary.txt");
+    std::fs::write(&dict, format!("{alpha}\n")).unwrap();
+    let mut v = view(&format!("A {delta} word."));
+    v.wire_custom_dictionary(&dict).unwrap();
+
+    // Control: a plain add verifies and saves.
+    let report = v.add_custom_dictionary_word(beta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+
+    // Add over a faulted final read: the act
+    // runs and lands, the verdict does not claim
+    // the save it could not verify.
+    let saves = v.dictionary_save_calls;
+    v.dictionary_verify_read_faults = 1;
+    let report = v.add_custom_dictionary_word(gamma).unwrap();
+    assert!(report.changed, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert_eq!(v.dictionary_verify_read_faults, 0, "fault spent once");
+    assert!(
+        v.dictionary_save_calls > saves,
+        "the act ran — this is not the pre-act unknown path"
+    );
+    assert!(
+        std::fs::read_to_string(&dict)
+            .unwrap()
+            .lines()
+            .any(|line| line == gamma),
+        "the save really landed under the faulted verdict"
+    );
+
+    // Removal, same fault: the file really loses
+    // the word, the verdict still cannot claim
+    // persistence from the faulted read.
+    v.dictionary_verify_read_faults = 1;
+    let report = v.remove_custom_dictionary_word(gamma).unwrap();
+    assert!(report.changed, "{report:?}");
+    assert_eq!(
+        report.persistence,
+        DictionaryPersistence::NotSaved,
+        "{report:?}"
+    );
+    assert!(
+        !std::fs::read_to_string(&dict)
+            .unwrap()
+            .lines()
+            .any(|line| line == gamma),
+        "the removal really landed under the faulted verdict"
+    );
+
+    // The suggestions entry point shares the
+    // verifier: same fault, same verdict.
+    v.set_paragraph_selection_bytes(3, 3);
+    v.dictionary_verify_read_faults = 1;
+    let (added, persistence) = v.add_to_dictionary(delta).unwrap();
+    assert_eq!(added, delta);
+    assert_eq!(persistence, DictionaryPersistence::NotSaved);
+    assert!(
+        std::fs::read_to_string(&dict)
+            .unwrap()
+            .lines()
+            .any(|line| line == delta),
+        "the suggestions save really landed too"
+    );
+
+    // Fault spent: the next act verifies against
+    // the file as it stands and claims the save.
+    let report = v.add_custom_dictionary_word(delta).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    for word in [alpha, beta, delta] {
+        v.remove_custom_dictionary_word(word).unwrap();
+    }
+}

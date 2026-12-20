@@ -6527,6 +6527,16 @@ pub struct DocumentView {
     /// shipped bridge.
     #[cfg(test)]
     dictionary_read_faults: usize,
+    /// Test-only fault injection (batch 270, Dot
+    /// PR #287 P3): while above zero, each final
+    /// post-act persistence verification read
+    /// fails transiently — the pre-act sync and
+    /// the act's own save land normally, so the
+    /// indeterminate-final-read path is proven
+    /// against a file that really took the act.
+    /// Never compiled into the shipped bridge.
+    #[cfg(test)]
+    dictionary_verify_read_faults: usize,
     /// Test-only count of dictionary persistence
     /// commands run (batch 50, Dot PR #66 P3):
     /// the unknown-state acts must run zero.
@@ -6687,6 +6697,8 @@ impl DocumentView {
             dictionary_disk_words: None,
             #[cfg(test)]
             dictionary_read_faults: 0,
+            #[cfg(test)]
+            dictionary_verify_read_faults: 0,
             #[cfg(test)]
             dictionary_save_calls: 0,
             #[cfg(any(test, feature = "test-support"))]
@@ -17453,15 +17465,10 @@ impl DocumentView {
         // assumed from wiring, and never a substring
         // match: a longer overlapping entry containing
         // the word is not the word (Dot PR #35 P2).
-        let persistence = match &self.custom_dictionary {
-            None => DictionaryPersistence::SessionOnly,
-            Some(path) => {
-                if Self::dictionary_file_contains(path, &issue.text) {
-                    DictionaryPersistence::SavedToFile
-                } else {
-                    DictionaryPersistence::NotSaved
-                }
-            }
+        let persistence = match wordcraft_engine::proof::custom_word(&issue.text) {
+            Some(key) => self.verified_dictionary_persistence(&key, true),
+            None if self.custom_dictionary.is_none() => DictionaryPersistence::SessionOnly,
+            None => DictionaryPersistence::NotSaved,
         };
         for word in &pending {
             if *word != issue.text {
@@ -17471,6 +17478,39 @@ impl DocumentView {
         self.refresh_proofing_paint();
         self.note_dictionary_disk_words();
         Ok((issue.text, persistence))
+    }
+
+    /// The final post-act persistence verdict
+    /// (batch 270, Dot PR #287 P3), shared by
+    /// both dictionary entry points: unwired is
+    /// session-only; wired, the act persists
+    /// exactly when the file as it now stands
+    /// holds the normalized word as the act left
+    /// it. A final read that cannot establish
+    /// that — undecodable, swapped for a
+    /// non-regular object, transiently failing —
+    /// is indeterminate and reports not saved,
+    /// never saved from that silence, even
+    /// though the act itself already ran.
+    fn verified_dictionary_persistence(&mut self, word: &str, add: bool) -> DictionaryPersistence {
+        let Some(path) = self.custom_dictionary.clone() else {
+            return DictionaryPersistence::SessionOnly;
+        };
+        // Test-only transient fault (batch 270):
+        // this one final verification read fails
+        // after the sync and the act's save have
+        // landed, so the indeterminate verdict is
+        // proven against a file that took the act.
+        #[cfg(test)]
+        if self.dictionary_verify_read_faults > 0 {
+            self.dictionary_verify_read_faults -= 1;
+            return DictionaryPersistence::NotSaved;
+        }
+        if read_dictionary_words(&path).is_ok_and(|words| words.iter().any(|w| w == word) == add) {
+            DictionaryPersistence::SavedToFile
+        } else {
+            DictionaryPersistence::NotSaved
+        }
     }
 
     /// Whether the dictionary file at `path` holds
@@ -17486,6 +17526,10 @@ impl DocumentView {
     /// reload would not bring the word back — is `false`,
     /// as is a file whose only match is a longer
     /// overlapping entry or a multi-word line.
+    /// Test-only since batch 270: production acts
+    /// take their verdict from
+    /// [`Self::verified_dictionary_persistence`].
+    #[cfg(test)]
     fn dictionary_file_contains(path: &Path, word: &str) -> bool {
         let Some(key) = wordcraft_engine::proof::custom_word(word) else {
             return false;
@@ -24073,25 +24117,13 @@ impl DocumentView {
         // when a wired file no longer holds
         // it. Unwired, both stand in this
         // process only.
-        let persistence = match &self.custom_dictionary {
-            None => DictionaryPersistence::SessionOnly,
-            Some(path) => {
-                // The checked reader, not a
-                // plain contains: a file that
-                // no longer decodes reads as
-                // holding nothing, and a
-                // removal over it must not
-                // claim persistence from that
-                // silence.
-                if read_dictionary_words(path)
-                    .is_ok_and(|words| words.iter().any(|w| w == &word) == add)
-                {
-                    DictionaryPersistence::SavedToFile
-                } else {
-                    DictionaryPersistence::NotSaved
-                }
-            }
-        };
+        // The checked reader, not a plain
+        // contains: a file that no longer
+        // decodes reads as holding nothing,
+        // and a removal over it must not
+        // claim persistence from that
+        // silence.
+        let persistence = self.verified_dictionary_persistence(&word, add);
         for pending_word in &pending {
             if !(add && *pending_word == word) {
                 wordcraft_engine::proof::remove_word(pending_word);
@@ -30083,9 +30115,14 @@ pub fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
 /// swapped in after wiring would block
 /// the read (and the UI thread) until a
 /// writer appears. A symlink to a
-/// regular file reads through, as
-/// wiring allows; a missing file keeps
-/// an error, so callers can still tell
+/// regular file reads through here —
+/// read acceptance only, not wiring:
+/// the engine refuses a symlinked
+/// dictionary pathname at wire time
+/// (batch 269), and this reader does
+/// not canonicalize around that. A
+/// missing file keeps an error, so
+/// callers can still tell
 /// absence from an unreadable standing
 /// file. The check-then-open window a
 /// swap could still win is inherent to
