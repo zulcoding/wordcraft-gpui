@@ -29933,6 +29933,9 @@ impl DocumentView {
     /// are untouched — only an explicit save clears them.
     pub fn autosave_recovery(&mut self) -> Result<PathBuf, String> {
         let target = self.recovery_path();
+        if self.path.is_none() {
+            provision_untitled_recovery_dir(&target)?;
+        }
         self.autosave_recovery_to(&target)
     }
 
@@ -30382,7 +30385,141 @@ pub fn is_recovery_file_name(name: &str) -> bool {
 pub fn recovery_path_for(path: Option<&Path>) -> PathBuf {
     match path {
         Some(p) => p.with_extension("wc-recovery.docx"),
-        None => std::env::temp_dir().join("wordcraft-gpui-untitled.wc-recovery.docx"),
+        None => untitled_recovery_path_in(
+            std::env::temp_dir(),
+            std::env::var_os("HOME").map(PathBuf::from),
+            TempPlatform::current(),
+        ),
+    }
+}
+
+/// Which platform's temp-folder
+/// policy stands (batch 318), named
+/// explicitly so every platform's
+/// policy is testable on any runner.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TempPlatform {
+    Linux,
+    MacOs,
+    OtherUnix,
+    Windows,
+}
+
+impl TempPlatform {
+    fn current() -> Self {
+        if cfg!(target_os = "linux") {
+            Self::Linux
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else if cfg!(unix) {
+            Self::OtherUnix
+        } else {
+            Self::Windows
+        }
+    }
+}
+
+/// The untitled recovery copy in the
+/// given temp folder (batch 318): a
+/// relative `TMPDIR` — which
+/// `std::env::temp_dir` passes through
+/// as given on Unix — would resolve
+/// the copy against whatever directory
+/// the app happened to launch from, so
+/// the next launch from elsewhere
+/// would never offer it, and the copy
+/// could land in a folder the user
+/// never named. As with a relative
+/// `XDG_CONFIG_HOME` / `HOME` (batch
+/// 316), a relative temp folder counts
+/// as unset. What stands instead is
+/// platform-appropriate (Dot PR #336
+/// P2): on Linux the unset default
+/// `/tmp` itself; on macOS, whose
+/// unset default is the OS-provided
+/// per-user temp folder, never the
+/// shared `/tmp` — separate users
+/// could not keep independent copies
+/// under one fixed basename there —
+/// but the user's own caches folder,
+/// and likewise `~/.cache` on other
+/// Unix. With no absolute home to
+/// name a private folder, the copy
+/// fails closed under `/dev/null`:
+/// autosave refuses honestly and
+/// discovery offers nothing, rather
+/// than a shared or cwd-relative
+/// pathname. On Windows `temp_dir`
+/// already names an absolute folder,
+/// so it stands as given there.
+fn untitled_recovery_path_in(
+    temp_dir: PathBuf,
+    home: Option<PathBuf>,
+    platform: TempPlatform,
+) -> PathBuf {
+    let private_home = |sub: &str| {
+        home.filter(|home| home.is_absolute())
+            .map(|home| home.join(sub).join("wordcraft-gpui"))
+            .unwrap_or_else(|| PathBuf::from("/dev/null"))
+    };
+    let dir = if temp_dir.is_absolute() {
+        temp_dir
+    } else {
+        match platform {
+            TempPlatform::Linux => PathBuf::from("/tmp"),
+            TempPlatform::MacOs => private_home("Library/Caches"),
+            TempPlatform::OtherUnix => private_home(".cache"),
+            TempPlatform::Windows => temp_dir,
+        }
+    };
+    dir.join("wordcraft-gpui-untitled.wc-recovery.docx")
+}
+
+/// Provision the untitled recovery
+/// copy's folder on the write /
+/// reservation path (batch 318,
+/// Dot PR #336 round-2 P2): the
+/// private-cache fallback names a
+/// `wordcraft-gpui` subdirectory that
+/// does not stand on first run, so
+/// reservation and the atomic write
+/// both failed and a valid home still
+/// got no autosave. Discovery stays
+/// read-only — only a caller about to
+/// reserve or write provisions.
+/// Created folders are private
+/// (0700 on Unix); an existing folder
+/// stands as it is. A parent that
+/// stands as something else, or
+/// cannot be created, refuses by name
+/// and nothing is written.
+pub fn provision_untitled_recovery_dir(recovery: &Path) -> Result<(), String> {
+    let Some(parent) = recovery.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    if parent.is_dir() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(parent).map_err(|e| {
+        format!(
+            "the untitled recovery folder {} cannot be created: {e}",
+            parent.display()
+        )
+    })?;
+    if parent.is_dir() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the untitled recovery folder {} is not a folder — nothing was written",
+            parent.display()
+        ))
     }
 }
 
@@ -33084,6 +33221,152 @@ mod tests {
         assert!(v.save_to(Path::new("/tmp/x.txt")).is_err());
         assert!(atomic_write_docx(Path::new("/tmp/x.docx"), b"nope", false).is_err());
     }
+    #[test]
+    fn relative_temp_dir_never_resolves_untitled_recovery_against_cwd() {
+        // Batch 318: an absolute temp
+        // folder stands as given; a
+        // relative one (a relative
+        // TMPDIR on Unix) counts as
+        // unset, so the untitled copy
+        // never resolves against the
+        // launch directory.
+        let absolute = if cfg!(windows) {
+            PathBuf::from(r"C:\Temp")
+        } else {
+            PathBuf::from("/var/tmp")
+        };
+        assert!(absolute.is_absolute());
+        for platform in [
+            TempPlatform::Linux,
+            TempPlatform::MacOs,
+            TempPlatform::OtherUnix,
+            TempPlatform::Windows,
+        ] {
+            assert_eq!(
+                untitled_recovery_path_in(absolute.clone(), None, platform),
+                absolute.join("wordcraft-gpui-untitled.wc-recovery.docx"),
+                "an absolute temp folder stands on {platform:?}"
+            );
+        }
+        // A relative temp folder counts
+        // as unset, per platform (Dot
+        // PR #336 P2): Linux falls back
+        // to its unset default /tmp;
+        // macOS and other Unix never to
+        // a shared folder, but to the
+        // user's own caches; with no
+        // absolute home they fail closed
+        // under /dev/null rather than
+        // resolve against the cwd.
+        let home = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\u")
+        } else {
+            PathBuf::from("/home/u")
+        };
+        assert!(home.is_absolute());
+        for relative in ["tmp", "./tmp", "../tmp", ""] {
+            let relative = PathBuf::from(relative);
+            assert!(!relative.is_absolute());
+            assert_eq!(
+                untitled_recovery_path_in(
+                    relative.clone(),
+                    Some(home.clone()),
+                    TempPlatform::Linux
+                ),
+                PathBuf::from("/tmp/wordcraft-gpui-untitled.wc-recovery.docx")
+            );
+            assert_eq!(
+                untitled_recovery_path_in(
+                    relative.clone(),
+                    Some(home.clone()),
+                    TempPlatform::MacOs
+                ),
+                home.join("Library/Caches/wordcraft-gpui/wordcraft-gpui-untitled.wc-recovery.docx")
+            );
+            assert_eq!(
+                untitled_recovery_path_in(
+                    relative.clone(),
+                    Some(home.clone()),
+                    TempPlatform::OtherUnix
+                ),
+                home.join(".cache/wordcraft-gpui/wordcraft-gpui-untitled.wc-recovery.docx")
+            );
+            for platform in [TempPlatform::MacOs, TempPlatform::OtherUnix] {
+                for bad_home in [
+                    None,
+                    Some(PathBuf::from("relative/home")),
+                    Some(PathBuf::new()),
+                ] {
+                    assert_eq!(
+                        untitled_recovery_path_in(relative.clone(), bad_home, platform),
+                        PathBuf::from("/dev/null/wordcraft-gpui-untitled.wc-recovery.docx"),
+                        "no absolute home fails closed on {platform:?}"
+                    );
+                }
+            }
+        }
+        // A named document's recovery
+        // path is untouched by all this.
+        assert_eq!(
+            recovery_path_for(Some(Path::new("notes.docx"))),
+            PathBuf::from("notes.wc-recovery.docx")
+        );
+    }
+
+    #[test]
+    fn untitled_cache_fallback_provisions_on_write_not_discovery() {
+        // Batch 318 round 2 (Dot PR #336
+        // P2): the private-cache fallback
+        // names a subdirectory that does
+        // not stand on first run. Path
+        // selection alone creates
+        // nothing (discovery read-only);
+        // provisioning on the write path
+        // makes a real autosave land and
+        // stand lookup-able in a
+        // disposable home with no cache
+        // subdirectory.
+        let home = super::test_support::temp_dir("untitled-cache-home");
+        let target = untitled_recovery_path_in(
+            PathBuf::from("relative/tmp"),
+            Some(home.to_path_buf()),
+            TempPlatform::MacOs,
+        );
+        let parent = target.parent().unwrap().to_path_buf();
+        assert!(!parent.exists(), "selection creates nothing");
+        provision_untitled_recovery_dir(&target).unwrap();
+        assert!(parent.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&parent).unwrap().permissions().mode() & 0o7777,
+                0o700,
+                "the provisioned folder is private"
+            );
+        }
+        let mut v = DocumentView::sample();
+        v.insert_text("CacheFallback ").unwrap();
+        let written = v.autosave_recovery_to(&target).unwrap();
+        assert_eq!(written, target);
+        let bytes = std::fs::read(&target).unwrap();
+        assert!(bytes.starts_with(b"PK\x03\x04"), "a real docx landed");
+        assert!(
+            recovery_identity(&target).is_some(),
+            "the written copy stands lookup-able"
+        );
+        // Provisioning again over the
+        // standing folder is a no-op,
+        // and a parent standing as a
+        // regular file refuses by name.
+        provision_untitled_recovery_dir(&target).unwrap();
+        let blocker = home.join("blocker");
+        std::fs::write(&blocker, b"x").unwrap();
+        let refused = provision_untitled_recovery_dir(&blocker.join("sub/copy.docx"))
+            .expect_err("a file parent cannot provision");
+        assert!(refused.contains("cannot be created"), "{refused}");
+    }
+
     #[test]
     fn autosave_policy_matrix() {
         assert!(!autosave_due(false, 99_000, 99_000, 99));
