@@ -33874,6 +33874,29 @@ mod tests {
         assert!(!recovered.borrow().is_own_recovery(&slot1));
         assert!(recovered.borrow().is_own_recovery(&slot2));
 
+        // Batch 295: the recover autosave just wrote the
+        // current revision to slot2, so a same-revision
+        // autosave must skip, not rewrite. Transferring
+        // ownership candidate -> slot2 used to overwrite
+        // the target's recorded written revision with
+        // the candidate's unknown revision, losing the
+        // skip. A rewrite renames a fresh tmp over slot2,
+        // changing its inode; a skip leaves it standing.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let before = std::fs::metadata(&slot2).unwrap();
+            let bytes_before = std::fs::read(&slot2).unwrap();
+            recovered.borrow_mut().autosave_recovery_to(&slot2).unwrap();
+            let after = std::fs::metadata(&slot2).unwrap();
+            assert_eq!(
+                (before.dev(), before.ino(), before.len()),
+                (after.dev(), after.ino(), after.len()),
+                "same-revision autosave after recover skips"
+            );
+            assert_eq!(std::fs::read(&slot2).unwrap(), bytes_before);
+        }
+
         // B takes freed slot1 and autosaves there.
         let doc2 = Rc::new(RefCell::new(DocumentView::open_path(&doc_path).unwrap()));
         let mut state2 = RecoveryState::new(&mut doc2.borrow_mut());
