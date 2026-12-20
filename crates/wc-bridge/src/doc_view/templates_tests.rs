@@ -791,12 +791,48 @@ fn template_update_fifo_refuses_at_once_and_stands() {
     }
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::FileTypeExt;
+    // Batch 289: every refusal below is
+    // held to an exact snapshot of the
+    // attachment (reference + auto-update
+    // flag) and the whole style table,
+    // taken after the attach that set the
+    // leg up. Revision-unchanged plus
+    // "Callout absent" (batch 288) would
+    // still pass a refusal that mutated
+    // an existing style in place without
+    // bumping the revision, or swapped
+    // the attachment it refused under.
+    fn snapshot(v: &DocumentView) -> (Option<String>, bool, String) {
+        (
+            v.session.doc.settings.attached_template.clone(),
+            v.session.doc.settings.link_styles,
+            format!("{:?}", v.session.doc.styles),
+        )
+    }
     let dir = super::test_support::temp_dir("template-fifo");
     let mut v = view("Body text");
+    // An existing custom style with
+    // distinct standing values, so the
+    // snapshot has something a silent
+    // in-place mutation could move.
+    add_style(
+        &mut v,
+        "Existing",
+        "Existing",
+        wordcraft_engine::doc::StyleKind::Paragraph,
+        Some("Normal"),
+    );
+    std::sync::Arc::make_mut(&mut v.session.doc.styles)
+        .get_mut("Existing")
+        .unwrap()
+        .chr
+        .size = Some(17.0);
+    v.session.doc.settings.link_styles = true;
     let fifo = dir.join("planted.dotx");
     let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
     assert!(v.attach_template(&fifo.to_string_lossy()).unwrap());
+    let standing = snapshot(&v);
     // A protected document still refuses
     // as protected, not by the template's
     // shape — the guard asks the
@@ -806,6 +842,7 @@ fn template_update_fifo_refuses_at_once_and_stands() {
     let err = v.update_styles_from_template().unwrap_err();
     assert!(err.contains("protected"), "{err}");
     assert_eq!(v.content_revision(), revision);
+    assert_eq!(snapshot(&v), standing, "protected refusal mutates nothing");
     v.session.doc.settings.protection = Some("none".into());
     v.session.doc.settings.protect_formatting = true;
     let err = v.update_styles_from_template().unwrap_err();
@@ -814,6 +851,11 @@ fn template_update_fifo_refuses_at_once_and_stands() {
         "tools.updateStyles: formatting is limited to the document's styles"
     );
     assert_eq!(v.content_revision(), revision);
+    assert_eq!(
+        snapshot(&v),
+        standing,
+        "formatting-limited refusal mutates nothing"
+    );
     v.session.doc.settings.protection = None;
     v.session.doc.settings.protect_formatting = false;
     // Unprotected, the FIFO refuses by
@@ -838,6 +880,7 @@ fn template_update_fifo_refuses_at_once_and_stands() {
     );
     assert_eq!(v.content_revision(), revision);
     assert!(v.session.doc.styles.get("Callout").is_none());
+    assert_eq!(snapshot(&v), standing, "FIFO refusal mutates nothing");
     // A relative reference is checked
     // where the engine would resolve
     // it — against this document's
@@ -845,6 +888,7 @@ fn template_update_fifo_refuses_at_once_and_stands() {
     // name as attached.
     v.session.path = Some(dir.join("Doc.docx"));
     assert!(v.attach_template("planted.dotx").unwrap());
+    let standing = snapshot(&v);
     let revision = v.content_revision();
     let err = v.update_styles_from_template().unwrap_err();
     assert_eq!(
@@ -852,6 +896,11 @@ fn template_update_fifo_refuses_at_once_and_stands() {
         "planted.dotx is not a regular file — styles cannot be updated from it"
     );
     assert_eq!(v.content_revision(), revision);
+    assert_eq!(
+        snapshot(&v),
+        standing,
+        "relative-reference refusal mutates nothing"
+    );
     v.session.path = None;
     // A symlink to a device, and a
     // directory wearing a template
@@ -864,6 +913,7 @@ fn template_update_fifo_refuses_at_once_and_stands() {
             std::fs::create_dir(&path).unwrap();
         }
         assert!(v.attach_template(&path.to_string_lossy()).unwrap());
+        let standing = snapshot(&v);
         let revision = v.content_revision();
         let err = v.update_styles_from_template().unwrap_err();
         assert_eq!(
@@ -874,6 +924,7 @@ fn template_update_fifo_refuses_at_once_and_stands() {
             )
         );
         assert_eq!(v.content_revision(), revision);
+        assert_eq!(snapshot(&v), standing, "{name} refusal mutates nothing");
     }
     // The engine's extension rule still
     // wins over the non-regular check:
@@ -883,12 +934,14 @@ fn template_update_fifo_refuses_at_once_and_stands() {
     let txt_folder = dir.join("folder.txt");
     std::fs::create_dir(&txt_folder).unwrap();
     assert!(v.attach_template(&txt_folder.to_string_lossy()).unwrap());
+    let standing = snapshot(&v);
     let err = v.update_styles_from_template().unwrap_err();
     assert!(
         err.contains("is not a document or template with styles"),
         "{err}"
     );
     assert!(!err.contains("not a regular file"), "{err}");
+    assert_eq!(snapshot(&v), standing, "extension refusal mutates nothing");
     // A missing path and a non-local
     // reference keep the engine's own
     // errors — never the non-regular
@@ -896,15 +949,19 @@ fn template_update_fifo_refuses_at_once_and_stands() {
     // that does not stand.
     let missing = dir.join("missing.dotx");
     assert!(v.attach_template(&missing.to_string_lossy()).unwrap());
+    let standing = snapshot(&v);
     let revision = v.content_revision();
     let err = v.update_styles_from_template().unwrap_err();
     assert!(!err.contains("not a regular file"), "{err}");
     assert_eq!(v.content_revision(), revision);
+    assert_eq!(snapshot(&v), standing, "missing-path error mutates nothing");
     assert!(v.attach_template("https://example.com/T.dotx").unwrap());
+    let standing = snapshot(&v);
     let err = v.update_styles_from_template().unwrap_err();
     assert!(err.contains("is not a local file"), "{err}");
     assert!(!err.contains("not a regular file"), "{err}");
     assert!(v.session.doc.styles.get("Callout").is_none());
+    assert_eq!(snapshot(&v), standing, "non-local error mutates nothing");
     // The ordinary path still updates: a
     // symlink to a regular template
     // through the link, referent
@@ -923,6 +980,19 @@ fn template_update_fifo_refuses_at_once_and_stands() {
         std::fs::read(&template).unwrap(),
         referent,
         "updating through the link leaves the referent byte-exact"
+    );
+    // The seeded existing style, which the
+    // template does not carry, stands at
+    // its distinct size through the update
+    // — the value every refusal snapshot
+    // above was holding exact.
+    assert_eq!(
+        v.session
+            .doc
+            .styles
+            .get("Existing")
+            .and_then(|style| style.chr.size),
+        Some(17.0)
     );
     super::tests::fifo_child_done(
         "doc_view::templates_tests::template_update_fifo_refuses_at_once_and_stands",
