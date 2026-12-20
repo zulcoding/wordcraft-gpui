@@ -265,6 +265,78 @@ fn fresh_config_creation_installs_private_modes() {
             b"sentinelword\n",
             "standing dictionary bytes stand exact"
         );
+        // Batch 329 (Dot #346 P3): both
+        // fresh paths above miss only one
+        // folder, so a creation path
+        // that privates just the final
+        // folder while intermediates
+        // take the umask default still
+        // passes. Nest each two absent
+        // components under a standing
+        // ancestor: every folder the app
+        // creates must stand 0700, and
+        // the standing ancestor keeps
+        // its mode exactly.
+        for (label, nested, is_dictionary) in [
+            (
+                "preferences",
+                root.join("nested-prefs-ancestor")
+                    .join("created-a")
+                    .join("created-b")
+                    .join("preferences.json"),
+                false,
+            ),
+            (
+                "dictionary",
+                root.join("nested-dict-ancestor")
+                    .join("created-a")
+                    .join("created-b")
+                    .join("custom-dictionary.txt"),
+                true,
+            ),
+        ] {
+            let ancestor = nested
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .parent()
+                .unwrap()
+                .to_path_buf();
+            std::fs::create_dir(&ancestor).unwrap();
+            std::fs::set_permissions(&ancestor, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let created_a = ancestor.join("created-a");
+            let created_b = created_a.join("created-b");
+            assert!(
+                !created_a.exists() && !created_b.exists(),
+                "both nested {label} folders start absent"
+            );
+            if is_dictionary {
+                view("A word.").wire_custom_dictionary(&nested).unwrap();
+            } else {
+                save_preferences(&nested, &Preferences::default()).unwrap();
+            }
+            assert_eq!(
+                mode_of(&created_a),
+                0o700,
+                "intermediate nested {label} folder stands private"
+            );
+            assert_eq!(
+                mode_of(&created_b),
+                0o700,
+                "final nested {label} folder stands private"
+            );
+            assert_eq!(
+                mode_of(&nested),
+                0o600,
+                "nested {label} file stands private"
+            );
+            assert_eq!(
+                mode_of(&ancestor),
+                0o755,
+                "standing nested {label} ancestor is never chmodded"
+            );
+        }
         // A standing file widened since
         // the last save is tightened
         // again by the next one: the
