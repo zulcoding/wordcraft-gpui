@@ -465,6 +465,82 @@ fn dictionary_add_remove_preserve_standing_mode() {
     }
 }
 
+/// Batch 335: a dictionary deleted
+/// externally while wired is an
+/// external reset the next act
+/// preserves — and the engine saver
+/// recreates the missing file. That
+/// recreation must stand private
+/// (0600) like the file this app
+/// created at wiring (batch 328),
+/// not at the umask default the
+/// engine saver would publish a new
+/// target with. Both coordinated
+/// entry points are driven over a
+/// confirmed absence: an add (whose
+/// sync first carries the reset)
+/// and a remove.
+#[cfg(unix)]
+#[test]
+fn dictionary_recreated_after_external_deletion_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = dictionary_wire_guard();
+    let dir = super::test_support::temp_dir("dict-recreate");
+    let dict = dir.join("custom-dictionary.txt");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+    let mut v = view("A plain word.");
+    v.wire_custom_dictionary(&dict).unwrap();
+    let first = "zxqdictrecreateazz";
+    let report = v.add_custom_dictionary_word(first).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    assert_eq!(mode_of(&dict), 0o600, "wired dictionary stands private");
+
+    // External deletion, then an add: the
+    // reset stands (the first word does
+    // not come back) and the recreated
+    // file is private, holding exactly
+    // the new word's save.
+    std::fs::remove_file(&dict).unwrap();
+    assert!(!dict.exists(), "dictionary confirmed absent before the add");
+    let second = "zxqdictrecreatebzz";
+    let report = v.add_custom_dictionary_word(second).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    assert_eq!(
+        mode_of(&dict),
+        0o600,
+        "recreated dictionary stands private after the add"
+    );
+    let standing = std::fs::read_to_string(&dict).unwrap();
+    assert!(standing.contains(second), "new word landed: {standing:?}");
+    assert!(
+        !standing.contains(first),
+        "external reset preserved, first word not resurrected: {standing:?}"
+    );
+
+    // External deletion again, then a
+    // remove: the recreated file still
+    // stands private and the removed
+    // word does not stand in it.
+    std::fs::remove_file(&dict).unwrap();
+    assert!(
+        !dict.exists(),
+        "dictionary confirmed absent before the remove"
+    );
+    let report = v.remove_custom_dictionary_word(second).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    assert_eq!(
+        mode_of(&dict),
+        0o600,
+        "recreated dictionary stands private after the remove"
+    );
+    assert!(
+        !std::fs::read_to_string(&dict).unwrap().contains(second),
+        "removed word does not stand in the recreated file"
+    );
+}
+
 /// Dot PR #35 P2: persistence is an exact dictionary
 /// entry under the engine loader's rules, never a
 /// substring. The file holds only a longer overlapping

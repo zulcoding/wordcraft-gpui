@@ -3418,6 +3418,35 @@ fn ensure_private_parent_dir(parent: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Create the custom dictionary file
+/// private (0600 on Unix, batch 328)
+/// from the first byte, create-new
+/// only: whatever already stands at
+/// the pathname — a standing file, a
+/// link, a non-regular object — is
+/// never truncated or re-moded, and
+/// reports `AlreadyExists`. Shared by
+/// wiring (batch 328) and by the
+/// coordinated acts (batch 335): a
+/// dictionary deleted externally
+/// while wired is an external reset
+/// the next act preserves, and the
+/// engine saver would otherwise
+/// recreate it at the umask default,
+/// widening the user's own words
+/// past the private mode this app
+/// created it with.
+fn create_dictionary_file_private(path: &Path) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.open(path).map(|_| ())
+}
+
 /// The file a save must replace (batch 42):
 /// `path` itself, or — when `path` is a
 /// symbolic link to a regular file, a
@@ -17624,14 +17653,7 @@ impl DocumentView {
             // the words added to it are the user's
             // own, like the preferences beside it; a
             // standing file keeps its mode exactly.
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(path) {
+            match create_dictionary_file_private(path) {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => {
@@ -24440,6 +24462,22 @@ impl DocumentView {
         let Some(disk) = Self::dictionary_disk_state(&path) else {
             return Ok(false);
         };
+        // Batch 335: the disk state is
+        // established, so a confirmed
+        // absent file is recreated
+        // private here, under the lock,
+        // before any engine save in the
+        // sync or the act that follows
+        // can recreate it at the umask
+        // default. Create-new only: a
+        // standing file keeps its mode
+        // exactly (batch 334), and a
+        // creation that cannot land
+        // leaves the act to report not
+        // saved as before. Unknown disk
+        // state returned above and
+        // creates nothing.
+        let _ = create_dictionary_file_private(&path);
         let Some(last) = self.dictionary_disk_words.clone() else {
             self.dictionary_disk_words = Some(disk);
             return Ok(true);
