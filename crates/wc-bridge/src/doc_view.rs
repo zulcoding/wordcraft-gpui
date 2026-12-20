@@ -31195,11 +31195,20 @@ mod tests {
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
         let bak = dir.join("wide.docx.bak");
         let free_in_hook = free.clone();
+        // Dot PR #280 P3: every pre-copy
+        // assertion lives inside the
+        // observer, so record that it
+        // actually ran — dropping the hook
+        // invocation must fail here, not
+        // pass vacuously.
+        let hook_calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let hook_calls_in_hook = std::rc::Rc::clone(&hook_calls);
         super::write_backup_copy_observed(
             &target,
             &bak,
             [taken.clone(), free.clone()],
             move |path, file| {
+                hook_calls_in_hook.set(hook_calls_in_hook.get() + 1);
                 assert_eq!(path, free_in_hook, "next candidate is used");
                 let metadata = file.metadata().unwrap();
                 assert_eq!(
@@ -31211,6 +31220,7 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(hook_calls.get(), 1, "pre-copy observer ran exactly once");
         assert_eq!(std::fs::read(&taken).unwrap(), b"sentinel");
         assert!(!free.exists(), "tmp was renamed over the .bak");
         assert_eq!(std::fs::read(&bak).unwrap(), old);
