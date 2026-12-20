@@ -4914,6 +4914,19 @@ fn candidate_active_elsewhere(path: &Path, own_session: Option<&Path>) -> bool {
         && session_slot_locked(path)
 }
 
+/// Whether nothing at all stands at a session slot path.
+/// `Path::exists` follows symlinks, so a dangling symlink
+/// read as empty and its slot could be allocated (Dot
+/// #318 P3); `symlink_metadata` sees the link itself.
+/// Only `NotFound` is available — any other inspection
+/// error fails closed, never allocates over the unknown.
+fn slot_path_available(path: &Path) -> bool {
+    matches!(
+        std::fs::symlink_metadata(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 /// First session path that does not exist yet: while offers
 /// pend, autosave writes here so it can never overwrite an
 /// undecided candidate. After another crash this file exists
@@ -4924,7 +4937,7 @@ fn candidate_active_elsewhere(path: &Path, own_session: Option<&Path>) -> bool {
 fn fresh_session_path(doc_recovery: &Path) -> Option<PathBuf> {
     (1..=MAX_SESSION_RECOVERY)
         .map(|n| session_recovery_path_n(doc_recovery, n))
-        .find(|p| !p.exists())
+        .find(|p| slot_path_available(p))
 }
 
 /// Reservation lock beside a session slot. Two instances
@@ -4947,15 +4960,15 @@ fn reserve_fresh_session(doc_recovery: &Path) -> Option<(PathBuf, std::fs::File)
     (1..=MAX_SESSION_RECOVERY)
         .map(|n| session_recovery_path_n(doc_recovery, n))
         .find_map(|p| {
-            if p.exists() {
+            if !slot_path_available(&p) {
                 return None;
             }
             let lock = open_lock_file(&session_reserve_path(&p)).ok()?;
             lock.try_lock().ok()?;
             // Re-check under the lock: another instance may
-            // have written the slot file since the exists()
+            // have written the slot file since the occupancy
             // probe above.
-            if p.exists() {
+            if !slot_path_available(&p) {
                 return None;
             }
             Some((p, lock))
@@ -33516,6 +33529,12 @@ mod tests {
         let device = session_recovery_path_n(&recovery, 2);
         let regular = session_recovery_path_n(&recovery, 3);
         let linked = session_recovery_path_n(&recovery, 4);
+        // Batch 301 (Dot #318 P3): a dangling symlink is
+        // not an empty slot. Occupancy followed the link,
+        // so this slot read as available and could be
+        // allocated over the link standing there.
+        let dangling = session_recovery_path_n(&recovery, 5);
+        let dangling_target = dir.join("gone.docx");
         let referent = dir.join("referent.docx");
         assert!(
             std::process::Command::new("mkfifo")
@@ -33530,6 +33549,9 @@ mod tests {
         std::fs::write(&regular, b"regular candidate").unwrap();
         std::fs::write(&referent, b"linked candidate").unwrap();
         std::os::unix::fs::symlink(&referent, &linked).unwrap();
+        std::os::unix::fs::symlink(&dangling_target, &dangling).unwrap();
+        assert!(!dangling.exists(), "link target is gone");
+        assert!(!slot_path_available(&dangling), "dangling slot occupied");
 
         assert_eq!(
             recovery_candidates(&recovery),
@@ -33540,8 +33562,13 @@ mod tests {
         assert_eq!(state.offer_paths(), vec![regular.clone(), linked.clone()]);
         assert_eq!(
             state.session.as_deref(),
-            Some(session_recovery_path_n(&recovery, 5).as_path()),
-            "occupied non-regular slots are never allocated"
+            Some(session_recovery_path_n(&recovery, 6).as_path()),
+            "occupied non-regular and dangling slots are never allocated"
+        );
+        assert_eq!(
+            std::fs::read_link(&dangling).unwrap(),
+            dangling_target,
+            "dangling link stands untouched"
         );
         assert!(
             std::fs::symlink_metadata(&fifo)
@@ -33613,6 +33640,11 @@ mod tests {
         assert_eq!(state.session.as_deref(), Some(slot.as_path()));
         assert!(state.session_written);
         assert!(folder.is_dir(), "directory still stands");
+        assert_eq!(
+            std::fs::read_link(&dangling).unwrap(),
+            dangling_target,
+            "dangling link still stands after Discard"
+        );
         drop(state);
     }
 
