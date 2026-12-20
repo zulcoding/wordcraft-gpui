@@ -64958,6 +64958,68 @@ mod tests {
         );
     }
 
+    /// Batch 315 (Dot PR #332 P3): every
+    /// launch fixture name was UTF-8, so a
+    /// lossy conversion of the argument
+    /// before it becomes a path would pass
+    /// the suite while a real Unix document
+    /// whose name is not UTF-8 fell back to
+    /// the sample. The named document must
+    /// open by its exact bytes: plain
+    /// status, exact path standing, and its
+    /// own content — not the sample's.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn non_utf8_launch_path_opens_exact_document(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::ffi::OsStrExt as _;
+        let dir = fixture_temp_dir("batch315-non-utf8-launch");
+        let name = std::ffi::OsStr::from_bytes(b"caf\xff-notes.docx");
+        assert!(name.to_str().is_none(), "fixture name is really non-UTF-8");
+        let path = dir.join(name);
+        let mut saved = DocumentView::sample();
+        saved
+            .insert_text("Batch315NonUtf8Marker ")
+            .expect("marker text inserts");
+        saved.save_to(&path).expect("marker document saves");
+        drop(saved);
+        // The lossy name a conversion would
+        // open instead must not exist, so a
+        // lossy mutant cannot pass by opening
+        // a different file that happens to
+        // stand there.
+        let lossy = dir.join(name.to_string_lossy().as_ref());
+        assert!(
+            !lossy.exists(),
+            "no lossy-named file stands to be opened instead"
+        );
+
+        let (startup, supplied) = startup_from_args(&[path.as_os_str().to_os_string()]);
+        assert!(supplied, "document supplied gates the fixture");
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new_launched(startup, None, None, None, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            view.read_with(cx, |shell, _| shell.status.clone()),
+            "Alpha — editing shell",
+            "non-UTF-8 launch claims no fallback warning"
+        );
+        view.read_with(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            assert_eq!(
+                doc.path(),
+                Some(path.as_path()),
+                "exact non-UTF-8 path stands"
+            );
+            assert_eq!(
+                doc.find("Batch315NonUtf8Marker", true)
+                    .expect("find runs")
+                    .total,
+                1,
+                "the named document's own content opened"
+            );
+        });
+    }
+
     #[gpui::test]
     fn gpui_dispatch_options_dictionary(cx: &mut gpui::TestAppContext) {
         let _guard = dictionary_wire_guard();
