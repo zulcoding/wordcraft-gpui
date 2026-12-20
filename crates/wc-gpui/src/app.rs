@@ -5767,11 +5767,32 @@ impl RecoveryState {
             // there now is that copy. A replacement (another
             // instance's copy, a planted object) must survive
             // release and be re-offered under its own identity;
-            // only the exact recorded copy is deleted, and
-            // without the document to prove it nothing is.
-            let exact_own = doc
-                .as_deref()
-                .is_some_and(|doc| doc.own_recovery_standing(&session));
+            // only the recorded copy is deleted, and without
+            // the document to prove it nothing is. Batch 342
+            // round 2 (Dot PR #361 P2): the recorded copy
+            // widened externally has a moved ctime — bridge
+            // save cleanup retains this record because the
+            // shell holds the reservation lock, so this
+            // release must recognize the hash-verified
+            // mode-only copy or Save leaves it standing
+            // stale and group/world-readable. Modified
+            // bytes fail the hash and stand. Only under a
+            // standing reservation, though: a foreign
+            // marker (batch 341) relinquishes the slot
+            // with the widened copy left standing wide
+            // for a decision, never deleted on the way
+            // out.
+            let reservation_standing = self
+                .session_lock
+                .as_ref()
+                .is_some_and(|lock| session_reservation_standing(&session, lock));
+            let exact_own = doc.as_deref().is_some_and(|doc| {
+                if reservation_standing {
+                    doc.own_recovery_standing_verified(&session)
+                } else {
+                    doc.own_recovery_standing(&session)
+                }
+            });
             if let Some(doc) = doc {
                 doc.unmark_own_recovery(&session);
             }
@@ -36114,6 +36135,115 @@ mod tests {
             std::fs::read(session_reserve_path(&slot3)).unwrap(),
             b"foreign marker",
             "the foreign marker stands exact"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn widened_session_copy_cleared_by_save_after_save() {
+        // Batch 342 round 2 (Dot PR #361 P2): the bridge
+        // test wrote recovery without the shell's held
+        // slot reservation. On the UI path the shell
+        // holds that lock, bridge save cleanup retains
+        // the record, and `release_session` exact-
+        // identity check skipped the unlink — Save left
+        // the widened superseded slot copy standing.
+        // Reserve, timer-write, chmod, Save + after_save:
+        // the own copy goes, the undecided offer stands.
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = fixture_temp_dir("batch342-widened-save");
+        let doc_path = dir.join("doc.docx");
+        let mut doc = DocumentView::sample();
+        doc.save_to(&doc_path).unwrap();
+        let main = doc.recovery_path();
+        std::fs::write(&main, b"older main candidate").unwrap();
+        doc.insert_text("Batch 342 unsaved edit. ").unwrap();
+        let mut state = RecoveryState::new(&mut doc);
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+        let slot = state.session.clone().expect("a session slot is reserved");
+        let target = state
+            .autosave_write_target(&mut doc)
+            .expect("autosave has a target");
+        assert_eq!(target, slot);
+        doc.autosave_recovery_to(&target).unwrap();
+        state.note_autosave_written(&target);
+        std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode(&slot), 0o644, "the slot copy stands widened");
+        doc.insert_text("Saved. ").unwrap();
+        doc.save_to(&doc_path).unwrap();
+        state.after_save(&mut doc);
+        assert!(
+            !slot.exists(),
+            "the widened own slot copy is cleared by Save"
+        );
+        assert_eq!(
+            std::fs::read(&main).unwrap(),
+            b"older main candidate",
+            "the undecided offer stands byte-exact"
+        );
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+
+        // Control: widened and modified in place, length
+        // and mtime preserved, is not this session's copy
+        // and survives Save + after_save byte/mode exact,
+        // re-offered for a decision.
+        let dir2 = fixture_temp_dir("batch342-widened-modified-save");
+        let doc2_path = dir2.join("doc.docx");
+        let mut doc2 = DocumentView::sample();
+        doc2.save_to(&doc2_path).unwrap();
+        doc2.insert_text("Batch 342 modified control. ").unwrap();
+        let mut state2 = RecoveryState::new(&mut doc2);
+        let slot2 = state2.session.clone().expect("a session slot is reserved");
+        let target2 = state2
+            .autosave_write_target(&mut doc2)
+            .expect("autosave has a target");
+        doc2.autosave_recovery_to(&target2).unwrap();
+        state2.note_autosave_written(&target2);
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(&slot2).unwrap();
+            let (mtime, mtime_nsec) = (meta.mtime(), meta.mtime_nsec());
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&slot2)
+                .unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(b"QK").unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            let c_path = std::ffi::CString::new(slot2.as_os_str().as_bytes()).unwrap();
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                },
+                libc::timespec {
+                    tv_sec: mtime,
+                    tv_nsec: mtime_nsec,
+                },
+            ];
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) },
+                0,
+                "mtime restored over modified bytes"
+            );
+        }
+        std::fs::set_permissions(&slot2, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let modified = std::fs::read(&slot2).unwrap();
+        doc2.save_to(&doc2_path).unwrap();
+        state2.after_save(&mut doc2);
+        assert_eq!(
+            std::fs::read(&slot2).unwrap(),
+            modified,
+            "the modified copy stands byte-exact through Save"
+        );
+        assert_eq!(mode(&slot2), 0o644, "the modified copy mode stands");
+        assert!(
+            state2.offer_paths().contains(&slot2),
+            "the modified copy is re-offered for a decision"
         );
     }
 
