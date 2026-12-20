@@ -31015,6 +31015,42 @@ mod tests {
         assert!(again.paragraph_text().contains("Third"));
     }
 
+    /// Batch 266 (Dot #283 P3): run a FIFO
+    /// test body in a child copy of this test
+    /// binary under a deadline, so a regression
+    /// that drops `O_NONBLOCK` fails fast
+    /// instead of hanging the whole runner.
+    /// Returns true in the child (run the
+    /// body), false in the parent (already
+    /// verified the child finished in time).
+    #[cfg(unix)]
+    fn fifo_deadline_child(test: &str) -> bool {
+        if std::env::var_os("WC_FIFO_DEADLINE_CHILD").is_some() {
+            return true;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg(test)
+            .arg("--nocapture")
+            .env("WC_FIFO_DEADLINE_CHILD", "1")
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match child.try_wait().unwrap() {
+                Some(status) => {
+                    assert!(status.success(), "FIFO child {test} failed: {status}");
+                    return false;
+                }
+                None if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("FIFO child {test} hung past the deadline");
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn lock_marker_fifo_refuses_at_once_and_stands() {
@@ -31023,6 +31059,9 @@ mod tests {
         // write open blocked forever on a FIFO
         // planted at the predictable marker
         // pathname, before try_lock was reached.
+        if !fifo_deadline_child("lock_marker_fifo_refuses_at_once_and_stands") {
+            return;
+        }
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::FileTypeExt;
         let dir = super::test_support::temp_dir("lock-fifo");
@@ -31046,11 +31085,17 @@ mod tests {
         std::os::unix::fs::symlink("/dev/null", &device).unwrap();
         assert!(open_lock_file(&device).is_err());
         // The ordinary marker still opens,
-        // creates, and locks.
+        // creates, and locks. An existing
+        // marker keeps its bytes byte-exact:
+        // a truncate(true) regression would
+        // erase the sentinel (Dot #283 P3).
         let marker = dir.join("plain.lock");
+        std::fs::write(&marker, b"sentinel").unwrap();
         let lock = open_lock_file(&marker).unwrap();
         assert!(marker.is_file());
         lock.try_lock().unwrap();
+        drop(lock);
+        assert_eq!(std::fs::read(&marker).unwrap(), b"sentinel");
     }
 
     #[test]
