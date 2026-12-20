@@ -4857,9 +4857,23 @@ fn session_recovery_path_n(offered: &Path, n: u32) -> PathBuf {
 /// offered and slot 65 was silently overwritten).
 const MAX_SESSION_RECOVERY: u32 = 64;
 
+/// Whether `path` currently holds a regular file that can
+/// be a recovery candidate (batch 300). Existence alone
+/// offered a FIFO, directory, or device standing at a
+/// candidate pathname: Recover could only refuse it
+/// (batch 282), while Discard deleted the FIFO/device link
+/// by pathname or removed the offer for a directory it
+/// could not delete, then promotion renamed onto it.
+/// Metadata follows symlinks, so a link to a regular file
+/// stays a candidate exactly as before; a dangling link
+/// or a link to a non-regular object does not.
+fn recovery_candidate_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
 fn recovery_candidates(doc_recovery: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if doc_recovery.exists() {
+    if recovery_candidate_file(doc_recovery) {
         out.push(doc_recovery.to_path_buf());
     }
     for n in 1..=MAX_SESSION_RECOVERY {
@@ -4868,7 +4882,7 @@ fn recovery_candidates(doc_recovery: &Path) -> Vec<PathBuf> {
         // live instance's active autosave, not an undecided
         // crash candidate: offering it let Discard delete
         // that instance's only copy (Dot PR #21 round 7 P1).
-        if candidate.exists() && !session_slot_locked(&candidate) {
+        if recovery_candidate_file(&candidate) && !session_slot_locked(&candidate) {
             out.push(candidate);
         }
     }
@@ -5086,8 +5100,12 @@ impl RecoveryState {
         // If a file reappears there, discovery below offers
         // it fresh, under its own identity, for a new call.
         let own = self.session.clone();
-        self.offers
-            .retain(|o| o.path.exists() && !candidate_active_elsewhere(&o.path, own.as_deref()));
+        // Batch 300: an offered file swapped for a FIFO,
+        // directory, or device is revoked, not retained —
+        // it is no longer a copy the user can decide on.
+        self.offers.retain(|o| {
+            recovery_candidate_file(&o.path) && !candidate_active_elsewhere(&o.path, own.as_deref())
+        });
         let recovery = doc.recovery_path();
         let original = doc.path().map(|p| p.to_path_buf());
         for candidate in recovery_candidates(&recovery) {
@@ -5284,8 +5302,10 @@ impl RecoveryState {
         );
         if !exact {
             match current {
-                None => self.offers.retain(|o| o.path != recovery),
-                Some(now) => {
+                // Batch 300: a non-regular replacement is
+                // revoked, never re-offered for a Discard
+                // that would delete it by pathname.
+                Some(now) if recovery_candidate_file(recovery) => {
                     if let Some(offer) = self.offers.iter_mut().find(|o| o.path == recovery) {
                         offer.identity = Some(now);
                     } else {
@@ -5296,6 +5316,7 @@ impl RecoveryState {
                         });
                     }
                 }
+                _ => self.offers.retain(|o| o.path != recovery),
             }
             let paths = self.offer_paths();
             doc.protect_recovery(&paths);
@@ -5323,6 +5344,25 @@ impl RecoveryState {
             if promote {
                 let session = self.session.clone().unwrap();
                 let main = doc.recovery_path();
+                // Batch 300 round 2 (Dot #318 P2): a
+                // non-regular object at the main path is
+                // correctly never offered, but the promotion
+                // rename would still replace it (a FIFO main
+                // plus one alternate regular offer, discarded
+                // last, needs no swap or race). Under the
+                // main operation lock held above, refuse to
+                // promote onto anything standing there that
+                // is not a regular file; keep the written
+                // slot, reservation, and written flag.
+                if std::fs::symlink_metadata(&main).is_ok() && !recovery_candidate_file(&main) {
+                    let paths = self.offer_paths();
+                    doc.protect_recovery(&paths);
+                    return Err(format!(
+                        "recovery promotion failed, autosave kept at {}: {} is not a regular file — it was not overwritten",
+                        session.display(),
+                        main.display()
+                    ));
+                }
                 match std::fs::rename(&session, &main) {
                     Ok(()) => {
                         // Ownership moves slot -> main BEFORE
@@ -18801,14 +18841,16 @@ impl Shell {
         );
         if !exact {
             match current {
-                None => self.recovery.offers.retain(|o| o.path != recovery),
-                Some(now) => {
+                // Batch 300: as in discard, a non-regular
+                // replacement is revoked, never re-offered.
+                Some(now) if recovery_candidate_file(recovery) => {
                     if let Some(offer) =
                         self.recovery.offers.iter_mut().find(|o| o.path == recovery)
                     {
                         offer.identity = Some(now);
                     }
                 }
+                _ => self.recovery.offers.retain(|o| o.path != recovery),
             }
             return Err(format!(
                 "{} changed since it was offered — review the new copy before recovering",
@@ -33453,6 +33495,127 @@ mod tests {
         assert_eq!(recovery_candidates(&recovery), vec![session]);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_recovery_candidates_are_not_offered() {
+        // Batch 300: existence alone offered a FIFO,
+        // directory, or device at a candidate pathname.
+        // Recover could only refuse it, while Discard
+        // deleted the FIFO/device link by pathname or
+        // dropped the offer for a directory it could not
+        // delete and then promoted onto it. Only regular
+        // files are candidates; a symlink to one still is.
+        use std::os::unix::fs::FileTypeExt as _;
+        let dir = fixture_temp_dir("non-regular-candidates");
+        let doc_path = dir.join("doc.docx");
+        let doc = Rc::new(RefCell::new(DocumentView::sample()));
+        save_active(&doc, Some(&doc_path)).unwrap();
+        let recovery = recovery_path_for_test(&doc_path);
+        let fifo = recovery.clone();
+        let folder = session_recovery_path_n(&recovery, 1);
+        let device = session_recovery_path_n(&recovery, 2);
+        let regular = session_recovery_path_n(&recovery, 3);
+        let linked = session_recovery_path_n(&recovery, 4);
+        let referent = dir.join("referent.docx");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo stands"
+        );
+        std::fs::create_dir(&folder).unwrap();
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        std::fs::write(&regular, b"regular candidate").unwrap();
+        std::fs::write(&referent, b"linked candidate").unwrap();
+        std::os::unix::fs::symlink(&referent, &linked).unwrap();
+
+        assert_eq!(
+            recovery_candidates(&recovery),
+            vec![regular.clone(), linked.clone()],
+            "only regular candidates are discovered"
+        );
+        let mut state = RecoveryState::new(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![regular.clone(), linked.clone()]);
+        assert_eq!(
+            state.session.as_deref(),
+            Some(session_recovery_path_n(&recovery, 5).as_path()),
+            "occupied non-regular slots are never allocated"
+        );
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "FIFO stands"
+        );
+        assert!(folder.is_dir(), "directory stands");
+        assert!(
+            std::fs::symlink_metadata(&device)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "device link stands"
+        );
+
+        // An offered regular file swapped for a FIFO is
+        // revoked on refresh, and the FIFO stands.
+        std::fs::remove_file(&regular).unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&regular)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo swap stands"
+        );
+        state.refresh(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![linked.clone()]);
+        assert!(
+            std::fs::symlink_metadata(&regular)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "swapped FIFO stands un-offered"
+        );
+
+        // Round 2 (Dot #318 P2): with a written session
+        // autosave, Discard of the last regular offer enters
+        // promotion — the rename must not replace the main
+        // FIFO that was correctly never offered. The linked
+        // candidate is discarded (link only, referent
+        // byte-exact), promotion refuses, and the written
+        // slot, reservation, and written flag are retained.
+        let slot = state.session.clone().unwrap();
+        doc.borrow_mut().insert_text("Edit ").unwrap();
+        let target = state.autosave_target(&mut doc.borrow_mut()).unwrap();
+        assert_eq!(target, slot);
+        doc.borrow_mut().autosave_recovery_to(&target).unwrap();
+        state.note_autosave_written(&target);
+        let slot_bytes = std::fs::read(&slot).unwrap();
+        let err = state.discard(&mut doc.borrow_mut(), &linked).unwrap_err();
+        assert!(err.contains("promotion failed"), "error surfaced: {err}");
+        assert!(!linked.exists(), "candidate link discarded");
+        assert_eq!(std::fs::read(&referent).unwrap(), b"linked candidate");
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "main FIFO was never promoted onto or deleted"
+        );
+        assert_eq!(
+            std::fs::read(&slot).unwrap(),
+            slot_bytes,
+            "written autosave retained byte-exact"
+        );
+        assert_eq!(state.session.as_deref(), Some(slot.as_path()));
+        assert!(state.session_written);
+        assert!(folder.is_dir(), "directory still stands");
+        drop(state);
+    }
+
     #[test]
     fn recover_confirmation_is_bound_to_candidate() {
         // Dot PR #21 round 3 P2: dirty doc, click Recover on
@@ -33668,6 +33831,7 @@ mod tests {
         drop(state2);
     }
 
+    #[cfg(unix)]
     #[test]
     fn failed_promotion_keeps_autosave_and_reservation() {
         // Dot PR #21 round 6 P1: discarding the last offer
@@ -33675,15 +33839,13 @@ mod tests {
         // copy; when that rename fails, cleanup used to delete
         // the only autosave copy. File, reservation, and an
         // error must all survive.
+        use std::os::unix::fs::PermissionsExt as _;
         let dir = fixture_temp_dir("promote-fail");
         let doc_path = dir.join("doc.docx");
         let doc = Rc::new(RefCell::new(DocumentView::sample()));
         save_active(&doc, Some(&doc_path)).unwrap();
         let recovery = recovery_path_for_test(&doc_path);
-        // Main recovery path is a directory: it is offered as
-        // a candidate, Discard cannot remove it, and the
-        // promotion rename onto it must fail.
-        std::fs::create_dir_all(&recovery).unwrap();
+        std::fs::write(&recovery, b"main candidate").unwrap();
         let mut state = RecoveryState::new(&mut doc.borrow_mut());
         assert_eq!(state.offer_paths(), vec![recovery.clone()]);
         let slot = state.session.clone().unwrap();
@@ -33694,7 +33856,16 @@ mod tests {
         state.note_autosave_written(&target);
         let bytes = std::fs::read(&slot).unwrap();
 
+        // Batch 300: a directory at the main path is no
+        // longer offered, so it cannot force this failure.
+        // A read-only parent directory makes both the
+        // Discard delete and the promotion rename fail.
+        // The operation-lock marker must already exist, or
+        // creating it in the read-only directory fails first.
+        std::fs::write(session_reserve_path(&recovery), b"").unwrap();
+        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o555)).unwrap();
         let err = state.discard(&mut doc.borrow_mut(), &recovery).unwrap_err();
+        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(err.contains("promotion failed"), "error surfaced: {err}");
         assert_eq!(
             std::fs::read(&slot).unwrap(),
@@ -33703,8 +33874,14 @@ mod tests {
         );
         assert_eq!(state.session.as_deref(), Some(slot.as_path()));
         assert!(state.session_written);
-        // Reservation still held: another state cannot take
-        // this slot (its file exists and lock is held).
+        // Reservation still held, proven directly: a separate
+        // handle cannot take the slot lock (Dot #318 P3 —
+        // another state choosing a different slot only proves
+        // allocation skips the existing written file).
+        let probe = open_lock_file(&session_reserve_path(&slot)).unwrap();
+        assert!(probe.try_lock().is_err(), "reservation lock still held");
+        drop(probe);
+        // Another state cannot take this slot either.
         let mut doc2 = DocumentView::open_path(&doc_path).unwrap();
         let state2 = RecoveryState::new(&mut doc2);
         assert_ne!(state2.session.as_deref(), Some(slot.as_path()));
