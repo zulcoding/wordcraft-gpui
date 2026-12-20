@@ -3355,6 +3355,39 @@ fn fixture_temp_dir(prefix: &str) -> FixtureTempDir {
     fixture_temp_dir_in(&std::env::temp_dir(), prefix)
 }
 
+/// Batch 346 (Dot PR #364 P3): failure legs that make
+/// a fixture folder read-only only fail the write for
+/// an unprivileged process — root with
+/// CAP_DAC_OVERRIDE creates the temp file anyway, so
+/// the leg asserted a failure that never happened
+/// although the app behaved correctly. Probe instead
+/// of assuming: chmod 0500, then try to create a
+/// probe entry. Creation refused means the read-only
+/// folder really blocks writes and the leg runs with
+/// every assertion intact; creation succeeding means
+/// this process bypasses the mode, so remove the
+/// probe, restore 0700, and report false so the
+/// caller skips only that leg.
+#[cfg(all(test, unix))]
+fn read_only_fixture_dir(dir: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let probe = dir.join(".wc-readonly-probe");
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Err(_) => true,
+        Ok(file) => {
+            drop(file);
+            std::fs::remove_file(&probe).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            false
+        }
+    }
+}
+
 /// Batch 279: base injectable so the exact-mode oracle
 /// can stand under a controlled non-setgid parent (a
 /// setgid TMPDIR makes the kernel add setgid to new
@@ -36282,33 +36315,34 @@ mod tests {
         let doc4 = RefCell::new(doc4);
         let mut status4 = String::new();
         let mut last4 = std::time::Instant::now();
-        std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o500)).unwrap();
-        autosave_timer_pass(
-            &mut state4,
-            &doc4,
-            &mut status4,
-            &mut last4,
-            std::time::Instant::now(),
-        );
-        std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(
-            status4.starts_with("Autosave failed"),
-            "the transient error surfaces in status: {status4}"
-        );
-        assert_eq!(
-            state4.session.as_deref(),
-            Some(slot4.as_path()),
-            "a transient error keeps the reservation"
-        );
-        autosave_timer_pass(
-            &mut state4,
-            &doc4,
-            &mut status4,
-            &mut last4,
-            std::time::Instant::now(),
-        );
-        assert_eq!(status4, "Autosaved recovery copy");
-        assert_eq!(mode(&slot4), 0o600, "the retry tightens the copy");
+        if read_only_fixture_dir(&dir4) {
+            autosave_timer_pass(
+                &mut state4,
+                &doc4,
+                &mut status4,
+                &mut last4,
+                std::time::Instant::now(),
+            );
+            std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(
+                status4.starts_with("Autosave failed"),
+                "the transient error surfaces in status: {status4}"
+            );
+            assert_eq!(
+                state4.session.as_deref(),
+                Some(slot4.as_path()),
+                "a transient error keeps the reservation"
+            );
+            autosave_timer_pass(
+                &mut state4,
+                &doc4,
+                &mut status4,
+                &mut last4,
+                std::time::Instant::now(),
+            );
+            assert_eq!(status4, "Autosaved recovery copy");
+            assert_eq!(mode(&slot4), 0o600, "the retry tightens the copy");
+        }
 
         // Control (round 2): a standing foreign marker
         // still relinquishes the widened slot untouched —
@@ -36533,46 +36567,47 @@ mod tests {
         let doc3 = RefCell::new(doc3);
         let mut status3 = String::new();
         let mut last3 = std::time::Instant::now();
-        std::fs::set_permissions(&*dir3, std::fs::Permissions::from_mode(0o500)).unwrap();
-        autosave_timer_pass(
-            &mut state3,
-            &doc3,
-            &mut status3,
-            &mut last3,
-            std::time::Instant::now(),
-        );
-        std::fs::set_permissions(&*dir3, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(
-            status3.starts_with("Autosave failed"),
-            "the failed publication surfaces, B not saved: {status3}"
-        );
-        assert_eq!(
-            mode(&slot3),
-            0o600,
-            "the standing older copy is tightened despite the failed write"
-        );
-        let slot_text = DocumentView::open_path(&slot3).unwrap().body_text();
-        assert!(slot_text.contains("Batch 345 slot A."));
-        assert!(
-            !slot_text.contains("Batch 345 slot B."),
-            "the failed write landed nothing"
-        );
-        autosave_timer_pass(
-            &mut state3,
-            &doc3,
-            &mut status3,
-            &mut last3,
-            std::time::Instant::now(),
-        );
-        assert_eq!(status3, "Autosaved recovery copy");
-        assert_eq!(mode(&slot3), 0o600);
-        assert!(
-            DocumentView::open_path(&slot3)
-                .unwrap()
-                .body_text()
-                .contains("Batch 345 slot B."),
-            "the retry lands the current revision"
-        );
+        if read_only_fixture_dir(&dir3) {
+            autosave_timer_pass(
+                &mut state3,
+                &doc3,
+                &mut status3,
+                &mut last3,
+                std::time::Instant::now(),
+            );
+            std::fs::set_permissions(&*dir3, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(
+                status3.starts_with("Autosave failed"),
+                "the failed publication surfaces, B not saved: {status3}"
+            );
+            assert_eq!(
+                mode(&slot3),
+                0o600,
+                "the standing older copy is tightened despite the failed write"
+            );
+            let slot_text = DocumentView::open_path(&slot3).unwrap().body_text();
+            assert!(slot_text.contains("Batch 345 slot A."));
+            assert!(
+                !slot_text.contains("Batch 345 slot B."),
+                "the failed write landed nothing"
+            );
+            autosave_timer_pass(
+                &mut state3,
+                &doc3,
+                &mut status3,
+                &mut last3,
+                std::time::Instant::now(),
+            );
+            assert_eq!(status3, "Autosaved recovery copy");
+            assert_eq!(mode(&slot3), 0o600);
+            assert!(
+                DocumentView::open_path(&slot3)
+                    .unwrap()
+                    .body_text()
+                    .contains("Batch 345 slot B."),
+                "the retry lands the current revision"
+            );
+        }
     }
 
     #[cfg(unix)]
@@ -36816,28 +36851,29 @@ mod tests {
         state4.note_autosave_written(&target4);
         std::fs::set_permissions(&slot4, std::fs::Permissions::from_mode(0o644)).unwrap();
         std::fs::write(session_reserve_path(&main4), b"").unwrap();
-        std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let err = state4.discard(&mut doc4, &main4).unwrap_err();
-        std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(err.contains("promotion failed"), "error surfaced: {err}");
-        assert_eq!(
-            state4.session.as_deref(),
-            Some(slot4.as_path()),
-            "the reservation is kept on promotion failure"
-        );
-        assert_eq!(
-            mode(&slot4),
-            0o600,
-            "the kept slot copy was tightened, not left wide"
-        );
-        assert!(
-            DocumentView::open_path(&slot4)
-                .unwrap()
-                .body_text()
-                .contains("Batch 343 failure edit."),
-            "the kept slot copy is still a valid recovery copy"
-        );
-        assert_eq!(mode(&main4), 0o600, "main is not left widened");
+        if read_only_fixture_dir(&dir4) {
+            let err = state4.discard(&mut doc4, &main4).unwrap_err();
+            std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(err.contains("promotion failed"), "error surfaced: {err}");
+            assert_eq!(
+                state4.session.as_deref(),
+                Some(slot4.as_path()),
+                "the reservation is kept on promotion failure"
+            );
+            assert_eq!(
+                mode(&slot4),
+                0o600,
+                "the kept slot copy was tightened, not left wide"
+            );
+            assert!(
+                DocumentView::open_path(&slot4)
+                    .unwrap()
+                    .body_text()
+                    .contains("Batch 343 failure edit."),
+                "the kept slot copy is still a valid recovery copy"
+            );
+            assert_eq!(mode(&main4), 0o600, "main is not left widened");
+        }
 
         // Control: widened and modified in place, length
         // and mtime preserved, never promotes and stands
@@ -37124,30 +37160,31 @@ mod tests {
         // The operation-lock marker must already exist, or
         // creating it in the read-only directory fails first.
         std::fs::write(session_reserve_path(&recovery), b"").unwrap();
-        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o555)).unwrap();
-        let err = state.discard(&mut doc.borrow_mut(), &recovery).unwrap_err();
-        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(err.contains("promotion failed"), "error surfaced: {err}");
-        assert_eq!(
-            std::fs::read(&slot).unwrap(),
-            bytes,
-            "autosave byte-identical"
-        );
-        assert_eq!(state.session.as_deref(), Some(slot.as_path()));
-        assert!(state.session_written);
-        // Reservation still held, proven directly: a separate
-        // handle cannot take the slot lock (Dot #318 P3 —
-        // another state choosing a different slot only proves
-        // allocation skips the existing written file).
-        let probe = open_lock_file(&session_reserve_path(&slot)).unwrap();
-        assert!(probe.try_lock().is_err(), "reservation lock still held");
-        drop(probe);
-        // Another state cannot take this slot either.
-        let mut doc2 = DocumentView::open_path(&doc_path).unwrap();
-        let state2 = RecoveryState::new(&mut doc2);
-        assert_ne!(state2.session.as_deref(), Some(slot.as_path()));
-        drop(state2);
-        drop(state);
+        if read_only_fixture_dir(&dir) {
+            let err = state.discard(&mut doc.borrow_mut(), &recovery).unwrap_err();
+            std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            assert!(err.contains("promotion failed"), "error surfaced: {err}");
+            assert_eq!(
+                std::fs::read(&slot).unwrap(),
+                bytes,
+                "autosave byte-identical"
+            );
+            assert_eq!(state.session.as_deref(), Some(slot.as_path()));
+            assert!(state.session_written);
+            // Reservation still held, proven directly: a separate
+            // handle cannot take the slot lock (Dot #318 P3 —
+            // another state choosing a different slot only proves
+            // allocation skips the existing written file).
+            let probe = open_lock_file(&session_reserve_path(&slot)).unwrap();
+            assert!(probe.try_lock().is_err(), "reservation lock still held");
+            drop(probe);
+            // Another state cannot take this slot either.
+            let mut doc2 = DocumentView::open_path(&doc_path).unwrap();
+            let state2 = RecoveryState::new(&mut doc2);
+            assert_ne!(state2.session.as_deref(), Some(slot.as_path()));
+            drop(state2);
+            drop(state);
+        }
     }
 
     #[test]
@@ -67295,7 +67332,9 @@ mod tests {
         // assumes, before the folder
         // goes read-only.
         drop(open_lock_file(&session_reserve_path(&main)).unwrap());
-        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        if !read_only_fixture_dir(&dir) {
+            return;
+        }
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
         cx.run_until_parked();
         std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o700)).unwrap();
