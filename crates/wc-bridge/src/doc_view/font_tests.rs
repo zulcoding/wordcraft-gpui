@@ -477,8 +477,7 @@ fn font_protected_guard_refuses_and_editable_region_works() {
 
 #[test]
 fn font_save_reopen_round_trip() {
-    let dir = std::env::temp_dir().join(format!("wc-font-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("font-test");
     let target = dir.join("font.docx");
 
     let mut v = view("alpha beta");
@@ -506,7 +505,6 @@ fn font_save_reopen_round_trip() {
     // The unformatted word still differs: mixed overall.
     reopened.select_all().unwrap();
     assert_eq!(reopened.font_state(), FontState::default());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -608,8 +606,7 @@ fn font_mixed_script_latin_and_east_asian_slots_target_separately() {
 
 #[test]
 fn font_east_asian_save_reopen_round_trip() {
-    let dir = std::env::temp_dir().join(format!("wc-font-ea-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("font-ea-test");
     let target = dir.join("font-ea.docx");
 
     let mut v = view("Hello \u{4f60}\u{597d}");
@@ -636,7 +633,6 @@ fn font_east_asian_save_reopen_round_trip() {
             .any(|f| f == "SimSun"),
         "reopened East Asian family is a document font"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

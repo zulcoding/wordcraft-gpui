@@ -751,8 +751,7 @@ fn replace_all_survives_save_reopen() {
     v.find("cat", false).unwrap();
     assert_eq!(v.replace_all("dog").unwrap(), 5);
 
-    let dir = std::env::temp_dir().join(format!("wc-find-accept-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("find-accept");
     let target = dir.join("replaced.docx");
     v.save_to(&target).unwrap();
     assert!(!v.dirty());
@@ -762,7 +761,6 @@ fn replace_all_survives_save_reopen() {
     assert_eq!(reopened.find("cat", false).unwrap().count, 0);
     assert_eq!(reopened.find("dog", false).unwrap().count, 6);
     assert_eq!(all_text(&mut reopened), "dog dog dog\ndog dog bird\ndog");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- Mixed shown/hidden stories (Dot PR #28 P3) ---

@@ -671,8 +671,7 @@ fn table_protected_table_structure_refuses() {
 
 #[test]
 fn table_save_reopen_round_trip() {
-    let dir = std::env::temp_dir().join(format!("wc-table-test-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("table-test");
     let target = dir.join("table.docx");
 
     let mut v = filled(2, 3, &["a1", "a2", "a3", "b1", "b2", "b3"]);
@@ -722,7 +721,6 @@ fn table_save_reopen_round_trip() {
         vec!["a1", "a2", "a3"],
         "undo restores it"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

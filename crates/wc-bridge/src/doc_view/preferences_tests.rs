@@ -33,29 +33,15 @@ use super::*;
 
 /// A fresh temporary folder per test, removed
 /// on drop — tests never touch real config.
-struct TempDir(PathBuf);
+struct TempDir(super::test_support::TestTempDir);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let dir = std::env::temp_dir().join(format!(
-            "wc-prefs-{name}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
+        TempDir(super::test_support::temp_dir(&format!("prefs-{name}")))
     }
 
     fn preferences(&self) -> PathBuf {
         self.0.join("wordcraft-gpui").join("preferences.json")
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 
@@ -275,7 +261,7 @@ fn save_failure_is_honest_and_leaves_no_torn_file() {
     assert!(err.contains("is a directory"), "{err}");
     assert!(err.contains("nothing was written"), "{err}");
     assert!(target.is_dir(), "standing target untouched");
-    let beside: Vec<_> = std::fs::read_dir(&dir.0)
+    let beside: Vec<_> = std::fs::read_dir(&*dir.0)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
@@ -459,7 +445,7 @@ fn non_regular_targets_refuse_at_once_and_stand() {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::FileTypeExt;
     let dir = TempDir::new("non-regular");
-    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::create_dir_all(&*dir.0).unwrap();
 
     // A FIFO where the file should stand:
     // loading must refuse at once — a
@@ -578,14 +564,14 @@ fn dangling_and_non_regular_links_stand_untouched() {
     // A link to a directory refuses as
     // non-regular, link standing.
     std::fs::remove_file(&path).unwrap();
-    std::os::unix::fs::symlink(&dir.0, &path).unwrap();
+    std::os::unix::fs::symlink(&*dir.0, &path).unwrap();
     let PreferencesLoad::Unusable(reason) = load_preferences(&path) else {
         panic!("a link to a directory is unusable");
     };
     assert!(reason.contains("is a directory"), "{reason}");
     let err = save_preferences(&path, &Preferences::default()).unwrap_err();
     assert!(err.contains("is a directory"), "{err}");
-    assert_eq!(std::fs::read_link(&path).unwrap(), dir.0);
+    assert_eq!(std::fs::read_link(&path).unwrap(), dir.0.to_path_buf());
 }
 
 /// The raw JSON object standing in the

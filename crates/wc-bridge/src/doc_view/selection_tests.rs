@@ -1184,8 +1184,7 @@ fn alignment_selection_ending_at_next_paragraph_start() {
 
 #[test]
 fn alignment_survives_save_reopen() {
-    let dir = std::env::temp_dir().join(format!("wc-align-accept-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("align-accept");
     let target = dir.join("aligned.docx");
     let mut v = view("left para\ncenter para\nright para\njustify para");
     nav(&mut v, "caret.docStart", false);
@@ -1213,7 +1212,6 @@ fn alignment_survives_save_reopen() {
         assert_eq!(reopened.alignment(), align, "{text} after reopen");
         nav(&mut reopened, "caret.paraDown", false);
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 // Dot PR #26 P2: edit during a held drag must not extend a
