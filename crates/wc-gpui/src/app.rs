@@ -61902,24 +61902,44 @@ mod tests {
     fn batch42_preferences_path_resolution() {
         use std::ffi::OsString;
         let some = |v: &str| Some(OsString::from(v));
+        // Absolute fixtures per platform
+        // (batch 317): `/home/u` and `/xdg`
+        // are rooted but not absolute on
+        // Windows (no drive prefix), so the
+        // resolver rightly rejects them
+        // there; name a drive there instead.
+        let (home, xdg) = if cfg!(windows) {
+            (r"C:\Users\u", r"C:\xdg")
+        } else {
+            ("/home/u", "/xdg")
+        };
+        assert!(Path::new(home).is_absolute());
+        assert!(Path::new(xdg).is_absolute());
         // The override wins outright (tests and
         // screenshot isolation).
         assert_eq!(
-            preferences_path_from(some("/tmp/p.json"), some("/xdg"), some("/home/u")),
+            preferences_path_from(some("/tmp/p.json"), some(xdg), some(home)),
             Some(PathBuf::from("/tmp/p.json"))
         );
         // Else XDG config, else ~/.config, both
         // under wordcraft-gpui/preferences.json
         // beside the custom dictionary.
         assert_eq!(
-            preferences_path_from(None, some("/xdg"), some("/home/u")),
-            Some(PathBuf::from("/xdg/wordcraft-gpui/preferences.json"))
+            preferences_path_from(None, some(xdg), some(home)),
+            Some(
+                PathBuf::from(xdg)
+                    .join("wordcraft-gpui")
+                    .join("preferences.json")
+            )
         );
         assert_eq!(
-            preferences_path_from(some(""), some(""), some("/home/u")),
-            Some(PathBuf::from(
-                "/home/u/.config/wordcraft-gpui/preferences.json"
-            ))
+            preferences_path_from(some(""), some(""), some(home)),
+            Some(
+                PathBuf::from(home)
+                    .join(".config")
+                    .join("wordcraft-gpui")
+                    .join("preferences.json")
+            )
         );
         // No config folder known: nowhere to
         // save, and the panel must say so.
@@ -61931,22 +61951,33 @@ mod tests {
     fn relative_config_env_never_resolves_against_cwd() {
         use std::ffi::OsString;
         let some = |v: &str| Some(OsString::from(v));
+        // Absolute fixtures per platform, as
+        // in batch42 above (batch 317).
+        let (home, xdg) = if cfg!(windows) {
+            (r"C:\Users\u", r"C:\xdg")
+        } else {
+            ("/home/u", "/xdg")
+        };
+        assert!(Path::new(home).is_absolute());
+        assert!(Path::new(xdg).is_absolute());
+        let under_home = |file: &str| {
+            PathBuf::from(home)
+                .join(".config")
+                .join("wordcraft-gpui")
+                .join(file)
+        };
         // A relative XDG_CONFIG_HOME is
         // invalid and counts as unset: both
         // config files fall through to the
         // absolute home instead of resolving
         // against the launch directory.
         assert_eq!(
-            preferences_path_from(None, some("relative/xdg"), some("/home/u")),
-            Some(PathBuf::from(
-                "/home/u/.config/wordcraft-gpui/preferences.json"
-            ))
+            preferences_path_from(None, some("relative/xdg"), some(home)),
+            Some(under_home("preferences.json"))
         );
         assert_eq!(
-            custom_dictionary_path_from(None, some("relative/xdg"), some("/home/u")),
-            Some(PathBuf::from(
-                "/home/u/.config/wordcraft-gpui/custom-dictionary.txt"
-            ))
+            custom_dictionary_path_from(None, some("relative/xdg"), some(home)),
+            Some(under_home("custom-dictionary.txt"))
         );
         // A relative HOME names no home:
         // no config file at all, for either
@@ -61965,7 +61996,7 @@ mod tests {
         // screenshot isolation) and stands
         // exactly as given, relative or not.
         assert_eq!(
-            preferences_path_from(some("relative/p.json"), some("/xdg"), some("/home/u")),
+            preferences_path_from(some("relative/p.json"), some(xdg), some(home)),
             Some(PathBuf::from("relative/p.json"))
         );
         assert_eq!(
@@ -61975,9 +62006,36 @@ mod tests {
         // Absolute XDG still wins for the
         // dictionary, beside preferences.
         assert_eq!(
-            custom_dictionary_path_from(None, some("/xdg"), some("/home/u")),
-            Some(PathBuf::from("/xdg/wordcraft-gpui/custom-dictionary.txt"))
+            custom_dictionary_path_from(None, some(xdg), some(home)),
+            Some(
+                PathBuf::from(xdg)
+                    .join("wordcraft-gpui")
+                    .join("custom-dictionary.txt")
+            )
         );
+        // Windows spellings that are not
+        // absolute there — drive-relative
+        // (`C:foo`, resolves against that
+        // drive's cwd) and rooted without a
+        // drive (`\foo`, resolves against
+        // the current drive) — count as
+        // unset too, exactly like a plain
+        // relative value; on Unix both are
+        // ordinary relative names, so the
+        // same table pins both platforms.
+        for not_absolute in [r"C:relative\xdg", r"\xdg"] {
+            assert!(!Path::new(not_absolute).is_absolute());
+            assert_eq!(
+                preferences_path_from(None, some(not_absolute), some(home)),
+                Some(under_home("preferences.json")),
+                "{not_absolute}"
+            );
+            assert_eq!(
+                custom_dictionary_path_from(None, None, some(not_absolute)),
+                None,
+                "{not_absolute}"
+            );
+        }
     }
 
     #[test]
