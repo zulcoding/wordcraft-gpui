@@ -30248,11 +30248,41 @@ fn write_backup_copy_observed(
     candidates: impl IntoIterator<Item = PathBuf>,
     before_copy: impl FnOnce(&Path, &std::fs::File),
 ) -> Result<(), String> {
-    let mut source = std::fs::File::open(target).map_err(|e| e.to_string())?;
-    let permissions = source
-        .metadata()
-        .map(|m| m.permissions())
-        .map_err(|e| e.to_string())?;
+    // Batch 272: the backup source is
+    // opened non-blocking on Unix and the
+    // opened object must be a regular
+    // file. A FIFO standing at the save
+    // target (planted, or swapped in after
+    // the caller's existence check) would
+    // otherwise block this plain read open
+    // until a writer appears — the UI
+    // thread hangs inside Save, the same
+    // hang batches 265/268 closed for lock
+    // markers and the dictionary. A
+    // symlink to a regular file still
+    // backs up through the link, exactly
+    // as before; a device, socket, or
+    // directory refuses, and the save
+    // aborts before the target is touched,
+    // as a failed backup always has.
+    // `O_NONBLOCK` does not affect reads
+    // from a regular file.
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC);
+    }
+    let mut source = options.open(target).map_err(|e| e.to_string())?;
+    let metadata = source.metadata().map_err(|e| e.to_string())?;
+    if !metadata.is_file() {
+        return Err(format!(
+            "backup source {} is not a regular file",
+            target.display()
+        ));
+    }
+    let permissions = metadata.permissions();
     // Created private (0600) before the
     // first byte lands, whatever the
     // source mode: a 0600 document must
@@ -31555,6 +31585,80 @@ mod tests {
                 .to_string_lossy()
                 .contains("wc-tmp")),
             "no tmp litter after backup"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_backup_fifo_target_refuses_at_once_and_stands() {
+        // Batch 272: the backup source was
+        // opened with a plain blocking read
+        // open, so a FIFO standing at the
+        // save target hung Save until a
+        // writer appeared. It must refuse
+        // at once, the FIFO and the folder
+        // standing exactly as they stood.
+        if !fifo_deadline_child(
+            "doc_view::tests::atomic_write_backup_fifo_target_refuses_at_once_and_stands",
+        ) {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("atomic-bak-fifo");
+        let target = dir.join("round.docx");
+        let c_path = std::ffi::CString::new(target.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = atomic_write_docx(&target, b"PK\x03\x04new", true).unwrap_err();
+        assert!(
+            err.contains("not a regular file"),
+            "FIFO backup source refuses by name: {err}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO target stands untouched"
+        );
+        assert!(
+            !dir.join("round.docx.bak").exists(),
+            "no .bak published for a refused backup"
+        );
+        // A symlink to a device is not a
+        // backup source either, and the
+        // link stands.
+        let device = dir.join("device.docx");
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        let err = atomic_write_docx(&device, b"PK\x03\x04new", true).unwrap_err();
+        assert!(err.contains("not a regular file"), "{err}");
+        assert!(
+            std::fs::symlink_metadata(&device)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the device symlink stands untouched"
+        );
+        // The ordinary regular target
+        // still backs up and saves.
+        let plain = dir.join("plain.docx");
+        std::fs::write(&plain, b"PK\x03\x04old").unwrap();
+        atomic_write_docx(&plain, b"PK\x03\x04new", true).unwrap();
+        assert_eq!(std::fs::read(&plain).unwrap(), b"PK\x03\x04new");
+        assert_eq!(
+            std::fs::read(dir.join("plain.docx.bak")).unwrap(),
+            b"PK\x03\x04old"
+        );
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("wc-tmp")),
+            "no tmp litter after refused or landed backups"
+        );
+        fifo_child_done(
+            "doc_view::tests::atomic_write_backup_fifo_target_refuses_at_once_and_stands",
         );
     }
 
