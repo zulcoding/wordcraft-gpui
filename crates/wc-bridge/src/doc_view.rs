@@ -6650,7 +6650,8 @@ fn verify_standing_recovery_hash(
 /// cleanup retains that record and the shell release
 /// is the deletion that must recognize the widened
 /// copy. Discard promotion uses it too (batch 343);
-/// discarding an offered candidate keeps exact.
+/// an offered candidate carries its own recorded hash
+/// for the same proof at decision time (batch 344).
 fn own_recovery_copy_verified(
     path: &Path,
     identity: Option<RecoveryIdentity>,
@@ -6668,6 +6669,78 @@ fn own_recovery_copy_verified(
         }
         _ => false,
     }
+}
+
+/// Content hash of the recovery copy standing at
+/// `path`, for pinning an undecided offer at discovery
+/// (batch 344): a candidate widened externally after
+/// it was offered has a moved ctime, so the exact
+/// offered identity refused the first Discard/Recover
+/// with "changed since it was offered" and the wide
+/// copy stood until a second decision. The hash
+/// recorded here is what lets a later mode-only
+/// change be told apart from modified bytes, exactly
+/// as for this session's own copies (batch 342).
+/// Read without following a link or blocking, bounded
+/// to the standing length, identity held stable
+/// across the read; anything else records no hash and
+/// the offer keeps exact-only decisions.
+pub fn recovery_file_content_hash(path: &Path) -> Option<[u8; 32]> {
+    let identity = recovery_identity(path)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).ok()?;
+    let opened = file.metadata().ok()?;
+    if !opened.is_file() {
+        return None;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != identity.dev
+            || opened.ino() != identity.ino
+            || opened.len() != identity.len
+            || opened.ctime() != identity.ctime.0
+            || opened.ctime_nsec() != identity.ctime.1
+            || opened.modified().ok() != identity.modified
+        {
+            return None;
+        }
+    }
+    #[cfg(not(unix))]
+    if opened.len() != identity.len || opened.modified().ok() != identity.modified {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    std::io::Read::by_ref(&mut file)
+        .take(identity.len.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.len() as u64 != identity.len || recovery_identity(path) != Some(identity) {
+        return None;
+    }
+    Some(recovery_content_hash(&bytes))
+}
+
+/// Whether the recovery copy standing at `path` still
+/// holds exactly the bytes a recorded offer hash
+/// describes (batch 344): the same no-follow,
+/// identity-stable verification the privacy rewrite
+/// uses, so modified bytes — however carefully length
+/// and mtime were preserved — never pass as a
+/// mode-only change.
+pub fn recovery_file_matches_content_hash(path: &Path, recorded: [u8; 32]) -> bool {
+    let Some(now) = recovery_identity(path) else {
+        return false;
+    };
+    verify_standing_recovery_hash(path, now, recorded).is_ok()
+        && recovery_identity(path) == Some(now)
 }
 
 /// Uncached pages the unsupported-element scan may extract per

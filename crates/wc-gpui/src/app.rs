@@ -41,7 +41,8 @@ use wc_bridge::doc_view::{
     SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
     UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_existing_lock_file,
-    open_lock_file, provision_untitled_recovery_dir, save_preferences,
+    open_lock_file, provision_untitled_recovery_dir, recovery_file_content_hash,
+    recovery_file_matches_content_hash, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -5384,6 +5385,69 @@ fn file_identity(path: &Path) -> Option<FileIdentity> {
     })
 }
 
+impl FileIdentity {
+    /// The same standing file, ignoring ctime (batch
+    /// 344, mirroring the bridge's own-copy check): a
+    /// chmod moves ctime without touching the file
+    /// object, its length, or its modification time,
+    /// so an offered candidate widened since discovery
+    /// is still recognizably the offered copy — but
+    /// only together with the recorded content hash,
+    /// which is what proves the change was mode-only.
+    fn same_file(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.dev == other.dev
+                && self.ino == other.ino
+                && self.len == other.len
+                && self.modified == other.modified
+        }
+        #[cfg(not(unix))]
+        {
+            self.len == other.len && self.modified == other.modified
+        }
+    }
+}
+
+/// Content hash pinning the exact candidate version
+/// being offered (batch 344), captured only while the
+/// offered identity stands stable across the read; a
+/// candidate that changed under discovery, or could
+/// not be read, records no hash and its Discard/
+/// Recover decisions keep the exact-identity rule.
+fn capture_offer_hash(path: &Path, identity: Option<FileIdentity>) -> Option<[u8; 32]> {
+    identity?;
+    let hash = recovery_file_content_hash(path)?;
+    (file_identity(path) == identity).then_some(hash)
+}
+
+/// Whether the candidate standing at `path` is still
+/// the version that was offered (batch 344): the
+/// exact offered identity, or — widened externally
+/// since discovery, ctime moved — the same file
+/// object whose bytes still match the hash recorded
+/// at offer time. Modified bytes fail the hash
+/// however carefully length and mtime were
+/// preserved, and a hash-unknown offer keeps
+/// exact-only, so a replacement is never decided by
+/// a stale click.
+fn offered_copy_standing(
+    path: &Path,
+    offered: Option<FileIdentity>,
+    hash: Option<[u8; 32]>,
+    current: Option<FileIdentity>,
+) -> bool {
+    if offered.is_some() && offered == current {
+        return true;
+    }
+    match (offered, current, hash) {
+        (Some(offered), Some(now), Some(hash)) => {
+            offered.same_file(&now) && recovery_file_matches_content_hash(path, hash)
+        }
+        _ => false,
+    }
+}
+
 /// Non-blocking OS lock serializing a recovery operation
 /// (Discard delete/promotion, Recover) on one candidate
 /// path, held on the sibling `.reserve` marker. Released
@@ -5437,6 +5501,15 @@ struct RecoveryOffer {
     path: PathBuf,
     original: Option<PathBuf>,
     identity: Option<FileIdentity>,
+    /// Hash of the offered bytes, recorded with the
+    /// identity at discovery (batch 344): a candidate
+    /// widened externally since it was offered is
+    /// still decidable on the first Discard/Recover
+    /// when the same file's bytes match this hash —
+    /// a mode-only change — while modified bytes
+    /// refuse and re-offer like any replacement.
+    /// `None` keeps exact-identity decisions.
+    content_hash: Option<[u8; 32]>,
     /// Why this copy cannot be Recovered/Discarded right
     /// now (batch 304), or `None` when it is decidable.
     /// Refreshed on every discovery pass — fixing the
@@ -5571,11 +5644,18 @@ impl RecoveryState {
             // replaced since (another instance's promotion)
             // must mismatch at Discard/Recover, not silently
             // become the version the user thought they saw.
+            // The content hash is captured with it (batch
+            // 344) so a mode-only widening since discovery
+            // — ctime moved, bytes identical — stays
+            // decidable instead of refusing the first
+            // Discard/Recover as a change.
             let identity = file_identity(&candidate.path);
+            let content_hash = capture_offer_hash(&candidate.path, identity);
             self.offers.push(RecoveryOffer {
                 path: candidate.path,
                 original: original.clone(),
                 identity,
+                content_hash,
                 unavailable: candidate.unavailable,
                 session_slot: candidate.session_slot,
             });
@@ -5942,7 +6022,7 @@ impl RecoveryState {
             .offers
             .iter()
             .find(|o| o.path == recovery)
-            .map(|o| (o.identity, o.session_slot));
+            .map(|o| (o.identity, o.content_hash, o.session_slot));
         self.refresh(doc);
         // Batch 304: an offer discovery marked unavailable
         // (unusable marker, main copy since batch 306)
@@ -5992,7 +6072,7 @@ impl RecoveryState {
         // slot for the active-elsewhere check. It is
         // refused by the identity check below anyway;
         // this only keeps the refusal reason honest.
-        let recorded_slot = pre_offered.is_some_and(|(_, slot)| slot)
+        let recorded_slot = pre_offered.is_some_and(|(_, _, slot)| slot)
             || self
                 .offers
                 .iter()
@@ -6029,29 +6109,40 @@ impl RecoveryState {
         // and equal (round 10 P1 — an unknown offered
         // identity used to skip this check entirely, so a
         // stale Discard deleted a new instance's autosave
-        // that had reused the slot). A mismatch, a vanished
-        // file, or no/unknown offered version is a different
-        // copy: keep whatever is on disk, re-offer it under
-        // its current identity (or revoke the offer when the
-        // file is gone), and make the user decide again.
+        // that had reused the slot). Batch 344: a candidate
+        // widened externally since discovery has a moved
+        // ctime, so exact identity alone refused the first
+        // Discard and left the wide copy standing for a
+        // second decision; the same file whose bytes still
+        // match the hash recorded at offer time is the
+        // offered copy, mode-only. Modified bytes fail the
+        // hash. A mismatch, a vanished file, or no/unknown
+        // offered version is a different copy: keep
+        // whatever is on disk, re-offer it under its
+        // current identity and hash (or revoke the offer
+        // when the file is gone), and make the user decide
+        // again.
         let current = file_identity(recovery);
-        let exact = matches!(
-            (pre_offered, current),
-            (Some((Some(offered), _)), Some(now)) if offered == now
-        );
+        let exact = match pre_offered {
+            Some((offered, hash, _)) => offered_copy_standing(recovery, offered, hash, current),
+            None => false,
+        };
         if !exact {
             match current {
                 // Batch 300: a non-regular replacement is
                 // revoked, never re-offered for a Discard
                 // that would delete it by pathname.
                 Some(now) if recovery_candidate_file(recovery) => {
+                    let content_hash = capture_offer_hash(recovery, Some(now));
                     if let Some(offer) = self.offers.iter_mut().find(|o| o.path == recovery) {
                         offer.identity = Some(now);
+                        offer.content_hash = content_hash;
                     } else {
                         self.offers.push(RecoveryOffer {
                             path: recovery.to_path_buf(),
                             original: doc.path().map(|p| p.to_path_buf()),
                             identity: Some(now),
+                            content_hash,
                             // The operation lock above is
                             // held, so the marker is usable.
                             unavailable: None,
@@ -19626,6 +19717,7 @@ impl Shell {
             .ok_or_else(|| "recovery candidate is no longer offered".to_string())?;
         let original = offer.original.clone();
         let offered_identity = offer.identity;
+        let offered_hash = offer.content_hash;
         let session_slot = offer.session_slot;
         // Batch 304: as in discard, an unavailable offer
         // (unusable marker) refuses with the discovery
@@ -19690,24 +19782,29 @@ impl Shell {
         // BOTH identities present and equal (round 10 P1 —
         // an unknown offered identity used to skip the
         // check, so a stale Recover opened and then deleted
-        // a new instance's autosave reusing the slot). On
-        // refusal the file is kept and re-offered under its
-        // current identity, or the offer revoked when gone.
+        // a new instance's autosave reusing the slot).
+        // Batch 344: as in discard, a candidate widened
+        // externally since discovery — same file, bytes
+        // matching the hash recorded at offer time — is
+        // the offered copy, mode-only, and recovers on
+        // the first decision; modified bytes fail the
+        // hash. On refusal the file is kept and re-offered
+        // under its current identity and hash, or the
+        // offer revoked when gone.
         let _candidate_lock = lock_recovery_operation(recovery)?;
         let current = file_identity(recovery);
-        let exact = matches!(
-            (offered_identity, current),
-            (Some(offered), Some(now)) if offered == now
-        );
+        let exact = offered_copy_standing(recovery, offered_identity, offered_hash, current);
         if !exact {
             match current {
                 // Batch 300: as in discard, a non-regular
                 // replacement is revoked, never re-offered.
                 Some(now) if recovery_candidate_file(recovery) => {
+                    let content_hash = capture_offer_hash(recovery, Some(now));
                     if let Some(offer) =
                         self.recovery.offers.iter_mut().find(|o| o.path == recovery)
                     {
                         offer.identity = Some(now);
+                        offer.content_hash = content_hash;
                     }
                 }
                 _ => self.recovery.offers.retain(|o| o.path != recovery),
@@ -35329,6 +35426,7 @@ mod tests {
             path: untitled_recovery.clone(),
             original: None,
             identity: file_identity(&untitled_recovery),
+            content_hash: None,
             unavailable: None,
             session_slot: false,
         }];
@@ -36494,6 +36592,160 @@ mod tests {
             state2.offer_paths().contains(&slot2),
             "the modified copy is re-offered for a decision"
         );
+    }
+
+    #[cfg(unix)]
+    #[gpui::test]
+    fn widened_offer_decides_on_first_discard_and_recover(cx: &mut gpui::TestAppContext) {
+        // Batch 344: an undecided candidate widened
+        // externally after it was offered has a moved
+        // ctime, so the exact offered identity refused
+        // the first Discard/Recover as "changed since
+        // it was offered" and the group/world-readable
+        // copy stood until a second decision. The hash
+        // recorded at offer time now proves the change
+        // mode-only — same file, identical bytes — and
+        // both decisions land first try. Bytes modified
+        // with length/mtime preserved fail the hash,
+        // refuse, and re-offer under the new identity
+        // and hash.
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let set_mode = |path: &Path, m: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        let dir = fixture_temp_dir("batch344-widened-offer");
+        let a_path = dir.join("a.docx");
+        let main = recovery_path_for_test(&a_path);
+        let slot1 = session_recovery_path_n(&main, 1);
+        let slot2 = session_recovery_path_n(&main, 2);
+
+        // A real, openable main candidate; slot copies
+        // are plain bytes, as in the other offer tests.
+        let mut recovered = DocumentView::sample();
+        recovered.nav("caret.docStart", false).unwrap();
+        recovered.insert_text("Batch344Marker ").unwrap();
+        let staged = dir.join("staged.docx");
+        recovered.save_to(&staged).unwrap();
+        drop(recovered);
+        std::fs::rename(&staged, &main).unwrap();
+        std::fs::write(&slot1, b"slot one candidate").unwrap();
+        std::fs::write(&slot2, b"slot two candidate").unwrap();
+        for candidate in [&main, &slot1, &slot2] {
+            set_mode(candidate, 0o600);
+        }
+
+        let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
+        cx.run_until_parked();
+        view.update(cx, |shell, _| {
+            save_active(&shell.doc, Some(&a_path)).unwrap();
+            shell.recovery = RecoveryState::new(&mut shell.doc.borrow_mut());
+        });
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.recovery.offer_paths(),
+                vec![main.clone(), slot1.clone(), slot2.clone()]
+            );
+            assert!(
+                shell
+                    .recovery
+                    .offers
+                    .iter()
+                    .all(|o| o.identity.is_some() && o.content_hash.is_some()),
+                "every offer pins identity and content hash"
+            );
+        });
+
+        // Control: slot2's bytes modified in place with
+        // length and mtime preserved, then widened.
+        // Same file, same length, same mtime — only the
+        // recorded hash tells it from a mode-only change.
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(&slot2).unwrap();
+            let (mtime, mtime_nsec) = (meta.mtime(), meta.mtime_nsec());
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&slot2)
+                .unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(b"QK").unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            let c_path = std::ffi::CString::new(slot2.as_os_str().as_bytes()).unwrap();
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                },
+                libc::timespec {
+                    tv_sec: mtime,
+                    tv_nsec: mtime_nsec,
+                },
+            ];
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) },
+                0,
+                "mtime restored over modified bytes"
+            );
+        }
+        set_mode(&slot2, 0o644);
+        let modified = std::fs::read(&slot2).unwrap();
+        let err = view
+            .update(cx, |shell, _| {
+                let mut doc = shell.doc.borrow_mut();
+                shell.recovery.discard(&mut doc, &slot2)
+            })
+            .unwrap_err();
+        assert!(err.contains("changed since it was offered"), "{err}");
+        assert_eq!(std::fs::read(&slot2).unwrap(), modified);
+        assert_eq!(mode(&slot2), 0o644, "modified copy stands untouched");
+        view.read_with(cx, |shell, _| {
+            assert!(
+                shell.recovery.offer_paths().contains(&slot2),
+                "modified copy re-offered for a fresh decision"
+            );
+        });
+        // The re-offer recaptured identity and hash, so
+        // widening it again is once more a mode-only
+        // change and the fresh Discard lands first try.
+        set_mode(&slot2, 0o640);
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            shell.recovery.discard(&mut doc, &slot2)
+        })
+        .unwrap();
+        assert!(!slot2.exists(), "re-offered copy discards after widening");
+
+        // Widen both remaining offers after discovery:
+        // Discard and Recover each decide first try.
+        set_mode(&main, 0o644);
+        set_mode(&slot1, 0o644);
+        assert_eq!(mode(&slot1), 0o644, "slot copy stands widened");
+        view.update(cx, |shell, _| {
+            let mut doc = shell.doc.borrow_mut();
+            shell.recovery.discard(&mut doc, &slot1)
+        })
+        .unwrap();
+        assert!(!slot1.exists(), "widened offer discards first try");
+        assert_eq!(mode(&main), 0o644, "main copy stands widened");
+        view.update(cx, |shell, _| shell.recover_candidate(&main))
+            .unwrap();
+        view.read_with(cx, |shell, _| {
+            let doc = shell.doc.borrow();
+            assert!(
+                doc.body_text().contains("Batch344Marker"),
+                "widened offer recovers first try"
+            );
+            assert_eq!(doc.path(), Some(a_path.as_path()));
+            assert!(
+                !shell.recovery.offer_paths().contains(&main),
+                "recovered candidate no longer offered"
+            );
+        });
+        assert!(!main.exists(), "candidate settled after recover");
     }
 
     #[test]
