@@ -1489,6 +1489,13 @@ fn relative_home_setter_refuses_before_any_command() {
     let record = v.preferences_snapshot();
     let state = v.options_state().unwrap();
     let revision = v.content_revision();
+    // Batch 323, Dot PR #340 P3: the
+    // dispatch oracle itself — the
+    // standing set dispatched exactly
+    // once, so a zero below is a real
+    // zero, not a dead counter.
+    let dispatches = v.default_location_calls;
+    assert_eq!(dispatches, 1, "the standing set dispatched once");
     let os = |value: &str| Some(std::ffi::OsString::from(value));
     assert_eq!(
         v.set_default_file_location_in(
@@ -1500,6 +1507,10 @@ fn relative_home_setter_refuses_before_any_command() {
         )
         .unwrap_err(),
         "cannot expand `~/` against a relative HOME — nothing changed"
+    );
+    assert_eq!(
+        v.default_location_calls, dispatches,
+        "the refusal dispatched zero commands, whatever the live home"
     );
     assert_eq!(v.preferences_snapshot(), record);
     assert_eq!(v.options_state().unwrap(), state);
@@ -1548,9 +1559,27 @@ fn relative_home_setter_refuses_before_any_command() {
     );
     assert_eq!(probes.get(), 1);
     // Positive control through the
-    // seam itself: the live home
-    // supplied, `~/` sets and stands
-    // exactly as the engine stores it.
+    // seam itself, independent of the
+    // live home: an absolute folder
+    // needs no expansion, sets under
+    // the same relative homes, and
+    // dispatches exactly once more.
+    assert_eq!(
+        v.set_default_file_location_in(
+            Some(&folder_text),
+            [("HOME", os("relative/home")), ("USERPROFILE", None)],
+        )
+        .unwrap(),
+        Some(folder_text.clone())
+    );
+    assert_eq!(
+        v.default_location_calls,
+        dispatches + 1,
+        "the accepted set dispatched exactly once"
+    );
+    // And the live home supplied, `~/`
+    // sets and stands exactly as the
+    // engine stores it.
     if cfg!(windows) {
         return;
     }

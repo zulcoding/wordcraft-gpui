@@ -6525,6 +6525,12 @@ pub struct DocumentView {
     /// the unknown-state acts must run zero.
     #[cfg(test)]
     dictionary_save_calls: usize,
+    /// Test-only count of default-file-location
+    /// commands dispatched (batch 323, Dot
+    /// PR #340 P3): a refused setter act must
+    /// dispatch zero, whatever the live home.
+    #[cfg(test)]
+    default_location_calls: usize,
     /// Test-only fault injection (batch 95, Dot
     /// PR #112 P3): when armed with a count field
     /// name, the next replace act runs for real in
@@ -6717,6 +6723,8 @@ impl DocumentView {
             dictionary_verify_read_faults: 0,
             #[cfg(test)]
             dictionary_save_calls: 0,
+            #[cfg(test)]
+            default_location_calls: 0,
             #[cfg(any(test, feature = "test-support"))]
             replace_reply_fault: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -7748,6 +7756,16 @@ impl DocumentView {
                 && (params.get("addWords").is_some() || params.get("removeWords").is_some()))
         {
             self.dictionary_save_calls += 1;
+        }
+        // Test-only oracle (batch 323, Dot
+        // PR #340 P3): count default-file-location
+        // dispatches directly, so a refused setter
+        // asserts zero without relying on what a
+        // dispatch-first mutant would do to the
+        // standing choice under the live home.
+        #[cfg(test)]
+        if id == "file.options" && params.get("defaultFileLocation").is_some() {
+            self.default_location_calls += 1;
         }
         let mutates = self
             .session
