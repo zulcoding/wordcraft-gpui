@@ -6382,6 +6382,46 @@ struct RecoveryIdentity {
     modified: Option<std::time::SystemTime>,
 }
 
+impl RecoveryIdentity {
+    /// The same standing file, ignoring
+    /// ctime (batch 330): a chmod moves
+    /// ctime without touching the file
+    /// object, its length, or its
+    /// modification time, so an own
+    /// recovery copy widened since it
+    /// was written is still recognizably
+    /// the copy this session wrote —
+    /// for the autosave rewrite that
+    /// tightens it. Ownership deletion
+    /// and promotion keep requiring the
+    /// exact identity, ctime included.
+    fn same_file(&self, other: &Self) -> bool {
+        #[cfg(unix)]
+        {
+            self.dev == other.dev
+                && self.ino == other.ino
+                && self.len == other.len
+                && self.modified == other.modified
+        }
+        #[cfg(not(unix))]
+        {
+            self.len == other.len && self.modified == other.modified
+        }
+    }
+}
+
+/// One own-recovery record: exact
+/// identity, content revision, and
+/// the hash of the bytes written
+/// (batch 330 round 2).
+type OwnRecovery = (Option<RecoveryIdentity>, Option<u64>, Option<[u8; 32]>);
+
+/// Observer of a freshly created
+/// tmp handle before the first byte
+/// lands (batch 330 round 2, Dot
+/// PR #348 P3).
+type BeforeWriteHook<'a> = Option<&'a dyn Fn(&Path, &std::fs::File)>;
+
 fn recovery_identity(path: &Path) -> Option<RecoveryIdentity> {
     let meta = std::fs::metadata(path).ok()?;
     #[cfg(unix)]
@@ -6396,6 +6436,172 @@ fn recovery_identity(path: &Path) -> Option<RecoveryIdentity> {
         ctime: (meta.ctime(), meta.ctime_nsec()),
         modified: meta.modified().ok(),
     })
+}
+
+/// SHA-256 of recovery bytes written
+/// by this session (batch 330 round
+/// 2, Dot PR #348 P2): recorded at
+/// write time so a later widened
+/// copy can be told apart from a
+/// modified one — a restore that
+/// preserves inode, length, and
+/// mtime still changes the bytes,
+/// and only the recorded hash
+/// proves a mode-only change.
+/// Implemented here rather than
+/// adding a dependency for one
+/// fingerprint; pinned against the
+/// published "abc" test vector.
+fn recovery_content_hash(bytes: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let bit_len = (bytes.len() as u64).wrapping_mul(8);
+    let mut msg = bytes.to_vec();
+    msg.push(0x80);
+    while msg.len() % 64 != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in msg.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
+            ]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh) =
+            (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ (!e & g);
+            let t1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let t2 = s0.wrapping_add(maj);
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(t1);
+            d = c;
+            c = b;
+            b = a;
+            a = t1.wrapping_add(t2);
+        }
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+/// Verify the standing recovery copy
+/// still holds exactly the bytes this
+/// session recorded (batch 330 round
+/// 2): opened without following a
+/// link and without blocking, the
+/// opened object held to the exact
+/// eligibility identity before and
+/// after the read, the pathname
+/// re-checked after. A hash mismatch
+/// is a foreign copy; an identity
+/// mismatch is a change under the
+/// check. Either refuses — nothing
+/// is overwritten.
+fn verify_standing_recovery_hash(
+    target: &Path,
+    identity: RecoveryIdentity,
+    recorded: [u8; 32],
+) -> Result<(), String> {
+    let changed = || {
+        format!(
+            "{} changed while saving — it was not overwritten; save again",
+            target.display()
+        )
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(target).map_err(|_| changed())?;
+    let opened = file.metadata().map_err(|_| changed())?;
+    if !opened.is_file() {
+        return Err(changed());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != identity.dev
+            || opened.ino() != identity.ino
+            || opened.len() != identity.len
+            || opened.ctime() != identity.ctime.0
+            || opened.ctime_nsec() != identity.ctime.1
+            || opened.modified().ok() != identity.modified
+        {
+            return Err(changed());
+        }
+    }
+    #[cfg(not(unix))]
+    if opened.len() != identity.len || opened.modified().ok() != identity.modified {
+        return Err(changed());
+    }
+    let mut bytes = Vec::new();
+    use std::io::Read;
+    std::io::Read::by_ref(&mut file)
+        .take(identity.len.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|_| changed())?;
+    if recovery_identity(target) != Some(identity) {
+        return Err(changed());
+    }
+    if bytes.len() as u64 != identity.len || recovery_content_hash(&bytes) != recorded {
+        return Err(format!(
+            "{} already holds a recovery copy this session did not write — \
+             it was not overwritten",
+            target.display()
+        ));
+    }
+    Ok(())
 }
 
 /// Uncached pages the unsupported-element scan may extract per
@@ -6502,7 +6708,7 @@ pub struct DocumentView {
     /// content revision this session wrote there, when
     /// known (batch 294: revision provenance is per
     /// target, not global).
-    own_recovery: HashMap<PathBuf, (Option<RecoveryIdentity>, Option<u64>)>,
+    own_recovery: HashMap<PathBuf, OwnRecovery>,
     edits_since_save: u64,
     edits_since_autosave: u64,
     last_autosaved_content_revision: Option<u64>,
@@ -30132,56 +30338,167 @@ impl DocumentView {
     /// reserved slot that stood missing or this session's
     /// own copy, so the refusal cannot strand its autosave.
     pub fn autosave_recovery_to(&mut self, target: &Path) -> Result<PathBuf, String> {
-        if std::fs::metadata(target).is_ok_and(|meta| meta.is_file()) {
-            let identity = recovery_identity(target);
-            match self.own_recovery.get(target) {
-                // Exact own copy at the current
-                // revision: skip. Identity is per
-                // path but the last-autosaved
-                // revision is global, so the
-                // recorded revision must match
-                // too (Dot PR #312 round-2 P2):
-                // A written at revision 1, B at
-                // revision 2, then A again must
-                // not claim A current.
-                Some((recorded, Some(revision)))
-                    if identity.is_some()
-                        && *recorded == identity
-                        && *revision == self.content_revision =>
+        self.autosave_recovery_to_hooked(target, None, None)
+    }
+
+    /// The autosave entrypoint with test
+    /// seams (batch 330 round 2, Dot
+    /// PR #348 P2/P3): `before_private_write`
+    /// runs after eligibility and the
+    /// content-hash verification,
+    /// immediately before the bound
+    /// private write, so a fixture can
+    /// land a replacement at exactly
+    /// the point only the expected-
+    /// standing binding guards;
+    /// `before_write` observes the
+    /// freshly created tmp handle
+    /// before the first byte lands, so
+    /// its private-at-creation mode is
+    /// asserted on this exact path.
+    /// Production passes `None` for both.
+    fn autosave_recovery_to_hooked(
+        &mut self,
+        target: &Path,
+        before_private_write: Option<&dyn Fn()>,
+        before_write: BeforeWriteHook<'_>,
+    ) -> Result<PathBuf, String> {
+        // Batch 330 round 2 (Dot PR #348
+        // P2): eligibility captures the
+        // exact standing state it
+        // authorizes, and the private
+        // writer is bound to it — a
+        // replacement landing between
+        // this check and the writer's
+        // own snapshot refuses instead
+        // of becoming the writer's new
+        // baseline and being overwritten
+        // without backup.
+        let mut privacy_rewrite: Option<(RecoveryIdentity, [u8; 32])> = None;
+        let expected = match std::fs::metadata(target) {
+            Ok(meta) if meta.is_file() => {
+                let identity = recovery_identity(target);
+                // Batch 330: a recovery copy is
+                // an app-owned private artifact,
+                // not a user-named document. An
+                // exact own copy left wider than
+                // 0600 — created before this
+                // batch under a permissive
+                // umask, or widened since — is
+                // rewritten privately below
+                // instead of skipped at the
+                // current revision, so the
+                // standing bytes never stay
+                // group/world-readable merely
+                // because their content is
+                // already current.
+                #[cfg(unix)]
+                let private = {
+                    use std::os::unix::fs::PermissionsExt;
+                    meta.permissions().mode() & 0o7077 == 0
+                };
+                #[cfg(not(unix))]
+                let private = true;
+                match self.own_recovery.get(target) {
+                    // Exact own copy at the current
+                    // revision: skip. Identity is per
+                    // path but the last-autosaved
+                    // revision is global, so the
+                    // recorded revision must match
+                    // too (Dot PR #312 round-2 P2):
+                    // A written at revision 1, B at
+                    // revision 2, then A again must
+                    // not claim A current.
+                    Some((recorded, Some(revision), _))
+                        if private
+                            && identity.is_some()
+                            && *recorded == identity
+                            && *revision == self.content_revision =>
+                    {
+                        return Ok(target.to_path_buf());
+                    }
+                    // Own copy at the current
+                    // revision, but widened since
+                    // it was written (batch 330):
+                    // the chmod moved ctime, so the
+                    // exact identity no longer
+                    // matches, yet the same file
+                    // object stands. Same-file
+                    // identity alone cannot prove
+                    // a mode-only change — a
+                    // restore can preserve inode,
+                    // length, and mtime over
+                    // modified bytes — so the
+                    // recorded content hash must
+                    // also stand (verified below)
+                    // before this rewrite is
+                    // authorized. Without a
+                    // recorded hash the copy is
+                    // not rewritten at this
+                    // revision.
+                    Some((recorded, Some(revision), Some(hash)))
+                        if !private
+                            && (*recorded).is_some_and(|recorded| {
+                                identity.is_some_and(|identity| recorded.same_file(&identity))
+                            })
+                            && *revision == self.content_revision =>
+                    {
+                        privacy_rewrite = identity.map(|identity| (identity, *hash));
+                    }
+                    // Own copy at an older (or
+                    // unknown) revision: fall
+                    // through and write the current
+                    // content over it.
+                    Some((recorded, _, _)) if identity.is_some() && *recorded == identity => {}
+                    // A different regular file at a
+                    // revision this session already
+                    // autosaved elsewhere refuses,
+                    // neither adopted nor
+                    // overwritten. At a new revision
+                    // the write below proceeds as
+                    // autosave always has.
+                    _ if self.last_autosaved_content_revision == Some(self.content_revision) => {
+                        return Err(format!(
+                            "{} already holds a recovery copy this session did not write — \
+                             it was not overwritten",
+                            target.display()
+                        ));
+                    }
+                    _ => {}
+                }
+                #[cfg(unix)]
                 {
-                    return Ok(target.to_path_buf());
+                    ExpectedStanding::Standing(standing_target(&meta))
                 }
-                // Own copy at an older (or
-                // unknown) revision: fall
-                // through and write the current
-                // content over it.
-                Some((recorded, _)) if identity.is_some() && *recorded == identity => {}
-                // A different regular file at a
-                // revision this session already
-                // autosaved elsewhere refuses,
-                // neither adopted nor
-                // overwritten. At a new revision
-                // the write below proceeds as
-                // autosave always has.
-                _ if self.last_autosaved_content_revision == Some(self.content_revision) => {
-                    return Err(format!(
-                        "{} already holds a recovery copy this session did not write — \
-                         it was not overwritten",
-                        target.display()
-                    ));
+                #[cfg(not(unix))]
+                {
+                    let _ = &meta;
+                    ExpectedStanding::Other
                 }
-                _ => {}
             }
-        }
+            Ok(_) => ExpectedStanding::Other,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => ExpectedStanding::Absent,
+            Err(_) => ExpectedStanding::Other,
+        };
         let name = target
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
         let bytes = io::save_bytes(&name, &self.session.doc)?;
-        atomic_write_docx(target, &bytes, false)?;
+        if let Some((identity, hash)) = privacy_rewrite {
+            verify_standing_recovery_hash(target, identity, hash)?;
+        }
+        if let Some(hook) = before_private_write {
+            hook();
+        }
+        atomic_write_docx_private(target, &bytes, expected, before_write)?;
         self.own_recovery.insert(
             target.to_path_buf(),
-            (recovery_identity(target), Some(self.content_revision)),
+            (
+                recovery_identity(target),
+                Some(self.content_revision),
+                Some(recovery_content_hash(&bytes)),
+            ),
         );
         self.edits_since_autosave = 0;
         self.last_autosaved_content_revision = Some(self.content_revision);
@@ -30192,32 +30509,33 @@ impl DocumentView {
     /// protected (offered, undecided) ones for a later decision.
     pub fn clear_recovery(&mut self) {
         let protected = &self.protected_recovery;
-        self.own_recovery.retain(|recovery, (identity, _revision)| {
-            if protected.contains(recovery) {
-                return true;
-            }
-            // Serialize against another instance's Discard /
-            // promotion on this path (round 9 P1): try_lock
-            // on the sibling .reserve marker — never blocking,
-            // because this session may itself hold the slot
-            // reservation lock on its own autosave slot.
-            // Lock unavailable: keep ownership, delete nothing;
-            // a later cleanup retries.
-            let Ok(lock) = open_lock_file(&recovery.with_extension("reserve")) else {
-                return true;
-            };
-            if lock.try_lock().is_err() {
-                return true;
-            }
-            // Delete only the exact version this session owns.
-            // A different file at the path (another instance
-            // promoted its autosave there after ours) is not
-            // ours: drop ownership, keep the file.
-            if identity.is_some() && recovery_identity(recovery) == *identity {
-                let _ = std::fs::remove_file(recovery);
-            }
-            false
-        });
+        self.own_recovery
+            .retain(|recovery, (identity, _revision, _hash)| {
+                if protected.contains(recovery) {
+                    return true;
+                }
+                // Serialize against another instance's Discard /
+                // promotion on this path (round 9 P1): try_lock
+                // on the sibling .reserve marker — never blocking,
+                // because this session may itself hold the slot
+                // reservation lock on its own autosave slot.
+                // Lock unavailable: keep ownership, delete nothing;
+                // a later cleanup retries.
+                let Ok(lock) = open_lock_file(&recovery.with_extension("reserve")) else {
+                    return true;
+                };
+                if lock.try_lock().is_err() {
+                    return true;
+                }
+                // Delete only the exact version this session owns.
+                // A different file at the path (another instance
+                // promoted its autosave there after ours) is not
+                // ours: drop ownership, keep the file.
+                if identity.is_some() && recovery_identity(recovery) == *identity {
+                    let _ = std::fs::remove_file(recovery);
+                }
+                false
+            });
     }
 
     /// Claim a recovery file as this session's own (shell
@@ -30226,7 +30544,7 @@ impl DocumentView {
     /// then delete it like any autosave this session wrote).
     pub fn mark_own_recovery(&mut self, path: &Path) {
         self.own_recovery
-            .insert(path.to_path_buf(), (recovery_identity(path), None));
+            .insert(path.to_path_buf(), (recovery_identity(path), None, None));
     }
 
     /// Move ownership from one recovery path to another
@@ -30236,7 +30554,11 @@ impl DocumentView {
     /// next instance's autosave written into that same slot
     /// (Dot PR #21 round 7 P1).
     pub fn transfer_own_recovery(&mut self, from: &Path, to: &Path) {
-        let carried = self.own_recovery.remove(from).and_then(|(_, r)| r);
+        let carried = self
+            .own_recovery
+            .remove(from)
+            .map(|(_, revision, hash)| (revision, hash))
+            .unwrap_or((None, None));
         let standing = recovery_identity(to);
         // Never downgrade the target's own provenance
         // (batch 295): recover autosaves the current
@@ -30252,14 +30574,16 @@ impl DocumentView {
         // otherwise the carried revision (promotion
         // renames the written slot onto the target) is
         // the provenance.
-        let revision = match self.own_recovery.get(to) {
-            Some((recorded, Some(revision))) if standing.is_some() && *recorded == standing => {
-                Some(*revision)
+        let (revision, hash) = match self.own_recovery.get(to) {
+            Some((recorded, Some(revision), hash))
+                if standing.is_some() && *recorded == standing =>
+            {
+                (Some(*revision), *hash)
             }
             _ => carried,
         };
         self.own_recovery
-            .insert(to.to_path_buf(), (standing, revision));
+            .insert(to.to_path_buf(), (standing, revision, hash));
     }
 
     /// Drop ownership of a recovery path this session no
@@ -30285,7 +30609,7 @@ impl DocumentView {
     /// wrote. Unknown recorded identity never stands.
     pub fn own_recovery_standing(&self, path: &Path) -> bool {
         match self.own_recovery.get(path) {
-            Some((Some(recorded), _)) => recovery_identity(path).as_ref() == Some(recorded),
+            Some((Some(recorded), _, _)) => recovery_identity(path).as_ref() == Some(recorded),
             _ => false,
         }
     }
@@ -30313,8 +30637,10 @@ impl DocumentView {
         }
         // User explicitly chose this copy: it is ours to clean
         // up after a successful save.
-        view.own_recovery
-            .insert(recovery.to_path_buf(), (recovery_identity(recovery), None));
+        view.own_recovery.insert(
+            recovery.to_path_buf(),
+            (recovery_identity(recovery), None, None),
+        );
         view.session.dirty = true;
         view.edits_since_save = 1;
         view.edits_since_autosave = 1;
@@ -30962,8 +31288,25 @@ fn write_backup_copy_observed(
 /// write carries; it cannot tear
 /// the file, and the mode it could
 /// publish is the one just verified.
-#[cfg(unix)]
-type StandingTarget = (u64, u64, u64, i64, i64, u32);
+type StandingTarget = (u64, u64, u64, i64, i64, i64, i64, u32);
+
+/// The standing state a private
+/// recovery write was authorized
+/// against (batch 330 round 2, Dot
+/// PR #348 P2): the exact snapshot
+/// eligibility saw, expected
+/// absence, or some other standing
+/// object the writer must refuse by
+/// name. The writer refuses a
+/// mismatch instead of taking a
+/// replacement that landed after
+/// eligibility as its new baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ExpectedStanding {
+    Absent,
+    Standing(StandingTarget),
+    Other,
+}
 
 #[cfg(unix)]
 fn standing_target(meta: &std::fs::Metadata) -> StandingTarget {
@@ -30974,7 +31317,9 @@ fn standing_target(meta: &std::fs::Metadata) -> StandingTarget {
         meta.len(),
         meta.mtime(),
         meta.mtime_nsec(),
-        meta.permissions().mode() & 0o777,
+        meta.ctime(),
+        meta.ctime_nsec(),
+        meta.permissions().mode() & 0o7777,
     )
 }
 
@@ -31059,7 +31404,59 @@ pub fn atomic_write_format(
     format: DocFormat,
     backup: bool,
 ) -> Result<(), String> {
-    atomic_write_format_hooked(target, bytes, format, backup, None, None)
+    atomic_write_format_hooked(
+        target,
+        bytes,
+        format,
+        backup,
+        false,
+        None,
+        AtomicHooks::default(),
+    )
+}
+
+/// Write an app-owned recovery copy
+/// atomically and privately (batch
+/// 330): unlike a user-named save or
+/// export, whose new target keeps the
+/// umask default and whose standing
+/// target keeps its mode (batch 326),
+/// a recovery copy is never a file
+/// the user chose to share. It is
+/// written beside a named document
+/// — possibly in a shared folder —
+/// or under the temp folder for an
+/// untitled one, so a fresh copy
+/// under umask 022 otherwise stood
+/// 0644 with the full document
+/// bytes group/world-readable, and
+/// every later autosave preserved
+/// that wider mode. The tmp is
+/// created 0600 and published at
+/// 0600 whether the target stands
+/// or not; standing-target identity
+/// and mode are still revalidated
+/// before publication, so a
+/// concurrent change refuses
+/// exactly as an ordinary save does.
+fn atomic_write_docx_private(
+    target: &Path,
+    bytes: &[u8],
+    expected: ExpectedStanding,
+    before_write: BeforeWriteHook<'_>,
+) -> Result<(), String> {
+    atomic_write_format_hooked(
+        target,
+        bytes,
+        DocFormat::Docx,
+        false,
+        true,
+        Some(expected),
+        AtomicHooks {
+            before_write,
+            ..AtomicHooks::default()
+        },
+    )
 }
 
 /// [`atomic_write_format`] with test
@@ -31083,14 +31480,27 @@ pub fn atomic_write_format(
 /// point only that late check
 /// guards. Production passes `None`
 /// for both.
+#[derive(Default)]
+struct AtomicHooks<'a> {
+    before_revalidate: Option<&'a dyn Fn()>,
+    after_chmod: Option<&'a dyn Fn()>,
+    before_write: BeforeWriteHook<'a>,
+}
+
 fn atomic_write_format_hooked(
     target: &Path,
     bytes: &[u8],
     format: DocFormat,
     backup: bool,
-    before_revalidate: Option<&dyn Fn()>,
-    _after_chmod: Option<&dyn Fn()>,
+    private: bool,
+    expected: Option<ExpectedStanding>,
+    hooks: AtomicHooks<'_>,
 ) -> Result<(), String> {
+    let AtomicHooks {
+        before_revalidate,
+        after_chmod: _after_chmod,
+        before_write,
+    } = hooks;
     match format {
         DocFormat::Docx => {
             if bytes.len() < 4 || &bytes[..4] != b"PK\x03\x04" {
@@ -31159,12 +31569,36 @@ fn atomic_write_format_hooked(
     // setuid/setgid/sticky, and
     // publishing them on fresh bytes
     // would be a surprise of its own.
-    // A new target keeps the default
-    // mode it has always published.
+    // A new user-named target keeps
+    // the default mode it has always
+    // published; a private recovery
+    // target publishes 0600 instead
+    // (batch 330).
     #[cfg(unix)]
     let mut standing: Option<StandingTarget> = None;
+    // Batch 330 round 2 (Dot PR #348
+    // P2): a bound private write
+    // refuses when the standing state
+    // no longer matches the snapshot
+    // eligibility authorized, before
+    // any tmp is created — a
+    // replacement landing after
+    // eligibility never becomes this
+    // writer's baseline.
+    let changed = || {
+        format!(
+            "{} changed while saving — it was not overwritten; save again",
+            target.display()
+        )
+    };
     match std::fs::metadata(target) {
         Ok(meta) if !meta.is_file() => {
+            if matches!(
+                expected,
+                Some(ExpectedStanding::Absent) | Some(ExpectedStanding::Standing(_))
+            ) {
+                return Err(changed());
+            }
             return Err(format!(
                 "{} is not a regular file — it cannot be overwritten",
                 target.display()
@@ -31174,11 +31608,26 @@ fn atomic_write_format_hooked(
             #[cfg(unix)]
             {
                 standing = Some(standing_target(&meta));
+                if expected.is_some_and(|expected| {
+                    expected != ExpectedStanding::Standing(standing.unwrap())
+                }) {
+                    return Err(changed());
+                }
             }
             #[cfg(not(unix))]
-            let _ = meta;
+            {
+                let _ = meta;
+                let _ = expected;
+            }
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if matches!(
+                expected,
+                Some(ExpectedStanding::Standing(_)) | Some(ExpectedStanding::Other)
+            ) {
+                return Err(changed());
+            }
+        }
         Err(e) => {
             return Err(format!(
                 "{} cannot be inspected: {e} — it was not overwritten",
@@ -31218,9 +31667,15 @@ fn atomic_write_format_hooked(
     // mode must not stop the tmp
     // being written either.
     #[cfg(unix)]
-    let tmp_mode = standing.map(|_| 0o600);
+    let tmp_mode = if private || standing.is_some() {
+        Some(0o600)
+    } else {
+        None
+    };
     #[cfg(not(unix))]
     let tmp_mode = None;
+    #[cfg(not(unix))]
+    let _ = private;
     let (tmp, mut tmp_file) = create_exclusive_tmp_with_mode(
         (0..16).map(|_| {
             dir.join(format!(
@@ -31231,6 +31686,9 @@ fn atomic_write_format_hooked(
         }),
         tmp_mode,
     )?;
+    if let Some(hook) = before_write {
+        hook(&tmp, &tmp_file);
+    }
     // The tmp stays private (0600)
     // through the backup and the
     // revalidation below (Dot PR #344
@@ -31331,7 +31789,22 @@ fn atomic_write_format_hooked(
                 target.display()
             ));
         }
-        if let Some((_, _, _, _, _, mode)) = standing {
+        // Batch 330: a private recovery
+        // copy publishes exactly 0600
+        // even when no target stood (the
+        // create mode alone is umask-
+        // masked) and even when the
+        // standing copy stood wider; an
+        // ordinary write publishes the
+        // freshly validated standing
+        // mode, or the create default
+        // for a new target.
+        let publish_mode = if private {
+            Some(0o600)
+        } else {
+            standing.map(|(_, _, _, _, _, _, _, mode)| mode & 0o777)
+        };
+        if let Some(mode) = publish_mode {
             use std::os::unix::fs::PermissionsExt;
             if let Err(e) = tmp_file.set_permissions(std::fs::Permissions::from_mode(mode)) {
                 if tmp_still_ours(&tmp, &tmp_file) {
@@ -33716,8 +34189,12 @@ mod tests {
             b"PK\x03\x04new",
             DocFormat::Docx,
             true,
-            Some(&hook),
+            false,
             None,
+            super::AtomicHooks {
+                before_revalidate: Some(&hook),
+                ..super::AtomicHooks::default()
+            },
         )
         .unwrap_err();
         assert!(err.contains("changed while saving"), "refusal named: {err}");
@@ -33786,8 +34263,12 @@ mod tests {
             b"PK\x03\x04new",
             DocFormat::Docx,
             false,
-            Some(&hook),
+            false,
             None,
+            super::AtomicHooks {
+                before_revalidate: Some(&hook),
+                ..super::AtomicHooks::default()
+            },
         )
         .unwrap_err();
         assert!(err.contains("changed while saving"), "refusal named: {err}");
@@ -33862,8 +34343,12 @@ mod tests {
             b"PK\x03\x04new",
             DocFormat::Docx,
             false,
+            false,
             None,
-            Some(&hook),
+            super::AtomicHooks {
+                after_chmod: Some(&hook),
+                ..super::AtomicHooks::default()
+            },
         )
         .unwrap_err();
         assert!(err.contains("changed while saving"), "refusal named: {err}");
@@ -34256,6 +34741,341 @@ mod tests {
         assert!(
             reopened.paragraph_text().contains("EntrypointProvision"),
             "the discovered copy holds the autosaved content"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_copies_publish_private_under_permissive_umask() {
+        // Batch 330: a recovery copy is
+        // an app-owned private artifact,
+        // but autosave published through
+        // the ordinary atomic write: a
+        // fresh copy under umask 022
+        // stood 0644 with the full
+        // document bytes group/world-
+        // readable beside the named
+        // document (or under the temp
+        // folder for an untitled one),
+        // and batch 326 then preserved
+        // that wider mode on every later
+        // autosave. Run in a child with
+        // umask pinned 022 and a 0644
+        // probe, so a private runner
+        // umask cannot pass vacuously.
+        use std::os::unix::fs::PermissionsExt;
+        const TEST: &str =
+            "doc_view::tests::recovery_copies_publish_private_under_permissive_umask";
+        fn mode_of(path: &Path) -> u32 {
+            std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+        }
+        if std::env::var_os("WC_RECOVERY_MODE_CHILD").is_some() {
+            let root = PathBuf::from(std::env::var_os("WC_RECOVERY_MODE_PATH").unwrap());
+            unsafe { libc::umask(0o022) };
+            let probe = root.join("umask-probe");
+            std::fs::write(&probe, b"probe").unwrap();
+            assert_eq!(mode_of(&probe), 0o644, "probe proves permissive umask");
+            let target = root.join("doc.wc-recovery.docx");
+            assert!(!target.exists(), "recovery copy starts absent");
+            let mut v = DocumentView::sample();
+            v.nav("caret.docStart", false).unwrap();
+            v.insert_text("PrivateRecovery ").unwrap();
+            // Round 2 (Dot PR #348 P3):
+            // published mode alone cannot
+            // prove the tmp was private
+            // before bytes landed — a
+            // default-mode create plus the
+            // final chmod would pass. The
+            // observer runs on the actual
+            // tmp handle before the first
+            // byte: exactly 0600, length 0,
+            // exactly once.
+            let observed = std::rc::Rc::new(std::cell::Cell::new(0usize));
+            let observed_hook = observed.clone();
+            let before_write = move |_tmp: &Path, file: &std::fs::File| {
+                observed_hook.set(observed_hook.get() + 1);
+                let meta = file.metadata().unwrap();
+                assert_eq!(
+                    meta.permissions().mode() & 0o7777,
+                    0o600,
+                    "tmp handle is private before any bytes"
+                );
+                assert_eq!(meta.len(), 0, "observer runs before the first byte");
+            };
+            v.autosave_recovery_to_hooked(&target, None, Some(&before_write))
+                .unwrap();
+            assert_eq!(observed.get(), 1, "tmp observer ran exactly once");
+            assert_eq!(
+                mode_of(&target),
+                0o600,
+                "fresh recovery copy publishes private"
+            );
+            assert!(
+                std::fs::read(&target).unwrap().starts_with(b"PK\x03\x04"),
+                "a real docx landed"
+            );
+            // Widened since written, same
+            // content revision: the next
+            // autosave rewrites it private
+            // instead of skipping it wide
+            // or refusing it as foreign
+            // (the chmod moved ctime, so
+            // only the same-file identity
+            // still recognizes it).
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+            assert_eq!(mode_of(&target), 0o644, "copy stands widened");
+            v.autosave_recovery_to(&target).unwrap();
+            assert_eq!(
+                mode_of(&target),
+                0o600,
+                "same-revision autosave tightens a widened own copy"
+            );
+            // Widened and modified, same
+            // revision, with inode, length,
+            // and mtime preserved (round 2,
+            // Dot PR #348 P2): same-file
+            // identity alone would call
+            // this mode-only, but the
+            // recorded content hash proves
+            // the bytes changed, so the
+            // autosave refuses and the
+            // modified copy stands exact.
+            {
+                use std::io::{Seek, SeekFrom, Write};
+                use std::os::unix::ffi::OsStrExt;
+                let meta = std::fs::metadata(&target).unwrap();
+                let (mtime, mtime_nsec) = {
+                    use std::os::unix::fs::MetadataExt;
+                    (meta.mtime(), meta.mtime_nsec())
+                };
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .open(&target)
+                    .unwrap();
+                file.seek(SeekFrom::Start(0)).unwrap();
+                file.write_all(b"QK").unwrap();
+                file.sync_all().unwrap();
+                drop(file);
+                let c_path = std::ffi::CString::new(target.as_os_str().as_bytes()).unwrap();
+                let times = [
+                    libc::timespec {
+                        tv_sec: 0,
+                        tv_nsec: libc::UTIME_OMIT,
+                    },
+                    libc::timespec {
+                        tv_sec: mtime,
+                        tv_nsec: mtime_nsec,
+                    },
+                ];
+                assert_eq!(
+                    unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) },
+                    0,
+                    "mtime restored over modified bytes"
+                );
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+                let modified = std::fs::read(&target).unwrap();
+                assert!(modified.starts_with(b"QK"), "bytes stand modified");
+                let err = v.autosave_recovery_to(&target).unwrap_err();
+                assert!(
+                    err.contains("did not write"),
+                    "modified widened copy refuses: {err}"
+                );
+                assert_eq!(
+                    std::fs::read(&target).unwrap(),
+                    modified,
+                    "modified copy stands byte-exact"
+                );
+                assert_eq!(mode_of(&target), 0o644, "modified copy mode stands");
+            }
+            // Widened again, then edited:
+            // the new-revision autosave
+            // also publishes private, never
+            // the standing wider mode.
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+            assert_eq!(mode_of(&target), 0o640, "copy stands widened again");
+            v.insert_text("Again ").unwrap();
+            v.autosave_recovery_to(&target).unwrap();
+            assert_eq!(
+                mode_of(&target),
+                0o600,
+                "new-revision autosave publishes private over a wider copy"
+            );
+            let mut reopened = DocumentView::open_path(&target).unwrap();
+            reopened.nav("caret.docStart", false).unwrap();
+            assert!(
+                reopened.paragraph_text().contains("PrivateRecovery"),
+                "the private copy holds the autosaved content"
+            );
+            // Control: a user-named new
+            // target through the ordinary
+            // atomic write keeps the umask
+            // default (batch 326) — the
+            // private policy is recovery-
+            // only, not a silent change to
+            // every save/export.
+            let named = root.join("named.docx");
+            atomic_write_docx(&named, b"PK\x03\x04named", false).unwrap();
+            assert_eq!(
+                mode_of(&named),
+                0o644,
+                "user-named new target keeps the default mode"
+            );
+            use std::io::Write;
+            println!("\nWC_RECOVERY_MODE_CHILD_DONE {TEST}");
+            std::io::stdout().flush().unwrap();
+            return;
+        }
+        let dir = super::test_support::temp_dir("recovery-private-mode");
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg(TEST)
+            .arg("--exact")
+            .arg("--nocapture")
+            .env("WC_RECOVERY_MODE_CHILD", "1")
+            .env("WC_RECOVERY_MODE_PATH", &*dir)
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            match child.try_wait().unwrap() {
+                Some(status) => {
+                    let mut out = String::new();
+                    use std::io::Read;
+                    child
+                        .stdout
+                        .take()
+                        .unwrap()
+                        .read_to_string(&mut out)
+                        .unwrap();
+                    assert!(
+                        status.success(),
+                        "mode child {TEST} failed: {status}; stdout:\n{out}"
+                    );
+                    assert!(
+                        out.contains(&format!("WC_RECOVERY_MODE_CHILD_DONE {TEST}")),
+                        "mode child {TEST} exited without its sentinel; stdout:\n{out}"
+                    );
+                    assert!(
+                        out.contains("1 passed; 0 failed"),
+                        "mode child {TEST} did not report exactly one passed test; stdout:\n{out}"
+                    );
+                    break;
+                }
+                None if std::time::Instant::now() >= deadline => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("mode child {TEST} hung past the deadline");
+                }
+                None => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+        // Parent re-checks the child's
+        // artifacts in the parent-owned
+        // directory.
+        assert_eq!(mode_of(&dir.join("umask-probe")), 0o644);
+        assert_eq!(mode_of(&dir.join("doc.wc-recovery.docx")), 0o600);
+        assert_eq!(mode_of(&dir.join("named.docx")), 0o644);
+    }
+
+    #[test]
+    fn recovery_content_hash_matches_sha256_vector() {
+        // The recorded fingerprint is
+        // only as good as the hash: pin
+        // the published SHA-256 vector
+        // for "abc" and the empty input.
+        assert_eq!(
+            recovery_content_hash(b"abc"),
+            [
+                0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae,
+                0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61,
+                0xf2, 0x00, 0x15, 0xad,
+            ]
+        );
+        assert_eq!(
+            recovery_content_hash(b""),
+            [
+                0xe3, 0xb0, 0xc4, 0x42, 0x98, 0xfc, 0x1c, 0x14, 0x9a, 0xfb, 0xf4, 0xc8, 0x99, 0x6f,
+                0xb9, 0x24, 0x27, 0xae, 0x41, 0xe4, 0x64, 0x9b, 0x93, 0x4c, 0xa4, 0x95, 0x99, 0x1b,
+                0x78, 0x52, 0xb8, 0x55,
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn autosave_private_write_binds_eligibility_snapshot() {
+        // Batch 330 round 2 (Dot PR #348
+        // P2): eligibility authorized a
+        // specific standing state, but
+        // the writer used to snapshot
+        // the destination itself, so a
+        // replacement landing between
+        // the two became the baseline
+        // and was overwritten without
+        // backup. The seam lands the
+        // replacement at exactly that
+        // point: standing copy replaced,
+        // and absent target created.
+        // Both refuse, replacements
+        // stand byte-exact, no tmp left.
+        let dir = super::test_support::temp_dir("recovery-bound-write");
+        let mut v = DocumentView::sample();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("BoundWrite ").unwrap();
+        let target = dir.join("doc.wc-recovery.docx");
+        v.autosave_recovery_to(&target).unwrap();
+        // Widen so the same-revision
+        // privacy rewrite is authorized,
+        // then replace the copy after
+        // eligibility and hash
+        // verification.
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let hook_target = target.clone();
+        let replace = move || {
+            std::fs::remove_file(&hook_target).unwrap();
+            std::fs::write(&hook_target, b"replacement").unwrap();
+        };
+        let err = v
+            .autosave_recovery_to_hooked(&target, Some(&replace), None)
+            .unwrap_err();
+        assert!(err.contains("changed while saving"), "refusal named: {err}");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"replacement",
+            "replacement stands byte-exact"
+        );
+        // Expected absence: a copy
+        // created after eligibility is
+        // not overwritten either.
+        let absent = dir.join("absent.wc-recovery.docx");
+        let hook_absent = absent.clone();
+        let create = move || {
+            std::fs::write(&hook_absent, b"appeared").unwrap();
+        };
+        let err = v
+            .autosave_recovery_to_hooked(&absent, Some(&create), None)
+            .unwrap_err();
+        assert!(err.contains("changed while saving"), "refusal named: {err}");
+        assert_eq!(
+            std::fs::read(&absent).unwrap(),
+            b"appeared",
+            "appeared copy stands byte-exact"
+        );
+        let mut entries: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        entries.sort();
+        assert_eq!(
+            entries,
+            vec![
+                "absent.wc-recovery.docx".to_string(),
+                "doc.wc-recovery.docx".to_string(),
+            ],
+            "no tmp left behind"
         );
     }
 
