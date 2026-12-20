@@ -13649,13 +13649,6 @@ impl DocumentView {
         path: &Path,
         sheet: Option<&str>,
     ) -> Result<MailMergeRecipients, String> {
-        let Some(path_str) = path.to_str() else {
-            return Err(format!(
-                "recipients file {} has a non-UTF-8 path and cannot be loaded — \
-                 rename it and try again",
-                path.display()
-            ));
-        };
         let extension = path
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase())
@@ -13669,6 +13662,44 @@ impl DocumentView {
                 path.display()
             ));
         }
+        // Batch 286: same non-regular guard
+        // as `open_path` (batch 282) and
+        // `compare_with_path` (batch 284) —
+        // the engine recipients reader opens
+        // the pathname itself, so a FIFO
+        // standing at a `.csv` pathname would
+        // block that open and hang the UI
+        // thread until a writer appears.
+        // Refuse here, after extension
+        // dispatch so an unsupported name
+        // keeps its extension refusal, and
+        // before the UTF-8 check so a
+        // non-regular object under a
+        // non-UTF-8 parent still gets the
+        // path-qualified refusal; the
+        // metadata check follows a symlink
+        // to a regular file, which still
+        // loads exactly as before, and a
+        // missing or dangling path falls
+        // through so the engine's own
+        // error stands. The check-then-open
+        // swap window is inherent to the
+        // engine's pathname API.
+        if let Ok(meta) = std::fs::metadata(path)
+            && !meta.is_file()
+        {
+            return Err(format!(
+                "{} is not a regular file — recipients cannot be loaded from it",
+                path.display()
+            ));
+        }
+        let Some(path_str) = path.to_str() else {
+            return Err(format!(
+                "recipients file {} has a non-UTF-8 path and cannot be loaded — \
+                 rename it and try again",
+                path.display()
+            ));
+        };
         let mut params = serde_json::json!({ "path": path_str });
         if let Some(sheet) = sheet {
             params["sheet"] = serde_json::json!(sheet);
@@ -31766,6 +31797,152 @@ mod tests {
             "comparing through the link leaves the referent byte-exact"
         );
         fifo_child_done("doc_view::tests::compare_path_fifo_refuses_at_once_and_stands");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recipients_path_fifo_refuses_at_once_and_stands() {
+        // Batch 286: `load_mail_merge_recipients`
+        // handed the pathname to the engine
+        // recipients reader with no
+        // non-regular guard, so a FIFO at a
+        // `.csv` pathname blocked that open
+        // and hung the UI thread — the batch
+        // 282 `open_path` hang on the
+        // mail-merge side.
+        if !fifo_deadline_child("doc_view::tests::recipients_path_fifo_refuses_at_once_and_stands")
+        {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("recipients-fifo");
+        let mut v = DocumentView::sample();
+        v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+        assert_eq!(v.mail_merge_state().records, 2);
+        let revision = v.content_revision();
+        let fifo = dir.join("planted.csv");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = v.load_mail_merge_recipients(&fifo, None).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — recipients cannot be loaded from it",
+                fifo.display()
+            ),
+            "FIFO recipients refuse by name"
+        );
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
+        // A symlink to a device, and a
+        // directory wearing a recipients
+        // name, are not recipient lists
+        // either.
+        let device = dir.join("device.txt");
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        let err = v.load_mail_merge_recipients(&device, None).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — recipients cannot be loaded from it",
+                device.display()
+            )
+        );
+        let folder = dir.join("folder.xlsx");
+        std::fs::create_dir(&folder).unwrap();
+        let err = v.load_mail_merge_recipients(&folder, None).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — recipients cannot be loaded from it",
+                folder.display()
+            )
+        );
+        // Extension dispatch still wins
+        // over the non-regular check.
+        let docx_folder = dir.join("folder.docx");
+        std::fs::create_dir(&docx_folder).unwrap();
+        let err = v
+            .load_mail_merge_recipients(&docx_folder, None)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{}: recipients come from a .csv, .tsv, .txt, .xlsx, .xlsm, .xls, or .ods file",
+                docx_folder.display()
+            )
+        );
+        // The non-regular guard runs
+        // before the UTF-8 check, so under
+        // a non-UTF-8 parent a non-regular
+        // recipients path still gets the
+        // path-qualified refusal, while a
+        // regular file keeps the UTF-8
+        // diagnostic.
+        let bad_parent = dir.join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+        std::fs::create_dir(&bad_parent).unwrap();
+        let bad_folder = bad_parent.join("folder.csv");
+        std::fs::create_dir(&bad_folder).unwrap();
+        let err = v.load_mail_merge_recipients(&bad_folder, None).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — recipients cannot be loaded from it",
+                bad_folder.display()
+            ),
+            "non-regular wins over non-UTF-8"
+        );
+        let bad_plain = bad_parent.join("plain.csv");
+        std::fs::write(&bad_plain, "Name\nAda\n").unwrap();
+        let err = v.load_mail_merge_recipients(&bad_plain, None).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "recipients file {} has a non-UTF-8 path and cannot be loaded — \
+                 rename it and try again",
+                bad_plain.display()
+            ),
+            "regular file keeps the UTF-8 diagnostic"
+        );
+        assert_eq!(std::fs::read(&bad_plain).unwrap(), b"Name\nAda\n");
+        // Every refusal above kept the
+        // loaded list and mutated nothing.
+        assert_eq!(v.mail_merge_state().records, 2);
+        assert_eq!(v.content_revision(), revision);
+        // A missing path keeps an error —
+        // never the non-regular refusal
+        // synthesized for a file that
+        // does not stand.
+        let missing = dir.join("missing.csv");
+        let err = v.load_mail_merge_recipients(&missing, None).unwrap_err();
+        assert!(!err.contains("not a regular file"), "{err}");
+        assert_eq!(v.mail_merge_state().records, 2);
+        assert_eq!(v.content_revision(), revision);
+        // The ordinary path still loads:
+        // a symlink to a regular recipients
+        // file through the link, referent
+        // byte-exact.
+        let plain = dir.join("plain.csv");
+        std::fs::write(&plain, "Name\nAda\n").unwrap();
+        let linked = dir.join("linked.csv");
+        std::os::unix::fs::symlink(&plain, &linked).unwrap();
+        let loaded = v.load_mail_merge_recipients(&linked, None).unwrap();
+        assert!(
+            matches!(loaded, MailMergeRecipients::Loaded { records: 1, .. }),
+            "{loaded:?}"
+        );
+        assert_eq!(
+            std::fs::read(&plain).unwrap(),
+            b"Name\nAda\n",
+            "loading through the link leaves the referent byte-exact"
+        );
+        fifo_child_done("doc_view::tests::recipients_path_fifo_refuses_at_once_and_stands");
     }
 
     #[test]
