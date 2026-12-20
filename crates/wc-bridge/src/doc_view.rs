@@ -30557,6 +30557,54 @@ pub fn atomic_write_format(
             }
         }
     }
+    // Batch 292: an existing non-regular
+    // target refuses by name before
+    // anything is written, whether or not
+    // this write takes a backup. Batch
+    // 272 guarded only the backup source,
+    // so a no-backup write — every save
+    // after the first, every export or
+    // print after the first, every
+    // autosave — renamed the tmp over a
+    // FIFO, device, or directory standing
+    // at the target and reported success,
+    // destroying the object that stood
+    // there. The metadata check follows a
+    // symlink: a link to a regular file
+    // still saves exactly as before (the
+    // rename replaces the link itself,
+    // batch 273), a link to a non-regular
+    // object refuses with the link
+    // standing, and a missing or dangling
+    // target falls through so the first
+    // write still creates it. Any other
+    // metadata failure — a link cycle, an
+    // inaccessible referent — is not
+    // missing: the rename operates on the
+    // directory entry and would replace
+    // a link that could not be inspected,
+    // so it fails closed before the tmp
+    // is created (Dot PR #310 P2). The
+    // check-then-rename swap window is
+    // inherent to pathname writes; the
+    // backup source keeps its own
+    // opened-object check (batch 272).
+    match std::fs::metadata(target) {
+        Ok(meta) if !meta.is_file() => {
+            return Err(format!(
+                "{} is not a regular file — it cannot be overwritten",
+                target.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!(
+                "{} cannot be inspected: {e} — it was not overwritten",
+                target.display()
+            ));
+        }
+    }
     let dir = target
         .parent()
         .filter(|d| !d.as_os_str().is_empty())
@@ -32279,9 +32327,26 @@ mod tests {
         let c_path = std::ffi::CString::new(target.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
         let err = atomic_write_docx(&target, b"PK\x03\x04new", true).unwrap_err();
-        assert!(
-            err.contains("not a regular file"),
-            "FIFO backup source refuses by name: {err}"
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                target.display()
+            ),
+            "FIFO target refuses by name"
+        );
+        // Batch 292: the same refusal with
+        // no backup — a later save, export,
+        // print, or autosave must not rename
+        // over the FIFO and report success.
+        let err = atomic_write_docx(&target, b"PK\x03\x04new", false).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                target.display()
+            ),
+            "FIFO target refuses by name without a backup too"
         );
         assert!(
             std::fs::symlink_metadata(&target)
@@ -32300,7 +32365,43 @@ mod tests {
         let device = dir.join("device.docx");
         std::os::unix::fs::symlink("/dev/null", &device).unwrap();
         let err = atomic_write_docx(&device, b"PK\x03\x04new", true).unwrap_err();
-        assert!(err.contains("not a regular file"), "{err}");
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                device.display()
+            )
+        );
+        // Batch 292: no-backup writes refuse
+        // the device link too, and a folder
+        // standing at the target refuses
+        // instead of failing at the rename
+        // after a tmp was written.
+        let err = atomic_write_docx(&device, b"PK\x03\x04new", false).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                device.display()
+            )
+        );
+        let folder = dir.join("folder.docx");
+        std::fs::create_dir(&folder).unwrap();
+        let err = atomic_write_docx(&folder, b"PK\x03\x04new", false).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                folder.display()
+            )
+        );
+        assert!(
+            std::fs::symlink_metadata(&folder)
+                .unwrap()
+                .file_type()
+                .is_dir(),
+            "the folder target stands untouched"
+        );
         assert!(
             std::fs::symlink_metadata(&device)
                 .unwrap()
@@ -32318,6 +32419,42 @@ mod tests {
             std::fs::read(dir.join("plain.docx.bak")).unwrap(),
             b"PK\x03\x04old"
         );
+        // Batch 292: an ordinary no-backup
+        // overwrite and a first write to a
+        // missing target still land.
+        atomic_write_docx(&plain, b"PK\x03\x04newer", false).unwrap();
+        assert_eq!(std::fs::read(&plain).unwrap(), b"PK\x03\x04newer");
+        let fresh = dir.join("fresh.docx");
+        atomic_write_docx(&fresh, b"PK\x03\x04new", false).unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"PK\x03\x04new");
+        // Dot PR #310 P2: a target that
+        // cannot be inspected is not
+        // missing. A link cycle refuses
+        // fail-closed, with and without a
+        // backup, and the link stands; only
+        // NotFound (missing or dangling)
+        // falls through to creation.
+        let cycle = dir.join("cycle.docx");
+        std::os::unix::fs::symlink(&cycle, &cycle).unwrap();
+        for backup in [true, false] {
+            let err = atomic_write_docx(&cycle, b"PK\x03\x04new", backup).unwrap_err();
+            assert!(
+                err.starts_with(&format!("{} cannot be inspected: ", cycle.display()))
+                    && err.ends_with(" — it was not overwritten"),
+                "link cycle refuses fail-closed (backup={backup}): {err}"
+            );
+            assert!(
+                std::fs::symlink_metadata(&cycle)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink(),
+                "the cycle link stands untouched"
+            );
+        }
+        let dangling = dir.join("dangling.docx");
+        std::os::unix::fs::symlink(dir.join("gone.docx"), &dangling).unwrap();
+        atomic_write_docx(&dangling, b"PK\x03\x04new", false).unwrap();
+        assert_eq!(std::fs::read(&dangling).unwrap(), b"PK\x03\x04new");
         // Dot PR #290 P3: a symlink to a
         // regular file is a supported
         // backup source. The `.bak` holds
@@ -32389,6 +32526,77 @@ mod tests {
         fifo_child_done(
             "doc_view::tests::atomic_write_backup_fifo_target_refuses_at_once_and_stands",
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refused_followup_save_keeps_dirty_path_and_first_backup() {
+        // Dot PR #310 P3: the writer-level
+        // refusal is not enough — the caller
+        // must keep its state. A follow-up
+        // save (no backup left to take) onto
+        // a FIFO swapped in at the document's
+        // own path refuses exact, and dirty,
+        // path, and the first backup all
+        // stand exactly as they stood.
+        if !fifo_deadline_child(
+            "doc_view::tests::refused_followup_save_keeps_dirty_path_and_first_backup",
+        ) {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("save-fifo-caller");
+        let target = dir.join("caller.docx");
+        let mut v = DocumentView::from_session(
+            Session::new(wordcraft_engine::doc::Document::from_text("Caller base.")),
+            "caller".into(),
+        );
+        v.save_to(&target).unwrap();
+        let first_bytes = std::fs::read(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("edit ").unwrap();
+        v.save_to(&target).unwrap();
+        assert!(!v.dirty(), "second save lands clean");
+        assert_eq!(
+            std::fs::read(dir.join("caller.docx.bak")).unwrap(),
+            first_bytes,
+            "first backup holds the first save"
+        );
+        // Swap a FIFO in at the document's
+        // own path, edit, and save again:
+        // backed_up already holds the
+        // target, so this is the no-backup
+        // write batch 292 guards.
+        std::fs::remove_file(&target).unwrap();
+        let c_path = std::ffi::CString::new(target.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("more ").unwrap();
+        assert!(v.dirty(), "edit dirties before the refused save");
+        let err = v.save_to(&target).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                target.display()
+            )
+        );
+        assert!(v.dirty(), "refused save keeps the dirty flag");
+        assert_eq!(v.path(), Some(target.as_path()), "path stands");
+        assert_eq!(
+            std::fs::read(dir.join("caller.docx.bak")).unwrap(),
+            first_bytes,
+            "first backup stands byte-exact"
+        );
+        assert!(
+            std::fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
+        fifo_child_done("doc_view::tests::refused_followup_save_keeps_dirty_path_and_first_backup");
     }
 
     #[test]
