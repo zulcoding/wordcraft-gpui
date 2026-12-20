@@ -92,6 +92,22 @@
 //! on its predictable pathname and its callers deleted
 //! the parent by pathname after every assertion. The
 //! helper now returns the guard beside the file path.
+//!
+//! Batch 253: the options tests move to this guard too:
+//! the save-folder helper (which pre-cleaned its
+//! predictable pathname), the thirteen dictionary dirs
+//! (pre-cleaned, then deleted by pathname after every
+//! assertion), the relative-folder fixture under the
+//! working directory, and the eligibility probe path.
+//! Three options behaviours shape the guard: a fixture
+//! may need to stand under a chosen base directory
+//! (`temp_dir_in`, for the relative path), a test may
+//! need its folder genuinely gone mid-test (consuming
+//! `remove`, never a pathname delete under a live
+//! guard), and dictionary tests chmod their directory
+//! read-only mid-test, so drop restores owner write on
+//! the owned directory before removing it — otherwise
+//! cleanup on unwind would silently fail.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -144,6 +160,44 @@ impl AsRef<Path> for TestTempDir {
     }
 }
 
+impl TestTempDir {
+    /// Remove the owned directory now, consuming the
+    /// guard. For tests whose fixture state is "the
+    /// folder is gone" — deleting by pathname under a
+    /// live guard is the batch 245 pattern, even though
+    /// the identity check would spare a replacement.
+    pub(super) fn remove(self) -> std::io::Result<()> {
+        let mut guard = std::mem::ManuallyDrop::new(self);
+        if guard
+            .identity
+            .is_some_and(|identity| identity_of(&guard.path) != Some(identity))
+        {
+            drop(guard.handle.take());
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "owned temp directory no longer stands at its pathname",
+            ));
+        }
+        drop(guard.handle.take());
+        restore_owner_write(&guard.path);
+        std::fs::remove_dir_all(&guard.path)
+    }
+}
+
+/// A test may chmod its owned directory read-only
+/// mid-test (the dictionary write-failure legs do);
+/// without owner write, removing its contents fails
+/// and cleanup would silently leak the directory.
+fn restore_owner_write(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
 impl Drop for TestTempDir {
     fn drop(&mut self) {
         // A known identity that no longer matches — the
@@ -157,6 +211,7 @@ impl Drop for TestTempDir {
         {
             return;
         }
+        restore_owner_write(&self.path);
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -250,10 +305,19 @@ fn create_temp_dir(base: &Path, prefix: &str, first: u64) -> std::io::Result<Tes
 /// Panics like the helpers it replaces when the system temp
 /// directory itself refuses.
 pub(super) fn temp_dir(prefix: &str) -> TestTempDir {
+    temp_dir_in(&std::env::temp_dir(), prefix)
+}
+
+/// The same guard under a chosen base directory, for
+/// fixtures that must stand somewhere specific — the
+/// options relative-folder test needs its directory
+/// under the working directory so the relative spelling
+/// really resolves.
+pub(super) fn temp_dir_in(base: &Path, prefix: &str) -> TestTempDir {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let first = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    create_temp_dir(&std::env::temp_dir(), prefix, first)
-        .unwrap_or_else(|error| panic!("create temp dir {prefix:?}: {error}"))
+    create_temp_dir(base, prefix, first)
+        .unwrap_or_else(|error| panic!("create temp dir {prefix:?} in {base:?}: {error}"))
 }
 
 #[cfg(test)]
@@ -375,5 +439,32 @@ mod tests {
         assert!(guard.identity.is_some(), "identity recorded on Unix");
         drop(guard);
         assert!(!path.exists(), "armed guard removes its directory");
+    }
+
+    /// Batch 253: dictionary tests chmod their owned
+    /// directory read-only mid-test. Drop (and the
+    /// consuming `remove`) must still clean it up —
+    /// without restoring owner write, removing the
+    /// contents fails and the directory leaks.
+    #[cfg(unix)]
+    #[test]
+    fn temp_dir_drop_and_remove_clean_up_readonly_owned_directory() {
+        use std::os::unix::fs::PermissionsExt as _;
+        for consume in [false, true] {
+            let guard = temp_dir("batch253-readonly");
+            std::fs::write(guard.join("owned"), b"owned").expect("write owned fixture");
+            let path = guard.as_ref().to_path_buf();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o555))
+                .expect("chmod owned dir read-only");
+            if consume {
+                guard.remove().expect("remove readonly owned dir");
+            } else {
+                drop(guard);
+            }
+            assert!(
+                !path.exists(),
+                "readonly owned dir cleaned up (consume={consume})"
+            );
+        }
     }
 }
