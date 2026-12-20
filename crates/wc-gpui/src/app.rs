@@ -33787,10 +33787,20 @@ mod tests {
         assert_eq!(target, slot);
         doc1.borrow_mut().autosave_recovery_to(&target).unwrap();
         state1.note_autosave_written(&target);
+        // Batch 297 (Dot PR #314 P3): capture the written
+        // slot bytes before promotion; main must hold
+        // exactly these, not merely "not the old candidate".
+        let slot_bytes = std::fs::read(&slot).unwrap();
+        assert_ne!(slot_bytes, b"main candidate");
 
         // Discard last offer: promotion slot -> main.
         state1.discard(&mut doc1.borrow_mut(), &recovery).unwrap();
         assert!(recovery.exists(), "promoted main copy exists");
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            slot_bytes,
+            "promoted main is byte-identical to written slot"
+        );
         assert!(!slot.exists(), "slot moved to main");
         assert!(!doc1.borrow().is_own_recovery(&slot));
         assert!(doc1.borrow().is_own_recovery(&recovery));
@@ -33808,7 +33818,7 @@ mod tests {
             use std::os::unix::fs::MetadataExt as _;
             let before = std::fs::metadata(&recovery).unwrap();
             let bytes_before = std::fs::read(&recovery).unwrap();
-            assert_ne!(bytes_before, b"main candidate");
+            assert_eq!(bytes_before, slot_bytes);
             doc1.borrow_mut().autosave_recovery_to(&recovery).unwrap();
             let after = std::fs::metadata(&recovery).unwrap();
             assert_eq!(
