@@ -21,8 +21,7 @@ fn approx(a: f32, b: f32) -> bool {
 
 #[test]
 fn margins_preset_exact_orientation_undo_and_round_trip() {
-    let dir = std::env::temp_dir().join(format!("wc-page20-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("page20");
 
     let mut v = view("Page setup body.");
     let state = v.page_setup_state();
@@ -110,8 +109,6 @@ fn margins_preset_exact_orientation_undo_and_round_trip() {
     assert!(state.landscape, "orientation round-trips: {state:?}");
     assert!(approx(state.margin_top_pt, 72.0), "{state:?}");
     assert!(approx(state.margin_left_pt, 54.0), "{state:?}");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
