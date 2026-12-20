@@ -1136,3 +1136,60 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
         "doc_view::mail_merge_tests::finish_target_fifo_refuses_at_once_and_stands",
     );
 }
+
+/// Batch 333: finishing onto a standing
+/// private target must keep its mode.
+/// The pinned engine writes through
+/// `io::save_path` / `safe_save`, which
+/// preserves an existing regular
+/// target's permissions, keeps staging
+/// private, and applies the default
+/// mode only to a new target — and on
+/// macOS deliberately falls back to
+/// creating just the chosen new file
+/// when a sibling temp is refused
+/// (Dot PR #351 P2: a bridge wrapper
+/// requiring a sibling tmp first broke
+/// that fallback for no defect). This
+/// pins the contract at the bridge API
+/// so an engine bump that widened a
+/// private merged document fails here,
+/// while the engine path — fallback
+/// included — stands untouched.
+#[cfg(unix)]
+#[test]
+fn finish_preserves_standing_target_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("finish-mode");
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+
+    for (name, mode) in [("private.docx", 0o600), ("group.docx", 0o640)] {
+        let target = dir.join(name);
+        std::fs::write(&target, b"sentinel").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "fixture mode stands before finish"
+        );
+        assert_eq!(v.finish_mail_merge(&target, false).unwrap(), 2);
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "standing mode preserved across finish"
+        );
+        let text = body_text(&DocumentView::open_path(&target).unwrap());
+        assert!(text.contains("Dear Ada"), "merged content: {text:?}");
+        assert!(text.contains("Dear Grace"), "merged content: {text:?}");
+    }
+
+    // A fresh target is still created.
+    let fresh = dir.join("fresh.docx");
+    assert_eq!(v.finish_mail_merge(&fresh, false).unwrap(), 2);
+    assert!(fresh.is_file(), "missing target created");
+}
