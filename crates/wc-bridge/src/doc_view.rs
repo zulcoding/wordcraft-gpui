@@ -31464,7 +31464,35 @@ pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u6
 /// unavailable. The create mode only
 /// applies to a marker that does not
 /// stand yet; a standing marker
-/// keeps its mode exactly. Callers keep
+/// keeps its mode exactly — except
+/// (batch 348) group/world bits,
+/// which no standing marker keeps
+/// through an acting open: a marker
+/// created before batch 332 under a
+/// permissive umask, or widened
+/// externally since, stood
+/// accessible to others forever,
+/// and read access alone is all
+/// the lock DoS above needs —
+/// `flock` exclusivity does not
+/// require write access (Dot #367
+/// R1), so even the 0640 read
+/// sharing batch 332 preserved
+/// lets a group member hold the
+/// lock. The acting open strips
+/// every group/world bit through
+/// the opened handle (no pathname
+/// race; the marker is empty and
+/// app-owned, so no sharing is
+/// lost), best
+/// effort — a marker owned by
+/// someone else cannot be chmodded
+/// and keeps its mode, lock
+/// semantics unchanged. The
+/// discovery probe
+/// ([`open_existing_lock_file`])
+/// never tightens: it stays
+/// read-only (batch 338). Callers keep
 /// their existing error semantics
 /// (unavailable / refuse / keep), which
 /// already cover an unopenable marker.
@@ -31504,11 +31532,34 @@ fn open_lock_file_inner(path: &Path, create: bool) -> std::io::Result<std::fs::F
         options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW);
     }
     let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "lock marker is not a regular file",
         ));
+    }
+    // Batch 348: an acting open strips
+    // every group/world bit a standing
+    // marker carries (legacy permissive
+    // umask or external widening) —
+    // read access alone lets anyone
+    // hold the advisory lock, flock
+    // needs no write access (Dot #367
+    // R1). Through the handle, so the
+    // object opened is the object
+    // tightened. Best effort: a
+    // foreign-owned marker refuses the
+    // chmod and keeps its mode. The
+    // read-only discovery probe
+    // (create=false) never tightens.
+    #[cfg(unix)]
+    if create {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = metadata.permissions().mode() & 0o7777;
+        if mode & 0o077 != 0 {
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(mode & !0o077));
+        }
     }
     Ok(file)
 }
@@ -33235,9 +33286,54 @@ mod tests {
         assert_eq!(std::fs::read(&marker).unwrap(), b"sentinel");
         assert_eq!(
             std::fs::metadata(&marker).unwrap().permissions().mode() & 0o7777,
-            0o640,
-            "a standing marker keeps its mode exactly, never chmodded"
+            0o600,
+            "batch 348: even 0640 read sharing is stripped — flock \
+             needs no write access, so read access alone holds the lock"
         );
+        // Batch 348: a standing marker
+        // accessible to group/world — a
+        // legacy marker created under a
+        // permissive umask before batch
+        // 332, or widened externally —
+        // loses every group/world bit
+        // on the acting open, bytes
+        // standing, so no other user
+        // can open it and hold the
+        // advisory lock (flock needs no
+        // write access). The read-only
+        // discovery probe tightens
+        // nothing (batch 338).
+        for (name, standing, tightened) in [
+            ("wide.lock", 0o666, 0o600),
+            ("group.lock", 0o660, 0o600),
+            ("writeonly.lock", 0o622, 0o600),
+            ("readonly.lock", 0o644, 0o600),
+        ] {
+            let widened = dir.join(name);
+            std::fs::write(&widened, b"sentinel").unwrap();
+            std::fs::set_permissions(&widened, std::fs::Permissions::from_mode(standing)).unwrap();
+            assert_eq!(
+                std::fs::metadata(&widened).unwrap().permissions().mode() & 0o7777,
+                standing,
+                "fixture mode stands before the probe"
+            );
+            let probe = open_existing_lock_file(&widened).unwrap();
+            drop(probe);
+            assert_eq!(
+                std::fs::metadata(&widened).unwrap().permissions().mode() & 0o7777,
+                standing,
+                "discovery probe stays read-only, tightens nothing"
+            );
+            let lock = open_lock_file(&widened).unwrap();
+            lock.try_lock().unwrap();
+            drop(lock);
+            assert_eq!(
+                std::fs::metadata(&widened).unwrap().permissions().mode() & 0o7777,
+                tightened,
+                "acting open strips every group/world bit"
+            );
+            assert_eq!(std::fs::read(&widened).unwrap(), b"sentinel");
+        }
         fifo_child_done("doc_view::tests::lock_marker_fifo_refuses_at_once_and_stands");
     }
 
