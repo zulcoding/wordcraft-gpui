@@ -357,6 +357,77 @@ pub(super) fn temp_dir_in(base: &Path, prefix: &str) -> TestTempDir {
         .unwrap_or_else(|error| panic!("create temp dir {prefix:?} in {base:?}: {error}"))
 }
 
+/// Batch 347: the bridge sibling of the batch346 GPUI
+/// probe. Dictionary legs chmod their folder/file
+/// read-only (or the file unreadable) and assert the
+/// act cannot land — true only for an unprivileged
+/// process. Root with CAP_DAC_OVERRIDE writes and
+/// reads anyway, so the leg asserted a failure that
+/// never happened although the app behaved correctly.
+/// Probe instead of assuming: apply the restrictive
+/// modes, then try the operation the leg needs
+/// refused. Refusal means the modes really block and
+/// the leg runs with every assertion intact; success
+/// means this process bypasses the modes, so restore
+/// writable modes and report false so the caller
+/// skips only that leg.
+#[cfg(unix)]
+pub(super) fn make_dir_and_file_read_only(dir: &Path, file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let probe = dir.join(".wc-readonly-probe");
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Err(_) => true,
+        Ok(handle) => {
+            drop(handle);
+            std::fs::remove_file(&probe).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            false
+        }
+    }
+}
+
+/// Batch 347: single-file variant for the unwritable
+/// lock-sidecar leg — chmod 0444, then probe a write
+/// open (no truncate, so a bypassing probe changes
+/// no bytes). Same contract as above.
+#[cfg(unix)]
+pub(super) fn make_file_read_only(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    match std::fs::OpenOptions::new().write(true).open(file) {
+        Err(_) => true,
+        Ok(handle) => {
+            drop(handle);
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            false
+        }
+    }
+}
+
+/// Batch 347: unreadable-file variant for the
+/// unknown-disk-state legs — chmod 0000, then probe
+/// a read open. Same contract as above.
+#[cfg(unix)]
+pub(super) fn make_file_unreadable(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    match std::fs::File::open(file) {
+        Err(_) => true,
+        Ok(handle) => {
+            drop(handle);
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o644)).unwrap();
+            false
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
