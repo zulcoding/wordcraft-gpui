@@ -17213,11 +17213,14 @@ impl DocumentView {
         // blocking open of a FIFO hangs
         // the UI thread until a writer
         // appears, the same hang batch 265
-        // closed for lock markers. A
-        // symlink to a regular file still
-        // wires (metadata follows it);
-        // anything else stands untouched
-        // and nothing is claimed wired.
+        // closed for lock markers. The
+        // metadata check follows a symlink
+        // to a regular file through to the
+        // engine, which refuses a symlinked
+        // dictionary pathname itself
+        // (batch 269); anything else stands
+        // untouched and nothing is claimed
+        // wired.
         match std::fs::metadata(path) {
             Ok(meta) if meta.is_file() => {}
             Ok(_) => {
@@ -31275,6 +31278,92 @@ mod tests {
         v.wire_custom_dictionary(&dict).unwrap();
         assert_eq!(v.custom_dictionary_path(), Some(dict.as_path()));
         assert_eq!(std::fs::read(&dict).unwrap(), b"");
+        // Batch 269 (Dot #286 P3): a
+        // symlink to a regular file. The
+        // bridge read guard follows it —
+        // disk state and contains read the
+        // target's words, so a guard that
+        // refused every symlink fails
+        // here — but wiring itself is the
+        // engine's call, and the engine
+        // refuses a symlinked dictionary
+        // pathname outright. That refusal
+        // stands honest: nothing new is
+        // claimed wired (the plain file
+        // above stays wired) and the
+        // target is byte-exact.
+        let target = dir.join("linked-target.txt");
+        let linked_word = "zxqsymlinkdictzz";
+        std::fs::write(&target, format!("{linked_word}\n")).unwrap();
+        let linked = dir.join("linked-dictionary.txt");
+        std::os::unix::fs::symlink(&target, &linked).unwrap();
+        assert_eq!(
+            DocumentView::dictionary_disk_state(&linked),
+            Some([linked_word.to_string()].into_iter().collect()),
+            "the read guard follows a symlink to a regular file"
+        );
+        assert!(DocumentView::dictionary_file_contains(&linked, linked_word));
+        let err = v.wire_custom_dictionary(&linked).unwrap_err();
+        assert!(
+            err.contains("symbolic link"),
+            "the engine refuses a symlinked dictionary by name: {err}"
+        );
+        assert_eq!(
+            v.custom_dictionary_path(),
+            Some(dict.as_path()),
+            "the refused symlink claims nothing wired"
+        );
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            format!("{linked_word}\n").into_bytes(),
+            "the refused wiring leaves the target byte-exact"
+        );
+        // Batch 269 (Dot #286 P3): the
+        // persistence caller itself, over
+        // an indeterminate disk state.
+        // A word first saves to the wired
+        // plain file; the pathname is
+        // then swapped for a FIFO, and a
+        // removal and an add must each
+        // report NotSaved — never
+        // SavedToFile claimed from a read
+        // that could not establish the
+        // file's words — with the FIFO
+        // standing untouched. The child
+        // deadline above turns a hang
+        // regression into a fast failure.
+        let saved_word = "zxqfifosavedzz";
+        let report = v.add_custom_dictionary_word(saved_word).unwrap();
+        assert_eq!(
+            report.persistence,
+            DictionaryPersistence::SavedToFile,
+            "{report:?}"
+        );
+        assert!(report.changed, "{report:?}");
+        std::fs::remove_file(&dict).unwrap();
+        let c_dict = std::ffi::CString::new(dict.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_dict.as_ptr(), 0o600) }, 0);
+        let report = v.remove_custom_dictionary_word(saved_word).unwrap();
+        assert!(report.changed, "{report:?}");
+        assert_eq!(
+            report.persistence,
+            DictionaryPersistence::NotSaved,
+            "a removal over a FIFO dictionary is not persistence: {report:?}"
+        );
+        let report = v.add_custom_dictionary_word("zxqfifoaddzz").unwrap();
+        assert!(report.changed, "{report:?}");
+        assert_eq!(
+            report.persistence,
+            DictionaryPersistence::NotSaved,
+            "an add over a FIFO dictionary is not persistence: {report:?}"
+        );
+        assert!(
+            std::fs::symlink_metadata(&dict)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the swapped-in FIFO stands untouched"
+        );
         fifo_child_done("doc_view::tests::dictionary_fifo_refuses_at_once_and_stands");
     }
 
