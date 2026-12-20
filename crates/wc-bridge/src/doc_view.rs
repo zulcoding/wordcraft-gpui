@@ -23761,6 +23761,21 @@ impl DocumentView {
         folder: &str,
         probe: impl FnOnce(&std::path::Path) -> bool,
     ) -> Option<std::path::PathBuf> {
+        Self::eligible_default_file_location_in(folder, Self::home_environment(), probe)
+    }
+
+    /// [`eligible_default_file_location`]
+    /// with the home environment given
+    /// (batch 322): a restored `~/…`
+    /// record under a relative home
+    /// (batch 321) is ineligible before
+    /// `probe` runs, exactly as the
+    /// other rejected path classes are.
+    fn eligible_default_file_location_in(
+        folder: &str,
+        homes: [(&str, Option<std::ffi::OsString>); 2],
+        probe: impl FnOnce(&std::path::Path) -> bool,
+    ) -> Option<std::path::PathBuf> {
         let network_spelling = |value: &str| {
             value.starts_with("//")
                 || value.starts_with("\\\\")
@@ -23775,7 +23790,7 @@ impl DocumentView {
         {
             return None;
         }
-        let candidate = Self::expanded_folder(folder).ok()?;
+        let candidate = Self::expanded_folder_from(folder, homes).ok()?;
         if candidate.chars().count() > 4096
             || candidate.chars().any(char::is_control)
             || network_spelling(&candidate)
@@ -23823,6 +23838,23 @@ impl DocumentView {
         &mut self,
         folder: Option<&str>,
     ) -> Result<Option<String>, String> {
+        self.set_default_file_location_in(folder, Self::home_environment())
+    }
+
+    /// [`set_default_file_location`]
+    /// with the home environment given
+    /// (batch 322): the expansion —
+    /// and a relative home's refusal
+    /// (batch 321) — stands before the
+    /// engine command is dispatched, so
+    /// a refused act leaves the standing
+    /// choice and the record beside it
+    /// exactly as they stood.
+    fn set_default_file_location_in(
+        &mut self,
+        folder: Option<&str>,
+        homes: [(&str, Option<std::ffi::OsString>); 2],
+    ) -> Result<Option<String>, String> {
         let chosen = match folder {
             None => None,
             Some(raw) => {
@@ -23853,7 +23885,7 @@ impl DocumentView {
                                 .into(),
                         );
                     }
-                    Some(Self::expanded_folder(raw)?)
+                    Some(Self::expanded_folder_from(raw, homes)?)
                 }
             }
         };
@@ -24395,31 +24427,36 @@ impl DocumentView {
         self.dictionary_word_act(typed, false)
     }
 
-    /// A folder path as the engine stores
-    /// it (batch 48): a leading `~/` (on
-    /// Windows also `~\`) expanded
-    /// against the home folder — the
-    /// engine's own rule, mirrored so the
-    /// act's expected standing is known
-    /// before the command runs. Anything
-    /// else stands as typed, as a path.
-    fn expanded_folder(raw: &str) -> Result<String, String> {
+    /// The home environment as the
+    /// engine reads it (batch 322):
+    /// `USERPROFILE` first on Windows,
+    /// `HOME` first elsewhere, each
+    /// named beside its live value so
+    /// the setter, the eligibility
+    /// check, and the expansion all
+    /// stand on the same pair.
+    fn home_environment() -> [(&'static str, Option<std::ffi::OsString>); 2] {
         let (first, second) = if cfg!(windows) {
             ("USERPROFILE", "HOME")
         } else {
             ("HOME", "USERPROFILE")
         };
-        Self::expanded_folder_from(
-            raw,
-            [
-                (first, std::env::var_os(first)),
-                (second, std::env::var_os(second)),
-            ],
-        )
+        [
+            (first, std::env::var_os(first)),
+            (second, std::env::var_os(second)),
+        ]
     }
 
-    /// [`expanded_folder`] with the home
-    /// environment given (batch 321). A
+    /// A folder path as the engine stores
+    /// it (batch 48), with the home
+    /// environment given (batch 321): a
+    /// leading `~/` (on Windows also
+    /// `~\`) expanded against the home
+    /// folder — the engine's own rule,
+    /// mirrored so the act's expected
+    /// standing is known before the
+    /// command runs. Anything else
+    /// stands as typed, as a path. A
     /// relative home names no home (batch
     /// 316): expanding `~/Drafts` against
     /// it would persist a working-
