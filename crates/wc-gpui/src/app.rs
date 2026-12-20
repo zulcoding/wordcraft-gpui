@@ -40,7 +40,8 @@ use wc_bridge::doc_view::{
     ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
     SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_lock_file, save_preferences,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_lock_file,
+    provision_untitled_recovery_dir, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -5379,6 +5380,20 @@ impl RecoveryState {
         });
         if !valid {
             self.release_session(Some(doc));
+            // Batch 318: an untitled
+            // document's recovery folder
+            // may not stand yet (private
+            // cache fallback on first
+            // run); provision it on this
+            // reservation path — never in
+            // discovery, which stays
+            // read-only. Failure leaves
+            // reservation to refuse as it
+            // always has: no slot, no
+            // autosave, nothing written.
+            if doc.path().is_none() {
+                let _ = provision_untitled_recovery_dir(&recovery);
+            }
             match reserve_fresh_session(&recovery) {
                 Some((path, lock)) => {
                     self.session = Some(path);
