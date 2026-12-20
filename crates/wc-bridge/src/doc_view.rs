@@ -30090,6 +30090,25 @@ fn write_backup_copy(
     bak: &Path,
     candidates: impl IntoIterator<Item = PathBuf>,
 ) -> Result<(), String> {
+    write_backup_copy_observed(target, bak, candidates, |_, _| {})
+}
+
+/// The production backup copy, with a
+/// `before_copy` observer invoked on the
+/// freshly created tmp file before the
+/// first byte lands. The observer exists
+/// so the private-at-creation guarantee
+/// is asserted on this exact path (Dot
+/// PR #279 P3): a test that only calls
+/// the tmp helper directly cannot catch
+/// this caller regressing to the
+/// default-mode wrapper.
+fn write_backup_copy_observed(
+    target: &Path,
+    bak: &Path,
+    candidates: impl IntoIterator<Item = PathBuf>,
+    before_copy: impl FnOnce(&Path, &std::fs::File),
+) -> Result<(), String> {
     let mut source = std::fs::File::open(target).map_err(|e| e.to_string())?;
     let permissions = source
         .metadata()
@@ -30104,6 +30123,7 @@ fn write_backup_copy(
     // The source permissions are restored
     // for the published `.bak` below.
     let (tmp, mut tmp_file) = create_exclusive_tmp_with_mode(candidates, Some(0o600))?;
+    before_copy(&tmp, &tmp_file);
     let copied = std::io::copy(&mut source, &mut tmp_file)
         .and_then(|_| tmp_file.set_permissions(permissions))
         .and_then(|()| tmp_file.sync_all())
@@ -31145,44 +31165,54 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn backup_tmp_is_created_private_before_any_bytes() {
-        // Dot PR #279 P2: the backup tmp
-        // must be private at creation, not
-        // only after the copy — a 0600
+        // Dot PR #279 P2 + P3: the backup
+        // tmp must be private at creation,
+        // not only after the copy — a 0600
         // document must never sit
         // world-readable under a permissive
         // umask while being copied. The
-        // mode is asserted on the freshly
-        // created file, before any write;
-        // dropping the create mode makes
-        // this 0644 under umask 022.
+        // mode is asserted inside the
+        // production backup path, on the
+        // freshly created tmp before the
+        // first byte lands, so this caller
+        // regressing to the default-mode
+        // wrapper fails here (0644 under
+        // umask 022) instead of passing a
+        // helper-only test. No global umask
+        // is touched.
         use std::os::unix::fs::PermissionsExt;
         let dir = super::test_support::temp_dir("atomic-bak-private");
         let taken = dir.join(".wc-tmp-taken");
         std::fs::write(&taken, b"sentinel").unwrap();
         let free = dir.join(".wc-tmp-free");
-        let (path, file) =
-            super::create_exclusive_tmp_with_mode([taken.clone(), free.clone()], Some(0o600))
-                .unwrap();
-        assert_eq!(path, free, "next candidate is used");
-        assert_eq!(
-            file.metadata().unwrap().permissions().mode() & 0o777,
-            0o600,
-            "tmp stands private before the first byte"
-        );
-        drop(file);
-        assert_eq!(std::fs::read(&taken).unwrap(), b"sentinel");
-        std::fs::remove_file(&free).unwrap();
-
-        // The published `.bak` still ends
-        // with the source mode restored,
-        // even when that is wider than the
-        // private tmp start.
+        // Source mode wider than the
+        // private tmp start, so the
+        // published `.bak` also proves the
+        // source permissions are restored.
         let target = dir.join("wide.docx");
         let old = b"PK\x03\x04old";
         std::fs::write(&target, old).unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
-        atomic_write_docx(&target, b"PK\x03\x04new", true).unwrap();
         let bak = dir.join("wide.docx.bak");
+        let free_in_hook = free.clone();
+        super::write_backup_copy_observed(
+            &target,
+            &bak,
+            [taken.clone(), free.clone()],
+            move |path, file| {
+                assert_eq!(path, free_in_hook, "next candidate is used");
+                let metadata = file.metadata().unwrap();
+                assert_eq!(
+                    metadata.permissions().mode() & 0o777,
+                    0o600,
+                    "tmp stands private before the first byte"
+                );
+                assert_eq!(metadata.len(), 0, "no byte has landed yet");
+            },
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(&taken).unwrap(), b"sentinel");
+        assert!(!free.exists(), "tmp was renamed over the .bak");
         assert_eq!(std::fs::read(&bak).unwrap(), old);
         assert_eq!(
             std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777,
