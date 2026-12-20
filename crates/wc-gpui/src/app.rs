@@ -40,7 +40,7 @@ use wc_bridge::doc_view::{
     ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
     SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, save_preferences,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_lock_file, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -4853,12 +4853,9 @@ fn recovery_candidates(doc_recovery: &Path) -> Vec<PathBuf> {
 /// immediately releases the lock when free; the marker file
 /// stays, as with reservation itself.
 fn session_slot_locked(session: &Path) -> bool {
-    let Ok(lock) = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(session_reserve_path(session))
-    else {
+    // Batch 265: open_lock_file never blocks
+    // on a FIFO planted at the marker path.
+    let Ok(lock) = open_lock_file(&session_reserve_path(session)) else {
         return false;
     };
     lock.try_lock().is_err()
@@ -4912,12 +4909,7 @@ fn reserve_fresh_session(doc_recovery: &Path) -> Option<(PathBuf, std::fs::File)
             if p.exists() {
                 return None;
             }
-            let lock = std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(false)
-                .open(session_reserve_path(&p))
-                .ok()?;
+            let lock = open_lock_file(&session_reserve_path(&p)).ok()?;
             lock.try_lock().ok()?;
             // Re-check under the lock: another instance may
             // have written the slot file since the exists()
@@ -4994,17 +4986,12 @@ fn file_identity(path: &Path) -> Option<FileIdentity> {
 /// another instance freezes the UI just the same. Contended
 /// means refuse with an error and let the user retry.
 fn lock_recovery_operation(path: &Path) -> Result<std::fs::File, String> {
-    let lock = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(session_reserve_path(path))
-        .map_err(|e| {
-            format!(
-                "cannot lock recovery copy {} for a safe operation: {e}",
-                path.display()
-            )
-        })?;
+    let lock = open_lock_file(&session_reserve_path(path)).map_err(|e| {
+        format!(
+            "cannot lock recovery copy {} for a safe operation: {e}",
+            path.display()
+        )
+    })?;
     lock.try_lock().map_err(|e| {
         format!(
             "cannot lock recovery copy {} for a safe operation: {e}",
@@ -34015,6 +34002,42 @@ mod tests {
         assert_eq!(std::fs::read(&recovery).unwrap(), b"candidate bytes");
         assert!(state.offer_paths().contains(&recovery));
         drop(state);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn fifo_reserve_marker_refuses_at_once() {
+        // Batch 265: a FIFO planted at the
+        // predictable .reserve pathname blocked
+        // the plain write open forever, despite
+        // every lock site promising never to
+        // block. The operation lock must refuse
+        // at once, the slot probe must answer,
+        // and the FIFO must stand untouched.
+        use std::os::unix::fs::FileTypeExt;
+        let dir = fixture_temp_dir("lock-fifo");
+        let recovery = dir.join("doc.wc-recovery.docx");
+        std::fs::write(&recovery, b"candidate bytes").unwrap();
+        let marker = session_reserve_path(&recovery);
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&marker)
+                .status()
+                .unwrap()
+                .success(),
+            "mkfifo stands"
+        );
+        let err = lock_recovery_operation(&recovery).unwrap_err();
+        assert!(err.contains("cannot lock"), "{err}");
+        assert!(!session_slot_locked(&recovery));
+        assert_eq!(std::fs::read(&recovery).unwrap(), b"candidate bytes");
+        assert!(
+            std::fs::symlink_metadata(&marker)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
     }
 
     #[test]
