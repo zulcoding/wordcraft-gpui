@@ -2085,8 +2085,9 @@ fn dictionary_unsaved_word_survives_unrelated_add_and_retry() {
     // cannot be created either, so the
     // act proceeds unlocked and reports
     // not saved.
-    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if !super::test_support::make_dir_and_file_read_only(&dir, &dict) {
+        return; // privileged process bypasses modes (batch 347)
+    }
 
     let report = v.add_custom_dictionary_word(alpha).unwrap();
     assert!(report.changed, "{report:?}");
@@ -2196,7 +2197,9 @@ fn dictionary_unwritable_lock_sidecar_is_memory_only_no_disk_change() {
     let mut lock_path = dict.clone().into_os_string();
     lock_path.push(".lock");
     std::fs::write(&lock_path, "").unwrap();
-    std::fs::set_permissions(&lock_path, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if !super::test_support::make_file_read_only(std::path::Path::new(&lock_path)) {
+        return; // privileged process bypasses modes (batch 347)
+    }
     let mut v = view("Body text");
     v.wire_custom_dictionary(&dict).unwrap();
 
@@ -2250,8 +2253,9 @@ fn dictionary_failed_remove_survives_external_add_and_recovery() {
     v.wire_custom_dictionary(&dict).unwrap();
     assert_eq!(squiggles(&mut v), 0, "alpha stands from the file");
 
-    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if !super::test_support::make_dir_and_file_read_only(&dir, &dict) {
+        return; // privileged process bypasses modes (batch 347)
+    }
     let report = v.remove_custom_dictionary_word(alpha).unwrap();
     assert_eq!(
         report.persistence,
@@ -2328,8 +2332,9 @@ fn dictionary_pending_remove_survives_external_add_while_write_fails() {
     let mut v = view(&format!("A {alpha} here."));
     v.wire_custom_dictionary(&dict).unwrap();
 
-    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if !super::test_support::make_dir_and_file_read_only(&dir, &dict) {
+        return; // privileged process bypasses modes (batch 347)
+    }
     let report = v.remove_custom_dictionary_word(alpha).unwrap();
     assert_eq!(report.persistence, DictionaryPersistence::NotSaved);
 
@@ -2338,8 +2343,9 @@ fn dictionary_pending_remove_survives_external_add_while_write_fails() {
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o644)).unwrap();
     std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
-    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o444)).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if !super::test_support::make_dir_and_file_read_only(&dir, &dict) {
+        return; // privileged process bypasses modes (batch 347)
+    }
 
     let report = v.add_custom_dictionary_word(gamma).unwrap();
     assert_eq!(
@@ -2459,7 +2465,9 @@ fn dictionary_unreadable_file_is_unknown_not_external_reset() {
 
     // Standing but unreadable: metadata
     // answers, the read cannot.
-    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if !super::test_support::make_file_unreadable(&dict) {
+        return; // privileged process bypasses modes (batch 347)
+    }
     assert_eq!(
         DocumentView::dictionary_disk_state(&dict),
         None,
@@ -2520,7 +2528,9 @@ fn dictionary_unknown_disk_state_act_writes_nothing() {
     // A removes alpha and saves; B's
     // read then fails.
     std::fs::write(&dict, format!("{beta}\n")).unwrap();
-    std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if !super::test_support::make_file_unreadable(&dict) {
+        return; // privileged process bypasses modes (batch 347)
+    }
     let report = v.add_custom_dictionary_word(gamma).unwrap();
     assert_eq!(
         report.persistence,
