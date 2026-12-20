@@ -21732,8 +21732,70 @@ impl DocumentView {
     /// step; selection unmoved; a protected
     /// document refuses through the engine guard.
     pub fn update_styles_from_template(&mut self) -> Result<StyleCopyReport, String> {
-        if self.templates_state()?.attached.is_none() {
+        let Some(attached) = self.templates_state()?.attached else {
             return Err("no template is attached — attach one first; nothing changed".into());
+        };
+        // Batch 288: the engine reads the
+        // attached template by pathname
+        // (`load_other` → `io::open_path`),
+        // so a FIFO standing at the
+        // attached `.dotx` pathname — the
+        // reference comes from the
+        // document, and the file can be
+        // swapped after attaching — would
+        // block that open and hang the UI
+        // thread, the batch 282
+        // `open_path` hang on the template
+        // side. Refuse a non-regular
+        // object here, resolved by the
+        // engine's own local-path rule so
+        // a relative or `file:` reference
+        // is checked where the engine
+        // would read it, and only after
+        // the engine's extension rule so
+        // a `.txt` reference keeps its
+        // own refusal. A non-local
+        // reference, and a missing or
+        // dangling path, fall through so
+        // the engine's own error stands;
+        // a symlink to a regular file
+        // updates through the link
+        // exactly as before. The
+        // protection refusals
+        // `run_style_copy` asks first are
+        // asked here too, in its order,
+        // so a protected document still
+        // refuses as protected rather
+        // than by the template's shape.
+        // The check-then-open window a
+        // swap could still win is
+        // inherent to the engine's
+        // pathname API.
+        if let Some(refusal) = self.refusal_at("tools.updateStyles", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        if self.session.doc.settings.protection.is_some()
+            && self.session.doc.settings.protect_formatting
+        {
+            return Err(
+                "tools.updateStyles: formatting is limited to the document's styles".into(),
+            );
+        }
+        if let Some(resolved) =
+            wordcraft_engine::cmd::templates::local_path(&attached, self.session.path.as_deref())
+        {
+            let ext = resolved
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if !matches!(ext.as_str(), "" | "txt" | "text")
+                && let Ok(meta) = std::fs::metadata(&resolved)
+                && !meta.is_file()
+            {
+                return Err(format!(
+                    "{attached} is not a regular file — styles cannot be updated from it"
+                ));
+            }
         }
         self.run_style_copy("tools.updateStyles", serde_json::json!({}))
     }
@@ -31246,7 +31308,7 @@ mod tests {
     /// fails here instead of running zero
     /// tests and exiting success vacuously.
     #[cfg(unix)]
-    fn fifo_deadline_child(test: &str) -> bool {
+    pub(super) fn fifo_deadline_child(test: &str) -> bool {
         if std::env::var_os("WC_FIFO_DEADLINE_CHILD").is_some() {
             return true;
         }
@@ -31302,7 +31364,7 @@ mod tests {
     /// its last step; the parent requires the
     /// line (see `fifo_deadline_child`).
     #[cfg(unix)]
-    fn fifo_child_done(test: &str) {
+    pub(super) fn fifo_child_done(test: &str) {
         use std::io::Write;
         println!("\nWC_FIFO_CHILD_DONE {test}");
         std::io::stdout().flush().unwrap();

@@ -769,3 +769,162 @@ fn refused_style_copy_keeps_autocap_pronoun_continuation() {
         "the lowercase-i reversal survives the refused style copies"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn template_update_fifo_refuses_at_once_and_stands() {
+    // Batch 288: update-styles handed the
+    // attached pathname to the engine
+    // reader with no non-regular guard,
+    // so a FIFO at the attached `.dotx`
+    // pathname blocked that open and
+    // hung the UI thread — the batch 282
+    // `open_path` hang on the template
+    // side. The reference comes from the
+    // document, so the file standing
+    // there need not be the one that was
+    // attached.
+    if !super::tests::fifo_deadline_child(
+        "doc_view::templates_tests::template_update_fifo_refuses_at_once_and_stands",
+    ) {
+        return;
+    }
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::FileTypeExt;
+    let dir = super::test_support::temp_dir("template-fifo");
+    let mut v = view("Body text");
+    let fifo = dir.join("planted.dotx");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    assert!(v.attach_template(&fifo.to_string_lossy()).unwrap());
+    // A protected document still refuses
+    // as protected, not by the template's
+    // shape — the guard asks the
+    // protection refusals first.
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let revision = v.content_revision();
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(err.contains("protected"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    v.session.doc.settings.protection = Some("none".into());
+    v.session.doc.settings.protect_formatting = true;
+    let err = v.update_styles_from_template().unwrap_err();
+    assert_eq!(
+        err,
+        "tools.updateStyles: formatting is limited to the document's styles"
+    );
+    assert_eq!(v.content_revision(), revision);
+    v.session.doc.settings.protection = None;
+    v.session.doc.settings.protect_formatting = false;
+    // Unprotected, the FIFO refuses by
+    // name, exact and path-qualified,
+    // and stands untouched; no style
+    // moves and nothing mutates.
+    let err = v.update_styles_from_template().unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "{} is not a regular file — styles cannot be updated from it",
+            fifo.display()
+        ),
+        "FIFO template refuses by name"
+    );
+    assert!(
+        std::fs::symlink_metadata(&fifo)
+            .unwrap()
+            .file_type()
+            .is_fifo(),
+        "the FIFO stands untouched"
+    );
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    // A relative reference is checked
+    // where the engine would resolve
+    // it — against this document's
+    // folder — and refused under the
+    // name as attached.
+    v.session.path = Some(dir.join("Doc.docx"));
+    assert!(v.attach_template("planted.dotx").unwrap());
+    let revision = v.content_revision();
+    let err = v.update_styles_from_template().unwrap_err();
+    assert_eq!(
+        err,
+        "planted.dotx is not a regular file — styles cannot be updated from it"
+    );
+    assert_eq!(v.content_revision(), revision);
+    v.session.path = None;
+    // A symlink to a device, and a
+    // directory wearing a template
+    // name, are not templates either.
+    for (name, make) in [("device.dotx", true), ("folder.dotx", false)] {
+        let path = dir.join(name);
+        if make {
+            std::os::unix::fs::symlink("/dev/null", &path).unwrap();
+        } else {
+            std::fs::create_dir(&path).unwrap();
+        }
+        assert!(v.attach_template(&path.to_string_lossy()).unwrap());
+        let revision = v.content_revision();
+        let err = v.update_styles_from_template().unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — styles cannot be updated from it",
+                path.display()
+            )
+        );
+        assert_eq!(v.content_revision(), revision);
+    }
+    // The engine's extension rule still
+    // wins over the non-regular check:
+    // a directory wearing a `.txt` name
+    // gets the extension refusal, never
+    // the non-regular one.
+    let txt_folder = dir.join("folder.txt");
+    std::fs::create_dir(&txt_folder).unwrap();
+    assert!(v.attach_template(&txt_folder.to_string_lossy()).unwrap());
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(
+        err.contains("is not a document or template with styles"),
+        "{err}"
+    );
+    assert!(!err.contains("not a regular file"), "{err}");
+    // A missing path and a non-local
+    // reference keep the engine's own
+    // errors — never the non-regular
+    // refusal synthesized for a file
+    // that does not stand.
+    let missing = dir.join("missing.dotx");
+    assert!(v.attach_template(&missing.to_string_lossy()).unwrap());
+    let revision = v.content_revision();
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(!err.contains("not a regular file"), "{err}");
+    assert_eq!(v.content_revision(), revision);
+    assert!(v.attach_template("https://example.com/T.dotx").unwrap());
+    let err = v.update_styles_from_template().unwrap_err();
+    assert!(err.contains("is not a local file"), "{err}");
+    assert!(!err.contains("not a regular file"), "{err}");
+    assert!(v.session.doc.styles.get("Callout").is_none());
+    // The ordinary path still updates: a
+    // symlink to a regular template
+    // through the link, referent
+    // byte-exact.
+    let (_tdir, template) = template_file("fifo-link");
+    let referent = std::fs::read(&template).unwrap();
+    let linked = dir.join("linked.dotx");
+    std::os::unix::fs::symlink(&template, &linked).unwrap();
+    assert!(v.attach_template(&linked.to_string_lossy()).unwrap());
+    let report = v.update_styles_from_template().unwrap();
+    assert!(
+        report.added.iter().any(|name| name == "Callout"),
+        "{report:?}"
+    );
+    assert_eq!(
+        std::fs::read(&template).unwrap(),
+        referent,
+        "updating through the link leaves the referent byte-exact"
+    );
+    super::tests::fifo_child_done(
+        "doc_view::templates_tests::template_update_fifo_refuses_at_once_and_stands",
+    );
+}
