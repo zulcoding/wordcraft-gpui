@@ -5374,6 +5374,32 @@ impl RecoveryState {
     /// the document path changed.
     fn ensure_session(&mut self, doc: &mut DocumentView) {
         let recovery = doc.recovery_path();
+        self.ensure_session_for(doc, recovery);
+    }
+
+    /// The reservation entrypoint itself,
+    /// with the recovery base it reserves
+    /// beside named (batch 320): batch
+    /// 319 pinned the bridge autosave
+    /// entrypoint's provision call, but
+    /// this shell reservation path —
+    /// reached first, before any autosave
+    /// timer — still provisioned through
+    /// an environment-derived target no
+    /// fixture could name, so dropping
+    /// the provision call below still
+    /// passed and a first-run untitled
+    /// document on the private-cache
+    /// fallback reserved no slot and
+    /// never autosaved. Production
+    /// `ensure_session` is this function
+    /// over the document's live recovery
+    /// path; the regression drives it
+    /// over a fallback folder that does
+    /// not stand, so the provision and
+    /// the reservation stand or fall
+    /// together.
+    fn ensure_session_for(&mut self, doc: &mut DocumentView, recovery: PathBuf) {
         let valid = self.session.as_ref().is_some_and(|s| {
             self.session_base.as_deref() == Some(recovery.as_path())
                 && !self.offers.iter().any(|o| &o.path == s)
@@ -34859,6 +34885,84 @@ mod tests {
             DocumentView::open_recovery(&untitled_recovery, offer.original.as_deref()).unwrap();
         assert_eq!(recovered.path(), None, "Save must open Save As dialog");
         assert_eq!(std::fs::read(&b).unwrap(), b_bytes);
+    }
+
+    #[test]
+    fn ensure_session_provisions_absent_untitled_fallback() {
+        // Batch 320: batch 319 pinned the
+        // bridge autosave entrypoint, but
+        // the shell reservation path runs
+        // first and its provision call was
+        // still unpinned — removing it
+        // left a first-run untitled
+        // document on the private-cache
+        // fallback (batch 318) with no
+        // reserved slot and no autosave,
+        // and every fixture still passed.
+        // Drive the reservation entrypoint
+        // itself over a fallback folder
+        // that does not stand, with no
+        // manual provision anywhere: it
+        // must create the private folder
+        // and reserve the first session
+        // slot beside the exact recovery
+        // base, lock held.
+        let dir = fixture_temp_dir("batch320-ensure-session");
+        let parent = dir.join("Library/Caches/wordcraft-gpui");
+        assert!(!parent.exists(), "the fallback folder starts absent");
+        let recovery = parent.join("wordcraft-gpui-untitled.wc-recovery.docx");
+        let mut doc = DocumentView::sample();
+        assert!(doc.path().is_none(), "the document is untitled");
+        let mut state = RecoveryState::default();
+        state.ensure_session_for(&mut doc, recovery.clone());
+        assert!(parent.is_dir(), "reservation provisioned the folder");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&parent).unwrap().permissions().mode() & 0o7777,
+                0o700,
+                "the provisioned folder is private"
+            );
+        }
+        let slot = session_recovery_path_n(&recovery, 1);
+        assert_eq!(
+            state.session.as_deref(),
+            Some(slot.as_path()),
+            "the first session slot is reserved beside the exact base"
+        );
+        assert_eq!(state.session_base.as_deref(), Some(recovery.as_path()));
+        assert!(state.session_lock.is_some(), "the reservation lock is held");
+        assert!(!slot.exists(), "reservation alone writes no recovery copy");
+        // A second call with the slot
+        // standing valid keeps the same
+        // reservation rather than
+        // reallocating.
+        state.ensure_session_for(&mut doc, recovery.clone());
+        assert_eq!(state.session.as_deref(), Some(slot.as_path()));
+        drop(state);
+
+        // Control: a named document's
+        // absent folder is never
+        // provisioned by reservation —
+        // only the untitled fallback is
+        // the app's own folder to create.
+        // Reservation refuses, nothing is
+        // created, no slot stands.
+        let named_parent = dir.join("named-absent");
+        let named_recovery = named_parent.join("doc.wc-recovery.docx");
+        let doc_path = dir.join("doc.docx");
+        let mut named = DocumentView::sample();
+        named.save_to(&doc_path).unwrap();
+        assert!(named.path().is_some(), "the control document is named");
+        let mut named_state = RecoveryState::default();
+        named_state.ensure_session_for(&mut named, named_recovery);
+        assert!(
+            !named_parent.exists(),
+            "a named document's folder is not provisioned"
+        );
+        assert_eq!(named_state.session, None, "no slot is reserved");
+        assert!(named_state.session_lock.is_none());
     }
 
     #[test]
