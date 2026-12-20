@@ -31130,8 +31130,32 @@ pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u6
 /// `O_NONBLOCK` does not affect locking
 /// or writes on a regular file.
 pub fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    open_lock_file_inner(path, true)
+}
+
+/// Open a standing advisory lock
+/// marker without creating it
+/// (batch 338, Dot #357 P2): the
+/// discovery probe must stay
+/// read-only — recreating a deleted
+/// marker during refresh defeated
+/// the marker-deleted repair and
+/// release deleted the standing own
+/// recovery copy. Same non-blocking,
+/// no-follow, regular-file contract
+/// as [`open_lock_file`]; a missing
+/// marker keeps its `NotFound`
+/// error so callers can tell
+/// absence (confirmed unlocked)
+/// from an unusable standing
+/// marker.
+pub fn open_existing_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
+    open_lock_file_inner(path, false)
+}
+
+fn open_lock_file_inner(path: &Path, create: bool) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(false);
+    options.write(true).create(create).truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
