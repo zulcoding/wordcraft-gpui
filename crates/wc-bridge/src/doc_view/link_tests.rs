@@ -287,8 +287,7 @@ fn hyperlink_insert_edit_remove_and_targets() {
 
 #[test]
 fn bookmark_add_goto_delete_and_honesty() {
-    let dir = std::env::temp_dir().join(format!("wc-links23-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("link-bookmarks");
     let mut v = view("Alpha beta gamma.");
     assert!(v.bookmarks().is_empty());
 
@@ -386,14 +385,11 @@ fn bookmark_add_goto_delete_and_honesty() {
     );
     assert!(reopened.goto_bookmark("BetaMark").unwrap());
     assert_eq!(reopened.selected_text(), "gamma");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn toc_insert_update_remove_and_honesty() {
-    let dir = std::env::temp_dir().join(format!("wc-toc23-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("link-toc");
 
     // No table yet: update/remove are no-ops that bump
     // nothing, and bad levels refuse.
@@ -2045,8 +2041,6 @@ fn toc_insert_update_remove_and_honesty() {
     v.nav("caret.docStart", false).unwrap();
     assert!(v.insert_toc(3).is_err());
     assert!(!v.has_toc());
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

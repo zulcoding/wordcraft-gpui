@@ -218,8 +218,7 @@ fn figures_insert_update_options_and_honesty() {
 
     // The table round-trips .docx: labels and entries
     // survive, and the reopened document still updates.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-figures-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("figures-roundtrip");
     let path = dir.join("figures.docx");
     v.session.doc.settings.protection = None;
     v.save_to(&path).unwrap();
@@ -236,7 +235,6 @@ fn figures_insert_update_options_and_honesty() {
         "reopened table updates: {:?}",
         body_text(&reopened)
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -764,8 +762,7 @@ fn index_mark_insert_update_and_honesty() {
 
     // The index round-trips .docx: present, marks
     // counted, entries survive, update still works.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-index-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("index-roundtrip");
     let path = dir.join("index.docx");
     v.session.doc.settings.protection = None;
     v.save_to(&path).unwrap();
@@ -786,7 +783,6 @@ fn index_mark_insert_update_and_honesty() {
         "reopened index updates: {:?}",
         body_text(&reopened)
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
