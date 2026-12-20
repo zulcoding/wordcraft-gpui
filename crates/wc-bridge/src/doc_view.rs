@@ -6421,13 +6421,11 @@ impl RecoveryIdentity {
     /// was written is still recognizably
     /// the copy this session wrote —
     /// for the autosave rewrite that
-    /// tightens it. Promotion keeps
-    /// requiring the exact identity,
-    /// ctime included; ownership
-    /// deletion also accepts this
-    /// identity when the recorded
+    /// tightens it. Ownership deletion
+    /// and Discard promotion also accept
+    /// this identity when the recorded
     /// content hash still verifies
-    /// (batch 342).
+    /// (batches 342/343).
     fn same_file(&self, other: &Self) -> bool {
         #[cfg(unix)]
         {
@@ -6651,7 +6649,8 @@ fn verify_standing_recovery_hash(
 /// shell holds the slot reservation lock, so bridge
 /// cleanup retains that record and the shell release
 /// is the deletion that must recognize the widened
-/// copy. Discard/promotion keep their exact checks.
+/// copy. Discard promotion uses it too (batch 343);
+/// discarding an offered candidate keeps exact.
 fn own_recovery_copy_verified(
     path: &Path,
     identity: Option<RecoveryIdentity>,
@@ -30730,12 +30729,105 @@ impl DocumentView {
     /// holds the session slot's reservation lock, so
     /// bridge save cleanup retains that record and the
     /// shell's slot release is the deletion that must
-    /// recognize a widened copy. Promotion and Discard
-    /// keep the exact check above.
+    /// recognize a widened copy. Batch 343: Discard
+    /// promotion uses it too, or a widened own slot copy
+    /// is skipped by promotion and then deleted by that
+    /// release, leaving the dirty document with no
+    /// recovery copy. Discarding an offered candidate
+    /// keeps the exact check above.
     pub fn own_recovery_standing_verified(&self, path: &Path) -> bool {
         match self.own_recovery.get(path) {
             Some((identity, _, hash)) => own_recovery_copy_verified(path, *identity, *hash),
             None => false,
+        }
+    }
+
+    /// Make this session's own recovery copy at `path`
+    /// private (0600 Unix) through its open handle
+    /// (batch 343 round 2, Dot PR #362 P2): Discard
+    /// promotion renames the slot copy onto main, and a
+    /// copy widened at an older revision than the
+    /// document's current one is never chosen by the
+    /// timer's current-revision widened rewrite, so the
+    /// promoted main copy would stand group/world-
+    /// readable indefinitely. Tightening before the
+    /// rename makes the promoted copy private whatever
+    /// revision it holds. Only the verified own copy —
+    /// exact, or same file with the recorded content
+    /// hash — is touched, through a no-follow handle
+    /// whose file object and bytes are checked before
+    /// the mode change and whose pathname identity is
+    /// re-checked after; a replacement is never
+    /// re-moded. On failure nothing is renamed and the
+    /// caller keeps the still-valid slot copy.
+    pub fn tighten_own_recovery_copy(&self, path: &Path) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::io::Read as _;
+            use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _};
+            let (identity, _revision, hash) = self
+                .own_recovery
+                .get(path)
+                .ok_or_else(|| format!("{} is not this session's recovery copy", path.display()))?;
+            let recorded = identity
+                .ok_or_else(|| format!("{} has no recorded recovery identity", path.display()))?;
+            if !own_recovery_copy_verified(path, *identity, *hash) {
+                return Err(format!(
+                    "{} no longer holds the recovery copy this session wrote",
+                    path.display()
+                ));
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW)
+                .open(path)
+                .map_err(|e| format!("{} could not be opened: {e}", path.display()))?;
+            let opened = file
+                .metadata()
+                .map_err(|e| format!("{} could not be inspected: {e}", path.display()))?;
+            if !opened.is_file()
+                || opened.dev() != recorded.dev
+                || opened.ino() != recorded.ino
+                || opened.len() != recorded.len
+            {
+                return Err(format!(
+                    "{} changed before it could be made private",
+                    path.display()
+                ));
+            }
+            if let Some(hash) = hash {
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes)
+                    .map_err(|e| format!("{} could not be read: {e}", path.display()))?;
+                if bytes.len() as u64 != recorded.len || recovery_content_hash(&bytes) != *hash {
+                    return Err(format!(
+                        "{} no longer holds the recovery copy this session wrote",
+                        path.display()
+                    ));
+                }
+            }
+            if opened.permissions().mode() & 0o7077 != 0 {
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("{} could not be made private: {e}", path.display()))?;
+            }
+            let standing = recovery_identity(path)
+                .ok_or_else(|| format!("{} changed while being made private", path.display()))?;
+            if !recorded.same_file(&standing)
+                || std::fs::metadata(path)
+                    .map(|meta| meta.permissions().mode() & 0o7077 != 0)
+                    .unwrap_or(true)
+            {
+                return Err(format!(
+                    "{} changed while being made private",
+                    path.display()
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            Ok(())
         }
     }
 
