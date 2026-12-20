@@ -2525,7 +2525,13 @@ fn dictionary_verify_read_fault_reports_not_saved_after_act_lands() {
     // not establish the file's state. The save
     // counter rising separates this from the
     // pre-act unknown-state path, which runs
-    // zero saves.
+    // zero saves. Batch 271 (Dot PR #288 P3):
+    // the seam now delivers a synthetic reader
+    // `Err` into the production verdict
+    // expression itself, so the removal leg
+    // below also kills a regression that reads
+    // a failed read as an empty dictionary and
+    // claims the removal saved from silence.
     let _guard = dictionary_wire_guard();
     let alpha = "zxqverifyalphazz";
     let beta = "zxqverifybetazz";
