@@ -18943,7 +18943,11 @@ impl Shell {
     /// Swap in a newly opened/recovered document: active-doc
     /// slot, revision tracking, and discard confirmation all
     /// follow the new document, never the previous one.
-    fn replace_doc(&mut self, mut doc: DocumentView) {
+    /// Returns the dictionary wiring warning, if any
+    /// (batch 310): callers that set their own success
+    /// status afterwards must combine, never overwrite,
+    /// or the warning vanishes before render.
+    fn replace_doc(&mut self, mut doc: DocumentView) -> Option<String> {
         // Preferences follow the shell, not the
         // document (batch 42): the standing
         // record — loaded at startup and changed
@@ -18961,11 +18965,14 @@ impl Shell {
         // the document: wire it into the new document so
         // added words neither squiggle nor stop persisting
         // after Open/Recover.
+        let mut dictionary_warning = None;
         if let Some(path) = self.dictionary_path.clone()
             && dictionary_path_stands(&path)
             && let Err(e) = doc.wire_custom_dictionary(&path)
         {
-            self.status = format!("Custom dictionary unavailable: {e}");
+            let warning = format!("Custom dictionary unavailable: {e}");
+            self.status = warning.clone();
+            dictionary_warning = Some(warning);
         }
         self.suggestions_cache = None;
         self.last_content_revision = doc.content_revision();
@@ -19000,6 +19007,7 @@ impl Shell {
         // for recorded Markdown consent.
         self.pending_lossy = None;
         self.markdown_confirmed = None;
+        dictionary_warning
     }
 
     fn after_save(&mut self, path: &Path) {
@@ -19021,7 +19029,7 @@ impl Shell {
     /// and protected; the recovered content is immediately
     /// autosaved to this session's target so a second crash
     /// cannot lose it before the next timer tick.
-    fn recover_candidate(&mut self, recovery: &Path) -> Result<(), String> {
+    fn recover_candidate(&mut self, recovery: &Path) -> Result<Option<String>, String> {
         // Origin is this candidate's own document (round 4
         // P1): recovering B's copy saves back to B even when
         // A's offers are also pending. An untitled candidate's
@@ -19134,7 +19142,7 @@ impl Shell {
             let mut old = self.doc.borrow_mut();
             self.recovery.release_session(Some(&mut old));
         }
-        self.replace_doc(doc);
+        let dictionary_warning = self.replace_doc(doc);
         // Reserved slot beside the recovered document, never
         // the shared main recovery path (round 6 P2); the
         // candidate file itself still exists, so allocation
@@ -19153,7 +19161,17 @@ impl Shell {
         // candidates beside its path join them. On autosave
         // failure the candidate itself is still offered.
         self.recovery.refresh(&mut self.doc.borrow_mut());
-        result
+        // Batch 310: the warning rides the result so the
+        // Recover handler combines it with its success
+        // status instead of overwriting it; on autosave
+        // failure it is appended to the error likewise.
+        match result {
+            Ok(()) => Ok(dictionary_warning),
+            Err(e) => Err(match dictionary_warning {
+                Some(warning) => format!("{e}; {warning}"),
+                None => e,
+            }),
+        }
     }
 
     /// Discard one candidate: only that file is deleted.
@@ -19394,7 +19412,7 @@ impl Shell {
                 let _ = this.update(cx, |shell, cx| {
                     match DocumentView::open_path(&path) {
                         Ok(mut doc) => {
-                            shell.status = if doc.format() == Some(DocFormat::Markdown) {
+                            let opened = if doc.format() == Some(DocFormat::Markdown) {
                                 format!(
                                     "Opened {} (Markdown, lossy — Save As .docx for the primary format)",
                                     doc.name
@@ -19409,7 +19427,12 @@ impl Shell {
                             // the previous document's offers stay
                             // on disk for its next open.
                             shell.recovery = RecoveryState::new(&mut doc);
-                            shell.replace_doc(doc);
+                            // Batch 310: combine, never
+                            // overwrite either message.
+                            shell.status = match shell.replace_doc(doc) {
+                                Some(warning) => format!("{opened}; {warning}"),
+                                None => opened,
+                            };
                             shell.painter.borrow_mut().clear_slots(cx);
                         }
                         Err(e) => shell.status = format!("Open failed: {e}"),
@@ -32777,8 +32800,15 @@ LinksMode::AutoCorrect => {
                             return;
                         }
                         match s.recover_candidate(&recover_path) {
-                            Ok(()) => {
-                                s.status = "Recovered autosave — Ctrl+S to save".into();
+                            Ok(dictionary_warning) => {
+                                s.status = match dictionary_warning {
+                                    Some(warning) => format!(
+                                        "Recovered autosave — Ctrl+S to save; {warning}"
+                                    ),
+                                    None => {
+                                        "Recovered autosave — Ctrl+S to save".into()
+                                    }
+                                };
                                 s.painter.borrow_mut().clear_slots(cx);
                             }
                             Err(e) => s.status = format!("Recovery failed: {e}"),
@@ -39273,7 +39303,7 @@ mod tests {
         view.update(cx, |shell, cx| {
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             let pin = ImagePickerPin::capture(&shell.doc.borrow());
-            shell.replace_doc(DocumentView::sample());
+            let _ = shell.replace_doc(DocumentView::sample());
             shell.doc.borrow_mut().nav("caret.docStart", false).unwrap();
             shell.insert_image_path(&image, &pin);
             cx.notify();
@@ -62275,7 +62305,7 @@ mod tests {
         // Opening another document carries the
         // standing record into it.
         view.update(cx, |shell, cx| {
-            shell.replace_doc(DocumentView::sample());
+            let _ = shell.replace_doc(DocumentView::sample());
             cx.notify();
         });
         cx.run_until_parked();
@@ -64330,7 +64360,9 @@ mod tests {
         // documents: the refusal surfaces.
         std::os::unix::fs::symlink(&target, &dict).unwrap();
         assert!(!dict.exists(), "fixture link truly dangles");
-        view.update(cx, |shell, _| shell.replace_doc(DocumentView::sample()));
+        view.update(cx, |shell, _| {
+            let _ = shell.replace_doc(DocumentView::sample());
+        });
         cx.run_until_parked();
         let status = view.read_with(cx, |shell, _| shell.status.clone());
         assert!(
@@ -64372,6 +64404,99 @@ mod tests {
         );
         assert_eq!(std::fs::read_link(&dict).unwrap(), target);
         assert!(std::fs::symlink_metadata(&target).is_err());
+    }
+
+    /// Batch 310 (Dot #327 P3): the Recover button's
+    /// success handler overwrote the dictionary warning
+    /// `replace_doc` had just set, so recovering with an
+    /// unusable dictionary showed no warning at all.
+    /// Driving the real Recover click must show both
+    /// messages; a healthy dictionary shows the plain
+    /// recovered status alone.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn recover_click_keeps_dictionary_warning(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
+        for dangling in [true, false] {
+            let dir = fixture_temp_dir(if dangling {
+                "batch310-recover-dict-warning"
+            } else {
+                "batch310-recover-dict-healthy"
+            });
+            let a_path = dir.join("a.docx");
+            let main = recovery_path_for_test(&a_path);
+            let dict = dir.join("custom-dictionary.txt");
+            if dangling {
+                std::os::unix::fs::symlink(dir.join("gone.txt"), &dict).unwrap();
+                assert!(!dict.exists(), "fixture link truly dangles");
+            }
+            // Openable recovery copy, distinguishable
+            // content (staged: save_to refuses a
+            // recovery pathname).
+            let mut recovered = DocumentView::sample();
+            recovered.nav("caret.docStart", false).unwrap();
+            recovered.insert_text("RecoveredWarningMarker ").unwrap();
+            let staged = dir.join("staged.docx");
+            recovered.save_to(&staged).unwrap();
+            drop(recovered);
+            std::fs::rename(&staged, &main).unwrap();
+
+            let dict_for_shell = dict.clone();
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                Shell::new_with_dictionary_and_preferences(
+                    DocumentView::sample(),
+                    None,
+                    Some(dict_for_shell),
+                    None,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            view.update(cx, |shell, cx| {
+                save_active(&shell.doc, Some(&a_path)).unwrap();
+                shell.recovery = RecoveryState::new(&mut shell.doc.borrow_mut());
+                shell.status = "before recover".into();
+                cx.notify();
+            });
+            cx.run_until_parked();
+            view.read_with(cx, |shell, _| {
+                assert_eq!(shell.recovery.offer_paths(), vec![main.clone()]);
+                assert_eq!(shell.recovery.offers[0].unavailable, None);
+            });
+            let bounds = cx
+                .debug_bounds("toolbar-Recover")
+                .expect("Recover button painted");
+            cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+            cx.run_until_parked();
+            let status = view.read_with(cx, |shell, _| shell.status.clone());
+            assert!(
+                status.contains("Recovered autosave — Ctrl+S to save"),
+                "recovered status shown (dangling={dangling}): {status}"
+            );
+            if dangling {
+                assert!(
+                    status.contains("Custom dictionary unavailable")
+                        && status.contains("custom-dictionary.txt"),
+                    "dictionary warning survives Recover click: {status}"
+                );
+            } else {
+                assert!(
+                    !status.contains("Custom dictionary unavailable"),
+                    "healthy dictionary warns nowhere: {status}"
+                );
+            }
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell
+                        .doc
+                        .borrow()
+                        .body_text()
+                        .contains("RecoveredWarningMarker"),
+                    "recovery itself not blocked (dangling={dangling})"
+                );
+            });
+            assert!(!main.exists(), "candidate settled after recover");
+        }
     }
 
     #[gpui::test]
