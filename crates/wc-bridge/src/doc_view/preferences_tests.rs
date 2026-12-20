@@ -141,7 +141,7 @@ fn long_preferences_name_still_saves() {
 
 #[cfg(unix)]
 #[test]
-fn fresh_preferences_save_installs_private_mode() {
+fn fresh_config_creation_installs_private_modes() {
     // Batch 276 (Dot #293 P3): the
     // long-name leg above proves the
     // record round-trips, not the mode
@@ -162,8 +162,23 @@ fn fresh_preferences_save_installs_private_mode() {
     // whose umask silently stayed
     // private fails instead of passing
     // vacuously.
+    //
+    // Batch 328: the same child now
+    // starts with the config folder
+    // absent too. The folder the save
+    // creates must stand 0700, and a
+    // custom dictionary wired into a
+    // second absent folder must land
+    // folder 0700 / file 0600 — both
+    // used to take the umask default
+    // (0755 / 0644) beside the private
+    // preferences file. A folder or
+    // dictionary file that already
+    // stands keeps its mode exactly:
+    // creation is private, standing
+    // arrangements are never chmodded.
     use std::os::unix::fs::PermissionsExt;
-    const TEST: &str = "doc_view::preferences_tests::fresh_preferences_save_installs_private_mode";
+    const TEST: &str = "doc_view::preferences_tests::fresh_config_creation_installs_private_modes";
     fn mode_of(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
         // Batch 277 (Dot #294 P3): mask
@@ -180,18 +195,75 @@ fn fresh_preferences_save_installs_private_mode() {
         // anything is created; the probe
         // below proves it took.
         unsafe { libc::umask(0o022) };
-        let probe = path.with_file_name("umask-probe");
+        let root = path.parent().unwrap().parent().unwrap().to_path_buf();
+        let probe = root.join("umask-probe");
         std::fs::write(&probe, b"probe").unwrap();
         assert_eq!(
             mode_of(&probe),
             0o644,
             "probe proves the child umask stands permissive"
         );
+        assert!(
+            !path.parent().unwrap().exists(),
+            "config folder starts absent, so the save creates it"
+        );
         save_preferences(&path, &Preferences::default()).unwrap();
+        assert_eq!(
+            mode_of(path.parent().unwrap()),
+            0o700,
+            "fresh config folder stands private under umask 022"
+        );
         assert_eq!(
             mode_of(&path),
             0o600,
             "fresh preferences install private under umask 022"
+        );
+        // The custom dictionary beside the
+        // preferences: absent folder and
+        // file both land private.
+        let dict = root.join("dict-config").join("custom-dictionary.txt");
+        assert!(
+            !dict.parent().unwrap().exists(),
+            "dictionary folder starts absent, so wiring creates it"
+        );
+        view("A word.").wire_custom_dictionary(&dict).unwrap();
+        assert_eq!(
+            mode_of(dict.parent().unwrap()),
+            0o700,
+            "fresh dictionary folder stands private under umask 022"
+        );
+        assert_eq!(
+            mode_of(&dict),
+            0o600,
+            "fresh dictionary file stands private under umask 022"
+        );
+        // A standing dictionary in a
+        // standing folder keeps both modes
+        // and its bytes exactly.
+        let standing = root.join("standing").join("custom-dictionary.txt");
+        std::fs::create_dir(standing.parent().unwrap()).unwrap();
+        std::fs::write(&standing, b"sentinelword\n").unwrap();
+        std::fs::set_permissions(
+            standing.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::fs::set_permissions(&standing, std::fs::Permissions::from_mode(0o644)).unwrap();
+        view("A word.").wire_custom_dictionary(&standing).unwrap();
+        assert_eq!(
+            mode_of(standing.parent().unwrap()),
+            0o755,
+            "standing dictionary folder is never chmodded"
+        );
+        assert_eq!(
+            mode_of(&standing),
+            0o644,
+            "standing dictionary file keeps its mode"
+        );
+        assert_eq!(
+            std::fs::read(&standing).unwrap(),
+            b"sentinelword\n",
+            "standing dictionary bytes stand exact"
         );
         // A standing file widened since
         // the last save is tightened
@@ -199,6 +271,11 @@ fn fresh_preferences_save_installs_private_mode() {
         // rename installs the private
         // tmp, never the standing mode.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::set_permissions(
+            path.parent().unwrap(),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
         // Batch 277 (Dot #294 P3): read
         // the widened mode back before
         // the second save, so deleting
@@ -217,6 +294,11 @@ fn fresh_preferences_save_installs_private_mode() {
             0o600,
             "re-save tightens a widened preferences file"
         );
+        assert_eq!(
+            mode_of(path.parent().unwrap()),
+            0o755,
+            "standing config folder is never chmodded"
+        );
         use std::io::Write;
         println!("\nWC_PREFS_MODE_CHILD_DONE {TEST}");
         std::io::stdout().flush().unwrap();
@@ -224,13 +306,13 @@ fn fresh_preferences_save_installs_private_mode() {
     }
     let dir = TempDir::new("private-mode");
     let path = dir.preferences();
-    // The folder stands before the
-    // child runs so its probe can land
-    // beside the target; the
-    // preferences file itself does not
-    // stand yet — the child's save is
-    // the fresh install under test.
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // Neither the config folder nor
+    // the preferences file stands yet —
+    // the child's save is the fresh
+    // install under test, folder
+    // included (batch 328). Its probe
+    // lands in the temp root beside
+    // the absent folder.
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .arg(TEST)
         .arg("--exact")
@@ -291,10 +373,22 @@ fn fresh_preferences_save_installs_private_mode() {
     // proof does not rest on the
     // child's word alone.
     assert_eq!(mode_of(&path), 0o600, "installed preferences stand private");
+    let root = path.parent().unwrap().parent().unwrap();
     assert_eq!(
-        mode_of(&path.with_file_name("umask-probe")),
+        mode_of(&root.join("umask-probe")),
         0o644,
         "probe stands at the permissive-umask mode"
+    );
+    let dict = root.join("dict-config").join("custom-dictionary.txt");
+    assert_eq!(
+        mode_of(dict.parent().unwrap()),
+        0o700,
+        "installed dictionary folder stands private"
+    );
+    assert_eq!(
+        mode_of(&dict),
+        0o600,
+        "installed dictionary file stands private"
     );
     let mut beside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
         .unwrap()
@@ -303,8 +397,8 @@ fn fresh_preferences_save_installs_private_mode() {
     beside.sort();
     assert_eq!(
         beside,
-        ["preferences.json", "umask-probe"],
-        "only the preferences file and the probe stand beside it"
+        ["preferences.json"],
+        "only the preferences file stands in the config folder"
     );
 }
 

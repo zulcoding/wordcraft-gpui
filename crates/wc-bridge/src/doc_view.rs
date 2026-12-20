@@ -3377,6 +3377,47 @@ pub fn load_preferences(path: &Path) -> PreferencesLoad {
     }
 }
 
+/// Create a config file's parent folder
+/// when it does not stand (batch 328):
+/// folders this app creates are private
+/// (0700 on Unix, in the mkdir call
+/// itself), matching the preferences
+/// file's 0600 and the untitled-recovery
+/// fallback folder (batch 318) — a
+/// first run under a permissive umask
+/// otherwise leaves the config folder
+/// group/world-traversable and the
+/// custom dictionary (created below)
+/// group/world-readable, even though
+/// both hold the user's own settings
+/// and words. A folder that already
+/// stands — including a symlink to a
+/// folder, the user's own arrangement —
+/// is left exactly as it stands; only
+/// creation is private, never a chmod
+/// of what was already there.
+fn ensure_private_parent_dir(parent: &Path) -> std::io::Result<()> {
+    if parent.is_dir() {
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(parent)?;
+    if parent.is_dir() {
+        Ok(())
+    } else {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "parent is not a folder",
+        ))
+    }
+}
+
 /// The file a save must replace (batch 42):
 /// `path` itself, or — when `path` is a
 /// symbolic link to a regular file, a
@@ -3683,7 +3724,7 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
         ));
     }
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        std::fs::create_dir_all(parent).map_err(|e| {
+        ensure_private_parent_dir(parent).map_err(|e| {
             format!(
                 "preferences folder {} cannot be created: {e}",
                 parent.display()
@@ -17362,7 +17403,7 @@ impl DocumentView {
             ));
         };
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(parent).map_err(|e| {
+            ensure_private_parent_dir(parent).map_err(|e| {
                 format!(
                     "custom dictionary folder {} cannot be created: {e}",
                     parent.display()
@@ -17371,12 +17412,20 @@ impl DocumentView {
         }
         if !path.exists() {
             // Create-new only: an existing dictionary is
-            // never truncated by wiring.
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(path)
+            // never truncated by wiring. A dictionary
+            // this app creates is private (0600 on
+            // Unix, batch 328) from the first byte —
+            // the words added to it are the user's
+            // own, like the preferences beside it; a
+            // standing file keeps its mode exactly.
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
             {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(path) {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
                 Err(e) => {
