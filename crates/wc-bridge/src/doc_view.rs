@@ -6457,7 +6457,11 @@ pub struct DocumentView {
     /// alone let A's Save delete B's later promotion onto the
     /// same main recovery path. Cleanup deletes only the
     /// recorded version, under the operation lock.
-    own_recovery: HashMap<PathBuf, Option<RecoveryIdentity>>,
+    /// Owned recovery copies: exact identity plus the
+    /// content revision this session wrote there, when
+    /// known (batch 294: revision provenance is per
+    /// target, not global).
+    own_recovery: HashMap<PathBuf, (Option<RecoveryIdentity>, Option<u64>)>,
     edits_since_save: u64,
     edits_since_autosave: u64,
     last_autosaved_content_revision: Option<u64>,
@@ -29938,11 +29942,68 @@ impl DocumentView {
     /// chooses). Same-content-revision autosaves are skipped:
     /// the copy already holds this exact content (a paint-only
     /// spellcheck toggle since then changes nothing to save).
+    ///
+    /// Batch 294: the skip requires the exact copy this
+    /// session wrote at this target, not merely an existing
+    /// pathname. A FIFO, device, or directory swapped in
+    /// after the last autosave holds none of this content,
+    /// yet `exists()` claimed the autosave done and marked
+    /// that object this session's own recovery copy —
+    /// cleanup could then delete it, and a crash found no
+    /// recovery bytes. A regular file is no better proof:
+    /// another path's standing copy, or a regular
+    /// replacement at this path, holds unknown content, and
+    /// adopting its identity as owned claimed recovery
+    /// that was never written (Dot PR #312 P2). So at the
+    /// same revision: the recorded own identity standing
+    /// unchanged skips; a different regular file refuses,
+    /// neither adopted nor overwritten; a non-regular
+    /// target falls through to the atomic write, which
+    /// refuses it by name (batch 292); a missing target
+    /// writes as before. The shell only ever targets a
+    /// reserved slot that stood missing or this session's
+    /// own copy, so the refusal cannot strand its autosave.
     pub fn autosave_recovery_to(&mut self, target: &Path) -> Result<PathBuf, String> {
-        if self.last_autosaved_content_revision == Some(self.content_revision) && target.exists() {
-            self.own_recovery
-                .insert(target.to_path_buf(), recovery_identity(target));
-            return Ok(target.to_path_buf());
+        if std::fs::metadata(target).is_ok_and(|meta| meta.is_file()) {
+            let identity = recovery_identity(target);
+            match self.own_recovery.get(target) {
+                // Exact own copy at the current
+                // revision: skip. Identity is per
+                // path but the last-autosaved
+                // revision is global, so the
+                // recorded revision must match
+                // too (Dot PR #312 round-2 P2):
+                // A written at revision 1, B at
+                // revision 2, then A again must
+                // not claim A current.
+                Some((recorded, Some(revision)))
+                    if identity.is_some()
+                        && *recorded == identity
+                        && *revision == self.content_revision =>
+                {
+                    return Ok(target.to_path_buf());
+                }
+                // Own copy at an older (or
+                // unknown) revision: fall
+                // through and write the current
+                // content over it.
+                Some((recorded, _)) if identity.is_some() && *recorded == identity => {}
+                // A different regular file at a
+                // revision this session already
+                // autosaved elsewhere refuses,
+                // neither adopted nor
+                // overwritten. At a new revision
+                // the write below proceeds as
+                // autosave always has.
+                _ if self.last_autosaved_content_revision == Some(self.content_revision) => {
+                    return Err(format!(
+                        "{} already holds a recovery copy this session did not write — \
+                         it was not overwritten",
+                        target.display()
+                    ));
+                }
+                _ => {}
+            }
         }
         let name = target
             .file_name()
@@ -29950,8 +30011,10 @@ impl DocumentView {
             .unwrap_or_default();
         let bytes = io::save_bytes(&name, &self.session.doc)?;
         atomic_write_docx(target, &bytes, false)?;
-        self.own_recovery
-            .insert(target.to_path_buf(), recovery_identity(target));
+        self.own_recovery.insert(
+            target.to_path_buf(),
+            (recovery_identity(target), Some(self.content_revision)),
+        );
         self.edits_since_autosave = 0;
         self.last_autosaved_content_revision = Some(self.content_revision);
         Ok(target.to_path_buf())
@@ -29961,7 +30024,7 @@ impl DocumentView {
     /// protected (offered, undecided) ones for a later decision.
     pub fn clear_recovery(&mut self) {
         let protected = &self.protected_recovery;
-        self.own_recovery.retain(|recovery, identity| {
+        self.own_recovery.retain(|recovery, (identity, _revision)| {
             if protected.contains(recovery) {
                 return true;
             }
@@ -29995,7 +30058,7 @@ impl DocumentView {
     /// then delete it like any autosave this session wrote).
     pub fn mark_own_recovery(&mut self, path: &Path) {
         self.own_recovery
-            .insert(path.to_path_buf(), recovery_identity(path));
+            .insert(path.to_path_buf(), (recovery_identity(path), None));
     }
 
     /// Move ownership from one recovery path to another
@@ -30005,9 +30068,9 @@ impl DocumentView {
     /// next instance's autosave written into that same slot
     /// (Dot PR #21 round 7 P1).
     pub fn transfer_own_recovery(&mut self, from: &Path, to: &Path) {
-        self.own_recovery.remove(from);
+        let revision = self.own_recovery.remove(from).and_then(|(_, r)| r);
         self.own_recovery
-            .insert(to.to_path_buf(), recovery_identity(to));
+            .insert(to.to_path_buf(), (recovery_identity(to), revision));
     }
 
     /// Drop ownership of a recovery path this session no
@@ -30048,7 +30111,7 @@ impl DocumentView {
         // User explicitly chose this copy: it is ours to clean
         // up after a successful save.
         view.own_recovery
-            .insert(recovery.to_path_buf(), recovery_identity(recovery));
+            .insert(recovery.to_path_buf(), (recovery_identity(recovery), None));
         view.session.dirty = true;
         view.edits_since_save = 1;
         view.edits_since_autosave = 1;
@@ -32628,6 +32691,183 @@ mod tests {
         fifo_child_done("doc_view::tests::refused_followup_save_keeps_dirty_path_and_first_backup");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn autosave_skip_requires_regular_file_at_target() {
+        // Batch 294: the same-revision skip
+        // checked only `target.exists()`, so
+        // a FIFO standing at a fresh session
+        // slot was claimed as this session's
+        // recovery copy with no bytes behind
+        // it. The skip now requires a
+        // regular file; a non-regular target
+        // refuses by name through the atomic
+        // write, unmarked as own recovery.
+        if !fifo_deadline_child("doc_view::tests::autosave_skip_requires_regular_file_at_target") {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("autosave-skip-fifo");
+        let slot = dir.join("slot1.wc-recovery.docx");
+        let mut v = DocumentView::from_session(
+            Session::new(wordcraft_engine::doc::Document::from_text("Autosave base.")),
+            "autosave".into(),
+        );
+        v.autosave_recovery_to(&slot).unwrap();
+        let slot_bytes = std::fs::read(&slot).unwrap();
+        assert!(v.is_own_recovery(&slot), "first autosave is own");
+        // Same revision, FIFO at the next
+        // slot: refusal exact, FIFO stands,
+        // never marked own, first copy stands.
+        let fifo = dir.join("slot2.wc-recovery.docx");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = v.autosave_recovery_to(&fifo).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                fifo.display()
+            )
+        );
+        assert!(!v.is_own_recovery(&fifo), "FIFO never claimed own");
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
+        assert_eq!(
+            std::fs::read(&slot).unwrap(),
+            slot_bytes,
+            "first recovery copy stands byte-exact"
+        );
+        // A directory target refuses the
+        // same way, unmarked.
+        let folder = dir.join("slot3.wc-recovery.docx");
+        std::fs::create_dir(&folder).unwrap();
+        let err = v.autosave_recovery_to(&folder).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be overwritten",
+                folder.display()
+            )
+        );
+        assert!(!v.is_own_recovery(&folder), "folder never claimed own");
+        // Dot PR #312 P2: a regular file is
+        // not provenance. Another path's
+        // standing copy at the same revision
+        // refuses — neither adopted as own
+        // nor overwritten.
+        let other = dir.join("slot4.wc-recovery.docx");
+        std::fs::write(&other, b"unrelated recovery").unwrap();
+        let err = v.autosave_recovery_to(&other).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} already holds a recovery copy this session did not write — \
+                 it was not overwritten",
+                other.display()
+            )
+        );
+        assert!(!v.is_own_recovery(&other), "other copy never claimed own");
+        assert_eq!(
+            std::fs::read(&other).unwrap(),
+            b"unrelated recovery",
+            "other copy stands byte-exact"
+        );
+        // A symlink to the first copy is a
+        // different pathname this session did
+        // not write: same refusal, link and
+        // referent stand.
+        let linked = dir.join("slot5.wc-recovery.docx");
+        std::os::unix::fs::symlink(&slot, &linked).unwrap();
+        let err = v.autosave_recovery_to(&linked).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} already holds a recovery copy this session did not write — \
+                 it was not overwritten",
+                linked.display()
+            )
+        );
+        assert!(!v.is_own_recovery(&linked), "link never claimed own");
+        assert!(
+            std::fs::symlink_metadata(&linked)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link stands"
+        );
+        assert_eq!(
+            std::fs::read(&slot).unwrap(),
+            slot_bytes,
+            "referent stands byte-exact"
+        );
+        // The exact own copy at its own path
+        // still skips.
+        assert_eq!(v.autosave_recovery_to(&slot).unwrap(), slot);
+        assert_eq!(
+            std::fs::read(&slot).unwrap(),
+            slot_bytes,
+            "own copy stands byte-exact through the skip"
+        );
+        // Dot PR #312 round-2 P2: revision
+        // provenance is per target. Slot A
+        // holds revision 1; edit and autosave
+        // slot B at revision 2; requesting A
+        // again without editing must write
+        // revision 2 into A, not skip on the
+        // global last-autosaved revision.
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("latest ").unwrap();
+        let slot_b = dir.join("slot6.wc-recovery.docx");
+        v.autosave_recovery_to(&slot_b).unwrap();
+        assert_eq!(v.autosave_recovery_to(&slot).unwrap(), slot);
+        let reopened = DocumentView::open_path(&slot).unwrap();
+        assert!(
+            reopened.body_text().contains("latest"),
+            "A holds the latest edit after A-B-A: {:?}",
+            reopened.body_text()
+        );
+        assert_ne!(
+            std::fs::read(&slot).unwrap(),
+            slot_bytes,
+            "A was rewritten, not skipped stale"
+        );
+        // A regular replacement at the own
+        // path refuses too, and cleanup
+        // retains it: the recorded identity
+        // no longer matches, so clear_recovery
+        // deletes nothing there.
+        std::fs::remove_file(&slot).unwrap();
+        std::fs::write(&slot, b"replacement recovery").unwrap();
+        let err = v.autosave_recovery_to(&slot).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} already holds a recovery copy this session did not write — \
+                 it was not overwritten",
+                slot.display()
+            )
+        );
+        v.clear_recovery();
+        assert_eq!(
+            std::fs::read(&slot).unwrap(),
+            b"replacement recovery",
+            "replacement retained through cleanup byte-exact"
+        );
+        assert_eq!(
+            std::fs::read(&other).unwrap(),
+            b"unrelated recovery",
+            "other copy retained through cleanup byte-exact"
+        );
+        fifo_child_done("doc_view::tests::autosave_skip_requires_regular_file_at_target");
+    }
+
     #[test]
     fn atomic_write_backup_replaces_stale_bak_and_keeps_permissions() {
         // A standing regular `.bak` from an
@@ -32964,9 +33204,19 @@ mod tests {
             !autosave_due(true, 2_000, 0, v.edits_since_autosave()),
             "no per-second rewrite after 50-edit autosave"
         );
-        // Same revision: file untouched (sentinel survives).
+        // Same revision, sentinel planted over the copy:
+        // batch 294 refuses the unproven copy instead of
+        // adopting it — file untouched (sentinel survives).
         std::fs::write(&recovery, b"sentinel").unwrap();
-        v.autosave_recovery().unwrap();
+        let err = v.autosave_recovery().unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} already holds a recovery copy this session did not write — \
+                 it was not overwritten",
+                recovery.display()
+            )
+        );
         assert_eq!(std::fs::read(&recovery).unwrap(), b"sentinel");
         // New edit re-arms.
         v.insert_text("y").unwrap();

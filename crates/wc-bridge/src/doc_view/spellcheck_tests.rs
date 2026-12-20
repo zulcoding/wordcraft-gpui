@@ -219,7 +219,18 @@ fn spellcheck_toggle_keeps_content_keyed_state_valid() {
         "saved selection restores across the toggle"
     );
     assert_eq!(v.selected_text(), selected);
-    v.autosave_recovery_to(&target).unwrap();
+    // Batch 294: the planted sentinel is not the copy
+    // this session wrote, so the same-content autosave
+    // refuses it instead of adopting it — still no write.
+    let err = v.autosave_recovery_to(&target).unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "{} already holds a recovery copy this session did not write — \
+             it was not overwritten",
+            target.display()
+        )
+    );
     assert_eq!(
         std::fs::read(&target).unwrap(),
         b"sentinel",
