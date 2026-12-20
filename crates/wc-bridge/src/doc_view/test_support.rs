@@ -27,6 +27,14 @@
 //! a replacement can never alias the recorded identity
 //! (a bare stat-then-compare would race inode reuse, which
 //! CI proved happens immediately on delete + recreate).
+//!
+//! Batch 246 (Dot PR #263 P3): the identity read from the
+//! held handle is required, not best-effort. A metadata
+//! failure previously produced a guard with no recorded
+//! identity, whose drop fell through to pathname-only
+//! cleanup — exactly the replacement-deleting behaviour
+//! batch 245 removed. Creation now fails (removing the
+//! still-empty directory) instead of arming such a guard.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -96,6 +104,33 @@ impl Drop for TestTempDir {
     }
 }
 
+/// Arm a guard for a just-created directory from its held
+/// handle and that handle's metadata. Without the recorded
+/// identity the guard could not tell its directory from a
+/// replacement, so a metadata failure fails creation —
+/// removing the still-empty directory — rather than
+/// returning a pathname-only guard (Dot PR #263 P3).
+#[cfg(unix)]
+fn arm_guard(
+    path: PathBuf,
+    handle: std::fs::File,
+    metadata: std::io::Result<std::fs::Metadata>,
+) -> std::io::Result<TestTempDir> {
+    use std::os::unix::fs::MetadataExt as _;
+    match metadata {
+        Ok(metadata) => Ok(TestTempDir {
+            path,
+            identity: Some((metadata.dev(), metadata.ino())),
+            handle: Some(handle),
+        }),
+        Err(error) => {
+            drop(handle);
+            let _ = std::fs::remove_dir(&path);
+            Err(error)
+        }
+    }
+}
+
 fn candidate(base: &Path, prefix: &str, unique: u64) -> PathBuf {
     base.join(format!("wc-test-{prefix}-{}-{unique}", std::process::id()))
 }
@@ -126,18 +161,10 @@ fn create_temp_dir(base: &Path, prefix: &str, first: u64) -> std::io::Result<Tes
                 // rather than arm a pathname-only delete.
                 #[cfg(unix)]
                 {
-                    use std::os::unix::fs::MetadataExt as _;
                     match std::fs::File::open(&path) {
                         Ok(handle) => {
-                            let identity = handle
-                                .metadata()
-                                .ok()
-                                .map(|metadata| (metadata.dev(), metadata.ino()));
-                            return Ok(TestTempDir {
-                                path,
-                                identity,
-                                handle: Some(handle),
-                            });
+                            let metadata = handle.metadata();
+                            return arm_guard(path, handle, metadata);
                         }
                         Err(error) => {
                             let _ = std::fs::remove_dir(&path);
@@ -253,5 +280,43 @@ mod tests {
         // The replacement is this test's own fixture now,
         // not guard-owned; clean it up directly.
         std::fs::remove_dir_all(&path).expect("clean replacement");
+    }
+
+    /// Dot PR #263 P3: a metadata failure on the held
+    /// handle must fail creation, not arm a guard without
+    /// identity whose drop deletes by pathname alone.
+    #[cfg(unix)]
+    #[test]
+    fn temp_dir_metadata_failure_never_arms_pathname_only_guard() {
+        let base = temp_dir("batch246-base");
+        let path = base.join("created");
+        std::fs::create_dir(&path).expect("create candidate dir");
+        let handle = std::fs::File::open(&path).expect("open candidate dir");
+        let error = arm_guard(
+            path.clone(),
+            handle,
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "injected metadata failure",
+            )),
+        )
+        .expect_err("metadata failure refuses the guard");
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(
+            !path.exists(),
+            "refused creation removes the still-empty directory"
+        );
+        // The success path records the identity: a guard
+        // armed from real metadata still cleans up its own
+        // directory on drop.
+        let path = base.join("armed");
+        std::fs::create_dir(&path).expect("create armed dir");
+        std::fs::write(path.join("owned"), b"owned").expect("write owned fixture");
+        let handle = std::fs::File::open(&path).expect("open armed dir");
+        let metadata = handle.metadata();
+        let guard = arm_guard(path.clone(), handle, metadata).expect("real metadata arms guard");
+        assert!(guard.identity.is_some(), "identity recorded on Unix");
+        drop(guard);
+        assert!(!path.exists(), "armed guard removes its directory");
     }
 }
