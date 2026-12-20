@@ -2109,18 +2109,44 @@ fn new_file_dialog_dir(doc: &DocumentView) -> PathBuf {
 /// still creates no config file; any
 /// other inspection error is attempted,
 /// and wiring names it.
-fn dictionary_path_stands(path: &Path) -> bool {
+fn pathname_stands(path: &Path) -> bool {
     match std::fs::symlink_metadata(path) {
         Ok(_) => true,
         Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
 }
 
+/// The home environment as the shell
+/// reads it (batch 324), mirroring the
+/// bridge's pair (batch 322):
+/// `USERPROFILE` first on Windows,
+/// where `HOME` is usually unset and
+/// the dictionary/preferences would
+/// otherwise stay session-only despite
+/// a standing profile folder, `HOME`
+/// first elsewhere. Values only — the
+/// resolver decides which stands.
+fn config_home_names() -> [&'static str; 2] {
+    if cfg!(windows) {
+        ["USERPROFILE", "HOME"]
+    } else {
+        ["HOME", "USERPROFILE"]
+    }
+}
+
+fn config_home_environment() -> [(&'static str, Option<std::ffi::OsString>); 2] {
+    let [first, second] = config_home_names();
+    [
+        (first, std::env::var_os(first)),
+        (second, std::env::var_os(second)),
+    ]
+}
+
 fn custom_dictionary_path() -> Option<PathBuf> {
     custom_dictionary_path_from(
         std::env::var_os("WC_CUSTOM_DICTIONARY"),
         std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
+        config_home_environment(),
     )
 }
 
@@ -2131,12 +2157,12 @@ fn custom_dictionary_path() -> Option<PathBuf> {
 fn custom_dictionary_path_from(
     override_path: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
+    homes: [(&str, Option<std::ffi::OsString>); 2],
 ) -> Option<PathBuf> {
     config_file_path(
         override_path,
         xdg_config_home,
-        home,
+        homes,
         "custom-dictionary.txt",
     )
 }
@@ -2155,7 +2181,7 @@ fn preferences_path() -> Option<PathBuf> {
     preferences_path_from(
         std::env::var_os("WC_PREFERENCES"),
         std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
+        config_home_environment(),
     )
 }
 
@@ -2167,9 +2193,9 @@ fn preferences_path() -> Option<PathBuf> {
 fn preferences_path_from(
     override_path: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
+    homes: [(&str, Option<std::ffi::OsString>); 2],
 ) -> Option<PathBuf> {
-    config_file_path(override_path, xdg_config_home, home, "preferences.json")
+    config_file_path(override_path, xdg_config_home, homes, "preferences.json")
 }
 
 /// Resolve one config file (batch 316):
@@ -2189,10 +2215,26 @@ fn preferences_path_from(
 /// count as unset: XDG falls through to
 /// `~/.config`, and with no absolute
 /// home there is no config file at all.
+/// The homes stand in platform order
+/// (batch 324); the first absolute one
+/// wins, an empty or relative earlier
+/// value counting as unset like the
+/// rest, so a relative `USERPROFILE`
+/// cannot shadow an absolute `HOME`
+/// on Windows (or the reverse). One
+/// exception keeps an upgrade honest:
+/// `HOME` was the only variable read
+/// before batch 324, so when either
+/// config file already stands under
+/// `HOME/.config` that legacy folder
+/// keeps both files — switching to a
+/// distinct `USERPROFILE` would orphan
+/// saved settings and start a parallel
+/// profile beside them.
 fn config_file_path(
     override_path: Option<std::ffi::OsString>,
     xdg_config_home: Option<std::ffi::OsString>,
-    home: Option<std::ffi::OsString>,
+    homes: [(&str, Option<std::ffi::OsString>); 2],
     file_name: &str,
 ) -> Option<PathBuf> {
     if let Some(path) = override_path.filter(|v| !v.is_empty()) {
@@ -2204,8 +2246,29 @@ fn config_file_path(
             .map(PathBuf::from)
             .filter(|path| path.is_absolute())
     };
-    let config =
-        absolute(xdg_config_home).or_else(|| absolute(home).map(|home| home.join(".config")))?;
+    let config = absolute(xdg_config_home).or_else(|| {
+        let candidates: Vec<(&str, PathBuf)> = homes
+            .into_iter()
+            .filter_map(|(name, value)| absolute(value).map(|home| (name, home)))
+            .collect();
+        let legacy = candidates
+            .iter()
+            .find(|(name, home)| {
+                *name == "HOME"
+                    && ["preferences.json", "custom-dictionary.txt"]
+                        .iter()
+                        .any(|file| {
+                            pathname_stands(&home.join(".config").join("wordcraft-gpui").join(file))
+                        })
+            })
+            .map(|(_, home)| home.join(".config"));
+        legacy.or_else(|| {
+            candidates
+                .into_iter()
+                .next()
+                .map(|(_, home)| home.join(".config"))
+        })
+    })?;
     Some(config.join("wordcraft-gpui").join(file_name))
 }
 
@@ -7931,7 +7994,7 @@ impl Shell {
         // creating — the file (see add_to_dictionary_click).
         let dictionary_error = dictionary_path
             .as_ref()
-            .filter(|path| dictionary_path_stands(path))
+            .filter(|path| pathname_stands(path))
             .and_then(|path| {
                 doc.wire_custom_dictionary(path)
                     .err()
@@ -19088,7 +19151,7 @@ impl Shell {
         // after Open/Recover.
         let mut dictionary_warning = None;
         if let Some(path) = self.dictionary_path.clone()
-            && dictionary_path_stands(&path)
+            && pathname_stands(&path)
             && let Err(e) = doc.wire_custom_dictionary(&path)
         {
             let warning = format!("Custom dictionary unavailable: {e}");
@@ -62037,14 +62100,22 @@ mod tests {
         // The override wins outright (tests and
         // screenshot isolation).
         assert_eq!(
-            preferences_path_from(some("/tmp/p.json"), some(xdg), some(home)),
+            preferences_path_from(
+                some("/tmp/p.json"),
+                some(xdg),
+                [("HOME", some(home)), ("USERPROFILE", None)]
+            ),
             Some(PathBuf::from("/tmp/p.json"))
         );
         // Else XDG config, else ~/.config, both
         // under wordcraft-gpui/preferences.json
         // beside the custom dictionary.
         assert_eq!(
-            preferences_path_from(None, some(xdg), some(home)),
+            preferences_path_from(
+                None,
+                some(xdg),
+                [("HOME", some(home)), ("USERPROFILE", None)]
+            ),
             Some(
                 PathBuf::from(xdg)
                     .join("wordcraft-gpui")
@@ -62052,7 +62123,11 @@ mod tests {
             )
         );
         assert_eq!(
-            preferences_path_from(some(""), some(""), some(home)),
+            preferences_path_from(
+                some(""),
+                some(""),
+                [("HOME", some(home)), ("USERPROFILE", None)]
+            ),
             Some(
                 PathBuf::from(home)
                     .join(".config")
@@ -62062,8 +62137,14 @@ mod tests {
         );
         // No config folder known: nowhere to
         // save, and the panel must say so.
-        assert_eq!(preferences_path_from(None, None, None), None);
-        assert_eq!(preferences_path_from(some(""), None, some("")), None);
+        assert_eq!(
+            preferences_path_from(None, None, [("HOME", None), ("USERPROFILE", None)]),
+            None
+        );
+        assert_eq!(
+            preferences_path_from(some(""), None, [("HOME", some("")), ("USERPROFILE", None)]),
+            None
+        );
     }
 
     #[test]
@@ -62091,11 +62172,19 @@ mod tests {
         // absolute home instead of resolving
         // against the launch directory.
         assert_eq!(
-            preferences_path_from(None, some("relative/xdg"), some(home)),
+            preferences_path_from(
+                None,
+                some("relative/xdg"),
+                [("HOME", some(home)), ("USERPROFILE", None)]
+            ),
             Some(under_home("preferences.json"))
         );
         assert_eq!(
-            custom_dictionary_path_from(None, some("relative/xdg"), some(home)),
+            custom_dictionary_path_from(
+                None,
+                some("relative/xdg"),
+                [("HOME", some(home)), ("USERPROFILE", None)]
+            ),
             Some(under_home("custom-dictionary.txt"))
         );
         // A relative HOME names no home:
@@ -62103,11 +62192,19 @@ mod tests {
         // file, rather than a cwd-relative
         // one.
         assert_eq!(
-            preferences_path_from(None, None, some("relative/home")),
+            preferences_path_from(
+                None,
+                None,
+                [("HOME", some("relative/home")), ("USERPROFILE", None)]
+            ),
             None
         );
         assert_eq!(
-            custom_dictionary_path_from(None, some("relative/xdg"), some("relative/home")),
+            custom_dictionary_path_from(
+                None,
+                some("relative/xdg"),
+                [("HOME", some("relative/home")), ("USERPROFILE", None)]
+            ),
             None
         );
         // An explicit override is the
@@ -62115,17 +62212,29 @@ mod tests {
         // screenshot isolation) and stands
         // exactly as given, relative or not.
         assert_eq!(
-            preferences_path_from(some("relative/p.json"), some(xdg), some(home)),
+            preferences_path_from(
+                some("relative/p.json"),
+                some(xdg),
+                [("HOME", some(home)), ("USERPROFILE", None)]
+            ),
             Some(PathBuf::from("relative/p.json"))
         );
         assert_eq!(
-            custom_dictionary_path_from(some("relative/d.txt"), None, None),
+            custom_dictionary_path_from(
+                some("relative/d.txt"),
+                None,
+                [("HOME", None), ("USERPROFILE", None)]
+            ),
             Some(PathBuf::from("relative/d.txt"))
         );
         // Absolute XDG still wins for the
         // dictionary, beside preferences.
         assert_eq!(
-            custom_dictionary_path_from(None, some(xdg), some(home)),
+            custom_dictionary_path_from(
+                None,
+                some(xdg),
+                [("HOME", some(home)), ("USERPROFILE", None)]
+            ),
             Some(
                 PathBuf::from(xdg)
                     .join("wordcraft-gpui")
@@ -62145,16 +62254,185 @@ mod tests {
         for not_absolute in [r"C:relative\xdg", r"\xdg"] {
             assert!(!Path::new(not_absolute).is_absolute());
             assert_eq!(
-                preferences_path_from(None, some(not_absolute), some(home)),
+                preferences_path_from(
+                    None,
+                    some(not_absolute),
+                    [("HOME", some(home)), ("USERPROFILE", None)]
+                ),
                 Some(under_home("preferences.json")),
                 "{not_absolute}"
             );
             assert_eq!(
-                custom_dictionary_path_from(None, None, some(not_absolute)),
+                custom_dictionary_path_from(
+                    None,
+                    None,
+                    [("HOME", some(not_absolute)), ("USERPROFILE", None)]
+                ),
                 None,
                 "{not_absolute}"
             );
         }
+    }
+
+    #[test]
+    fn config_home_falls_back_to_second_variable() {
+        use std::ffi::OsString;
+        let some = |v: &str| Some(OsString::from(v));
+        // The platform-to-variable mapping
+        // itself (Dot PR #342 P3): the
+        // synthetic pair below cannot
+        // distinguish switched names in
+        // production, so pin the names the
+        // live environment is read by.
+        assert_eq!(
+            config_home_names(),
+            if cfg!(windows) {
+                ["USERPROFILE", "HOME"]
+            } else {
+                ["HOME", "USERPROFILE"]
+            }
+        );
+        let [first_name, second_name] = config_home_names();
+        // Absolute fixtures per platform, as
+        // in batch42 above (batch 317).
+        let (first, second) = if cfg!(windows) {
+            (r"C:\Users\first", r"C:\Users\second")
+        } else {
+            ("/home/first", "/home/second")
+        };
+        assert!(Path::new(first).is_absolute());
+        assert!(Path::new(second).is_absolute());
+        let under = |home: &str, file: &str| {
+            PathBuf::from(home)
+                .join(".config")
+                .join("wordcraft-gpui")
+                .join(file)
+        };
+        // The second variable alone stands.
+        // On Windows the first slot is
+        // USERPROFILE, so the standing-
+        // profile case is the first slot
+        // alone, pinned explicitly below;
+        // either slot alone must resolve
+        // both files instead of leaving
+        // them session-only.
+        assert_eq!(
+            preferences_path_from(
+                None,
+                None,
+                [(first_name, None), (second_name, some(second))]
+            ),
+            Some(under(second, "preferences.json"))
+        );
+        assert_eq!(
+            custom_dictionary_path_from(None, None, [("USERPROFILE", some(first)), ("HOME", None)]),
+            Some(under(first, "custom-dictionary.txt"))
+        );
+        // An empty or relative first value
+        // counts as unset and cannot shadow
+        // the absolute second.
+        for unusable in ["", "relative/home"] {
+            assert_eq!(
+                preferences_path_from(
+                    None,
+                    None,
+                    [(first_name, some(unusable)), (second_name, some(second))]
+                ),
+                Some(under(second, "preferences.json")),
+                "{unusable:?}"
+            );
+        }
+        // The first absolute home wins over
+        // a different second, for both
+        // files, so the pair cannot split —
+        // unless the legacy HOME folder
+        // already holds saved config, the
+        // upgrade case below.
+        assert_eq!(
+            preferences_path_from(
+                None,
+                None,
+                [(first_name, some(first)), (second_name, some(second))]
+            ),
+            Some(under(first, "preferences.json"))
+        );
+        assert_eq!(
+            custom_dictionary_path_from(
+                None,
+                None,
+                [(first_name, some(first)), (second_name, some(second))]
+            ),
+            Some(under(first, "custom-dictionary.txt"))
+        );
+        // Neither absolute: still no config
+        // file at all.
+        assert_eq!(
+            preferences_path_from(
+                None,
+                None,
+                [
+                    (first_name, some("relative/a")),
+                    (second_name, some("relative/b"))
+                ]
+            ),
+            None
+        );
+        assert_eq!(
+            custom_dictionary_path_from(
+                None,
+                None,
+                [(first_name, some("")), (second_name, some("relative/b"))]
+            ),
+            None
+        );
+        // Upgrade preservation (Dot PR #342
+        // P2): HOME was the only variable
+        // read before batch 324, so saved
+        // config standing under HOME/.config
+        // keeps both files even when a
+        // distinct USERPROFILE stands first
+        // (the Windows order, named
+        // explicitly so the leg runs on any
+        // runner). Either file standing
+        // holds the pair together.
+        let os = |path: &Path| Some(path.as_os_str().to_owned());
+        for standing in ["preferences.json", "custom-dictionary.txt"] {
+            let profile = fixture_temp_dir("batch324-profile");
+            let legacy = fixture_temp_dir("batch324-legacy");
+            let legacy_dir = legacy.join(".config").join("wordcraft-gpui");
+            std::fs::create_dir_all(&legacy_dir).unwrap();
+            std::fs::write(legacy_dir.join(standing), b"saved").unwrap();
+            let homes = [("USERPROFILE", os(&profile)), ("HOME", os(&legacy))];
+            assert_eq!(
+                preferences_path_from(None, None, homes.clone()),
+                Some(legacy_dir.join("preferences.json")),
+                "{standing}"
+            );
+            assert_eq!(
+                custom_dictionary_path_from(None, None, homes),
+                Some(legacy_dir.join("custom-dictionary.txt")),
+                "{standing}"
+            );
+            assert_eq!(std::fs::read(legacy_dir.join(standing)).unwrap(), b"saved");
+            assert!(!profile.join(".config").exists());
+        }
+        // No legacy config standing: the
+        // profile folder wins, as above.
+        let profile = fixture_temp_dir("batch324-profile-fresh");
+        let legacy = fixture_temp_dir("batch324-legacy-fresh");
+        assert_eq!(
+            preferences_path_from(
+                None,
+                None,
+                [("USERPROFILE", os(&profile)), ("HOME", os(&legacy))]
+            ),
+            Some(
+                profile
+                    .join(".config")
+                    .join("wordcraft-gpui")
+                    .join("preferences.json")
+            )
+        );
     }
 
     #[test]
