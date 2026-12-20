@@ -34298,8 +34298,16 @@ mod tests {
         // the valid copy. The still-unusable control first
         // proves the same call refuses without mutation
         // while the marker really is unusable.
+        // Batch 308 (Dot #325 P3): active document and
+        // offer origin were both A, so a mutant binding
+        // the recovered content to the active document
+        // instead of the recorded origin still passed.
+        // The offer is now retained across Save As B
+        // before repair, so Recover must return to A and
+        // leave B byte-exact.
         let dir = fixture_temp_dir("recover-cached-main");
         let a_path = dir.join("a.docx");
+        let b_path = dir.join("b.docx");
         let main = recovery_path_for_test(&a_path);
         let sentinel = dir.join("sentinel");
         std::fs::write(&sentinel, b"sentinel bytes").unwrap();
@@ -34384,6 +34392,29 @@ mod tests {
             );
         });
 
+        // Save As B: A's main offer is retained, still
+        // unavailable, identity and origin A unchanged,
+        // while the active document is now B.
+        view.update(cx, |shell, _| {
+            save_active(&shell.doc, Some(&b_path)).unwrap();
+            shell.recovery.after_save(&mut shell.doc.borrow_mut());
+        });
+        let b_bytes = std::fs::read(&b_path).unwrap();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.doc.borrow().path(), Some(b_path.as_path()));
+            assert_eq!(shell.recovery.offer_paths(), vec![main.clone()]);
+            assert_eq!(shell.recovery.offers[0].identity, identity);
+            assert_eq!(
+                shell.recovery.offers[0].original.as_deref(),
+                Some(a_path.as_path())
+            );
+            assert_eq!(
+                shell.recovery.offers[0].unavailable.as_deref(),
+                Some(reason.as_str()),
+                "retained offer still cached unavailable beside B"
+            );
+        });
+
         // Repair the marker and call Recover with NO
         // refresh: the cached reason is still standing at
         // call time, so only recover_candidate's own
@@ -34400,9 +34431,11 @@ mod tests {
             .unwrap();
 
         // The recovered copy is now the active document,
-        // bound back to A; the candidate file is settled
-        // (autosaved to the session slot and removed) and
-        // no longer offered; sentinel byte-exact.
+        // bound back to recorded origin A — not to B,
+        // which stands byte-exact; the candidate file is
+        // settled (autosaved to the session slot and
+        // removed) and no longer offered; sentinel
+        // byte-exact.
         view.read_with(cx, |shell, _| {
             let doc = shell.doc.borrow();
             assert!(
@@ -34416,6 +34449,11 @@ mod tests {
             );
         });
         assert!(!main.exists(), "candidate settled after recover");
+        assert_eq!(
+            std::fs::read(&b_path).unwrap(),
+            b_bytes,
+            "B unchanged by recovering A's retained offer"
+        );
         assert_eq!(std::fs::read(&sentinel).unwrap(), b"sentinel bytes");
     }
 
