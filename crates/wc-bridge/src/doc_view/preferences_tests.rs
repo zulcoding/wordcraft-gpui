@@ -139,6 +139,157 @@ fn long_preferences_name_still_saves() {
     assert_eq!(beside.len(), 1, "only the preferences file: {beside:?}");
 }
 
+#[cfg(unix)]
+#[test]
+fn fresh_preferences_save_installs_private_mode() {
+    // Batch 276 (Dot #293 P3): the
+    // long-name leg above proves the
+    // record round-trips, not the mode
+    // it lands with. If the caller in
+    // `write_preferences_temp` regressed
+    // from `Some(0o600)` to the
+    // default-mode wrapper, a fresh
+    // save would install 0644 under
+    // umask 022 and every round-trip
+    // test would still pass. Run the
+    // save in a child copy of this test
+    // binary with its umask pinned to
+    // 022 — never the runner's global
+    // umask — and hold the installed
+    // file to exactly 0600. A plain
+    // probe file created in the same
+    // child must land 0644, so a child
+    // whose umask silently stayed
+    // private fails instead of passing
+    // vacuously.
+    use std::os::unix::fs::PermissionsExt;
+    const TEST: &str = "doc_view::preferences_tests::fresh_preferences_save_installs_private_mode";
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+    if std::env::var_os("WC_PREFS_MODE_CHILD").is_some() {
+        let path = PathBuf::from(std::env::var_os("WC_PREFS_MODE_PATH").unwrap());
+        // Pin the child's umask before
+        // anything is created; the probe
+        // below proves it took.
+        unsafe { libc::umask(0o022) };
+        let probe = path.with_file_name("umask-probe");
+        std::fs::write(&probe, b"probe").unwrap();
+        assert_eq!(
+            mode_of(&probe),
+            0o644,
+            "probe proves the child umask stands permissive"
+        );
+        save_preferences(&path, &Preferences::default()).unwrap();
+        assert_eq!(
+            mode_of(&path),
+            0o600,
+            "fresh preferences install private under umask 022"
+        );
+        // A standing file widened since
+        // the last save is tightened
+        // again by the next one: the
+        // rename installs the private
+        // tmp, never the standing mode.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        save_preferences(&path, &Preferences::default()).unwrap();
+        assert_eq!(
+            mode_of(&path),
+            0o600,
+            "re-save tightens a widened preferences file"
+        );
+        use std::io::Write;
+        println!("\nWC_PREFS_MODE_CHILD_DONE {TEST}");
+        std::io::stdout().flush().unwrap();
+        return;
+    }
+    let dir = TempDir::new("private-mode");
+    let path = dir.preferences();
+    // The folder stands before the
+    // child runs so its probe can land
+    // beside the target; the
+    // preferences file itself does not
+    // stand yet — the child's save is
+    // the fresh install under test.
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .arg(TEST)
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("WC_PREFS_MODE_CHILD", "1")
+        .env("WC_PREFS_MODE_PATH", &path)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                // Child output is a few
+                // harness lines plus the
+                // sentinel, far below the
+                // pipe buffer, so reading
+                // after exit cannot
+                // deadlock. Read it before
+                // asserting the status so a
+                // child panic is reported,
+                // not swallowed.
+                let mut out = String::new();
+                use std::io::Read;
+                child
+                    .stdout
+                    .take()
+                    .unwrap()
+                    .read_to_string(&mut out)
+                    .unwrap();
+                assert!(
+                    status.success(),
+                    "mode child {TEST} failed: {status}; stdout:\n{out}"
+                );
+                assert!(
+                    out.contains(&format!("WC_PREFS_MODE_CHILD_DONE {TEST}")),
+                    "mode child {TEST} exited without its body \
+                     completion sentinel; stdout:\n{out}"
+                );
+                assert!(
+                    out.contains("1 passed; 0 failed"),
+                    "mode child {TEST} did not report exactly \
+                     one passed test; stdout:\n{out}"
+                );
+                break;
+            }
+            None if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("mode child {TEST} hung past the deadline");
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    // The parent re-checks what the
+    // child installed in the
+    // parent-owned directory, so the
+    // proof does not rest on the
+    // child's word alone.
+    assert_eq!(mode_of(&path), 0o600, "installed preferences stand private");
+    assert_eq!(
+        mode_of(&path.with_file_name("umask-probe")),
+        0o644,
+        "probe stands at the permissive-umask mode"
+    );
+    let mut beside: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    beside.sort();
+    assert_eq!(
+        beside,
+        ["preferences.json", "umask-probe"],
+        "only the preferences file and the probe stand beside it"
+    );
+}
+
 #[test]
 fn simulated_restart_restores_entry_without_dirtying() {
     let dir = TempDir::new("restart");
