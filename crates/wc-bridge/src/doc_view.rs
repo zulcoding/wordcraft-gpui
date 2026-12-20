@@ -30730,8 +30730,12 @@ impl DocumentView {
     /// holds the session slot's reservation lock, so
     /// bridge save cleanup retains that record and the
     /// shell's slot release is the deletion that must
-    /// recognize a widened copy. Promotion and Discard
-    /// keep the exact check above.
+    /// recognize a widened copy. Batch 343: Discard
+    /// promotion uses it too, or a widened own slot copy
+    /// is skipped by promotion and then deleted by that
+    /// release, leaving the dirty document with no
+    /// recovery copy. Discarding an offered candidate
+    /// keeps the exact check above.
     pub fn own_recovery_standing_verified(&self, path: &Path) -> bool {
         match self.own_recovery.get(path) {
             Some((identity, _, hash)) => own_recovery_copy_verified(path, *identity, *hash),

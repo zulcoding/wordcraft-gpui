@@ -6078,12 +6078,23 @@ impl RecoveryState {
             // main path would claim a copy never written here
             // as this session's recovery and destroy whatever
             // main held. A replacement stays at the slot and
-            // is re-offered under its own identity.
+            // is re-offered under its own identity. Batch
+            // 343: the recorded copy widened externally
+            // (batch 341) has a moved ctime, so the exact
+            // check skipped promotion and the release below
+            // then deleted the hash-verified own copy
+            // (batch 342) — the dirty document was left
+            // with no recovery copy and no same-revision
+            // rewrite owed. The hash-verified mode-only
+            // copy promotes like the exact one; the timer
+            // then rewrites the widened main copy privately
+            // (batch 341). Modified bytes fail the hash and
+            // stay at the slot.
             let promote = self.session_written
                 && self
                     .session
                     .as_ref()
-                    .is_some_and(|s| doc.own_recovery_standing(s));
+                    .is_some_and(|s| doc.own_recovery_standing_verified(s));
             if promote {
                 let session = self.session.clone().unwrap();
                 let main = doc.recovery_path();
@@ -36241,6 +36252,129 @@ mod tests {
             "the modified copy stands byte-exact through Save"
         );
         assert_eq!(mode(&slot2), 0o644, "the modified copy mode stands");
+        assert!(
+            state2.offer_paths().contains(&slot2),
+            "the modified copy is re-offered for a decision"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn widened_session_copy_promoted_on_discard() {
+        // Batch 343: Discard promotion required the exact
+        // recorded identity, so a session copy widened
+        // externally (moved ctime, batch 341) was skipped
+        // by promotion and then deleted by the release
+        // that recognizes the hash-verified copy (batch
+        // 342) — the dirty document kept no recovery copy
+        // and owed no same-revision rewrite. The verified
+        // mode-only copy promotes to main; the timer then
+        // rewrites it privately.
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = fixture_temp_dir("batch343-widened-promote");
+        let doc_path = dir.join("doc.docx");
+        let mut doc = DocumentView::sample();
+        doc.save_to(&doc_path).unwrap();
+        let main = doc.recovery_path();
+        std::fs::write(&main, b"older main candidate").unwrap();
+        doc.insert_text("Batch 343 unsaved edit. ").unwrap();
+        let mut state = RecoveryState::new(&mut doc);
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+        let slot = state.session.clone().expect("a session slot is reserved");
+        let target = state
+            .autosave_write_target(&mut doc)
+            .expect("autosave has a target");
+        assert_eq!(target, slot);
+        doc.autosave_recovery_to(&target).unwrap();
+        state.note_autosave_written(&target);
+        std::fs::set_permissions(&slot, std::fs::Permissions::from_mode(0o644)).unwrap();
+        state.discard(&mut doc, &main).unwrap();
+        assert!(!slot.exists(), "the widened slot copy promoted away");
+        assert!(main.exists(), "the widened own copy stands at main");
+        assert_eq!(mode(&main), 0o644, "promotion renames, mode unchanged");
+        let reopened = DocumentView::open_path(&main).unwrap();
+        assert!(
+            reopened.body_text().contains("Batch 343 unsaved edit."),
+            "the promoted copy holds the unsaved edit: {:?}",
+            reopened.body_text()
+        );
+        assert!(
+            state.recovery_rewrite_needed(&doc),
+            "the widened promoted copy owes a private rewrite"
+        );
+        let target = state
+            .autosave_write_target(&mut doc)
+            .expect("autosave has a target");
+        assert_eq!(target, main, "the rewrite targets the widened main");
+        doc.autosave_recovery_to(&target).unwrap();
+        state.note_autosave_written(&target);
+        assert_eq!(mode(&main), 0o600, "the timer rewrite tightens main");
+        assert!(
+            !state.recovery_rewrite_needed(&doc),
+            "a private promoted copy needs no rewrite"
+        );
+
+        // Control: widened and modified in place, length
+        // and mtime preserved, never promotes and stands
+        // at the slot byte/mode exact, re-offered.
+        let dir2 = fixture_temp_dir("batch343-widened-modified-promote");
+        let doc2_path = dir2.join("doc.docx");
+        let mut doc2 = DocumentView::sample();
+        doc2.save_to(&doc2_path).unwrap();
+        let main2 = doc2.recovery_path();
+        std::fs::write(&main2, b"older main candidate").unwrap();
+        doc2.insert_text("Batch 343 modified control. ").unwrap();
+        let mut state2 = RecoveryState::new(&mut doc2);
+        assert_eq!(state2.offer_paths(), vec![main2.clone()]);
+        let slot2 = state2.session.clone().expect("a session slot is reserved");
+        let target2 = state2
+            .autosave_write_target(&mut doc2)
+            .expect("autosave has a target");
+        doc2.autosave_recovery_to(&target2).unwrap();
+        state2.note_autosave_written(&target2);
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(&slot2).unwrap();
+            let (mtime, mtime_nsec) = (meta.mtime(), meta.mtime_nsec());
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&slot2)
+                .unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(b"QK").unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            let c_path = std::ffi::CString::new(slot2.as_os_str().as_bytes()).unwrap();
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                },
+                libc::timespec {
+                    tv_sec: mtime,
+                    tv_nsec: mtime_nsec,
+                },
+            ];
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) },
+                0,
+                "mtime restored over modified bytes"
+            );
+        }
+        std::fs::set_permissions(&slot2, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let modified = std::fs::read(&slot2).unwrap();
+        state2.discard(&mut doc2, &main2).unwrap();
+        assert!(!main2.exists(), "the modified copy never promotes");
+        assert_eq!(
+            std::fs::read(&slot2).unwrap(),
+            modified,
+            "the modified copy stands byte-exact at the slot"
+        );
+        assert_eq!(mode(&slot2), 0o644, "the modified copy mode stands");
+        state2.refresh(&mut doc2);
         assert!(
             state2.offer_paths().contains(&slot2),
             "the modified copy is re-offered for a decision"
