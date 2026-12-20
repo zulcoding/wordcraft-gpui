@@ -918,3 +918,115 @@ fn refused_merge_field_inserts_keep_autocap_pronoun_continuation() {
         "the lowercase-i reversal survives the refused merge inserts"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn finish_target_fifo_refuses_at_once_and_stands() {
+    // Batch 290: the engine writes the merged
+    // document by pathname, so a FIFO standing
+    // at the `.docx` target blocked its write
+    // open until a reader appeared and hung
+    // the UI thread. The bridge refuses a
+    // non-regular target by name before the
+    // engine runs.
+    if !super::tests::fifo_deadline_child(
+        "doc_view::mail_merge_tests::finish_target_fifo_refuses_at_once_and_stands",
+    ) {
+        return;
+    }
+    use std::os::unix::fs::FileTypeExt;
+    let dir = temp_dir("finish-fifo");
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.insert_text(".").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+    let template_text = body_text(&v);
+    let content = v.content_revision();
+
+    let fifo = dir.join("merged.docx");
+    let c_path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+
+    // A protected document still refuses as
+    // protected, not by the target's shape.
+    v.session.doc.settings.protection = Some("readOnly".into());
+    let err = v.finish_mail_merge(&fifo, false).unwrap_err();
+    assert!(
+        err.contains("mailings.finish") && err.contains("protected"),
+        "protected refusal wins: {err}"
+    );
+    v.session.doc.settings.protection = None;
+
+    let err = v.finish_mail_merge(&fifo, false).unwrap_err();
+    assert_eq!(
+        err,
+        format!(
+            "{} is not a regular file — the merged document cannot be written there",
+            fifo.display()
+        )
+    );
+    assert!(
+        std::fs::symlink_metadata(&fifo)
+            .unwrap()
+            .file_type()
+            .is_fifo(),
+        "the FIFO stands"
+    );
+
+    // A device behind a symlink and a folder
+    // refuse the same way; a non-.docx FIFO
+    // keeps the extension refusal.
+    let device = dir.join("device.docx");
+    std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+    assert_eq!(
+        v.finish_mail_merge(&device, false).unwrap_err(),
+        format!(
+            "{} is not a regular file — the merged document cannot be written there",
+            device.display()
+        )
+    );
+    let folder = dir.join("folder.docx");
+    std::fs::create_dir(&folder).unwrap();
+    assert_eq!(
+        v.finish_mail_merge(&folder, false).unwrap_err(),
+        format!(
+            "{} is not a regular file — the merged document cannot be written there",
+            folder.display()
+        )
+    );
+    let txt_fifo = dir.join("merged.txt");
+    let c_txt = std::ffi::CString::new(txt_fifo.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(c_txt.as_ptr(), 0o600) }, 0);
+    assert_eq!(
+        v.finish_mail_merge(&txt_fifo, false).unwrap_err(),
+        format!(
+            "{}: the merged document is written as .docx",
+            txt_fifo.display()
+        )
+    );
+
+    assert_eq!(body_text(&v), template_text, "refusals edit nothing");
+    assert_eq!(v.content_revision(), content, "refusals bump nothing");
+    assert_eq!(v.path(), None, "template path unchanged");
+
+    // A symlink to a regular file finishes
+    // through the link, and a missing target
+    // is created, exactly as before.
+    let referent = dir.join("referent.bin");
+    std::fs::write(&referent, b"old").unwrap();
+    let linked = dir.join("linked.docx");
+    std::os::unix::fs::symlink(&referent, &linked).unwrap();
+    assert_eq!(v.finish_mail_merge(&linked, false).unwrap(), 2);
+    let text = body_text(&DocumentView::open_path(&linked).unwrap());
+    assert!(text.contains("Dear Ada."), "{text:?}");
+    assert!(text.contains("Dear Grace."), "{text:?}");
+    let fresh = dir.join("fresh.docx");
+    assert_eq!(v.finish_mail_merge(&fresh, false).unwrap(), 2);
+    assert!(fresh.is_file(), "missing target created");
+
+    super::tests::fifo_child_done(
+        "doc_view::mail_merge_tests::finish_target_fifo_refuses_at_once_and_stands",
+    );
+}
