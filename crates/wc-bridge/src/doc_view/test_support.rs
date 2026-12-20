@@ -108,6 +108,14 @@
 //! read-only mid-test, so drop restores owner write on
 //! the owned directory before removing it — otherwise
 //! cleanup on unwind would silently fail.
+//!
+//! Batch 254 (Dot PR #271 P3): consuming `remove` no
+//! longer wraps the guard in `ManuallyDrop`, which leaked
+//! the allocated pathname and dropped the held handle —
+//! releasing the Unix identity pin — before cleanup ran.
+//! It disarms the guard instead: fields deallocate
+//! normally and the handle stays alive through removal,
+//! on both the success and identity-mismatch paths.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -129,6 +137,11 @@ pub(super) struct TestTempDir {
     /// never be recycled by a replacement directory.
     #[allow(dead_code)]
     handle: Option<std::fs::File>,
+    /// Cleanup still owed on drop. Consuming `remove`
+    /// disarms this instead of leaking the guard through
+    /// `ManuallyDrop`, so the pathname deallocates and
+    /// the held handle lives through the removal itself.
+    armed: bool,
 }
 
 fn identity_of(path: &Path) -> Option<(u64, u64)> {
@@ -166,21 +179,30 @@ impl TestTempDir {
     /// folder is gone" — deleting by pathname under a
     /// live guard is the batch 245 pattern, even though
     /// the identity check would spare a replacement.
-    pub(super) fn remove(self) -> std::io::Result<()> {
-        let mut guard = std::mem::ManuallyDrop::new(self);
-        if guard
+    pub(super) fn remove(mut self) -> std::io::Result<()> {
+        if self
             .identity
-            .is_some_and(|identity| identity_of(&guard.path) != Some(identity))
+            .is_some_and(|identity| identity_of(&self.path) != Some(identity))
         {
-            drop(guard.handle.take());
+            // Nothing of ours stands at the pathname; the
+            // replacement must survive. Disarm so the
+            // normal drop deallocates the fields without
+            // deleting by pathname.
+            self.armed = false;
             return Err(std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "owned temp directory no longer stands at its pathname",
             ));
         }
-        drop(guard.handle.take());
-        restore_owner_write(&guard.path);
-        std::fs::remove_dir_all(&guard.path)
+        // The held handle stays alive through the removal
+        // (it drops with the guard afterwards), so the
+        // identity pin is never released early; disarming
+        // keeps drop from retrying a removal whose result
+        // the caller already receives.
+        restore_owner_write(&self.path);
+        let result = std::fs::remove_dir_all(&self.path);
+        self.armed = false;
+        result
     }
 }
 
@@ -200,6 +222,9 @@ fn restore_owner_write(path: &Path) {
 
 impl Drop for TestTempDir {
     fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
         // A known identity that no longer matches — the
         // owned directory was already removed, or another
         // directory now stands at this pathname — means
@@ -234,6 +259,7 @@ fn arm_guard(
             path,
             identity: Some((metadata.dev(), metadata.ino())),
             handle: Some(handle),
+            armed: true,
         }),
         Err(error) => {
             drop(handle);
@@ -289,6 +315,7 @@ fn create_temp_dir(base: &Path, prefix: &str, first: u64) -> std::io::Result<Tes
                     path,
                     identity: None,
                     handle: None,
+                    armed: true,
                 });
             }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -466,5 +493,38 @@ mod tests {
                 "readonly owned dir cleaned up (consume={consume})"
             );
         }
+    }
+
+    /// Dot PR #271 P3: consuming `remove` used to wrap
+    /// the guard in `ManuallyDrop`, leaking the pathname
+    /// allocation and releasing the identity pin before
+    /// cleanup. It now disarms and drops normally: the
+    /// success path removes the owned directory with its
+    /// contents, and the identity-mismatch path deletes
+    /// nothing and reports NotFound.
+    #[cfg(unix)]
+    #[test]
+    fn temp_dir_remove_disarms_instead_of_leaking_guard() {
+        let guard = temp_dir("batch254-remove");
+        std::fs::write(guard.join("owned"), b"owned").expect("write owned fixture");
+        let path = guard.as_ref().to_path_buf();
+        guard.remove().expect("remove owned dir");
+        assert!(!path.exists(), "remove deletes dir and contents");
+
+        let guard = temp_dir("batch254-remove-replacement");
+        let path = guard.as_ref().to_path_buf();
+        std::fs::remove_dir_all(&path).expect("remove owned dir");
+        std::fs::create_dir(&path).expect("plant replacement");
+        std::fs::write(path.join("sentinel"), b"keep").expect("write sentinel");
+        let error = guard
+            .remove()
+            .expect_err("identity mismatch refuses removal");
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound);
+        assert_eq!(
+            std::fs::read(path.join("sentinel")).expect("replacement survives remove"),
+            b"keep",
+            "replacement directory untouched"
+        );
+        std::fs::remove_dir_all(&path).expect("clean replacement");
     }
 }
