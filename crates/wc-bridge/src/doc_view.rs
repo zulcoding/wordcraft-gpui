@@ -31666,7 +31666,7 @@ mod tests {
                 .unwrap()
                 .permissions()
                 .mode()
-                & 0o777,
+                & 0o7777,
             0o640,
             "backup inherits the referent's permissions"
         );
@@ -31684,7 +31684,7 @@ mod tests {
             "the referent stands unchanged"
         );
         assert_eq!(
-            std::fs::metadata(&referent).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(&referent).unwrap().permissions().mode() & 0o7777,
             0o640,
             "the referent keeps its own permissions"
         );
@@ -31727,7 +31727,7 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(
-                std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777,
+                std::fs::metadata(&bak).unwrap().permissions().mode() & 0o7777,
                 0o600,
                 "backup keeps source permissions"
             );
@@ -31784,7 +31784,7 @@ mod tests {
                 assert_eq!(path, free_in_hook, "next candidate is used");
                 let metadata = file.metadata().unwrap();
                 assert_eq!(
-                    metadata.permissions().mode() & 0o777,
+                    metadata.permissions().mode() & 0o7777,
                     0o600,
                     "tmp stands private before the first byte"
                 );
@@ -31797,7 +31797,7 @@ mod tests {
         assert!(!free.exists(), "tmp was renamed over the .bak");
         assert_eq!(std::fs::read(&bak).unwrap(), old);
         assert_eq!(
-            std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777,
+            std::fs::metadata(&bak).unwrap().permissions().mode() & 0o7777,
             0o640,
             "backup ends with source permissions restored"
         );

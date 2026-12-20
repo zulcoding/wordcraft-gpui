@@ -377,7 +377,7 @@ mod tests {
                 .expect("temp dir metadata")
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o700, "temp dir is private from creation");
+            assert_eq!(mode & 0o7777, 0o700, "temp dir is private from creation");
         }
         std::fs::write(first.join("document.docx"), b"docx").expect("write fixture");
         std::fs::write(second.join("sibling.docx"), b"sibling").expect("write sibling");

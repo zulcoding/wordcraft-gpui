@@ -2462,7 +2462,7 @@ mod tests {
             // Mode observed when the helper returns; the
             // 0700-in-mkdir timing itself is the builder
             // call above, not something this read can prove.
-            assert_eq!(mode & 0o777, 0o700, "temp dir is private on return");
+            assert_eq!(mode & 0o7777, 0o700, "temp dir is private on return");
         }
         std::fs::write(first.join("cargo"), b"fake").expect("write fixture file");
         let first_path = first.to_path_buf();
