@@ -30955,6 +30955,40 @@ impl DocumentView {
     /// widened copies are tightened one per timer pass
     /// in a stable order.
     pub fn current_revision_widened_recovery(&self) -> Option<PathBuf> {
+        self.widened_own_recovery(true).into_iter().next()
+    }
+
+    /// The recorded older-revision recovery copy that
+    /// stands wider than private, if any (batch 345).
+    /// A promoted main copy widened externally and
+    /// then left behind by the next edit escapes every
+    /// earlier leg: the timer's widened rewrite only
+    /// chooses the current revision (batch 341), the
+    /// write itself lands in the session slot, and
+    /// promotion-time tightening (batch 343) already
+    /// ran while the copy was still private. The
+    /// older copy then stands group/world-readable
+    /// until an explicit save deletes it. Same
+    /// provenance bar as the current-revision probe —
+    /// recorded file object, ctime aside, with the
+    /// content hash the tightening verifies — so a
+    /// foreign replacement is never claimed. The
+    /// shell tightens it in place; its older content
+    /// is never overwritten with the current revision
+    /// outside the reserved slot.
+    pub fn older_revision_widened_recovery(&self) -> Option<PathBuf> {
+        self.older_revision_widened_recoveries().into_iter().next()
+    }
+
+    /// Every older-revision widened own copy (batch
+    /// 345): the shell tightens each one the timer
+    /// write itself does not republish, so the probe
+    /// must not stop at the first.
+    pub fn older_revision_widened_recoveries(&self) -> Vec<PathBuf> {
+        self.widened_own_recovery(false)
+    }
+
+    fn widened_own_recovery(&self, current_revision: bool) -> Vec<PathBuf> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -30962,7 +30996,8 @@ impl DocumentView {
                 .own_recovery
                 .iter()
                 .filter(|(path, (recorded, revision, hash))| {
-                    *revision == Some(self.content_revision)
+                    (*revision == Some(self.content_revision)) == current_revision
+                        && revision.is_some()
                         && hash.is_some()
                         && recorded.is_some_and(|recorded| {
                             recovery_identity(path)
@@ -30975,11 +31010,12 @@ impl DocumentView {
                 .map(|(path, _)| path.clone())
                 .collect();
             widened.sort();
-            widened.into_iter().next()
+            widened
         }
         #[cfg(not(unix))]
         {
-            None
+            let _ = current_revision;
+            Vec::new()
         }
     }
 
