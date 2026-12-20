@@ -2449,8 +2449,29 @@ mod tests {
     /// byte-exact.
     #[test]
     fn fixture_temp_dir_unique_private_and_identity_checked() {
-        let first = fixture_temp_dir("batch259-guard");
-        let second = fixture_temp_dir("batch259-guard");
+        // Batch 279 (Dot PR #296 P3): a setgid TMPDIR
+        // makes the kernel add the setgid bit to every
+        // new subdirectory (02700) even though mkdir
+        // asked for 0700 and group/other still have no
+        // access, so the exact-mode oracle below stands
+        // under a controlled non-setgid parent instead
+        // of the ambient temp dir.
+        let base = fixture_temp_dir("batch279-base");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&*base, std::fs::Permissions::from_mode(0o700))
+                .expect("clear inherited setgid on controlled parent");
+            let mode = std::fs::metadata(&*base)
+                .expect("controlled parent metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o7777, 0o700, "controlled parent is not setgid");
+        }
+        let first = create_fixture_temp_dir(&base, "batch259-guard", 0)
+            .expect("first guard under controlled parent");
+        let second = create_fixture_temp_dir(&base, "batch259-guard", 1)
+            .expect("second guard under controlled parent");
         assert_ne!(&*first, &*second, "each call owns its own directory");
         #[cfg(unix)]
         {
@@ -2485,6 +2506,38 @@ mod tests {
                 "replacement directory survives guard drop"
             );
             std::fs::remove_dir_all(&owned_path).ok();
+        }
+        // Batch 279: the inherited-setgid branch itself,
+        // explicit — under a setgid parent the child
+        // stands 02700 with group/other still shut out.
+        // Skipped only where the kernel refuses the
+        // setgid bit itself (parent group is not one of
+        // this process's groups), which is the ambient
+        // setgid-TMPDIR case the controlled parent
+        // above already covers.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&*base, std::fs::Permissions::from_mode(0o2700))
+                .expect("make controlled parent setgid");
+            let parent_mode = std::fs::metadata(&*base)
+                .expect("setgid parent metadata")
+                .permissions()
+                .mode();
+            if parent_mode & 0o2000 != 0 {
+                let child = create_fixture_temp_dir(&base, "batch279-setgid", 0)
+                    .expect("guard under setgid parent");
+                let mode = std::fs::metadata(&*child)
+                    .expect("setgid child metadata")
+                    .permissions()
+                    .mode();
+                assert_eq!(
+                    mode & 0o7777,
+                    0o2700,
+                    "setgid parent is inherited, nothing else is"
+                );
+                assert_eq!(mode & 0o077, 0, "group/other have no access");
+            }
         }
     }
 

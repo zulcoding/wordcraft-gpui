@@ -3024,6 +3024,16 @@ impl Drop for FixtureImage {
 }
 
 fn fixture_image() -> Option<FixtureImage> {
+    fixture_image_in(&std::env::temp_dir())
+}
+
+/// Batch 279: base injectable so the exact-mode oracle
+/// can stand under a controlled non-setgid parent (a
+/// setgid TMPDIR makes the kernel add setgid to new
+/// subdirectories, 02700, though group/other still
+/// have no access). Production callers keep the
+/// ambient temp dir via `fixture_image` above.
+fn fixture_image_in(base: &Path) -> Option<FixtureImage> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let (w, h) = (120usize, 80usize);
     let row = (w * 3 + 3) & !3;
@@ -3054,7 +3064,7 @@ fn fixture_image() -> Option<FixtureImage> {
     // retry the next name.
     for _ in 0..128 {
         let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = base.join(format!(
             "wc-batch18-fixture-{}-{unique}",
             std::process::id()
         ));
@@ -3219,6 +3229,16 @@ impl Drop for FixtureTempDir {
 
 #[cfg(test)]
 fn fixture_temp_dir(prefix: &str) -> FixtureTempDir {
+    fixture_temp_dir_in(&std::env::temp_dir(), prefix)
+}
+
+/// Batch 279: base injectable so the exact-mode oracle
+/// can stand under a controlled non-setgid parent (a
+/// setgid TMPDIR makes the kernel add setgid to new
+/// subdirectories, 02700, though group/other still
+/// have no access).
+#[cfg(test)]
+fn fixture_temp_dir_in(base: &Path, prefix: &str) -> FixtureTempDir {
     assert!(
         !prefix.is_empty()
             && prefix
@@ -3230,7 +3250,7 @@ fn fixture_temp_dir(prefix: &str) -> FixtureTempDir {
     let first = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     for offset in 0..128u64 {
         let unique = first.wrapping_add(offset);
-        let dir = std::env::temp_dir().join(format!(
+        let dir = base.join(format!(
             "wc-shell-test-{prefix}-{}-{unique}",
             std::process::id()
         ));
@@ -3306,7 +3326,14 @@ impl FixtureSaveDir {
 
 #[cfg(test)]
 fn fixture_save_dir() -> Option<FixtureSaveDir> {
-    let guard = fixture_temp_dir("batch243-save");
+    fixture_save_dir_in(&std::env::temp_dir())
+}
+
+/// Batch 279: base injectable, same controlled-parent
+/// reason as `fixture_temp_dir_in`.
+#[cfg(test)]
+fn fixture_save_dir_in(base: &Path) -> Option<FixtureSaveDir> {
+    let guard = fixture_temp_dir_in(base, "batch243-save");
     let path = guard.join("clean.docx");
     Some(FixtureSaveDir { guard, path })
 }
@@ -37498,6 +37525,29 @@ mod tests {
         );
     }
 
+    /// Batch 279 (Dot PR #296 P3): a setgid TMPDIR
+    /// makes the kernel add the setgid bit to every
+    /// new subdirectory (02700) even though mkdir
+    /// asked for 0700 and group/other still have no
+    /// access, so exact-mode oracles stand under this
+    /// controlled non-setgid parent instead of the
+    /// ambient temp dir.
+    fn controlled_parent(prefix: &str) -> FixtureTempDir {
+        let base = fixture_temp_dir(prefix);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&*base, std::fs::Permissions::from_mode(0o700))
+                .expect("clear inherited setgid on controlled parent");
+            let mode = std::fs::metadata(&*base)
+                .expect("controlled parent metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o7777, 0o700, "controlled parent is not setgid");
+        }
+        base
+    }
+
     /// Batch 210: each fixture picture call writes
     /// its own temp path, so parallel tests can
     /// never truncate the file another test is
@@ -37513,8 +37563,9 @@ mod tests {
     /// failed assertion's unwind must not skip.
     #[test]
     fn fixture_save_dir_unique_per_call_and_cleaned_up() {
-        let first = fixture_save_dir().expect("first save dir");
-        let second = fixture_save_dir().expect("second save dir");
+        let base = controlled_parent("batch279-save-base");
+        let first = fixture_save_dir_in(&base).expect("first save dir");
+        let second = fixture_save_dir_in(&base).expect("second save dir");
         assert_ne!(
             first.dir(),
             second.dir(),
@@ -37552,8 +37603,9 @@ mod tests {
     /// surviving drop byte-exact.
     #[test]
     fn fixture_temp_dir_unique_private_and_identity_checked() {
-        let first = fixture_temp_dir("batch256-guard");
-        let second = fixture_temp_dir("batch256-guard");
+        let base = controlled_parent("batch279-base");
+        let first = fixture_temp_dir_in(&base, "batch256-guard");
+        let second = fixture_temp_dir_in(&base, "batch256-guard");
         assert_ne!(&*first, &*second, "each call owns its own directory");
         #[cfg(unix)]
         {
@@ -37586,12 +37638,44 @@ mod tests {
             );
             std::fs::remove_dir_all(&owned_path).ok();
         }
+        // Batch 279: the inherited-setgid branch itself,
+        // explicit — under a setgid parent the child
+        // stands 02700 with group/other still shut out.
+        // Skipped only where the kernel refuses the
+        // setgid bit itself (parent group is not one of
+        // this process's groups), which is the ambient
+        // setgid-TMPDIR case the controlled parent
+        // above already covers.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&*base, std::fs::Permissions::from_mode(0o2700))
+                .expect("make controlled parent setgid");
+            let parent_mode = std::fs::metadata(&*base)
+                .expect("setgid parent metadata")
+                .permissions()
+                .mode();
+            if parent_mode & 0o2000 != 0 {
+                let child = fixture_temp_dir_in(&base, "batch279-setgid");
+                let mode = std::fs::metadata(&*child)
+                    .expect("setgid child metadata")
+                    .permissions()
+                    .mode();
+                assert_eq!(
+                    mode & 0o7777,
+                    0o2700,
+                    "setgid parent is inherited, nothing else is"
+                );
+                assert_eq!(mode & 0o077, 0, "group/other have no access");
+            }
+        }
     }
 
     #[test]
     fn fixture_image_unique_per_call_and_cleaned_up() {
-        let first = fixture_image().expect("first fixture bmp");
-        let second = fixture_image().expect("second fixture bmp");
+        let base = controlled_parent("batch279-image-base");
+        let first = fixture_image_in(&base).expect("first fixture bmp");
+        let second = fixture_image_in(&base).expect("second fixture bmp");
         assert_ne!(first.path, second.path, "each call writes its own path");
         let first_bytes = std::fs::read(&first).expect("first fixture readable");
         let second_bytes = std::fs::read(&second).expect("second fixture readable");
