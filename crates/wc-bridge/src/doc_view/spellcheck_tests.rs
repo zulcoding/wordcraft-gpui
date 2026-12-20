@@ -541,6 +541,109 @@ fn dictionary_recreated_after_external_deletion_is_private() {
     );
 }
 
+/// Batch 336: the whole config folder
+/// deleted externally while wired is
+/// the same external reset as the
+/// deleted file (batch 335), one level
+/// up. The next coordinated act must
+/// recreate the folder private (0700)
+/// and the dictionary private (0600)
+/// and save — not stay memory-only
+/// forever because the lock marker has
+/// nowhere to stand, while the
+/// preferences save beside it already
+/// recreates its folder. A parent that
+/// now stands as a regular file is
+/// left exactly as it stands and the
+/// act stays memory-only.
+#[cfg(unix)]
+#[test]
+fn dictionary_folder_recreated_after_external_deletion_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = dictionary_wire_guard();
+    let dir = super::test_support::temp_dir("dict-folder-recreate");
+    let config = dir.join("config");
+    let dict = config.join("custom-dictionary.txt");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+
+    let mut v = view("A plain word.");
+    v.wire_custom_dictionary(&dict).unwrap();
+    let first = "zxqdictfolderazz";
+    let report = v.add_custom_dictionary_word(first).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    assert_eq!(mode_of(&config), 0o700, "wired folder stands private");
+    assert_eq!(mode_of(&dict), 0o600, "wired dictionary stands private");
+
+    // Whole folder deleted, then an add:
+    // folder and dictionary recreated
+    // private, reset preserved, word
+    // saved.
+    std::fs::remove_dir_all(&config).unwrap();
+    assert!(
+        !config.exists(),
+        "config folder confirmed absent before the add"
+    );
+    let second = "zxqdictfolderbzz";
+    let report = v.add_custom_dictionary_word(second).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    assert_eq!(
+        mode_of(&config),
+        0o700,
+        "recreated folder stands private after the add"
+    );
+    assert_eq!(
+        mode_of(&dict),
+        0o600,
+        "recreated dictionary stands private after the add"
+    );
+    let standing = std::fs::read_to_string(&dict).unwrap();
+    assert!(standing.contains(second), "new word landed: {standing:?}");
+    assert!(
+        !standing.contains(first),
+        "external reset preserved, first word not resurrected: {standing:?}"
+    );
+
+    // Whole folder deleted again, then a
+    // remove: same recreation, removed
+    // word does not stand.
+    std::fs::remove_dir_all(&config).unwrap();
+    assert!(
+        !config.exists(),
+        "config folder confirmed absent before the remove"
+    );
+    let report = v.remove_custom_dictionary_word(second).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
+    assert_eq!(
+        mode_of(&config),
+        0o700,
+        "recreated folder stands private after the remove"
+    );
+    assert_eq!(
+        mode_of(&dict),
+        0o600,
+        "recreated dictionary stands private after the remove"
+    );
+    assert!(
+        !std::fs::read_to_string(&dict).unwrap().contains(second),
+        "removed word does not stand in the recreated file"
+    );
+
+    // Parent now stands as a regular
+    // file: left byte-exact, act stays
+    // memory-only, nothing claimed saved.
+    std::fs::remove_dir_all(&config).unwrap();
+    std::fs::write(&config, b"sentinel").unwrap();
+    let third = "zxqdictfolderczz";
+    let report = v.add_custom_dictionary_word(third).unwrap();
+    assert_eq!(report.persistence, DictionaryPersistence::NotSaved);
+    assert_eq!(
+        std::fs::read(&config).unwrap(),
+        b"sentinel",
+        "standing parent file untouched"
+    );
+}
+
 /// Dot PR #35 P2: persistence is an exact dictionary
 /// entry under the engine loader's rules, never a
 /// substring. The file holds only a longer overlapping
