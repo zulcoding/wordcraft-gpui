@@ -31689,6 +31689,49 @@ mod tests {
                 xyz_folder.display()
             )
         );
+        // Batch 285: the non-regular
+        // guard runs before the UTF-8
+        // check, so under a non-UTF-8
+        // parent a non-regular revised
+        // side still gets the
+        // path-qualified refusal, while
+        // a regular file keeps the UTF-8
+        // diagnostic. Swapping the two
+        // checks would flip the first
+        // outcome and fail here.
+        let bad_parent = dir.join(std::ffi::OsStr::from_bytes(b"bad-\xff"));
+        std::fs::create_dir(&bad_parent).unwrap();
+        let bad_folder = bad_parent.join("folder.docx");
+        std::fs::create_dir(&bad_folder).unwrap();
+        let err = v
+            .compare_with_path(&bad_folder, &CompareSettings::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be compared",
+                bad_folder.display()
+            ),
+            "non-regular wins over non-UTF-8"
+        );
+        let bad_plain = bad_parent.join("plain.md");
+        std::fs::write(&bad_plain, "Revised words entirely.\n").unwrap();
+        let err = v
+            .compare_with_path(&bad_plain, &CompareSettings::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} has a non-UTF-8 path and cannot be compared — \
+                 choose a different file name and try again",
+                bad_plain.display()
+            ),
+            "regular file keeps the UTF-8 diagnostic"
+        );
+        assert_eq!(
+            std::fs::read(&bad_plain).unwrap(),
+            b"Revised words entirely.\n"
+        );
         // Every refusal above mutated
         // nothing: no revision move, no
         // tracked changes, not dirty.
