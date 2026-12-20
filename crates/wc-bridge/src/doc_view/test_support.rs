@@ -82,6 +82,16 @@
 //! check. The wrapper now holds this guard; the eight
 //! inline sites adopted via `create_dir_all` and deleted
 //! by pathname only after every assertion passed.
+//!
+//! Batch 252: the fourteen inline PID-derived dirs in
+//! the themes tests and the templates helper move to
+//! this guard too. The themes sites adopted via
+//! `create_dir_all` (two even shared one pathname) and
+//! deleted by pathname mid-test or not at all; the
+//! templates helper pre-cleaned with `remove_dir_all`
+//! on its predictable pathname and its callers deleted
+//! the parent by pathname after every assertion. The
+//! helper now returns the guard beside the file path.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
