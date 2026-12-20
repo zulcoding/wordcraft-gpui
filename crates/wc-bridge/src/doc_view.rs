@@ -24323,6 +24323,32 @@ impl DocumentView {
         let Some(path) = &self.custom_dictionary else {
             return Ok(DictionaryLock::Unwired);
         };
+        // Batch 336: the whole config
+        // folder can be deleted
+        // externally while wired, not
+        // just the dictionary file
+        // (batch 335). Without this the
+        // lock marker cannot be created,
+        // every later act stays
+        // memory-only, and no word ever
+        // saves again until a rewire —
+        // while the preferences save
+        // beside it recreates its folder
+        // private and keeps working.
+        // Recreate the folder private
+        // (0700 on Unix) exactly as
+        // wiring created it; the sync
+        // then recreates the dictionary
+        // private and the external reset
+        // stands. Best effort only: a
+        // parent that now stands as a
+        // file or dangling link is left
+        // exactly as it stands, the lock
+        // open below fails, and the act
+        // stays memory-only as before.
+        if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let _ = ensure_private_parent_dir(parent);
+        }
         let mut lock_path = path.clone().into_os_string();
         lock_path.push(".lock");
         let file = match open_lock_file(Path::new(&lock_path)) {
