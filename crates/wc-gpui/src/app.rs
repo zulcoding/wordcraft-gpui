@@ -19410,38 +19410,46 @@ impl Shell {
                 && let Some(path) = paths.into_iter().next()
             {
                 let _ = this.update(cx, |shell, cx| {
-                    match DocumentView::open_path(&path) {
-                        Ok(mut doc) => {
-                            let opened = if doc.format() == Some(DocFormat::Markdown) {
-                                format!(
-                                    "Opened {} (Markdown, lossy — Save As .docx for the primary format)",
-                                    doc.name
-                                )
-                            } else {
-                                format!("Opened {}", doc.name)
-                            };
-                            // No composition state exists to carry
-                            // into the new document (#11 deferred).
-                            // All undecided candidates for the new
-                            // document are offered and protected;
-                            // the previous document's offers stay
-                            // on disk for its next open.
-                            shell.recovery = RecoveryState::new(&mut doc);
-                            // Batch 310: combine, never
-                            // overwrite either message.
-                            shell.status = match shell.replace_doc(doc) {
-                                Some(warning) => format!("{opened}; {warning}"),
-                                None => opened,
-                            };
-                            shell.painter.borrow_mut().clear_slots(cx);
-                        }
-                        Err(e) => shell.status = format!("Open failed: {e}"),
-                    }
+                    shell.open_document_path(&path, cx);
                     cx.notify();
                 });
             }
         })
         .detach();
+    }
+
+    /// Batch 311: the Open dialog's landed-path act,
+    /// extracted so the status composition is drivable
+    /// without the native picker (Dot #328 P3: the Open
+    /// branch's combine was unpinned).
+    fn open_document_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        match DocumentView::open_path(path) {
+            Ok(mut doc) => {
+                let opened = if doc.format() == Some(DocFormat::Markdown) {
+                    format!(
+                        "Opened {} (Markdown, lossy — Save As .docx for the primary format)",
+                        doc.name
+                    )
+                } else {
+                    format!("Opened {}", doc.name)
+                };
+                // No composition state exists to carry
+                // into the new document (#11 deferred).
+                // All undecided candidates for the new
+                // document are offered and protected;
+                // the previous document's offers stay
+                // on disk for its next open.
+                self.recovery = RecoveryState::new(&mut doc);
+                // Batch 310: combine, never
+                // overwrite either message.
+                self.status = match self.replace_doc(doc) {
+                    Some(warning) => format!("{opened}; {warning}"),
+                    None => opened,
+                };
+                self.painter.borrow_mut().clear_slots(cx);
+            }
+            Err(e) => self.status = format!("Open failed: {e}"),
+        }
     }
 }
 
@@ -64496,6 +64504,167 @@ mod tests {
                 );
             });
             assert!(!main.exists(), "candidate settled after recover");
+        }
+    }
+
+    /// Batch 311 (Dot #328 P3): batch 310 pinned only
+    /// the Recover success branch. The autosave-failure
+    /// branch must likewise keep the dictionary warning
+    /// beside the error, and keep the candidate offered
+    /// byte-exact — a mutant dropping the warning there
+    /// passed before. Failure is deterministic: the
+    /// document directory goes read-only after the offer
+    /// stands, so the recover autosave's atomic write
+    /// cannot create its temp file (the candidate lock
+    /// marker already exists and stays openable).
+    #[cfg(unix)]
+    #[gpui::test]
+    fn recover_autosave_failure_keeps_dictionary_warning(cx: &mut gpui::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let _guard = dictionary_wire_guard();
+        let dir = fixture_temp_dir("batch311-recover-autosave-fail");
+        let a_path = dir.join("a.docx");
+        let main = recovery_path_for_test(&a_path);
+        let dict = dir.join("custom-dictionary.txt");
+        std::os::unix::fs::symlink(dir.join("gone.txt"), &dict).unwrap();
+        assert!(!dict.exists(), "fixture link truly dangles");
+        let mut recovered = DocumentView::sample();
+        recovered.nav("caret.docStart", false).unwrap();
+        recovered.insert_text("RecoveredFailMarker ").unwrap();
+        let staged = dir.join("staged.docx");
+        recovered.save_to(&staged).unwrap();
+        drop(recovered);
+        std::fs::rename(&staged, &main).unwrap();
+        let candidate_bytes = std::fs::read(&main).unwrap();
+
+        let dict_for_shell = dict.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_dictionary_and_preferences(
+                DocumentView::sample(),
+                None,
+                Some(dict_for_shell),
+                None,
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        view.update(cx, |shell, cx| {
+            save_active(&shell.doc, Some(&a_path)).unwrap();
+            shell.recovery = RecoveryState::new(&mut shell.doc.borrow_mut());
+            shell.status = "before recover".into();
+            cx.notify();
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |shell, _| {
+            assert_eq!(shell.recovery.offer_paths(), vec![main.clone()]);
+            assert_eq!(shell.recovery.offers[0].unavailable, None);
+        });
+        let bounds = cx
+            .debug_bounds("toolbar-Recover")
+            .expect("Recover button painted");
+        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Recovery failed: recovered, but autosave failed")
+                && status.contains("candidate kept at"),
+            "autosave error surfaced: {status}"
+        );
+        assert!(
+            status.contains("Custom dictionary unavailable")
+                && status.contains("custom-dictionary.txt"),
+            "dictionary warning survives autosave failure: {status}"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.recovery.offer_paths(),
+                vec![main.clone()],
+                "candidate still offered after failed autosave"
+            );
+            assert!(
+                shell
+                    .doc
+                    .borrow()
+                    .body_text()
+                    .contains("RecoveredFailMarker"),
+                "recovered content is the active document"
+            );
+        });
+        assert_eq!(
+            std::fs::read(&main).unwrap(),
+            candidate_bytes,
+            "candidate byte-exact after failed autosave"
+        );
+        assert_eq!(std::fs::read_link(&dict).unwrap(), dir.join("gone.txt"));
+    }
+
+    /// Batch 311 (Dot #328 P3): the Open branch's
+    /// status combine (batch 310) was unpinned — a
+    /// mutant restoring the overwrite, either message
+    /// eating the other, passed. Driving the extracted
+    /// landed-path act must show both; a healthy
+    /// dictionary shows the plain Opened status exact.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn open_path_keeps_dictionary_warning(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
+        for dangling in [true, false] {
+            let dir = fixture_temp_dir(if dangling {
+                "batch311-open-dict-warning"
+            } else {
+                "batch311-open-dict-healthy"
+            });
+            let b_path = dir.join("b.docx");
+            let dict = dir.join("custom-dictionary.txt");
+            if dangling {
+                std::os::unix::fs::symlink(dir.join("gone.txt"), &dict).unwrap();
+                assert!(!dict.exists(), "fixture link truly dangles");
+            }
+            let mut opened = DocumentView::sample();
+            opened.nav("caret.docStart", false).unwrap();
+            opened.insert_text("OpenedWarningMarker ").unwrap();
+            opened.save_to(&b_path).unwrap();
+            drop(opened);
+
+            let dict_for_shell = dict.clone();
+            let (view, cx) = cx.add_window_view(|_, cx| {
+                Shell::new_with_dictionary_and_preferences(
+                    DocumentView::sample(),
+                    None,
+                    Some(dict_for_shell),
+                    None,
+                    cx,
+                )
+            });
+            cx.run_until_parked();
+            view.update(cx, |shell, cx| {
+                shell.status = "before open".into();
+                shell.open_document_path(&b_path, cx);
+                cx.notify();
+            });
+            cx.run_until_parked();
+            let status = view.read_with(cx, |shell, _| shell.status.clone());
+            if dangling {
+                assert!(
+                    status.starts_with("Opened b.docx; Custom dictionary unavailable")
+                        && status.contains("custom-dictionary.txt"),
+                    "both messages after Open: {status}"
+                );
+            } else {
+                assert_eq!(status, "Opened b.docx", "plain Opened status exact");
+            }
+            view.read_with(cx, |shell, _| {
+                assert!(
+                    shell
+                        .doc
+                        .borrow()
+                        .body_text()
+                        .contains("OpenedWarningMarker"),
+                    "opened content active (dangling={dangling})"
+                );
+            });
         }
     }
 
