@@ -925,7 +925,6 @@ fn forms_round_trip_docx() {
         kinds.iter().any(|kind| kind.contains("checked: true")),
         "{kinds:?}"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 fn pos(block: usize, off: usize) -> Pos {

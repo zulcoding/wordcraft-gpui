@@ -134,7 +134,6 @@ fn state_ranges_parity_copies_and_not_a_save() {
         v.print_to_pdf(&job, &dir.join("even.pdf")).unwrap().chosen,
         2
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -198,7 +197,6 @@ fn refusals_write_nothing() {
         .unwrap_err();
     assert!(err.contains("own file"), "{err}");
     assert_eq!(std::fs::read(&own).unwrap(), b"%PDF-own");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -272,7 +270,6 @@ fn imposition_paper_and_markup_shape_the_pdf() {
     assert!(!v.set_print_markup(false).unwrap());
     assert!(!v.print_markup_pref());
     assert!(!v.print_state(false).print_markup);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -291,7 +288,6 @@ fn protected_document_prints() {
     let outcome = v.print_to_pdf(&settings(PrintRange::All), &pdf).unwrap();
     assert_eq!(outcome.chosen, 1);
     assert!(std::fs::read(&pdf).unwrap().starts_with(b"%PDF-"));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -413,7 +409,6 @@ fn current_page_is_caret_not_selection_span() {
     );
     assert_eq!(v.session.sel.anchor, three, "printing moves no anchor");
     assert_eq!(v.session.sel.focus, two, "printing moves no caret");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Dot PR #62 P2: hidden text shown on screen by its
@@ -522,5 +517,4 @@ fn hidden_text_moves_screen_but_print_state_and_ranges_stand_in_print_layout() {
         "custom range validates on print pages: {err}"
     );
     assert!(!refused.exists(), "refusal wrote a file");
-    std::fs::remove_dir_all(&dir).ok();
 }

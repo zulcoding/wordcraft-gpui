@@ -13,15 +13,56 @@
 //! the next name, never adopts or deletes the existing
 //! directory), mode 0700 in the Unix mkdir call itself, and
 //! owned by a Drop guard so cleanup also runs on unwind.
+//!
+//! Batch 245 (Dot PR #262 P3): callers no longer delete a
+//! guard-owned directory by pathname while the guard is
+//! still live — if the name were reused before the guard
+//! dropped, the guard would delete the replacement. The
+//! guard also records the created directory's Unix identity
+//! (device + inode) and, on drop, removes the pathname only
+//! when it still names that same directory, so a directory
+//! that replaced the owned one survives byte-exact. The
+//! guard holds the directory open for its whole lifetime:
+//! while that handle lives the inode cannot be recycled, so
+//! a replacement can never alias the recorded identity
+//! (a bare stat-then-compare would race inode reuse, which
+//! CI proved happens immediately on delete + recreate).
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 
 /// An exclusively created private temp directory, removed
 /// (with everything the test wrote inside it) on drop.
+/// On Unix the drop removes the pathname only while it
+/// still names the directory this guard created.
 #[derive(Debug)]
 pub(super) struct TestTempDir {
     path: PathBuf,
+    /// `(device, inode)` of the created directory on Unix;
+    /// `None` where the platform has no such identity, in
+    /// which case drop falls back to removing by pathname.
+    identity: Option<(u64, u64)>,
+    /// Open handle to the created directory (Unix only;
+    /// always `None` elsewhere). Holding it pins the inode
+    /// for the guard's lifetime, so the identity above can
+    /// never be recycled by a replacement directory.
+    #[allow(dead_code)]
+    handle: Option<std::fs::File>,
+}
+
+fn identity_of(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(path)
+            .ok()
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 impl Deref for TestTempDir {
@@ -40,6 +81,17 @@ impl AsRef<Path> for TestTempDir {
 
 impl Drop for TestTempDir {
     fn drop(&mut self) {
+        // A known identity that no longer matches — the
+        // owned directory was already removed, or another
+        // directory now stands at this pathname — means
+        // there is nothing of ours left to remove. Deleting
+        // by pathname anyway would destroy the replacement.
+        if self
+            .identity
+            .is_some_and(|identity| identity_of(&self.path) != Some(identity))
+        {
+            return;
+        }
         let _ = std::fs::remove_dir_all(&self.path);
     }
 }
@@ -65,7 +117,41 @@ fn create_temp_dir(base: &Path, prefix: &str, first: u64) -> std::io::Result<Tes
             builder.mode(0o700);
         }
         match builder.create(&path) {
-            Ok(()) => return Ok(TestTempDir { path }),
+            Ok(()) => {
+                // Pin the inode before anything can remove
+                // and recreate this pathname. If the handle
+                // cannot be opened the guard could not tell
+                // its directory from a replacement, so fail
+                // creation (removing the still-empty dir)
+                // rather than arm a pathname-only delete.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    match std::fs::File::open(&path) {
+                        Ok(handle) => {
+                            let identity = handle
+                                .metadata()
+                                .ok()
+                                .map(|metadata| (metadata.dev(), metadata.ino()));
+                            return Ok(TestTempDir {
+                                path,
+                                identity,
+                                handle: Some(handle),
+                            });
+                        }
+                        Err(error) => {
+                            let _ = std::fs::remove_dir(&path);
+                            return Err(error);
+                        }
+                    }
+                }
+                #[cfg(not(unix))]
+                return Ok(TestTempDir {
+                    path,
+                    identity: None,
+                    handle: None,
+                });
+            }
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(error) => return Err(error),
         }
@@ -138,5 +224,34 @@ mod tests {
             b"keep",
             "existing directory untouched"
         );
+    }
+
+    /// Dot PR #262 P3: a caller that deleted the owned
+    /// directory by pathname while the guard was live left
+    /// the guard armed against whatever reused the name.
+    /// Callers no longer do that, and the guard itself now
+    /// refuses to delete a replacement directory.
+    #[cfg(unix)]
+    #[test]
+    fn temp_dir_drop_never_deletes_replacement_directory() {
+        let guard = temp_dir("batch245-replacement");
+        let path = guard.as_ref().to_path_buf();
+        std::fs::write(path.join("owned"), b"owned").expect("write owned fixture");
+        // Simulate the old caller pattern plus name reuse:
+        // the owned directory goes away and an unrelated
+        // directory with sentinel contents takes its place
+        // before the guard drops.
+        std::fs::remove_dir_all(&path).expect("remove owned dir");
+        std::fs::create_dir(&path).expect("plant replacement");
+        std::fs::write(path.join("sentinel"), b"keep").expect("write sentinel");
+        drop(guard);
+        assert_eq!(
+            std::fs::read(path.join("sentinel")).expect("replacement survives guard drop"),
+            b"keep",
+            "replacement directory untouched"
+        );
+        // The replacement is this test's own fixture now,
+        // not guard-owned; clean it up directly.
+        std::fs::remove_dir_all(&path).expect("clean replacement");
     }
 }

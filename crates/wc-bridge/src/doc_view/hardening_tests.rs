@@ -372,7 +372,6 @@ fn fuzz_docx_malformed_never_panics() {
     assert!(opened > 0, "no mutated docx opened: corpus too hostile");
     assert!(refused > 0, "no mutated docx refused: corpus too tame");
     assert_eq!(opened + refused, cases.len(), "every case accounted for");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -424,7 +423,6 @@ fn fuzz_markdown_malformed_never_panics() {
     }
     assert!(opened > 0, "no mutated markdown opened: corpus too hostile");
     assert_eq!(opened + refused, cases.len(), "every case accounted for");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// One random edit/navigation operation. Errors are fine
@@ -996,7 +994,6 @@ fn soak_autosave_recovery_cycles() {
     assert!(snapshot(&reopened).contains("cycle39"), "last cycle saved");
     assert!(snapshot(&reopened).contains("cycle0"), "first cycle saved");
     let _ = reopened.word_count();
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1029,7 +1026,6 @@ fn soak_corrupt_recovery_refused_original_untouched() {
             "corrupt recovery {i}: original file untouched"
         );
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1098,7 +1094,6 @@ fn soak_large_document_edit_save_reopen() {
         assert!(calls <= scan.total_pages + 1, "scan terminates");
     }
     assert!(scan.counts.is_empty(), "plain large doc: {:?}", scan.counts);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

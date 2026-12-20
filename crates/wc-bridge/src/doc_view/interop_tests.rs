@@ -86,7 +86,6 @@ fn markdown_open_edit_save_reopen_round_trip() {
     again.nav("caret.docStart", false).unwrap();
     assert_eq!(again.para_style(), ParaStyle::Heading1);
     assert!(again.word_count() >= 8, "words: {}", again.word_count());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -135,7 +134,6 @@ fn docx_to_markdown_is_lossy_and_back_to_docx_works() {
     let mut again = DocumentView::open_path(&docx).unwrap();
     again.nav("caret.docStart", false).unwrap();
     assert!(again.paragraph_text().contains("styled plain"));
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -173,7 +171,6 @@ fn pdf_export_keeps_path_dirty_and_is_not_a_save() {
     assert!(DocumentView::open_path(&pdf).is_err(), "PDF open refused");
     // Export onto a non-.pdf name is refused too.
     assert!(v.export_pdf(&dir.join("x.docx")).is_err());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -197,7 +194,6 @@ fn open_and_save_reject_unsupported_formats() {
     v.save_to(&upper).unwrap();
     assert_eq!(v.format(), Some(DocFormat::Markdown));
     assert!(DocumentView::open_path(&upper).is_ok());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -214,7 +210,6 @@ fn markdown_save_backs_up_overwrite_once() {
         "# Old\n",
         "first overwrite keeps the previous file"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -250,7 +245,6 @@ fn protected_doc_exports_and_markdown_save_drops_protection() {
     copy.nav("caret.paraDown", false).unwrap();
     copy.set_paragraph_selection_bytes(5, 5);
     copy.insert_text("X").unwrap();
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Dot PR #30 P3: a table spanning a page break. Tabbing
