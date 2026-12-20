@@ -14096,6 +14096,37 @@ impl DocumentView {
                     .into());
             }
         }
+        // Batch 290: the engine writes the
+        // merged document by pathname, so a
+        // FIFO standing at the `.docx` target
+        // would block its write open until a
+        // reader appears and hang the UI
+        // thread — the batch 282 `open_path`
+        // hang on the finish side. Refuse a
+        // non-regular target here, after the
+        // extension and own-file rules so
+        // those keep their refusals, and
+        // after the protection refusal so a
+        // protected document still refuses
+        // as protected. A missing target is
+        // created by the engine as before; a
+        // symlink to a regular file finishes
+        // through the link exactly as
+        // before. The check-then-write
+        // window a swap could still win is
+        // inherent to the engine's pathname
+        // API.
+        if let Some(refusal) = self.refusal_at("mailings.finish", self.session.sel.clone()) {
+            return Err(refusal);
+        }
+        if let Ok(meta) = std::fs::metadata(path)
+            && !meta.is_file()
+        {
+            return Err(format!(
+                "{} is not a regular file — the merged document cannot be written there",
+                path.display()
+            ));
+        }
         let out = self
             .session
             .run(
