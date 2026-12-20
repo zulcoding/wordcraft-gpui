@@ -17204,6 +17204,35 @@ impl DocumentView {
                 }
             }
         }
+        // Batch 268: a FIFO (or device,
+        // socket, directory) standing at
+        // the dictionary pathname must
+        // refuse here, before the engine
+        // reads the path — its capped
+        // reader opens by pathname, and a
+        // blocking open of a FIFO hangs
+        // the UI thread until a writer
+        // appears, the same hang batch 265
+        // closed for lock markers. A
+        // symlink to a regular file still
+        // wires (metadata follows it);
+        // anything else stands untouched
+        // and nothing is claimed wired.
+        match std::fs::metadata(path) {
+            Ok(meta) if meta.is_file() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "custom dictionary {} is not a regular file and cannot be wired",
+                    path.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "custom dictionary {} cannot be checked: {e}",
+                    path.display()
+                ));
+            }
+        }
         self.run(
             "file.options",
             serde_json::json!({ "customDictionary": path_str }),
@@ -17458,8 +17487,7 @@ impl DocumentView {
         let Some(key) = wordcraft_engine::proof::custom_word(word) else {
             return false;
         };
-        wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
-            .is_ok_and(|words| words.iter().any(|w| w == &key))
+        read_dictionary_words(path).is_ok_and(|words| words.iter().any(|w| w == &key))
     }
 
     /// Remove a word from the custom dictionary (engine
@@ -23770,7 +23798,7 @@ impl DocumentView {
     /// treating deletion as corruption
     /// would resurrect every old word.
     fn dictionary_disk_state(path: &Path) -> Option<HashSet<String>> {
-        match wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path) {
+        match read_dictionary_words(path) {
             Ok(words) => Some(words.into_iter().collect()),
             // Only a positively identified
             // NotFound is an external reset
@@ -24052,7 +24080,7 @@ impl DocumentView {
                 // removal over it must not
                 // claim persistence from that
                 // silence.
-                if wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+                if read_dictionary_words(path)
                     .is_ok_and(|words| words.iter().any(|w| w == &word) == add)
                 {
                     DictionaryPersistence::SavedToFile
@@ -30044,6 +30072,37 @@ pub fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(file)
 }
 
+/// Read the dictionary words at `path`
+/// through the engine's checked reader,
+/// refusing a non-regular standing
+/// object first (batch 268): the engine
+/// reader opens by pathname, so a FIFO
+/// swapped in after wiring would block
+/// the read (and the UI thread) until a
+/// writer appears. A symlink to a
+/// regular file reads through, as
+/// wiring allows; a missing file keeps
+/// an error, so callers can still tell
+/// absence from an unreadable standing
+/// file. The check-then-open window a
+/// swap could still win is inherent to
+/// the engine's pathname API; a
+/// planted FIFO standing at check time
+/// — the deterministic hang — never
+/// reaches the reader.
+fn read_dictionary_words(path: &Path) -> Result<Vec<String>, String> {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => {
+            wordcraft_engine::custom_dict::read_custom_dictionary_words_checked(path)
+        }
+        Ok(_) => Err(format!(
+            "custom dictionary {} is not a regular file",
+            path.display()
+        )),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Create the first candidate that stands
 /// free, exclusively (batch 260): a
 /// candidate that already exists — file,
@@ -31154,6 +31213,69 @@ mod tests {
         drop(lock);
         assert_eq!(std::fs::read(&marker).unwrap(), b"sentinel");
         fifo_child_done("doc_view::tests::lock_marker_fifo_refuses_at_once_and_stands");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dictionary_fifo_refuses_at_once_and_stands() {
+        // Batch 268: the dictionary file
+        // itself, not only its lock
+        // marker — a FIFO standing at the
+        // dictionary pathname reached the
+        // engine's pathname reader on
+        // wiring (and on every later
+        // sync/verify read), whose
+        // blocking open hangs the UI
+        // thread until a writer appears.
+        if !fifo_deadline_child("doc_view::tests::dictionary_fifo_refuses_at_once_and_stands") {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("dict-fifo");
+        let fifo = dir.join("custom-dictionary.txt");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let mut v = DocumentView::from_session(
+            Session::new(wordcraft_engine::doc::Document::from_text("A word.")),
+            "b268".into(),
+        );
+        let err = v.wire_custom_dictionary(&fifo).unwrap_err();
+        assert!(
+            err.contains("not a regular file"),
+            "FIFO dictionary refuses by name: {err}"
+        );
+        assert_eq!(v.custom_dictionary_path(), None, "nothing claimed wired");
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
+        // The later read paths refuse the
+        // same standing FIFO without
+        // reaching the engine reader: an
+        // unknown disk state, never a
+        // hang and never a synthesized
+        // empty dictionary.
+        assert_eq!(DocumentView::dictionary_disk_state(&fifo), None);
+        assert!(!DocumentView::dictionary_file_contains(&fifo, "word"));
+        // A symlink to a device is not a
+        // dictionary either.
+        let device = dir.join("device-dictionary.txt");
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        assert!(v.wire_custom_dictionary(&device).is_err());
+        assert_eq!(v.custom_dictionary_path(), None);
+        // The ordinary file still wires:
+        // a missing dictionary is created
+        // empty, exactly as before.
+        let dict = dir.join("plain-dictionary.txt");
+        assert!(!dict.exists(), "first-run dictionary starts absent");
+        v.wire_custom_dictionary(&dict).unwrap();
+        assert_eq!(v.custom_dictionary_path(), Some(dict.as_path()));
+        assert_eq!(std::fs::read(&dict).unwrap(), b"");
+        fifo_child_done("doc_view::tests::dictionary_fifo_refuses_at_once_and_stands");
     }
 
     #[test]
