@@ -29932,7 +29932,38 @@ impl DocumentView {
     /// Autosave (#15): atomic recovery write; dirty/path/edits
     /// are untouched — only an explicit save clears them.
     pub fn autosave_recovery(&mut self) -> Result<PathBuf, String> {
-        let target = self.recovery_path();
+        self.autosave_recovery_in(
+            std::env::temp_dir(),
+            std::env::var_os("HOME").map(PathBuf::from),
+            TempPlatform::current(),
+        )
+    }
+
+    /// The autosave entrypoint itself, with
+    /// the environment it reads named
+    /// (batch 319, Dot PR #336 P3): the
+    /// batch-318 regression provisioned by
+    /// hand and then drove the writer, so
+    /// dropping the provision call here —
+    /// the first-run failure it exists to
+    /// prevent — still passed. Production
+    /// `autosave_recovery` is this function
+    /// over the live environment, and the
+    /// regression drives it over a
+    /// disposable one with the fallback
+    /// folder absent, so the provision,
+    /// the target selection, and the write
+    /// stand or fall together.
+    fn autosave_recovery_in(
+        &mut self,
+        temp_dir: PathBuf,
+        home: Option<PathBuf>,
+        platform: TempPlatform,
+    ) -> Result<PathBuf, String> {
+        let target = match &self.path {
+            Some(p) => p.with_extension("wc-recovery.docx"),
+            None => untitled_recovery_path_in(temp_dir, home, platform),
+        };
         if self.path.is_none() {
             provision_untitled_recovery_dir(&target)?;
         }
@@ -33365,6 +33396,70 @@ mod tests {
         let refused = provision_untitled_recovery_dir(&blocker.join("sub/copy.docx"))
             .expect_err("a file parent cannot provision");
         assert!(refused.contains("cannot be created"), "{refused}");
+    }
+
+    #[test]
+    fn untitled_autosave_entrypoint_provisions_absent_fallback() {
+        // Batch 319 (Dot PR #336 P3): the
+        // batch-318 fixture provisioned by
+        // hand, then drove the writer, so
+        // removing the provision call from
+        // the production autosave entrypoint
+        // still passed. Drive the entrypoint
+        // itself — the function
+        // `autosave_recovery` runs over the
+        // live environment — over a
+        // disposable home whose cache
+        // fallback folder does not stand,
+        // with no manual provision anywhere:
+        // the entrypoint must create the
+        // private folder, land the copy at
+        // the exact fallback path, and leave
+        // it standing lookup-able and
+        // reopenable with its content, which
+        // is what the next launch's
+        // discovery offers.
+        let home = super::test_support::temp_dir("untitled-entrypoint-home");
+        let parent = home.join("Library/Caches/wordcraft-gpui");
+        assert!(!parent.exists(), "the fallback folder starts absent");
+        let mut v = DocumentView::sample();
+        assert!(v.path().is_none(), "the document is untitled");
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("EntrypointProvision ").unwrap();
+        let written = v
+            .autosave_recovery_in(
+                PathBuf::from("relative/tmp"),
+                Some(home.to_path_buf()),
+                TempPlatform::MacOs,
+            )
+            .unwrap();
+        assert_eq!(
+            written,
+            parent.join("wordcraft-gpui-untitled.wc-recovery.docx"),
+            "the copy lands at the exact fallback path"
+        );
+        assert!(parent.is_dir(), "the entrypoint provisioned the folder");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&parent).unwrap().permissions().mode() & 0o7777,
+                0o700,
+                "the provisioned folder is private"
+            );
+        }
+        let bytes = std::fs::read(&written).unwrap();
+        assert!(bytes.starts_with(b"PK\x03\x04"), "a real docx landed");
+        assert!(
+            recovery_identity(&written).is_some(),
+            "the written copy stands lookup-able for discovery"
+        );
+        let mut reopened = DocumentView::open_path(&written).unwrap();
+        reopened.nav("caret.docStart", false).unwrap();
+        assert!(
+            reopened.paragraph_text().contains("EntrypointProvision"),
+            "the discovered copy holds the autosaved content"
+        );
     }
 
     #[test]
