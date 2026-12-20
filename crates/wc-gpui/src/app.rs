@@ -7712,11 +7712,23 @@ impl Shell {
         Self::new_with_dictionary_and_preferences(doc, fixture, None, None, cx)
     }
 
+    #[cfg(test)]
     fn new_with_dictionary_and_preferences(
+        doc: DocumentView,
+        fixture: Option<DemoFixture>,
+        dictionary_path: Option<PathBuf>,
+        preferences_path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::new_with_startup_error(doc, fixture, dictionary_path, preferences_path, None, cx)
+    }
+
+    fn new_with_startup_error(
         mut doc: DocumentView,
         fixture: Option<DemoFixture>,
         dictionary_path: Option<PathBuf>,
         preferences_path: Option<PathBuf>,
+        startup_error: Option<String>,
         cx: &mut Context<Self>,
     ) -> Self {
         // Load preferences once at startup
@@ -8092,7 +8104,13 @@ impl Shell {
             scroll_x: 0.0,
             viewport: Rc::new(Cell::new((900.0, 700.0))),
             painter: Rc::new(RefCell::new(Painter::new())),
-            status: if let Some(error) = [dictionary_error, preferences_error]
+            // Batch 312: a startup document that
+            // failed to open joins the other
+            // startup warnings in the status —
+            // combined, never overwritten, and
+            // never only on stderr where a
+            // windowed launch cannot see it.
+            status: if let Some(error) = [startup_error, dictionary_error, preferences_error]
                 .into_iter()
                 .flatten()
                 .reduce(|a, b| format!("{a}; {b}"))
@@ -33227,6 +33245,34 @@ impl EntityInputHandler for Shell {
     }
 }
 
+/// The document a launch starts on (batch 312):
+/// the named document when it opens, the sample
+/// otherwise. A named document that fails to
+/// open also returns the reason for the status
+/// bar — falling back to the sample with the
+/// failure only on stderr left a windowed
+/// launch looking at the wrong document with
+/// no explanation. No document named is the
+/// ordinary sample launch, no error.
+fn startup_document(path: Option<&Path>) -> (DocumentView, Option<String>) {
+    match path {
+        Some(p) => match DocumentView::open_path(p) {
+            Ok(doc) => (doc, None),
+            Err(e) => {
+                eprintln!("open {} failed: {e}; falling back to sample", p.display());
+                (
+                    DocumentView::sample(),
+                    Some(format!(
+                        "Open failed: {}: {e} — showing the sample document",
+                        p.display()
+                    )),
+                )
+            }
+        },
+        None => (DocumentView::sample(), None),
+    }
+}
+
 pub fn run(path: Option<PathBuf>) {
     // Fixture-only screenshot harness (Dot PR #26 P2):
     // scripted edits require WC_SHOT + a demo flag explicitly
@@ -33353,13 +33399,7 @@ pub fn run(path: Option<PathBuf>) {
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
         );
     }
-    let mut doc = match &path {
-        Some(p) => DocumentView::open_path(p).unwrap_or_else(|e| {
-            eprintln!("open {} failed: {e}; falling back to sample", p.display());
-            DocumentView::sample()
-        }),
-        None => DocumentView::sample(),
-    };
+    let (mut doc, startup_error) = startup_document(path.as_deref());
     let (doc_name, doc_pages, doc_words) = (doc.name.clone(), doc.page_count(), doc.word_count());
     println!("wordcraft-gpui alpha: {doc_name} pages={doc_pages} words={doc_words}");
     application().run(move |cx: &mut App| {
@@ -33371,11 +33411,12 @@ pub fn run(path: Option<PathBuf>) {
             },
             move |_, cx| {
                 cx.new(|cx| {
-                    Shell::new_with_dictionary_and_preferences(
+                    Shell::new_with_startup_error(
                         doc,
                         fixture,
                         custom_dictionary_path(),
                         preferences_path(),
+                        startup_error,
                         cx,
                     )
                 })
@@ -64666,6 +64707,79 @@ mod tests {
                 );
             });
         }
+    }
+
+    /// Batch 312: a launch document that fails
+    /// to open fell back to the sample with the
+    /// reason only on stderr — a windowed
+    /// launch saw the wrong document and no
+    /// explanation. The failure must stand in
+    /// the status bar, combined with the other
+    /// startup warnings; a document that opens
+    /// and no document at all claim no error.
+    #[cfg(unix)]
+    #[gpui::test]
+    fn startup_open_failure_surfaces_in_status(cx: &mut gpui::TestAppContext) {
+        let _guard = dictionary_wire_guard();
+        let dir = fixture_temp_dir("batch312-startup-open-failure");
+        let missing = dir.join("missing.docx");
+        let dict = dir.join("custom-dictionary.txt");
+        std::os::unix::fs::symlink(dir.join("gone.txt"), &dict).unwrap();
+        assert!(!dict.exists(), "fixture link truly dangles");
+
+        let (doc, startup_error) = startup_document(Some(&missing));
+        let startup_error = startup_error.expect("failed launch open names its reason");
+        assert!(
+            startup_error.starts_with("Open failed: ")
+                && startup_error.contains("missing.docx")
+                && startup_error.ends_with("showing the sample document"),
+            "{startup_error}"
+        );
+        assert_eq!(doc.name, DocumentView::sample().name, "sample stands");
+
+        let (view, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_startup_error(
+                doc,
+                None,
+                Some(dict.clone()),
+                None,
+                Some(startup_error),
+                cx,
+            )
+        });
+        cx.run_until_parked();
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Open failed:")
+                && status.contains("missing.docx")
+                && status.contains("showing the sample document")
+                && status.contains("Custom dictionary unavailable")
+                && status.contains("custom-dictionary.txt"),
+            "both startup warnings stand: {status}"
+        );
+
+        // Controls: no document named and a
+        // document that opens claim no error,
+        // and the opened document is the one
+        // that stands.
+        let (_, no_error) = startup_document(None);
+        assert_eq!(no_error, None);
+        let good = dir.join("good.docx");
+        let mut saved = DocumentView::sample();
+        saved.save_to(&good).unwrap();
+        drop(saved);
+        let (doc, no_error) = startup_document(Some(&good));
+        assert_eq!(no_error, None);
+        assert_eq!(doc.name, "good.docx");
+        let (view2, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_with_startup_error(doc, None, None, None, no_error, cx)
+        });
+        cx.run_until_parked();
+        let status = view2.read_with(cx, |shell, _| shell.status.clone());
+        assert_eq!(
+            status, "Alpha — editing shell",
+            "plain startup status exact"
+        );
     }
 
     #[gpui::test]
