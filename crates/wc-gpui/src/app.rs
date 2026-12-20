@@ -3134,6 +3134,12 @@ fn write_fixture_image(
     Ok(guard)
 }
 
+/// Batch 258: the remaining shell mixed-content,
+/// mail-merge, print, preferences, and options tests
+/// move to this guard too, ending the inline
+/// PID-derived temp dirs in this crate's tests (the
+/// batch49-invalid dictionary base is now created
+/// privately, dictionary file still absent at start).
 /// Batch 257: the shell interop/markdown/suggestions/
 /// image/consent/held-save tests and the fixture-image
 /// error tests move to this guard too (the error tests
@@ -54649,8 +54655,7 @@ mod tests {
             ("word/comments.xml", comments.as_bytes()),
             ("word/commentsExtended.xml", comments_ex.as_bytes()),
         ]);
-        let dir = std::env::temp_dir().join(format!("wc-mixed22-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("mixed22");
         let target = dir.join("legacy-mixed.docx");
         std::fs::write(&target, &bytes).unwrap();
         let doc = DocumentView::open_path(&target).expect("legacy mixed fixture opens");
@@ -54742,8 +54747,6 @@ mod tests {
             panel_entries.iter().all(|c| !c.thread_resolved),
             "rendered panel re-pinned unresolved: {panel_entries:?}"
         );
-
-        std::fs::remove_dir_all(&dir).ok();
     }
     #[test]
     fn batch23_fixture_arms_links_panel() {
@@ -55968,8 +55971,7 @@ mod tests {
             cx.simulate_click(bounds.center(), gpui::Modifiers::default());
             cx.run_until_parked();
         };
-        let dir = std::env::temp_dir().join(format!("wc-gpui-mail-merge-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("mail-merge");
         let csv = dir.join("people.csv");
         std::fs::write(&csv, "Name,City\nAda,London\nGrace,Paris\n").unwrap();
 
@@ -56142,7 +56144,6 @@ mod tests {
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the mail merge panel closed"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
     #[test]
     fn batch30_fixture_arms_print_panel() {
@@ -56182,8 +56183,7 @@ mod tests {
             cx.simulate_click(bounds.center(), gpui::Modifiers::default());
             cx.run_until_parked();
         };
-        let dir = std::env::temp_dir().join(format!("wc-gpui-print-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("print");
 
         click(cx, "toolbar-Print");
         assert!(
@@ -56278,7 +56278,6 @@ mod tests {
             view.read_with(cx, |shell, _| shell.links_panel.is_none()),
             "toolbar toggles the print panel closed"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -60748,9 +60747,7 @@ mod tests {
     /// change save again.
     #[gpui::test]
     fn gpui_dispatch_autocorrect_preferences_persist(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-prefs-gpui-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("prefs-gpui");
         let path = dir.join("wordcraft-gpui").join("preferences.json");
         let click = |cx: &mut gpui::VisualTestContext, selector: &str| {
             let selector: &'static str = Box::leak(selector.to_string().into_boxed_str());
@@ -61222,8 +61219,6 @@ mod tests {
             assert!(status.contains("saved to preferences"), "{status}");
             assert!(fifo_path.is_file(), "recovery save stands as a file");
         }
-
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Dot PR #58 P2: a draft typed in one
@@ -61928,9 +61923,7 @@ mod tests {
     /// document restored from it follows.
     #[gpui::test]
     fn gpui_dispatch_options_follows_toolbar_spellcheck(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-options-toolbar-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("options-toolbar");
         let path = dir.join("preferences.json");
         let (view, cx) = cx.add_window_view(|_, cx| {
             Shell::new_with_dictionary_and_preferences(
@@ -62012,7 +62005,6 @@ mod tests {
                 .is_on(OptionsToggle::CheckSpelling),
             "restored options stand on"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -62543,9 +62535,7 @@ mod tests {
     /// same click lands and saves.
     #[gpui::test]
     fn gpui_dispatch_options_stale_pin_survives_toolbar_refresh(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-options-stale-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("options-stale");
         let path = dir.join("preferences.json");
         let (view, cx) = cx.add_window_view(|_, cx| {
             Shell::new_with_dictionary_and_preferences(
@@ -62660,7 +62650,6 @@ mod tests {
             Some(MeasurementUnit::Points),
             "the file reloads with points standing"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -62805,8 +62794,7 @@ mod tests {
     #[gpui::test]
     fn gpui_dispatch_options_dictionary_invalid_draft_wires_nothing(cx: &mut gpui::TestAppContext) {
         let _guard = dictionary_wire_guard();
-        let dir = std::env::temp_dir().join(format!("wc-batch49-invalid-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = fixture_temp_dir("batch49-invalid");
         let dict = dir.join("custom-dictionary.txt");
         let (view, cx) = cx.add_window_view(|_, cx| {
             Shell::new_with_dictionary_and_preferences(
@@ -62845,7 +62833,6 @@ mod tests {
             words_before,
             "invalid draft mutated no dictionary"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[gpui::test]
@@ -63137,9 +63124,7 @@ mod tests {
     /// and on Save beside it.
     #[gpui::test]
     fn gpui_options_saved_revisions_warns_on_first_render(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-batch48-p3-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("batch48-p3");
         let path = dir.join("preferences.json");
         let mut source = DocumentView::sample();
         source.set_balloons(BalloonChoice::Revisions).unwrap();
@@ -63189,7 +63174,6 @@ mod tests {
             cx.debug_bounds("options-balloons-warning").is_some(),
             "the warning stands on Save too"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Dot PR #65 P2: typing the engine's
@@ -63204,9 +63188,7 @@ mod tests {
     /// saved bytes are held too.
     #[gpui::test]
     fn gpui_options_save_folder_auto_refuses_and_clear_still_works(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-batch48-auto-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("batch48-auto");
         let path = dir.join("preferences.json");
         let temp = std::env::temp_dir().to_string_lossy().into_owned();
         let mut source = DocumentView::sample();
@@ -63303,7 +63285,6 @@ mod tests {
             panic!("preferences file stands after Clear");
         };
         assert_eq!(saved.default_file_location, None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Dot PR #65 P2: a restored relative
@@ -63315,10 +63296,7 @@ mod tests {
     fn gpui_options_restored_relative_folder_warns_and_starts_nothing(
         cx: &mut gpui::TestAppContext,
     ) {
-        let dir =
-            std::env::temp_dir().join(format!("wc-batch48-relative-ui-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("batch48-relative-ui");
         let path = dir.join("preferences.json");
         let source = DocumentView::sample();
         let mut record = source.preferences_snapshot();
@@ -63374,7 +63352,6 @@ mod tests {
             "it starts no dialog"
         );
         assert_eq!(std::fs::read(&path).unwrap(), file_before);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Dot PR #65 P3: a delayed Browse
@@ -63525,8 +63502,7 @@ mod tests {
     /// stand.
     #[gpui::test]
     fn gpui_options_save_folder_browsed_trailing_space_refuses(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-batch48-trailing-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let dir = fixture_temp_dir("batch48-trailing");
         std::fs::create_dir_all(dir.join("Drafts")).unwrap();
         std::fs::create_dir_all(dir.join("Drafts ")).unwrap();
         let path = dir.join("preferences.json");
@@ -63605,6 +63581,5 @@ mod tests {
         assert!(status.contains("trailing spaces"), "{status}");
         assert!(status.contains("nothing changed"), "{status}");
         assert_eq!(std::fs::read(&path).unwrap(), file_before);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }
