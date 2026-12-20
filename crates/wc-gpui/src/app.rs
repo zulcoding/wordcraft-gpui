@@ -6086,10 +6086,13 @@ impl RecoveryState {
             // (batch 342) — the dirty document was left
             // with no recovery copy and no same-revision
             // rewrite owed. The hash-verified mode-only
-            // copy promotes like the exact one; the timer
-            // then rewrites the widened main copy privately
-            // (batch 341). Modified bytes fail the hash and
-            // stay at the slot.
+            // copy promotes like the exact one, tightened
+            // private before the rename (round 2: a copy
+            // widened at an older revision is never chosen
+            // by the timer's current-revision widened
+            // rewrite, so promotion itself must not leave
+            // main group/world-readable). Modified bytes
+            // fail the hash and stay at the slot.
             let promote = self.session_written
                 && self
                     .session
@@ -6115,6 +6118,20 @@ impl RecoveryState {
                         "recovery promotion failed, autosave kept at {}: {} is not a regular file — it was not overwritten",
                         session.display(),
                         main.display()
+                    ));
+                }
+                // Round 2 (Dot PR #362 P2): make the
+                // verified own copy private before it
+                // becomes main, whatever revision it
+                // holds. Failure keeps the still-valid
+                // slot copy, reservation, and written
+                // flag, and promotion is not claimed.
+                if let Err(e) = doc.tighten_own_recovery_copy(&session) {
+                    let paths = self.offer_paths();
+                    doc.protect_recovery(&paths);
+                    return Err(format!(
+                        "recovery promotion failed, autosave kept at {}: {e}",
+                        session.display()
                     ));
                 }
                 match std::fs::rename(&session, &main) {
@@ -36268,8 +36285,9 @@ mod tests {
         // that recognizes the hash-verified copy (batch
         // 342) — the dirty document kept no recovery copy
         // and owed no same-revision rewrite. The verified
-        // mode-only copy promotes to main; the timer then
-        // rewrites it privately.
+        // mode-only copy promotes to main, tightened
+        // private before the rename whatever revision it
+        // holds (round 2).
         use std::os::unix::fs::PermissionsExt as _;
         let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
         let dir = fixture_temp_dir("batch343-widened-promote");
@@ -36292,7 +36310,11 @@ mod tests {
         state.discard(&mut doc, &main).unwrap();
         assert!(!slot.exists(), "the widened slot copy promoted away");
         assert!(main.exists(), "the widened own copy stands at main");
-        assert_eq!(mode(&main), 0o644, "promotion renames, mode unchanged");
+        assert_eq!(
+            mode(&main),
+            0o600,
+            "round 2: promotion tightens the copy before the rename"
+        );
         let reopened = DocumentView::open_path(&main).unwrap();
         assert!(
             reopened.body_text().contains("Batch 343 unsaved edit."),
@@ -36300,20 +36322,113 @@ mod tests {
             reopened.body_text()
         );
         assert!(
-            state.recovery_rewrite_needed(&doc),
-            "the widened promoted copy owes a private rewrite"
-        );
-        let target = state
-            .autosave_write_target(&mut doc)
-            .expect("autosave has a target");
-        assert_eq!(target, main, "the rewrite targets the widened main");
-        doc.autosave_recovery_to(&target).unwrap();
-        state.note_autosave_written(&target);
-        assert_eq!(mode(&main), 0o600, "the timer rewrite tightens main");
-        assert!(
             !state.recovery_rewrite_needed(&doc),
             "a private promoted copy needs no rewrite"
         );
+
+        // Round 2 (Dot PR #362 P2): widened at revision
+        // A, document edited to B, Discard before the
+        // timer. The timer's widened rewrite only
+        // chooses current-revision copies, so promotion
+        // itself must leave main private; the actual
+        // timer pass then autosaves B to the slot and
+        // main A must not stand 0644.
+        let dir3 = fixture_temp_dir("batch343-widened-older-revision");
+        let doc3_path = dir3.join("doc.docx");
+        let mut doc3 = DocumentView::sample();
+        doc3.save_to(&doc3_path).unwrap();
+        let main3 = doc3.recovery_path();
+        std::fs::write(&main3, b"older main candidate").unwrap();
+        doc3.insert_text("Batch 343 revision A. ").unwrap();
+        let mut state3 = RecoveryState::new(&mut doc3);
+        assert_eq!(state3.offer_paths(), vec![main3.clone()]);
+        let slot3 = state3.session.clone().expect("a session slot is reserved");
+        let target3 = state3
+            .autosave_write_target(&mut doc3)
+            .expect("autosave has a target");
+        assert_eq!(target3, slot3);
+        doc3.autosave_recovery_to(&target3).unwrap();
+        state3.note_autosave_written(&target3);
+        std::fs::set_permissions(&slot3, std::fs::Permissions::from_mode(0o644)).unwrap();
+        doc3.insert_text("Revision B. ").unwrap();
+        state3.discard(&mut doc3, &main3).unwrap();
+        assert_eq!(
+            mode(&main3),
+            0o600,
+            "the older-revision promoted copy is private at once"
+        );
+        let doc3 = RefCell::new(doc3);
+        let mut status3 = String::new();
+        let mut last3 = std::time::Instant::now();
+        autosave_timer_pass(
+            &mut state3,
+            &doc3,
+            &mut status3,
+            &mut last3,
+            std::time::Instant::now(),
+        );
+        assert_eq!(status3, "Autosaved recovery copy");
+        assert_eq!(
+            mode(&main3),
+            0o600,
+            "main is not left 0644 after the timer pass"
+        );
+        let slot3 = state3.session.clone().expect("a session slot is reserved");
+        assert_eq!(mode(&slot3), 0o600, "the revision B copy is private");
+        assert!(
+            DocumentView::open_path(&slot3)
+                .unwrap()
+                .body_text()
+                .contains("Revision B."),
+            "the timer pass autosaves revision B to the slot"
+        );
+
+        // Failure path: a read-only folder makes the
+        // promotion rename fail after tightening. The
+        // error surfaces, promotion is not claimed, and
+        // the still-valid slot copy stands private and
+        // reopenable with its reservation kept; main is
+        // not left widened.
+        let dir4 = fixture_temp_dir("batch343-widened-promote-fail");
+        let doc4_path = dir4.join("doc.docx");
+        let mut doc4 = DocumentView::sample();
+        doc4.save_to(&doc4_path).unwrap();
+        let main4 = doc4.recovery_path();
+        std::fs::write(&main4, b"older main candidate").unwrap();
+        std::fs::set_permissions(&main4, std::fs::Permissions::from_mode(0o600)).unwrap();
+        doc4.insert_text("Batch 343 failure edit. ").unwrap();
+        let mut state4 = RecoveryState::new(&mut doc4);
+        assert_eq!(state4.offer_paths(), vec![main4.clone()]);
+        let slot4 = state4.session.clone().expect("a session slot is reserved");
+        let target4 = state4
+            .autosave_write_target(&mut doc4)
+            .expect("autosave has a target");
+        doc4.autosave_recovery_to(&target4).unwrap();
+        state4.note_autosave_written(&target4);
+        std::fs::set_permissions(&slot4, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(session_reserve_path(&main4), b"").unwrap();
+        std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let err = state4.discard(&mut doc4, &main4).unwrap_err();
+        std::fs::set_permissions(&*dir4, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(err.contains("promotion failed"), "error surfaced: {err}");
+        assert_eq!(
+            state4.session.as_deref(),
+            Some(slot4.as_path()),
+            "the reservation is kept on promotion failure"
+        );
+        assert_eq!(
+            mode(&slot4),
+            0o600,
+            "the kept slot copy was tightened, not left wide"
+        );
+        assert!(
+            DocumentView::open_path(&slot4)
+                .unwrap()
+                .body_text()
+                .contains("Batch 343 failure edit."),
+            "the kept slot copy is still a valid recovery copy"
+        );
+        assert_eq!(mode(&main4), 0o600, "main is not left widened");
 
         // Control: widened and modified in place, length
         // and mtime preserved, never promotes and stands
