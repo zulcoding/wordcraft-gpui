@@ -212,8 +212,7 @@ fn para_style_reports_actual_change() {
 
 #[test]
 fn headings_survive_save_reopen() {
-    let dir = std::env::temp_dir().join(format!("wc-heading-accept-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("heading-accept");
     let target = dir.join("headings.docx");
     let mut v = view("normal para\nheading one\nheading two\nheading three");
     nav(&mut v, "caret.docStart", false);
@@ -241,7 +240,6 @@ fn headings_survive_save_reopen() {
         assert_eq!(reopened.para_style(), style, "{text} after reopen");
         nav(&mut reopened, "caret.paraDown", false);
     }
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 // --- Lists: bullet/numbered toggle, indent/outdent, Enter ---
@@ -515,8 +513,7 @@ fn heading_clears_list_and_list_keeps_heading() {
 
 #[test]
 fn lists_survive_save_reopen_and_undo() {
-    let dir = std::env::temp_dir().join(format!("wc-list-accept-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("list-accept");
     let target = dir.join("lists.docx");
     let mut v = view("bullet one\nbullet inner\nnumbered one\nplain para");
     nav(&mut v, "caret.docStart", false);
@@ -558,7 +555,6 @@ fn lists_survive_save_reopen_and_undo() {
         Some(ListKind::Bullet),
         "redo list toggle after reopen"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 // --- Style-only lists (Dot PR #27 P2) ---
@@ -1019,8 +1015,7 @@ fn style_only_list_enter_continues_and_empty_promotes_then_exits() {
 
 #[test]
 fn style_only_list_edit_survives_save_reopen() {
-    let dir = std::env::temp_dir().join(format!("wc-style-list-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("style-list");
     let target = dir.join("nested.docx");
     let mut v = style_only_view(2, "decimal");
     v.indent().unwrap();
@@ -1046,7 +1041,6 @@ fn style_only_list_edit_survives_save_reopen() {
         (Some(ListKind::Numbered), Some(2)),
         "untouched style-only item after reopen"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 // --- Defined visible levels only (Dot PR #27 round 2 P2) ---

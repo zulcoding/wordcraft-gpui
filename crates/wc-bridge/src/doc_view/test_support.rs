@@ -70,6 +70,18 @@
 //! from a reused PID could be loaded as fixture state.
 //! All nine deleted by pathname only after every
 //! assertion passed.
+//!
+//! Batch 251: the eight inline PID-derived dirs in the
+//! find/replace, font, selection/alignment, style/list,
+//! and table round-trip tests move to this guard too,
+//! and so does the preferences tests' own `TempDir`
+//! wrapper — it pre-cleaned with `remove_dir_all` on a
+//! predictable name+PID+counter pathname (deleting
+//! whatever stood there, including a pre-planted tree)
+//! and deleted by pathname on drop with no identity
+//! check. The wrapper now holds this guard; the eight
+//! inline sites adopted via `create_dir_all` and deleted
+//! by pathname only after every assertion passed.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
