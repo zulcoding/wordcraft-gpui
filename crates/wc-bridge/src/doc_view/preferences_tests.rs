@@ -166,7 +166,13 @@ fn fresh_preferences_save_installs_private_mode() {
     const TEST: &str = "doc_view::preferences_tests::fresh_preferences_save_installs_private_mode";
     fn mode_of(path: &Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+        // Batch 277 (Dot #294 P3): mask
+        // in the special bits too, so a
+        // file ending 04600 (setuid) or
+        // 02644 fails the exact-mode
+        // assertions below instead of
+        // passing as plain 0600/0644.
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
     }
     if std::env::var_os("WC_PREFS_MODE_CHILD").is_some() {
         let path = PathBuf::from(std::env::var_os("WC_PREFS_MODE_PATH").unwrap());
@@ -193,6 +199,18 @@ fn fresh_preferences_save_installs_private_mode() {
         // rename installs the private
         // tmp, never the standing mode.
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        // Batch 277 (Dot #294 P3): read
+        // the widened mode back before
+        // the second save, so deleting
+        // the widening step above fails
+        // here instead of letting the
+        // tightening leg pass on a file
+        // that never stood widened.
+        assert_eq!(
+            mode_of(&path),
+            0o644,
+            "standing preferences stand widened before the re-save"
+        );
         save_preferences(&path, &Preferences::default()).unwrap();
         assert_eq!(
             mode_of(&path),
