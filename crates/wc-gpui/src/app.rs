@@ -33795,6 +33795,30 @@ mod tests {
         assert!(!doc1.borrow().is_own_recovery(&slot));
         assert!(doc1.borrow().is_own_recovery(&recovery));
 
+        // Batch 296: promotion replaced the previously
+        // occupied main copy, so the slot's written
+        // revision must carry to main (batch 295's
+        // fallback). A same-revision autosave to main
+        // must skip, not rewrite: a rewrite renames a
+        // fresh tmp over it, changing its inode. If
+        // transfer recorded unknown provenance for the
+        // promoted copy, this leg rewrites and fails.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            let before = std::fs::metadata(&recovery).unwrap();
+            let bytes_before = std::fs::read(&recovery).unwrap();
+            assert_ne!(bytes_before, b"main candidate");
+            doc1.borrow_mut().autosave_recovery_to(&recovery).unwrap();
+            let after = std::fs::metadata(&recovery).unwrap();
+            assert_eq!(
+                (before.dev(), before.ino(), before.len()),
+                (after.dev(), after.ino(), after.len()),
+                "same-revision autosave after promotion skips"
+            );
+            assert_eq!(std::fs::read(&recovery).unwrap(), bytes_before);
+        }
+
         // B takes the freed slot1 and writes its autosave.
         let doc2 = Rc::new(RefCell::new(DocumentView::open_path(&doc_path).unwrap()));
         let mut state2 = RecoveryState::new(&mut doc2.borrow_mut());
