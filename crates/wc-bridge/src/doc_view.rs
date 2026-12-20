@@ -3574,52 +3574,32 @@ fn check_standing_target(
 /// temporary file is removed and the
 /// standing target stands exactly as it
 /// stood.
-fn write_preferences_temp(
-    path: &Path,
-    target: &Path,
-    file_name: &std::ffi::OsStr,
-    text: &str,
-) -> Result<PathBuf, String> {
+///
+/// Batch 275: the temporary name is short
+/// and bounded, never derived from the
+/// target basename — the preferences path
+/// can come from the `WC_PREFERENCES`
+/// override, and a name at the 255-byte
+/// component limit stopped saving with
+/// ENAMETOOLONG when the tmp name grew
+/// past it, the same failure Dot PR #278
+/// closed for the document tmp (batch
+/// 260). Creation goes through that
+/// batch's exclusive-candidate helper,
+/// 0600 from the first byte: preferences
+/// can carry folder paths the user chose,
+/// so the file stays theirs.
+fn write_preferences_temp(path: &Path, target: &Path, text: &str) -> Result<PathBuf, String> {
     static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
-    let mut tmp = None;
-    for _ in 0..16 {
-        let mut name = file_name.to_os_string();
-        name.push(format!(
-            ".tmp-{}-{}",
+    let candidates = (0..16).map(|_| {
+        target.with_file_name(format!(
+            ".wc-prefs-tmp-{}-{}",
             std::process::id(),
             NEXT_TMP.fetch_add(1, Ordering::Relaxed)
-        ));
-        let candidate = target.with_file_name(name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            // Preferences can carry folder paths
-            // the user chose; keep the file theirs.
-            options.mode(0o600);
-        }
-        match options.open(&candidate) {
-            Ok(file) => {
-                tmp = Some((candidate, file));
-                break;
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "preferences file {} cannot be written: {e}",
-                    path.display()
-                ));
-            }
-        }
-    }
-    let Some((tmp_path, mut tmp_file)) = tmp else {
-        return Err(format!(
-            "preferences file {} cannot be written: no temporary \
-             file name stood free beside it",
-            path.display()
-        ));
-    };
+        ))
+    });
+    let (tmp_path, mut tmp_file) = create_exclusive_tmp_with_mode(candidates, Some(0o600))
+        .map_err(|e| format!("preferences file {} cannot be written: {e}", path.display()))?;
     let written = tmp_file
         .write_all(text.as_bytes())
         .and_then(|()| tmp_file.sync_all());
@@ -3716,13 +3696,12 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
     // stands now; the commit check below
     // re-verifies whatever stands then.
     let target = save_target(path)?;
-    let Some(file_name) = target.file_name() else {
+    if target.file_name().is_none() {
         return Err(format!(
             "preferences path {} names no file — nothing was written",
             path.display()
         ));
-    };
-    let file_name = file_name.to_os_string();
+    }
     let link_stands = |target: &Path| {
         target == path || std::fs::canonicalize(path).is_ok_and(|now| now == target)
     };
@@ -3772,7 +3751,7 @@ pub fn save_preferences(path: &Path, prefs: &Preferences) -> Result<(), String> 
                 text.len()
             ));
         }
-        let tmp_path = write_preferences_temp(path, &target, &file_name, &text)?;
+        let tmp_path = write_preferences_temp(path, &target, &text)?;
         // The standing file the merge was
         // based on must still stand,
         // unchanged, at the rename; if it

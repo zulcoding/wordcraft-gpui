@@ -114,6 +114,32 @@ fn whole_record_round_trips_exactly() {
 }
 
 #[test]
+fn long_preferences_name_still_saves() {
+    // Batch 275: the tmp name must not grow
+    // with the target basename, or a
+    // preferences name at the 255-byte
+    // component limit (reachable through
+    // the WC_PREFERENCES override) stops
+    // saving with ENAMETOOLONG — the same
+    // failure batch 260 closed for the
+    // document tmp.
+    let dir = TempDir::new("long-name");
+    let path = dir.0.join(format!("{}.json", "p".repeat(245)));
+    assert_eq!(path.file_name().unwrap().len(), 250);
+    let snapshot = view("Body text").preferences_snapshot();
+    save_preferences(&path, &snapshot).unwrap();
+    let PreferencesLoad::Loaded(loaded) = load_preferences(&path) else {
+        panic!("saved preferences load back");
+    };
+    assert_eq!(loaded, snapshot, "whole record round-trips exactly");
+    let beside: Vec<_> = std::fs::read_dir(&*dir.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(beside.len(), 1, "only the preferences file: {beside:?}");
+}
+
+#[test]
 fn simulated_restart_restores_entry_without_dirtying() {
     let dir = TempDir::new("restart");
     let path = dir.preferences();
