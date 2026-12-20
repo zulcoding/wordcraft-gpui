@@ -31010,12 +31010,13 @@ pub fn atomic_write_format(
     format: DocFormat,
     backup: bool,
 ) -> Result<(), String> {
-    atomic_write_format_hooked(target, bytes, format, backup, None)
+    atomic_write_format_hooked(target, bytes, format, backup, None, None)
 }
 
-/// [`atomic_write_format`] with a
-/// test seam (batch 326 round 3, Dot
-/// PR #344 P3): `before_revalidate`
+/// [`atomic_write_format`] with test
+/// seams (batch 326 round 3, Dot PR
+/// #344 P3; batch 327, Dot PR #344
+/// round-4 P3): `before_revalidate`
 /// runs after the tmp write and the
 /// backup, immediately before the
 /// standing-target revalidation, so
@@ -31023,14 +31024,23 @@ pub fn atomic_write_format(
 /// change at exactly that point in
 /// the production write and pin the
 /// refusal, the untouched target,
-/// and the tmp cleanup. Production
-/// passes `None`.
+/// and the tmp cleanup.
+/// `_after_chmod` runs after the
+/// first tmp-identity check and the
+/// descriptor chmod, immediately
+/// before the late tmp-identity
+/// recheck, so a fixture can swap
+/// the tmp entry at exactly the
+/// point only that late check
+/// guards. Production passes `None`
+/// for both.
 fn atomic_write_format_hooked(
     target: &Path,
     bytes: &[u8],
     format: DocFormat,
     backup: bool,
     before_revalidate: Option<&dyn Fn()>,
+    _after_chmod: Option<&dyn Fn()>,
 ) -> Result<(), String> {
     match format {
         DocFormat::Docx => {
@@ -31280,6 +31290,18 @@ fn atomic_write_format_hooked(
                 }
                 return Err(e.to_string());
             }
+        }
+        // Batch 327 (Dot PR #344 round-4
+        // P3): the late identity recheck
+        // below is the only guard between
+        // a tmp entry swapped after the
+        // descriptor chmod and the rename
+        // publishing that swapped object.
+        // The seam lands the swap at
+        // exactly that point; production
+        // passes `None`.
+        if let Some(hook) = _after_chmod {
+            hook();
         }
         if !tmp_still_ours(&tmp, &tmp_file) {
             return Err(format!(
@@ -33646,6 +33668,7 @@ mod tests {
             DocFormat::Docx,
             true,
             Some(&hook),
+            None,
         )
         .unwrap_err();
         assert!(err.contains("changed while saving"), "refusal named: {err}");
@@ -33715,6 +33738,7 @@ mod tests {
             DocFormat::Docx,
             false,
             Some(&hook),
+            None,
         )
         .unwrap_err();
         assert!(err.contains("changed while saving"), "refusal named: {err}");
@@ -33727,6 +33751,86 @@ mod tests {
             "swapped entry not renamed over or cleaned up"
         );
         assert_eq!(mode_of(&sentinel), 0o777, "swapped entry not chmod'ed");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_refuses_tmp_entry_swapped_after_chmod() {
+        // Dot PR #344 round-4 P3: the
+        // fixture above swaps before the
+        // first tmp-identity check, so
+        // deleting the late recheck after
+        // the descriptor chmod still
+        // passed — yet that recheck is
+        // the only guard between an entry
+        // swapped in that window and the
+        // rename publishing the swapped
+        // object over the target. This
+        // seam swaps after the chmod,
+        // immediately before the late
+        // recheck: the first check and
+        // the chmod have already passed
+        // on the created tmp, so only the
+        // late check can refuse.
+        use std::os::unix::fs::PermissionsExt;
+        let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+        let dir = super::test_support::temp_dir("atomic-tmp-late-swap");
+        let target = dir.join("doc.docx");
+        std::fs::write(&target, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let hook_dir = dir.to_path_buf();
+        let swapped = std::rc::Rc::new(std::cell::RefCell::new(None::<PathBuf>));
+        let hook_swapped = swapped.clone();
+        let hook = move || {
+            let tmp = std::fs::read_dir(&hook_dir)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .find(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.to_string_lossy().starts_with(".wc-tmp-"))
+                })
+                .expect("tmp entry stands at hook");
+            // The descriptor chmod already
+            // landed on the created tmp:
+            // it stands at the standing
+            // target mode, not the private
+            // 0600 it was written under.
+            // This pins that the swap is
+            // genuinely after the chmod,
+            // not before the first check.
+            assert_eq!(
+                std::fs::metadata(&tmp).unwrap().permissions().mode() & 0o7777,
+                0o640,
+                "chmod landed before the late swap"
+            );
+            std::fs::remove_file(&tmp).unwrap();
+            std::fs::write(&tmp, b"sentinel").unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o777)).unwrap();
+            *hook_swapped.borrow_mut() = Some(tmp);
+        };
+        let err = super::atomic_write_format_hooked(
+            &target,
+            b"PK\x03\x04new",
+            DocFormat::Docx,
+            false,
+            None,
+            Some(&hook),
+        )
+        .unwrap_err();
+        assert!(err.contains("changed while saving"), "refusal named: {err}");
+        assert_eq!(
+            std::fs::read(&target).unwrap(),
+            b"PK\x03\x04old",
+            "swapped entry not published over the target"
+        );
+        assert_eq!(mode_of(&target), 0o640, "target mode unchanged");
+        let sentinel = swapped.borrow().clone().expect("hook ran");
+        assert_eq!(
+            std::fs::read(&sentinel).unwrap(),
+            b"sentinel",
+            "late-swapped entry not renamed or cleaned up"
+        );
+        assert_eq!(mode_of(&sentinel), 0o777, "late-swapped entry untouched");
     }
 
     #[cfg(unix)]
