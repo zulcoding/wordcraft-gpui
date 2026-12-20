@@ -30029,18 +30029,95 @@ pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u6
 fn create_exclusive_tmp(
     candidates: impl IntoIterator<Item = PathBuf>,
 ) -> Result<(PathBuf, std::fs::File), String> {
+    create_exclusive_tmp_with_mode(candidates, None)
+}
+
+/// As [`create_exclusive_tmp`], but the
+/// file is created with `mode` on Unix
+/// (still masked by umask, so a private
+/// mode can only lose bits, never gain)
+/// instead of the default. The backup
+/// copy uses this so document bytes
+/// never sit in a group/world-readable
+/// tmp before the source permissions
+/// are applied (Dot PR #279 P2); the
+/// ordinary document tmp keeps the
+/// default mode its rename has always
+/// published.
+fn create_exclusive_tmp_with_mode(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    mode: Option<u32>,
+) -> Result<(PathBuf, std::fs::File), String> {
     for candidate in candidates {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        if let Some(mode) = mode {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(mode);
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        match options.open(&candidate) {
             Ok(file) => return Ok((candidate, file)),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e.to_string()),
         }
     }
     Err("no temporary file name stood free beside the target".into())
+}
+
+/// Copy `target` onto the backup path
+/// `bak` without ever opening `bak`
+/// itself (batch 261): the bytes land in
+/// an exclusively created tmp file beside
+/// the target, fsynced, given the source
+/// permissions (as `fs::copy` did), then
+/// renamed over `bak`. A symlink planted
+/// at the predictable `.bak` pathname is
+/// replaced by the rename, never
+/// followed, so the file it points at
+/// stands untouched; a hardlink planted
+/// there likewise keeps its inode. A
+/// directory standing at `bak` still
+/// fails the rename, so the save aborts
+/// before the target is touched, exactly
+/// as the old `fs::copy` failure did.
+/// Cleanup only ever removes the tmp
+/// file created here.
+fn write_backup_copy(
+    target: &Path,
+    bak: &Path,
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Result<(), String> {
+    let mut source = std::fs::File::open(target).map_err(|e| e.to_string())?;
+    let permissions = source
+        .metadata()
+        .map(|m| m.permissions())
+        .map_err(|e| e.to_string())?;
+    // Created private (0600) before the
+    // first byte lands, whatever the
+    // source mode: a 0600 document must
+    // not sit world-readable in the tmp
+    // under a permissive umask while it
+    // is being copied (Dot PR #279 P2).
+    // The source permissions are restored
+    // for the published `.bak` below.
+    let (tmp, mut tmp_file) = create_exclusive_tmp_with_mode(candidates, Some(0o600))?;
+    let copied = std::io::copy(&mut source, &mut tmp_file)
+        .and_then(|_| tmp_file.set_permissions(permissions))
+        .and_then(|()| tmp_file.sync_all())
+        .map_err(|e| e.to_string());
+    drop(tmp_file);
+    drop(source);
+    if let Err(e) = copied {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, bak).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 /// Write docx bytes atomically. `backup` copies an existing
@@ -30122,7 +30199,23 @@ pub fn atomic_write_format(
             .map(|e| e.to_string_lossy().into_owned())
             .unwrap_or_default();
         let bak = target.with_extension(format!("{ext}.bak"));
-        if let Err(e) = std::fs::copy(target, &bak) {
+        // Batch 261: never `fs::copy` onto
+        // the predictable `.bak` pathname —
+        // a planted symlink there would be
+        // followed and its target truncated
+        // with the document bytes.
+        let backed_up = write_backup_copy(
+            target,
+            &bak,
+            (0..16).map(|_| {
+                dir.join(format!(
+                    ".wc-tmp-{}-{}",
+                    std::process::id(),
+                    NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+                ))
+            }),
+        );
+        if let Err(e) = backed_up {
             let _ = std::fs::remove_file(&tmp);
             return Err(format!("backup failed: {e}"));
         }
@@ -30973,6 +31066,131 @@ mod tests {
         assert_eq!(std::fs::read(&taken2).unwrap(), b"sentinel2");
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_backup_never_follows_planted_bak_symlink() {
+        // Batch 261: the backup used to
+        // `fs::copy` onto the predictable
+        // `.bak` pathname, so a symlink
+        // planted there was followed and
+        // the file it points at truncated
+        // with the pre-overwrite document.
+        let dir = super::test_support::temp_dir("atomic-bak-symlink");
+        let target = dir.join("round.docx");
+        let old = b"PK\x03\x04old";
+        std::fs::write(&target, old).unwrap();
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"victim").unwrap();
+        let bak = dir.join("round.docx.bak");
+        std::os::unix::fs::symlink(&victim, &bak).unwrap();
+        let bytes = b"PK\x03\x04new";
+        atomic_write_docx(&target, bytes, true).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(&victim).unwrap(),
+            b"victim",
+            "planted .bak symlink target stands byte-exact"
+        );
+        assert!(
+            !std::fs::symlink_metadata(&bak)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            ".bak is a real file, not the planted symlink"
+        );
+        assert_eq!(std::fs::read(&bak).unwrap(), old, ".bak holds old bytes");
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("wc-tmp")),
+            "no tmp litter after backup"
+        );
+    }
+
+    #[test]
+    fn atomic_write_backup_replaces_stale_bak_and_keeps_permissions() {
+        // A standing regular `.bak` from an
+        // earlier session is still replaced
+        // with the pre-overwrite bytes, and
+        // the backup keeps the source
+        // permissions as `fs::copy` gave it.
+        let dir = super::test_support::temp_dir("atomic-bak-stale");
+        let target = dir.join("round.docx");
+        let old = b"PK\x03\x04old";
+        std::fs::write(&target, old).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let bak = dir.join("round.docx.bak");
+        std::fs::write(&bak, b"stale").unwrap();
+        let bytes = b"PK\x03\x04new";
+        atomic_write_docx(&target, bytes, true).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert_eq!(std::fs::read(&bak).unwrap(), old);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "backup keeps source permissions"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_tmp_is_created_private_before_any_bytes() {
+        // Dot PR #279 P2: the backup tmp
+        // must be private at creation, not
+        // only after the copy — a 0600
+        // document must never sit
+        // world-readable under a permissive
+        // umask while being copied. The
+        // mode is asserted on the freshly
+        // created file, before any write;
+        // dropping the create mode makes
+        // this 0644 under umask 022.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = super::test_support::temp_dir("atomic-bak-private");
+        let taken = dir.join(".wc-tmp-taken");
+        std::fs::write(&taken, b"sentinel").unwrap();
+        let free = dir.join(".wc-tmp-free");
+        let (path, file) =
+            super::create_exclusive_tmp_with_mode([taken.clone(), free.clone()], Some(0o600))
+                .unwrap();
+        assert_eq!(path, free, "next candidate is used");
+        assert_eq!(
+            file.metadata().unwrap().permissions().mode() & 0o777,
+            0o600,
+            "tmp stands private before the first byte"
+        );
+        drop(file);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"sentinel");
+        std::fs::remove_file(&free).unwrap();
+
+        // The published `.bak` still ends
+        // with the source mode restored,
+        // even when that is wider than the
+        // private tmp start.
+        let target = dir.join("wide.docx");
+        let old = b"PK\x03\x04old";
+        std::fs::write(&target, old).unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write_docx(&target, b"PK\x03\x04new", true).unwrap();
+        let bak = dir.join("wide.docx.bak");
+        assert_eq!(std::fs::read(&bak).unwrap(), old);
+        assert_eq!(
+            std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777,
+            0o640,
+            "backup ends with source permissions restored"
+        );
+    }
+
     #[test]
     fn atomic_write_long_document_name_still_saves() {
         // Dot PR #278 P2: the tmp name must not
@@ -31128,7 +31346,7 @@ mod tests {
         let original = std::fs::read(&target).unwrap();
 
         // Force the backup step to fail: .bak path is a directory,
-        // so fs::copy errors before the rename can happen.
+        // so the backup rename errors before the target rename.
         std::fs::create_dir(dir.join("original.docx.bak")).unwrap();
         v.nav("caret.docStart", false).unwrap();
         v.insert_text("MustNotLand ").unwrap();
