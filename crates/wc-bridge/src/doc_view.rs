@@ -31649,6 +31649,40 @@ mod tests {
             std::fs::read(dir.join("plain.docx.bak")).unwrap(),
             b"PK\x03\x04old"
         );
+        // Dot PR #290 P3: a symlink to a
+        // regular file is a supported
+        // backup source. The `.bak` holds
+        // the referent's old bytes, the
+        // save rename replaces the link
+        // itself with the new bytes, and
+        // the referent stands unchanged —
+        // a no-follow regression refusing
+        // this save, or a write-through
+        // regression mutating the
+        // referent, fails here.
+        let referent = dir.join("referent.docx");
+        std::fs::write(&referent, b"PK\x03\x04old").unwrap();
+        let linked = dir.join("linked.docx");
+        std::os::unix::fs::symlink(&referent, &linked).unwrap();
+        atomic_write_docx(&linked, b"PK\x03\x04new", true).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("linked.docx.bak")).unwrap(),
+            b"PK\x03\x04old",
+            "backup holds the referent's old bytes"
+        );
+        assert!(
+            std::fs::symlink_metadata(&linked)
+                .unwrap()
+                .file_type()
+                .is_file(),
+            "the save rename replaces the link with a regular file"
+        );
+        assert_eq!(std::fs::read(&linked).unwrap(), b"PK\x03\x04new");
+        assert_eq!(
+            std::fs::read(&referent).unwrap(),
+            b"PK\x03\x04old",
+            "the referent stands unchanged"
+        );
         assert!(
             std::fs::read_dir(&dir).unwrap().all(|e| !e
                 .unwrap()
