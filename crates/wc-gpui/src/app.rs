@@ -33905,6 +33905,27 @@ mod tests {
             "replacement survives discard + release byte-exact"
         );
         assert!(!doc.borrow().is_own_recovery(&slot));
+
+        // Batch 299 (Dot #316 P3): surviving is not enough —
+        // after the reservation is released, a refresh must
+        // offer the displaced foreign copy again under its
+        // own current identity, not hide it and not adopt it
+        // as this session's. A refresh that filtered the
+        // formerly-owned slot path out of discovery would
+        // leave the copy undecidable forever.
+        let foreign_identity = file_identity(&slot).unwrap();
+        state.refresh(&mut doc.borrow_mut());
+        assert_eq!(state.offer_paths(), vec![slot.clone()]);
+        let offer = &state.offers[0];
+        assert_eq!(offer.identity, Some(foreign_identity));
+        assert_eq!(offer.original.as_deref(), Some(doc_path.as_path()));
+        assert_ne!(state.session.as_deref(), Some(slot.as_path()));
+        assert!(!doc.borrow().is_own_recovery(&slot));
+        assert_eq!(
+            std::fs::read(&slot).unwrap(),
+            b"foreign replacement copy",
+            "re-offered foreign copy stands byte-exact"
+        );
         drop(state);
 
         // Positive control: the exact own copy is still
