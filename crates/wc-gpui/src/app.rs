@@ -33552,6 +33552,29 @@ mod tests {
         std::os::unix::fs::symlink(&dangling_target, &dangling).unwrap();
         assert!(!dangling.exists(), "link target is gone");
         assert!(!slot_path_available(&dangling), "dangling slot occupied");
+        // Batch 302 (Dot #319 P3): only NotFound is
+        // available. A path under a regular-file parent
+        // fails inspection with NotADirectory — not
+        // NotFound — and must fail closed, while a truly
+        // absent slot path is the positive control. A
+        // helper accepting every metadata error, or
+        // refusing everything, fails one of these.
+        let absent = session_recovery_path_n(&recovery, 7);
+        assert!(slot_path_available(&absent), "absent slot available");
+        let blocker = dir.join("blocker");
+        std::fs::write(&blocker, b"regular file, not a directory").unwrap();
+        let uninspectable = blocker.join("slot.docx");
+        assert_eq!(
+            std::fs::symlink_metadata(&uninspectable)
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotADirectory,
+            "fixture really is a non-NotFound inspection error"
+        );
+        assert!(
+            !slot_path_available(&uninspectable),
+            "uninspectable slot fails closed"
+        );
 
         assert_eq!(
             recovery_candidates(&recovery),
