@@ -3134,6 +3134,12 @@ fn write_fixture_image(
     Ok(guard)
 }
 
+/// Batch 257: the shell interop/markdown/suggestions/
+/// image/consent/held-save tests and the fixture-image
+/// error tests move to this guard too (the error tests
+/// seed their nonexistent/sentinel directory inside a
+/// guard-owned parent instead of pre-cleaning a
+/// predictable pathname).
 /// Batch 256: the shell save/recovery tests used
 /// inline PID-derived temp dirs adopted via
 /// `create_dir_all` — a stale doc.docx, recovery
@@ -36500,8 +36506,7 @@ mod tests {
     /// path; unsupported Save As targets are refused.
     #[gpui::test]
     fn gpui_dispatch_interop_lossy_confirmation(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-shell-interop-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("shell-interop");
         let md = dir.join("notes.md");
         let pdf = dir.join("notes.pdf");
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
@@ -36587,7 +36592,6 @@ mod tests {
         view.update(cx, |shell, _| shell.request_save_as(txt.clone()));
         assert!(!txt.exists());
         assert!(view.read_with(cx, |shell, _| shell.pending_lossy.is_none()));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Dot PR #31 P1 through real GPUI dispatch: reopen a
@@ -36601,8 +36605,7 @@ mod tests {
     /// again (consent is per revision, never carried).
     #[gpui::test]
     fn gpui_dispatch_markdown_ctrl_s_lossy_confirm_per_revision(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-shell-md-ctrl-s-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("shell-md-ctrl-s");
         let md = dir.join("notes.md");
         std::fs::write(&md, "Hello plain.\n").unwrap();
         let doc = DocumentView::open_path(&md).unwrap();
@@ -36754,7 +36757,6 @@ mod tests {
         );
         assert!(!view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
         assert!(!recovery.exists(), "recovery cleared after second consent");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Dot PR #32 P3 through real GPUI dispatch: the
@@ -36767,8 +36769,7 @@ mod tests {
     /// recovery intact — until the explicit confirm click.
     #[gpui::test]
     fn gpui_dispatch_markdown_toolbar_save_lossy_warning(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-shell-md-toolbar-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("shell-md-toolbar");
         let md = dir.join("notes.md");
         std::fs::write(&md, "Hello plain.\n").unwrap();
         let doc = DocumentView::open_path(&md).unwrap();
@@ -36874,7 +36875,6 @@ mod tests {
             "clean after confirmed save"
         );
         assert!(!recovery.exists(), "recovery cleared after consent + write");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Batch 15: every chrome text/background pair meets
@@ -37262,8 +37262,7 @@ mod tests {
     /// explicit confirmation.
     #[gpui::test]
     fn gpui_dispatch_failed_markdown_write_keeps_consent_unrecorded(cx: &mut gpui::TestAppContext) {
-        let dir = std::env::temp_dir().join(format!("wc-shell-md-fail-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("shell-md-fail");
         let md = dir.join("notes.md");
         std::fs::write(&md, "Hello plain.\n").unwrap();
         let doc = DocumentView::open_path(&md).unwrap();
@@ -37347,7 +37346,6 @@ mod tests {
         );
         assert!(!view.read_with(cx, |shell, _| shell.doc.borrow().dirty()));
         assert!(!recovery.exists(), "recovery cleared only after success");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -37531,8 +37529,8 @@ mod tests {
     /// write starts, so the error exit deletes it.
     #[test]
     fn fixture_image_write_error_cleans_up_partial_file() {
-        let dir = std::env::temp_dir().join(format!("wc-batch212-partial-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let parent = fixture_temp_dir("batch212-partial");
+        let dir = parent.join("fixture");
         let result = write_fixture_image(dir.clone(), |file| {
             use std::io::Write as _;
             file.write_all(b"BM partial")?;
@@ -37569,8 +37567,8 @@ mod tests {
     /// with a sentinel inside is equally untouched.
     #[test]
     fn fixture_image_preexisting_file_preserved() {
-        let dir = std::env::temp_dir().join(format!("wc-batch213-sentinel-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
+        let parent = fixture_temp_dir("batch213-sentinel");
+        let dir = parent.join("fixture");
         std::fs::create_dir(&dir).expect("seed sentinel dir");
         let sentinel = dir.join("fixture.bmp");
         std::fs::write(&sentinel, b"sentinel leftover").expect("seed sentinel");
@@ -37588,7 +37586,6 @@ mod tests {
             b"sentinel leftover",
             "pre-existing file neither truncated nor deleted"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Batch 18 through real GPUI dispatch: Suggestions
@@ -37600,7 +37597,7 @@ mod tests {
     #[gpui::test]
     fn gpui_dispatch_suggestions_apply_ignore_add(cx: &mut gpui::TestAppContext) {
         let _guard = dictionary_wire_guard();
-        let dir = std::env::temp_dir().join(format!("wc-shell-sugg-{}", std::process::id()));
+        let dir = fixture_temp_dir("shell-sugg");
         let dict = dir.join("custom-dictionary.txt");
         let (view, cx) = cx.add_window_view(|_, cx| {
             Shell::new_with_dictionary_and_preferences(
@@ -37721,7 +37718,6 @@ mod tests {
         view.update(cx, |shell, _| {
             let _ = shell.doc.borrow_mut().remove_from_dictionary(dict_word);
         });
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Batch 18 image insert through the shell landing
@@ -37763,8 +37759,7 @@ mod tests {
         assert!(dirty, "insert dirties");
         assert!(images >= 1, "detector sees the picture");
 
-        let dir = std::env::temp_dir().join(format!("wc-shell-img-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("shell-img");
         let fake = dir.join("fake.png");
         std::fs::write(&fake, b"not a picture").unwrap();
         let content = view.read_with(cx, |shell, _| shell.doc.borrow().content_revision());
@@ -37785,7 +37780,6 @@ mod tests {
                 .starts_with("Inserted"),
             "refusal is the status"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// Dot PR #35 P3: the picker callback is pinned to
@@ -37904,8 +37898,7 @@ mod tests {
     fn gpui_dispatch_recorded_consent_survives_spellcheck_toggle_ctrl_s(
         cx: &mut gpui::TestAppContext,
     ) {
-        let dir = std::env::temp_dir().join(format!("wc-shell-md-consent-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("shell-md-consent");
         let md = dir.join("notes.md");
         std::fs::write(&md, "Hello plain.\n").unwrap();
         let doc = DocumentView::open_path(&md).unwrap();
@@ -37994,7 +37987,6 @@ mod tests {
             view.read_with(cx, |shell, _| shell.pending_lossy.is_some()),
             "next revision needs fresh consent"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -39776,8 +39768,7 @@ mod tests {
     fn gpui_dispatch_held_save_chord_writes_once(cx: &mut gpui::TestAppContext) {
         let (view, cx) = cx.add_window_view(|_, cx| Shell::new(DocumentView::sample(), None, cx));
         cx.run_until_parked();
-        let dir = std::env::temp_dir().join(format!("wc-held-save-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("held-save");
         let path = dir.join("held-save.docx");
         view.update(cx, |shell, _| shell.request_save_as(path.clone()));
         cx.run_until_parked();
@@ -39871,7 +39862,6 @@ mod tests {
             prompts + 1,
             "fresh Ctrl+Shift+S requests one prompt"
         );
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Batch 108: held alignment/style set chords are
