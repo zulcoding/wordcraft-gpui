@@ -1468,6 +1468,107 @@ fn save_folder_home_prefix_expands_as_the_engine_stores_it() {
 }
 
 #[test]
+fn relative_home_setter_refuses_before_any_command() {
+    // Batch 322, Dot PR #339 P3: batch
+    // 321 pinned the expansion helper
+    // alone — a setter that dispatched
+    // the engine command before the
+    // helper still passed. The seam
+    // setter with a relative home
+    // supplied refuses by name, and
+    // the standing choice, the whole
+    // record, and the revision stand
+    // exactly: `~/` dispatched first
+    // would expand against the live
+    // home, which stands, and move
+    // the standing choice there.
+    let folder = save_folder("relative-home");
+    let folder_text = folder.to_string_lossy().into_owned();
+    let mut v = view("Body text");
+    v.set_default_file_location(Some(&folder_text)).unwrap();
+    let record = v.preferences_snapshot();
+    let state = v.options_state().unwrap();
+    let revision = v.content_revision();
+    let os = |value: &str| Some(std::ffi::OsString::from(value));
+    assert_eq!(
+        v.set_default_file_location_in(
+            Some("~/"),
+            [
+                ("HOME", os("relative/home")),
+                ("USERPROFILE", os("/elsewhere"))
+            ],
+        )
+        .unwrap_err(),
+        "cannot expand `~/` against a relative HOME — nothing changed"
+    );
+    assert_eq!(v.preferences_snapshot(), record);
+    assert_eq!(v.options_state().unwrap(), state);
+    assert_eq!(v.content_revision(), revision);
+    assert_eq!(
+        v.default_file_location_dir(),
+        Some(folder.to_path_buf()),
+        "the standing folder still starts the dialogs"
+    );
+    // The restored-record sibling: a
+    // `~/…` record under a relative
+    // home starts no dialog and is
+    // never probed; under an absolute
+    // home it reaches the probe once.
+    let probes = std::cell::Cell::new(0);
+    assert_eq!(
+        DocumentView::eligible_default_file_location_in(
+            "~/Drafts",
+            [("HOME", os("relative/home")), ("USERPROFILE", None)],
+            |_| {
+                probes.set(probes.get() + 1);
+                true
+            },
+        ),
+        None,
+        "a restored tilde record under a relative home starts no dialog"
+    );
+    assert_eq!(probes.get(), 0, "and is never probed");
+    let drafts = folder.join("Drafts");
+    std::fs::create_dir_all(&drafts).unwrap();
+    assert_eq!(
+        DocumentView::eligible_default_file_location_in(
+            "~/Drafts",
+            [
+                ("HOME", Some(folder.as_os_str().to_os_string())),
+                ("USERPROFILE", None),
+            ],
+            |path| {
+                probes.set(probes.get() + 1);
+                assert_eq!(path, drafts.as_path());
+                true
+            },
+        ),
+        Some(drafts),
+        "an absolute home still expands a restored record exactly"
+    );
+    assert_eq!(probes.get(), 1);
+    // Positive control through the
+    // seam itself: the live home
+    // supplied, `~/` sets and stands
+    // exactly as the engine stores it.
+    if cfg!(windows) {
+        return;
+    }
+    let Some(home) = std::env::var_os("HOME").filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let home_path = std::path::PathBuf::from(&home);
+    if !home_path.is_absolute() || !home_path.is_dir() {
+        return;
+    }
+    assert_eq!(
+        v.set_default_file_location_in(Some("~/"), [("HOME", Some(home)), ("USERPROFILE", None)],)
+            .unwrap(),
+        Some(home_path.join("").to_string_lossy().into_owned())
+    );
+}
+
+#[test]
 fn dictionary_add_remove_live_and_move_alone() {
     // The dictionary is process-global
     // and wiring clears it whole, so
