@@ -40,8 +40,8 @@ use wc_bridge::doc_view::{
     ProofingIssue, ProofingIssueKind, ProofingState, REGION_CHOICES, SavedSelection,
     SmoothingChoice, SourceKind, SourceOptions, StyleCopyReport, TableState, TemplateState,
     ThemeState, ThesaurusEntry, TrackedChange, TrackedResolve, TrackingToggle,
-    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_lock_file,
-    provision_untitled_recovery_dir, save_preferences,
+    UNSUPPORTED_SCAN_BUDGET, autosave_due, load_preferences, open_existing_lock_file,
+    open_lock_file, provision_untitled_recovery_dir, save_preferences,
 };
 
 /// Insert-table picker size (batch 13): 6 rows × 8 columns
@@ -5092,9 +5092,31 @@ fn session_slot_lock(session: &Path) -> SessionSlotLock {
     // Batch 265: open_lock_file never blocks
     // on a FIFO planted at the marker path.
     // Batch 303: it never follows a symlinked marker.
+    // Batch 338 (Dot #357 P2): a missing
+    // marker is confirmed unlocked and
+    // the probe must not create it —
+    // discovery runs before
+    // ensure_session in refresh, and
+    // recreating this session's own
+    // deleted marker there defeated
+    // the marker-deleted repair: the
+    // held lock then mismatched the
+    // probe-created marker and release
+    // deleted the standing own copy.
+    // Discovery stays read-only; the
+    // operation/reservation paths
+    // create markers when they act.
     let marker = session_reserve_path(session);
-    let lock = match open_lock_file(&marker) {
+    // Open without creating (batch 338):
+    // a marker deleted between a
+    // metadata check and a creating
+    // open would still be recreated
+    // by the probe.
+    let lock = match open_existing_lock_file(&marker) {
         Ok(lock) => lock,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return SessionSlotLock::Unlocked;
+        }
         Err(e) => {
             return SessionSlotLock::Unusable(format!(
                 "its recovery marker {} cannot be opened: {e}",
@@ -5555,6 +5577,58 @@ impl RecoveryState {
                         .as_ref()
                         .is_some_and(|lock| session_reservation_standing(s, lock))
             });
+        // Batch 338: the marker alone
+        // can be deleted externally
+        // while the folder and this
+        // session's exact autosave copy
+        // still stand. Batch 337 then
+        // read the reservation invalid
+        // and release deleted that
+        // standing copy before
+        // reserving afresh — a crash
+        // before the next timer
+        // autosave lost a recovery copy
+        // nothing had superseded.
+        // When the marker is simply
+        // gone (not replaced: a standing
+        // foreign marker still
+        // relinquishes the slot above)
+        // and the slot holds either
+        // nothing or this session's
+        // exact recorded copy,
+        // re-reserve the same slot
+        // under a fresh private marker
+        // and keep the copy. Losing
+        // that race — another instance
+        // recreated and locked the
+        // marker first, or a foreign
+        // copy appeared under the new
+        // lock — falls through to the
+        // release path unchanged.
+        if !valid
+            && untitled_folder_stands
+            && self.session_base.as_deref() == Some(recovery.as_path())
+            && let Some(slot) = self.session.clone()
+            && !self.offers.iter().any(|o| o.path == slot)
+            && matches!(
+                std::fs::symlink_metadata(session_reserve_path(&slot)),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            )
+            && (matches!(
+                std::fs::symlink_metadata(&slot),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            ) || doc.own_recovery_standing(&slot))
+            && let Ok(lock) = open_lock_file(&session_reserve_path(&slot))
+            && lock.try_lock().is_ok()
+            && session_reservation_standing(&slot, &lock)
+            && (matches!(
+                std::fs::symlink_metadata(&slot),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            ) || doc.own_recovery_standing(&slot))
+        {
+            self.session_lock = Some(lock);
+            return;
+        }
         if !valid {
             self.release_session(Some(doc));
             // Batch 318: an untitled
@@ -34400,7 +34474,9 @@ mod tests {
         // A marker that becomes unusable after the offer
         // stops looking actionable on refresh.
         let plain_marker = session_reserve_path(&plain);
-        std::fs::remove_file(&plain_marker).unwrap();
+        // Batch 338: discovery probe no
+        // longer creates a missing marker.
+        assert!(!plain_marker.exists(), "probe created no marker");
         std::os::unix::fs::symlink(&sentinel, &plain_marker).unwrap();
         state.refresh(&mut doc.borrow_mut());
         assert!(state.offers[1].unavailable.is_some());
@@ -34469,7 +34545,9 @@ mod tests {
 
         // Break it again; refresh beside B must take the
         // buttons away again, same identity and origin.
-        std::fs::remove_file(&marker).unwrap();
+        // Batch 338: the repair left no marker and the
+        // re-probe created none, so plant the link afresh.
+        assert!(!marker.exists(), "re-probe created no marker");
         std::os::unix::fs::symlink(&sentinel, &marker).unwrap();
         state.refresh(&mut doc.borrow_mut());
         let reason = state.offers[0]
@@ -35167,6 +35245,71 @@ mod tests {
                 Some(slot.as_path()),
                 "reservation retries and recovers once the file is gone"
             );
+            // Batch 338: the marker alone
+            // deleted while the folder and
+            // this session's exact copy
+            // stand must not delete that
+            // copy on re-reservation: the
+            // same slot is re-reserved
+            // under a fresh private
+            // marker, copy byte-exact,
+            // written claim kept, lock
+            // held again.
+            doc.autosave_recovery_to(&slot).unwrap();
+            state.note_autosave_written(&slot);
+            let copy_bytes = std::fs::read(&slot).unwrap();
+            std::fs::remove_file(session_reserve_path(&slot)).unwrap();
+            // Dot #357 P2: refresh runs
+            // discovery before
+            // ensure_session, and the
+            // candidate probe used to
+            // recreate the missing marker,
+            // defeating the repair below
+            // and letting release delete
+            // the copy. Discovery must
+            // stay read-only: marker still
+            // absent, copy still standing,
+            // before any autosave could
+            // mask a deletion.
+            let _ = recovery_candidates(&recovery);
+            assert!(
+                !session_reserve_path(&slot).exists(),
+                "discovery does not recreate the deleted marker"
+            );
+            assert_eq!(
+                std::fs::read(&slot).unwrap(),
+                copy_bytes,
+                "the copy stands after discovery, before re-reservation"
+            );
+            state.ensure_session_for(&mut doc, recovery.clone());
+            assert_eq!(
+                state.session.as_deref(),
+                Some(slot.as_path()),
+                "the same slot is re-reserved when only its marker was deleted"
+            );
+            assert_eq!(
+                std::fs::read(&slot).unwrap(),
+                copy_bytes,
+                "the standing own copy survives marker re-reservation byte-exact"
+            );
+            assert!(
+                state.session_written,
+                "the written claim stands with the kept copy"
+            );
+            assert!(session_slot_locked(&slot), "the fresh marker lock is held");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                assert_eq!(
+                    std::fs::metadata(session_reserve_path(&slot))
+                        .unwrap()
+                        .permissions()
+                        .mode()
+                        & 0o7777,
+                    0o600,
+                    "the recreated marker is private"
+                );
+            }
             // Dot #356 P2: the folder is
             // deleted and another instance
             // recreates it first, reserving
@@ -65469,6 +65612,13 @@ mod tests {
         let bounds = cx
             .debug_bounds("toolbar-Recover")
             .expect("Recover button painted");
+        // Batch 338: discovery no longer
+        // creates the operation marker;
+        // plant the standing marker this
+        // fixture's autosave-failure leg
+        // assumes, before the folder
+        // goes read-only.
+        drop(open_lock_file(&session_reserve_path(&main)).unwrap());
         std::fs::set_permissions(&*dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         cx.simulate_click(bounds.center(), gpui::Modifiers::default());
         cx.run_until_parked();
