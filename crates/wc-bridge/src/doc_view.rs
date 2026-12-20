@@ -30017,6 +30017,32 @@ pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u6
     dirty && idle_ms >= 2_000 && (since_autosave_ms >= 30_000 || edits >= 50)
 }
 
+/// Create the first candidate that stands
+/// free, exclusively (batch 260): a
+/// candidate that already exists — file,
+/// directory, or symlink — is skipped
+/// untouched, never truncated or followed.
+/// Any other error fails immediately.
+/// Candidates are injected so the collision
+/// and exhaustion legs are testable without
+/// guessing the production counter.
+fn create_exclusive_tmp(
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> Result<(PathBuf, std::fs::File), String> {
+    for candidate in candidates {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("no temporary file name stood free beside the target".into())
+}
+
 /// Write docx bytes atomically. `backup` copies an existing
 /// target to `<target>.bak` before the rename (first save only,
 /// decided by the caller).
@@ -30059,17 +30085,34 @@ pub fn atomic_write_format(
         .filter(|d| !d.as_os_str().is_empty())
         .map(|d| d.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let tmp = dir.join(format!(
-        ".wc-tmp-{}-{}",
-        std::process::id(),
-        target.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    let write_tmp = || -> Result<(), String> {
-        let mut f = std::fs::File::create(&tmp).map_err(|e| e.to_string())?;
-        f.write_all(bytes).map_err(|e| e.to_string())?;
-        f.sync_all().map_err(|e| e.to_string())
-    };
-    if let Err(e) = write_tmp() {
+    // Batch 260: the tmp file is created
+    // exclusively under a short per-process
+    // counter name, never by truncating
+    // whatever stands at a predictable
+    // pathname. The name is deliberately
+    // NOT derived from the target basename:
+    // a document whose name sits at the
+    // filesystem component limit must still
+    // save (Dot PR #278 P2). A planted file
+    // or symlink beside the target is
+    // neither followed nor overwritten; a
+    // collision retries the next name.
+    // Cleanup below only ever removes the
+    // file created here.
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+    let (tmp, mut tmp_file) = create_exclusive_tmp((0..16).map(|_| {
+        dir.join(format!(
+            ".wc-tmp-{}-{}",
+            std::process::id(),
+            NEXT_TMP.fetch_add(1, Ordering::Relaxed)
+        ))
+    }))?;
+    let written = tmp_file
+        .write_all(bytes)
+        .and_then(|()| tmp_file.sync_all())
+        .map_err(|e| e.to_string());
+    drop(tmp_file);
+    if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e);
     }
@@ -30830,6 +30873,126 @@ mod tests {
         let mut again = DocumentView::open_path(&target).unwrap();
         again.nav("caret.docStart", false).unwrap();
         assert!(again.paragraph_text().contains("Third"));
+    }
+
+    #[test]
+    fn atomic_write_never_truncates_planted_tmp_path() {
+        // Batch 260: the old tmp pathname was
+        // predictable (`.wc-tmp-{pid}-{name}`)
+        // and opened with File::create, so a
+        // file or symlink planted there was
+        // truncated / followed on every save.
+        let dir = super::test_support::temp_dir("atomic-planted");
+        let target = dir.join("round.docx");
+        let planted = dir.join(format!(".wc-tmp-{}-round.docx", std::process::id()));
+        std::fs::write(&planted, b"sentinel").unwrap();
+        let bytes = b"PK\x03\x04payload";
+        atomic_write_docx(&target, bytes, false).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert_eq!(
+            std::fs::read(&planted).unwrap(),
+            b"sentinel",
+            "planted file at the old tmp pathname stands byte-exact"
+        );
+        // A second save beside the same
+        // planted file also lands, and the
+        // only wc-tmp entry left is the
+        // planted one itself.
+        let bytes2 = b"PK\x03\x04second";
+        atomic_write_docx(&target, bytes2, false).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes2);
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains("wc-tmp"))
+            .collect();
+        assert_eq!(
+            leftovers,
+            vec![planted.file_name().unwrap().to_string_lossy().into_owned()]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_never_follows_planted_tmp_symlink() {
+        let dir = super::test_support::temp_dir("atomic-symlink");
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"victim").unwrap();
+        let planted = dir.join(format!(".wc-tmp-{}-round.docx", std::process::id()));
+        std::os::unix::fs::symlink(&victim, &planted).unwrap();
+        let target = dir.join("round.docx");
+        let bytes = b"PK\x03\x04payload";
+        atomic_write_docx(&target, bytes, false).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert!(
+            !std::fs::symlink_metadata(&target)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "target is a real file, not the planted symlink renamed"
+        );
+        assert_eq!(std::fs::read(&victim).unwrap(), b"victim");
+        assert!(
+            std::fs::symlink_metadata(&planted)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "planted symlink itself stands"
+        );
+    }
+
+    #[test]
+    fn exclusive_tmp_collision_retries_and_exhaustion_errors() {
+        // Dot PR #278 P3: controlled collision
+        // on the injected candidates — an
+        // implementation that keeps the counter
+        // name but drops the exclusive open or
+        // the retry must fail here.
+        let dir = super::test_support::temp_dir("atomic-collision");
+        let taken = dir.join(".wc-tmp-taken");
+        std::fs::write(&taken, b"sentinel").unwrap();
+        let free = dir.join(".wc-tmp-free");
+        let (path, file) = super::create_exclusive_tmp([taken.clone(), free.clone()]).unwrap();
+        assert_eq!(path, free, "next candidate is used");
+        drop(file);
+        assert_eq!(
+            std::fs::read(&taken).unwrap(),
+            b"sentinel",
+            "colliding candidate stands byte-exact"
+        );
+        assert!(free.exists(), "created tmp stands until caller cleanup");
+        std::fs::remove_file(&free).unwrap();
+
+        // Exhaustion: every candidate taken
+        // errors honestly and touches nothing.
+        let taken2 = dir.join(".wc-tmp-taken2");
+        std::fs::write(&taken2, b"sentinel2").unwrap();
+        let err = super::create_exclusive_tmp([taken.clone(), taken2.clone()]).unwrap_err();
+        assert_eq!(err, "no temporary file name stood free beside the target");
+        assert_eq!(std::fs::read(&taken).unwrap(), b"sentinel");
+        assert_eq!(std::fs::read(&taken2).unwrap(), b"sentinel2");
+    }
+
+    #[test]
+    fn atomic_write_long_document_name_still_saves() {
+        // Dot PR #278 P2: the tmp name must not
+        // grow with the document basename, or a
+        // name at the 255-byte component limit
+        // stops saving with ENAMETOOLONG.
+        let dir = super::test_support::temp_dir("atomic-long-name");
+        let target = dir.join(format!("{}.docx", "a".repeat(245)));
+        assert_eq!(target.file_name().unwrap().len(), 250);
+        let bytes = b"PK\x03\x04payload";
+        atomic_write_docx(&target, bytes, false).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), bytes);
+        assert!(
+            std::fs::read_dir(&dir).unwrap().all(|e| !e
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains("wc-tmp")),
+            "no tmp litter beside the long name"
+        );
     }
 
     #[test]
