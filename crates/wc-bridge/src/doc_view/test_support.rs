@@ -44,6 +44,14 @@
 //! pathname and never cleaned up afterwards; the rest
 //! adopted whatever stood there via `create_dir_all` and
 //! deleted by pathname only after every assertion passed.
+//!
+//! Batch 248: the nine inline PID-derived dirs in the
+//! picture/header-footer tests move to this guard too.
+//! They adopted whatever stood at the predictable
+//! pathname via `create_dir_all` — a stale gradient.bmp
+//! or saved .docx from a reused PID would be read as
+//! fixture state — and deleted by pathname only after
+//! every assertion passed.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};

@@ -77,8 +77,7 @@ fn approx(a: f32, b: f32) -> bool {
 
 #[test]
 fn picture_resize_alt_undo_and_docx_round_trip() {
-    let dir = std::env::temp_dir().join(format!("wc-pic19-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("picture19");
     let bmp = dir.join("gradient.bmp");
     write_bmp(&bmp);
 
@@ -161,14 +160,11 @@ fn picture_resize_alt_undo_and_docx_round_trip() {
         "{state:?}"
     );
     assert_eq!(state.alt, "A grey gradient", "alt round-trips");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn picture_panel_refuses_multi_object_selection() {
-    let dir = std::env::temp_dir().join(format!("wc-pic19-multi-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("picture19-multi");
     let bmp = dir.join("one.bmp");
     write_bmp(&bmp);
 
@@ -195,14 +191,11 @@ fn picture_panel_refuses_multi_object_selection() {
     assert!(v.resize_picture_percent(50.0).is_err());
     assert!(v.set_picture_alt("both").is_err());
     assert_eq!(v.content_revision(), content, "refusal changes nothing");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn header_footer_create_type_close_and_round_trip() {
-    let dir = std::env::temp_dir().join(format!("wc-hf19-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("header-footer19");
 
     let mut v = view("Body text here.");
     v.set_paragraph_selection_bytes(5, 5);
@@ -262,8 +255,6 @@ fn header_footer_create_type_close_and_round_trip() {
     reopened.close_header_footer().unwrap();
     assert_eq!(reopened.header_footer_kind(), None);
     assert_eq!(reopened.paragraph_text(), "Body text here.");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -426,8 +417,7 @@ fn picture_exact_width_preflight_effective_frame_and_height_bounds() {
 
 #[test]
 fn header_footer_switch_preserves_page_first_and_default() {
-    let dir = std::env::temp_dir().join(format!("wc-hf19-switch-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("header-footer19-switch");
 
     // Two pages, Different First Page on: page 1 and
     // page 2 show different header/footer stories.
@@ -530,8 +520,6 @@ fn header_footer_switch_preserves_page_first_and_default() {
     assert_eq!(v.paragraph_selection_bytes(), (5, 5), "body restored");
     assert!(!v.dirty(), "existing-story switch does not dirty");
     assert_eq!(v.content_revision(), content, "switch bumps nothing");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Every picture act, refused in a read-only
@@ -608,8 +596,7 @@ fn refused_picture_insert_keeps_autocap_pronoun_continuation() {
     // cases below: they need a targeted picture,
     // and a caret with a picture targeted has no
     // standing `I ` reversal to pin.
-    let dir = std::env::temp_dir().join(format!("wc-pic86-autocap-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("picture86-autocap");
     let bmp = dir.join("gradient.bmp");
     write_bmp(&bmp);
 
@@ -661,8 +648,6 @@ fn refused_picture_insert_keeps_autocap_pronoun_continuation() {
         "iTail",
         "the lowercase-i reversal survives the refused picture insert"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -681,8 +666,7 @@ fn refused_picture_acts_keep_seeded_redo() {
     // still apply exactly the undone edit, whole
     // body compared against the body captured right
     // after the original edit, not a substring.
-    let dir = std::env::temp_dir().join(format!("wc-pic86-redo-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("picture86-redo");
     let bmp = dir.join("gradient.bmp");
     write_bmp(&bmp);
 
@@ -744,8 +728,6 @@ fn refused_picture_acts_keep_seeded_redo() {
         "redo reapplies the seeded edit exactly, whole body, nothing twice"
     );
     assert!(!v.can_redo(), "the seeded redo is spent, not duplicated");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -761,8 +743,7 @@ fn refused_picture_acts_keep_pending_caret_format() {
     // all five acts read-only, then type: the
     // inserted run must carry the pending format
     // exactly, and the text after it keeps its own.
-    let dir = std::env::temp_dir().join(format!("wc-pic86-pending-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("picture86-pending");
     let bmp = dir.join("gradient.bmp");
     write_bmp(&bmp);
 
@@ -815,8 +796,6 @@ fn refused_picture_acts_keep_pending_caret_format() {
     v.set_paragraph_selection_bytes(4, 8);
     assert_eq!(v.selected_text(), "Tail");
     assert_eq!(v.font_state(), original, "existing text keeps its format");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -840,8 +819,7 @@ fn picture_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
     // and exact readback after each one, and the
     // inside picture is still editable after the
     // outside refusals.
-    let dir = std::env::temp_dir().join(format!("wc-pic88-mixed-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("picture88-mixed");
     let bmp = dir.join("gradient.bmp");
     write_bmp(&bmp);
 
@@ -1035,8 +1013,6 @@ fn picture_acts_inside_editable_exception_land_and_outside_refuse_exactly() {
         Some(outside),
         "the outside picture stands exact through it all"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -1057,8 +1033,7 @@ fn refused_outside_picture_acts_keep_media_and_object_inventory_exact() {
     // inventory and the whole media store exact.
     use wordcraft_engine::doc::para::{InlineObject, ShapeKind};
 
-    let dir = std::env::temp_dir().join(format!("wc-pic89-identity-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("picture89-identity");
     let inside_bmp = dir.join("inside.bmp");
     let outside_bmp = dir.join("outside.bmp");
     let refused_bmp = dir.join("refused.bmp");
@@ -1284,6 +1259,4 @@ fn refused_outside_picture_acts_keep_media_and_object_inventory_exact() {
         shapes_after, shapes,
         "the ellipse stands exact through it all"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
