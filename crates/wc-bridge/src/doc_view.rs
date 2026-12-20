@@ -30678,6 +30678,41 @@ impl DocumentView {
         }
     }
 
+    /// Whether the recovery copy this session wrote at the
+    /// current content revision is positively gone and no
+    /// exact own copy at that revision stands anywhere
+    /// (batch 340). Batch 339 re-armed the autosave timer
+    /// for a deleted session slot, but Discard promotion
+    /// moves ownership slot -> main and clears the shell's
+    /// written flag: a promoted main copy deleted while
+    /// the dirty document sat idle was never rewritten,
+    /// because the fresh slot was never written and the
+    /// revision already read autosaved. Only a `NotFound`
+    /// inspection of a recorded current-revision copy
+    /// counts, and only while no exact recorded copy at
+    /// that revision still stands — after the rewrite
+    /// lands in the session slot, the still-absent main
+    /// path must not re-arm the timer forever. A standing
+    /// replacement is not absence.
+    pub fn current_revision_recovery_missing(&self) -> bool {
+        let mut missing = false;
+        for (path, (recorded, revision, _)) in &self.own_recovery {
+            if *revision != Some(self.content_revision) {
+                continue;
+            }
+            if recorded.is_some() && recovery_identity(path).as_ref() == recorded.as_ref() {
+                return false;
+            }
+            if matches!(
+                std::fs::symlink_metadata(path),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound
+            ) {
+                missing = true;
+            }
+        }
+        missing
+    }
+
     /// Mark recovery copies as offered-but-undecided: save
     /// cleanup preserves them and they cannot be save targets.
     /// The shell sets this for every candidate it displays and

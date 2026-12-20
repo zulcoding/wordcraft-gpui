@@ -5295,10 +5295,10 @@ fn autosave_timer_should_run(
     edits: u64,
     content_revision: u64,
     autosaved_revision: Option<u64>,
-    session_copy_missing: bool,
+    recovery_copy_missing: bool,
 ) -> bool {
     autosave_due(dirty, idle_ms, since_autosave_ms, edits)
-        && (autosaved_revision != Some(content_revision) || session_copy_missing)
+        && (autosaved_revision != Some(content_revision) || recovery_copy_missing)
 }
 
 /// One undecided recovery candidate and the document it
@@ -5746,6 +5746,15 @@ impl RecoveryState {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound
                 )
             })
+    }
+
+    /// Whether this session's current-revision recovery
+    /// copy is positively gone (batch 340): the written
+    /// session slot (batch 339) or the promoted main copy
+    /// Discard moved ownership to, after which the fresh
+    /// slot is unwritten and the written flag is clear.
+    fn recovery_copy_missing(&self, doc: &DocumentView) -> bool {
+        self.session_copy_missing() || doc.current_revision_recovery_missing()
     }
 
     /// Explicit save supersedes this session's autosave only.
@@ -19923,7 +19932,7 @@ impl Render for Shell {
                             edits,
                             content_revision,
                             autosaved_revision,
-                            shell.recovery.session_copy_missing(),
+                            shell.recovery.recovery_copy_missing(&shell.doc.borrow()),
                         ) {
                             // Refresh inside: candidates beside a
                             // changed path are protected before
@@ -35575,6 +35584,89 @@ mod tests {
             std::fs::read(&slot).unwrap(),
             b"foreign replacement",
             "the replacement stands byte-exact"
+        );
+    }
+
+    #[test]
+    fn deleted_promoted_main_recovery_rewrites_at_same_revision() {
+        // Batch 340: batch 339 re-armed the timer for a
+        // deleted written session slot, but Discard
+        // promotion moves ownership slot -> main and
+        // clears the written flag. A promoted main copy
+        // deleted while the dirty document sat idle was
+        // never rewritten: the fresh slot was unwritten
+        // and the revision already read autosaved.
+        let dir = fixture_temp_dir("batch340-deleted-main");
+        let doc_path = dir.join("doc.docx");
+        let mut doc = DocumentView::sample();
+        doc.save_to(&doc_path).unwrap();
+        let main = doc.recovery_path();
+        std::fs::write(&main, b"older main candidate").unwrap();
+        doc.insert_text("Batch 340 unsaved edit. ").unwrap();
+        let mut state = RecoveryState::new(&mut doc);
+        assert_eq!(state.offer_paths(), vec![main.clone()]);
+        let target = state
+            .autosave_target(&mut doc)
+            .expect("autosave has a target");
+        doc.autosave_recovery_to(&target).unwrap();
+        state.note_autosave_written(&target);
+        let revision = doc.content_revision();
+        state.discard(&mut doc, &main).unwrap();
+        assert!(main.exists(), "the written slot promoted to main");
+        assert!(
+            !state.recovery_copy_missing(&doc),
+            "the standing promoted copy is not missing"
+        );
+
+        // The promoted copy alone deleted: the timer
+        // re-arms at the same revision.
+        std::fs::remove_file(&main).unwrap();
+        assert!(
+            state.recovery_copy_missing(&doc),
+            "the deleted promoted copy is positively missing"
+        );
+        assert!(
+            autosave_timer_should_run(
+                true,
+                2_000,
+                30_000,
+                0,
+                revision,
+                Some(revision),
+                state.recovery_copy_missing(&doc),
+            ),
+            "a missing promoted copy re-arms the timer"
+        );
+
+        // A standing foreign replacement at main is not
+        // absence and stands byte-exact.
+        std::fs::write(&main, b"foreign replacement").unwrap();
+        assert!(
+            !state.recovery_copy_missing(&doc),
+            "a standing replacement is not a missing copy"
+        );
+        assert_eq!(std::fs::read(&main).unwrap(), b"foreign replacement");
+        std::fs::remove_file(&main).unwrap();
+        assert!(state.recovery_copy_missing(&doc));
+
+        // The timer pass rewrites the same revision into
+        // the session slot; once that exact copy stands,
+        // the still-absent main path no longer re-arms.
+        let target = state
+            .autosave_target(&mut doc)
+            .expect("autosave still has a target");
+        doc.autosave_recovery_to(&target).unwrap();
+        state.note_autosave_written(&target);
+        let reopened = DocumentView::open_path(&target).unwrap();
+        assert!(
+            reopened.body_text().contains("Batch 340 unsaved edit."),
+            "the same revision is rewritten with the unsaved edit: {:?}",
+            reopened.body_text()
+        );
+        assert!(!main.exists(), "the rewrite lands in the slot, not main");
+        assert!(
+            !state.recovery_copy_missing(&doc),
+            "the standing slot copy ends the re-arm"
         );
     }
 
