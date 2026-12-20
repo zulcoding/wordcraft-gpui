@@ -5348,7 +5348,25 @@ fn autosave_timer_pass(
                 }
                 Err(e) => {
                     recovery.note_autosave_failed(&mut doc.borrow_mut(), &target, &e);
-                    *status = format!("Autosave failed: {e}");
+                    // Round 2 (Dot PR #364 P2): the write
+                    // target was skipped above because a
+                    // successful write republishes it
+                    // privately — but when publication
+                    // fails (disk full, read-only folder)
+                    // the older widened copy standing
+                    // there stayed group/world-readable
+                    // across every retry. Tightening
+                    // through the verified handle needs
+                    // no successful publication, so fall
+                    // back to it now, target included.
+                    let fallback_failure =
+                        recovery.tighten_older_widened_recovery(&mut doc.borrow_mut(), None);
+                    *status = match fallback_failure {
+                        Some(t) => {
+                            format!("Autosave failed: {e}; older copy not tightened: {t}")
+                        }
+                        None => format!("Autosave failed: {e}"),
+                    };
                 }
             }
         }
@@ -36490,6 +36508,71 @@ mod tests {
             "the refused copy is re-offered for a decision"
         );
         assert!(!state2.recovery_rewrite_needed(&doc2.borrow()));
+
+        // Round 2 (Dot PR #364 P2): the older widened
+        // copy is the session slot itself, skipped by
+        // the pre-write tightening because a successful
+        // write republishes it privately. When
+        // publication fails deterministically (read-
+        // only folder), the fallback tightening must
+        // still make the standing older copy private —
+        // it must not stay readable across retries,
+        // and the new revision must not be reported
+        // saved.
+        let dir3 = fixture_temp_dir("batch345-stale-slot-write-fails");
+        let mut doc3 = DocumentView::sample();
+        doc3.save_to(&dir3.join("doc.docx")).unwrap();
+        doc3.insert_text("Batch 345 slot A. ").unwrap();
+        let mut state3 = RecoveryState::new(&mut doc3);
+        let slot3 = state3.session.clone().expect("a session slot is reserved");
+        doc3.autosave_recovery_to(&slot3).unwrap();
+        state3.note_autosave_written(&slot3);
+        assert_eq!(mode(&slot3), 0o600);
+        widen(&slot3);
+        doc3.insert_text("Batch 345 slot B. ").unwrap();
+        let doc3 = RefCell::new(doc3);
+        let mut status3 = String::new();
+        let mut last3 = std::time::Instant::now();
+        std::fs::set_permissions(&*dir3, std::fs::Permissions::from_mode(0o500)).unwrap();
+        autosave_timer_pass(
+            &mut state3,
+            &doc3,
+            &mut status3,
+            &mut last3,
+            std::time::Instant::now(),
+        );
+        std::fs::set_permissions(&*dir3, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(
+            status3.starts_with("Autosave failed"),
+            "the failed publication surfaces, B not saved: {status3}"
+        );
+        assert_eq!(
+            mode(&slot3),
+            0o600,
+            "the standing older copy is tightened despite the failed write"
+        );
+        let slot_text = DocumentView::open_path(&slot3).unwrap().body_text();
+        assert!(slot_text.contains("Batch 345 slot A."));
+        assert!(
+            !slot_text.contains("Batch 345 slot B."),
+            "the failed write landed nothing"
+        );
+        autosave_timer_pass(
+            &mut state3,
+            &doc3,
+            &mut status3,
+            &mut last3,
+            std::time::Instant::now(),
+        );
+        assert_eq!(status3, "Autosaved recovery copy");
+        assert_eq!(mode(&slot3), 0o600);
+        assert!(
+            DocumentView::open_path(&slot3)
+                .unwrap()
+                .body_text()
+                .contains("Batch 345 slot B."),
+            "the retry lands the current revision"
+        );
     }
 
     #[cfg(unix)]
