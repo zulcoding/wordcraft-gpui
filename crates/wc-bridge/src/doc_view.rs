@@ -30794,8 +30794,7 @@ mod tests {
     }
     #[test]
     fn atomic_save_round_trip_and_first_save_backup() {
-        let dir = std::env::temp_dir().join(format!("wc-save-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("save-test");
         let target = dir.join("round.docx");
         let mut v = DocumentView::sample();
         v.nav("caret.docStart", false).unwrap();
@@ -30831,7 +30830,6 @@ mod tests {
         let mut again = DocumentView::open_path(&target).unwrap();
         again.nav("caret.docStart", false).unwrap();
         assert!(again.paragraph_text().contains("Third"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -30852,8 +30850,7 @@ mod tests {
 
     #[test]
     fn recovery_round_trip_never_overwrites_original() {
-        let dir = std::env::temp_dir().join(format!("wc-recovery-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("recovery-test");
         let target = dir.join("doc.docx");
         let mut v = DocumentView::sample();
         v.save_to(&target).unwrap();
@@ -30877,14 +30874,12 @@ mod tests {
         assert!(check.paragraph_text().contains("RecoveredText"));
         check.clear_recovery();
         assert!(!recovery.exists());
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn acceptance_biu_formatting_survives_save_reopen() {
         use wordcraft_engine::doc::Document;
-        let dir = std::env::temp_dir().join(format!("wc-biu-accept-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("biu-accept");
         let target = dir.join("formatted.docx");
         let doc = Document::from_text("alpha line\nbeta line");
         let mut v = DocumentView::from_session(Session::new(doc), "biu".into());
@@ -30907,16 +30902,13 @@ mod tests {
         );
         assert!(reopened.selected_text().contains("alpha line"));
         assert!(reopened.selected_text().contains("beta line"));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn acceptance_unsupported_banner_consistent_save_reopen_no_data_loss() {
         use wordcraft_engine::doc::para::{Float, InlineObject};
         use wordcraft_engine::doc::{Document, Path, StoryRef};
-        let dir =
-            std::env::temp_dir().join(format!("wc-unsupported-accept-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("unsupported-accept");
         let target = dir.join("with-image.docx");
         let mut doc = Document::from_text("before the image\nafter the image");
         // Real media bytes in the store: a dangling media key is
@@ -30962,13 +30954,11 @@ mod tests {
         let text = reopened.selected_text();
         assert!(text.contains("before the image"), "no data loss: {text:?}");
         assert!(text.contains("after the image"), "no data loss: {text:?}");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn acceptance_atomic_save_failure_leaves_original_untouched() {
-        let dir = std::env::temp_dir().join(format!("wc-atomic-fail-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("atomic-fail");
         let target = dir.join("original.docx");
         let mut v = DocumentView::sample();
         v.save_to(&target).unwrap();
@@ -30999,7 +30989,6 @@ mod tests {
         // Bad-magic export also never touches the target.
         assert!(atomic_write_docx(&target, b"not a zip", false).is_err());
         assert_eq!(std::fs::read(&target).unwrap(), original);
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -31007,8 +30996,7 @@ mod tests {
         // Dot PR #21 P2: backup is per target. Save A (backed
         // up), then Save As onto existing B must still create
         // B.bak, and A's recovery copy is cleaned up.
-        let dir = std::env::temp_dir().join(format!("wc-saveas-bak-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("saveas-bak");
         let a = dir.join("a.docx");
         let b = dir.join("b.docx");
         let mut seed = DocumentView::sample();
@@ -31033,7 +31021,6 @@ mod tests {
         );
         assert!(!recovery_a.exists(), "A recovery cleaned up on Save As");
         assert_eq!(v.path(), Some(b.as_path()));
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -31041,8 +31028,7 @@ mod tests {
         // Dot PR #21 P2: 50-edit trigger counts edits since the
         // last successful autosave, and an unchanged revision is
         // never rewritten.
-        let dir = std::env::temp_dir().join(format!("wc-autosave-ctr-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("autosave-ctr");
         let target = dir.join("doc.docx");
         let mut v = DocumentView::sample();
         v.save_to(&target).unwrap();
@@ -31067,7 +31053,6 @@ mod tests {
         assert_eq!(v.edits_since_autosave(), 1);
         v.autosave_recovery().unwrap();
         assert_ne!(std::fs::read(&recovery).unwrap(), b"sentinel");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -31076,8 +31061,7 @@ mod tests {
         // used to write, then cleanup deleted the just-saved
         // file while dirty=false. Reject before any write; the
         // recovery file stays byte-identical and reopenable.
-        let dir = std::env::temp_dir().join(format!("wc-saveas-rec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("saveas-rec");
         let a = dir.join("a.docx");
         let mut v = DocumentView::sample();
         v.save_to(&a).unwrap();
@@ -31097,7 +31081,6 @@ mod tests {
         let other = dir.join("other.wc-session2-recovery.docx");
         assert!(v.save_to(&other).is_err());
         assert!(!other.exists(), "nothing written to rejected target");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -31106,8 +31089,7 @@ mod tests {
         // recovery offer, editing, then Save As B deleted the
         // undecided offer for A. Protected copies survive save
         // cleanup; only this session's copies are cleaned.
-        let dir = std::env::temp_dir().join(format!("wc-saveas-offer-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("saveas-offer");
         let a = dir.join("a.docx");
         let b = dir.join("b.docx");
         let mut v = DocumentView::sample();
@@ -31134,7 +31116,6 @@ mod tests {
         v.protect_recovery(&[]);
         v.clear_recovery();
         assert!(!offer.exists(), "decided recovery cleaned up");
-        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -31143,8 +31124,7 @@ mod tests {
         // crash recovery; Save As A -> B (and the following
         // plain Save) must not delete it. Only recovery copies
         // this session wrote are cleaned up.
-        let dir = std::env::temp_dir().join(format!("wc-saveas-target-rec-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = super::test_support::temp_dir("saveas-target-rec");
         let a = dir.join("a.docx");
         let b = dir.join("b.docx");
         // B exists with its own crashed-edit recovery copy.
@@ -31177,6 +31157,5 @@ mod tests {
             b"B crashed edits",
             "target's undecided recovery survives plain Save too"
         );
-        std::fs::remove_dir_all(&dir).ok();
     }
 }
