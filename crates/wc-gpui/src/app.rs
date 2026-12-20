@@ -33298,14 +33298,55 @@ fn startup_document(path: Option<&Path>) -> (DocumentView, Option<String>) {
     }
 }
 
-pub fn run(path: Option<PathBuf>) {
+/// The whole launch-argument seam (batch
+/// 314): the first argument names the
+/// document, and any further arguments are
+/// named in a warning instead of being
+/// silently ignored — `wordcraft-gpui a.docx
+/// b.docx` used to open only `a.docx` with no
+/// sign `b.docx` was ever asked for. The
+/// warning joins the open-failure reason
+/// (batch 312) so neither overwrites the
+/// other, and the returned flag says whether
+/// a document was supplied at all, which
+/// gates the screenshot fixture in `run`.
+/// Arguments stay `OsString` so a non-UTF-8
+/// document path opens instead of panicking
+/// the way `env::args` would.
+fn startup_from_args(args: &[std::ffi::OsString]) -> ((DocumentView, Option<String>), bool) {
+    let (path, extra) = match args.split_first() {
+        Some((first, rest)) => (
+            Some(PathBuf::from(first)),
+            (!rest.is_empty()).then(|| {
+                format!(
+                    "Ignoring extra argument(s) {} — only the first document opens",
+                    rest.iter()
+                        .map(|arg| Path::new(arg).display().to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }),
+        ),
+        None => (None, None),
+    };
+    let supplied = path.is_some();
+    let (doc, error) = startup_document(path.as_deref());
+    let error = match (error, extra) {
+        (Some(error), Some(extra)) => Some(format!("{error}; {extra}")),
+        (error, extra) => error.or(extra),
+    };
+    ((doc, error), supplied)
+}
+
+pub fn run(args: Vec<std::ffi::OsString>) {
+    let (mut startup, supplied) = startup_from_args(&args);
     // Fixture-only screenshot harness (Dot PR #26 P2):
     // scripted edits require WC_SHOT + a demo flag explicitly
     // on (`=0` is off) and no supplied document. With a
     // supplied document the harness is disabled outright —
     // it can never edit the user's file.
     let fixture = demo_fixture(
-        path.is_some(),
+        supplied,
         env_flag_named("WC_SHOT"),
         env_flag_named("WC_DEMO_EDIT"),
         env_flag_named("WC_DEMO_BATCH9"),
@@ -33424,7 +33465,6 @@ pub fn run(path: Option<PathBuf>) {
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
         );
     }
-    let mut startup = startup_document(path.as_deref());
     let (doc_name, doc_pages, doc_words) = (
         startup.0.name.clone(),
         startup.0.page_count(),
@@ -64822,6 +64862,100 @@ mod tests {
                 "opened document stands"
             );
         });
+    }
+
+    /// Batch 314: launch arguments after the
+    /// first were silently ignored, so
+    /// `wordcraft-gpui a.docx b.docx` opened
+    /// only `a.docx` with no sign `b.docx`
+    /// was asked for. The extras must stand
+    /// named in the status, combined with —
+    /// never overwriting — an open failure,
+    /// while zero or one argument claims no
+    /// warning and the fixture gate still
+    /// sees a supplied document.
+    #[gpui::test]
+    fn extra_launch_arguments_surface_in_status(cx: &mut gpui::TestAppContext) {
+        let dir = fixture_temp_dir("batch314-extra-launch-args");
+        let good = dir.join("good.docx");
+        let mut saved = DocumentView::sample();
+        saved.save_to(&good).unwrap();
+        drop(saved);
+        let arg = |path: &Path| path.as_os_str().to_os_string();
+
+        // First document opens, extras named.
+        let (startup, supplied) = startup_from_args(&[
+            arg(&good),
+            arg(&dir.join("second.docx")),
+            arg(&dir.join("third.docx")),
+        ]);
+        assert!(supplied, "document supplied gates the fixture");
+        let (view, cx) =
+            cx.add_window_view(|_, cx| Shell::new_launched(startup, None, None, None, cx));
+        cx.run_until_parked();
+        let status = view.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Ignoring extra argument(s)")
+                && status.contains("second.docx")
+                && status.contains("third.docx")
+                && status.contains("only the first document opens"),
+            "extras named in status: {status}"
+        );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().name,
+                "good.docx",
+                "first document stands"
+            );
+        });
+
+        // Open failure and extras combine.
+        let (startup, supplied) = startup_from_args(&[
+            arg(&dir.join("missing.docx")),
+            arg(&dir.join("second.docx")),
+        ]);
+        assert!(supplied, "missing document still counts as supplied");
+        let (view2, cx) =
+            cx.add_window_view(|_, cx| Shell::new_launched(startup, None, None, None, cx));
+        cx.run_until_parked();
+        let status = view2.read_with(cx, |shell, _| shell.status.clone());
+        assert!(
+            status.contains("Open failed:")
+                && status.contains("missing.docx")
+                && status.contains("Ignoring extra argument(s)")
+                && status.contains("second.docx"),
+            "both launch warnings stand: {status}"
+        );
+        view2.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().name,
+                DocumentView::sample().name,
+                "sample stands"
+            );
+        });
+
+        // Controls: zero and one argument
+        // claim no warning.
+        let (startup, supplied) = startup_from_args(&[]);
+        assert!(!supplied, "no document supplied");
+        let (view3, cx) =
+            cx.add_window_view(|_, cx| Shell::new_launched(startup, None, None, None, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            view3.read_with(cx, |shell, _| shell.status.clone()),
+            "Alpha — editing shell",
+            "no-argument launch claims no warning"
+        );
+        let (startup, supplied) = startup_from_args(&[arg(&good)]);
+        assert!(supplied, "one document supplied");
+        let (view4, cx) =
+            cx.add_window_view(|_, cx| Shell::new_launched(startup, None, None, None, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            view4.read_with(cx, |shell, _| shell.status.clone()),
+            "Alpha — editing shell",
+            "one-argument launch claims no warning"
+        );
     }
 
     #[gpui::test]
