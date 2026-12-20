@@ -2510,11 +2510,17 @@ mod tests {
         // Batch 279: the inherited-setgid branch itself,
         // explicit — under a setgid parent the child
         // stands 02700 with group/other still shut out.
-        // Skipped only where the kernel refuses the
-        // setgid bit itself (parent group is not one of
-        // this process's groups), which is the ambient
-        // setgid-TMPDIR case the controlled parent
-        // above already covers.
+        // Batch 280 (Dot PR #297 P3): this leg must not
+        // skip silently. The controlled parent is
+        // process-owned, so on Linux the setgid setup
+        // must read back exactly 02700 and the leg must
+        // run — a setup regression asking for 0700
+        // instead fails here rather than passing with
+        // every child assertion skipped. Only non-Linux
+        // Unix may skip, and then explicitly by name,
+        // where the kernel refuses the setgid bit
+        // itself (parent group is not one of this
+        // process's groups).
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -2524,7 +2530,15 @@ mod tests {
                 .expect("setgid parent metadata")
                 .permissions()
                 .mode();
+            #[cfg(target_os = "linux")]
+            assert_eq!(
+                parent_mode & 0o7777,
+                0o2700,
+                "setgid setup must stand exactly 02700 on the process-owned parent"
+            );
+            let mut leg_ran = false;
             if parent_mode & 0o2000 != 0 {
+                leg_ran = true;
                 let child = create_fixture_temp_dir(&base, "batch279-setgid", 0)
                     .expect("guard under setgid parent");
                 let mode = std::fs::metadata(&*child)
@@ -2537,6 +2551,15 @@ mod tests {
                     "setgid parent is inherited, nothing else is"
                 );
                 assert_eq!(mode & 0o077, 0, "group/other have no access");
+            }
+            #[cfg(target_os = "linux")]
+            assert!(leg_ran, "inherited-setgid leg must run on Linux");
+            #[cfg(not(target_os = "linux"))]
+            if !leg_ran {
+                eprintln!(
+                    "skipping inherited-setgid leg: kernel refused the setgid bit on the controlled parent (mode {:o})",
+                    parent_mode & 0o7777
+                );
             }
         }
     }
