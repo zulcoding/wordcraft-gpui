@@ -7308,6 +7308,7 @@ version = "0.1.0-alpha.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "libc",
  "serde_json",
  "wc-bridge",
  "wordcraft-engine",
@@ -7320,6 +7321,7 @@ dependencies = [
  "gpui",
  "gpui_platform",
  "image",
+ "libc",
  "serde_json",
  "smallvec",
  "wc-bridge",
