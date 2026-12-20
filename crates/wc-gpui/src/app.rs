@@ -7723,6 +7723,31 @@ impl Shell {
         Self::new_with_startup_error(doc, fixture, dictionary_path, preferences_path, None, cx)
     }
 
+    /// The launch constructor (batch 313):
+    /// takes the whole `startup_document`
+    /// result so the open-failure reason
+    /// cannot be dropped between extraction
+    /// and construction — `run` hands the
+    /// tuple over untouched, and the
+    /// regression drives this same seam.
+    fn new_launched(
+        startup: (DocumentView, Option<String>),
+        fixture: Option<DemoFixture>,
+        dictionary_path: Option<PathBuf>,
+        preferences_path: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let (doc, startup_error) = startup;
+        Self::new_with_startup_error(
+            doc,
+            fixture,
+            dictionary_path,
+            preferences_path,
+            startup_error,
+            cx,
+        )
+    }
+
     fn new_with_startup_error(
         mut doc: DocumentView,
         fixture: Option<DemoFixture>,
@@ -33399,8 +33424,12 @@ pub fn run(path: Option<PathBuf>) {
             "demo harness disabled: scripted edits need WC_SHOT=1 and no document argument (fixture only)"
         );
     }
-    let (mut doc, startup_error) = startup_document(path.as_deref());
-    let (doc_name, doc_pages, doc_words) = (doc.name.clone(), doc.page_count(), doc.word_count());
+    let mut startup = startup_document(path.as_deref());
+    let (doc_name, doc_pages, doc_words) = (
+        startup.0.name.clone(),
+        startup.0.page_count(),
+        startup.0.word_count(),
+    );
     println!("wordcraft-gpui alpha: {doc_name} pages={doc_pages} words={doc_words}");
     application().run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(980.0), px(860.0)), cx);
@@ -33411,12 +33440,11 @@ pub fn run(path: Option<PathBuf>) {
             },
             move |_, cx| {
                 cx.new(|cx| {
-                    Shell::new_with_startup_error(
-                        doc,
+                    Shell::new_launched(
+                        startup,
                         fixture,
                         custom_dictionary_path(),
                         preferences_path(),
-                        startup_error,
                         cx,
                     )
                 })
@@ -64727,23 +64755,18 @@ mod tests {
         std::os::unix::fs::symlink(dir.join("gone.txt"), &dict).unwrap();
         assert!(!dict.exists(), "fixture link truly dangles");
 
-        let (doc, startup_error) = startup_document(Some(&missing));
-        let startup_error = startup_error.expect("failed launch open names its reason");
-        assert!(
-            startup_error.starts_with("Open failed: ")
-                && startup_error.contains("missing.docx")
-                && startup_error.ends_with("showing the sample document"),
-            "{startup_error}"
-        );
-        assert_eq!(doc.name, DocumentView::sample().name, "sample stands");
-
+        // Drive the production launch seam
+        // whole (batch 313): extraction and
+        // construction in one call, exactly
+        // as `run` wires them, so a mutant
+        // dropping the reason between the
+        // two fails here.
         let (view, cx) = cx.add_window_view(|_, cx| {
-            Shell::new_with_startup_error(
-                doc,
+            Shell::new_launched(
+                startup_document(Some(&missing)),
                 None,
                 Some(dict.clone()),
                 None,
-                Some(startup_error),
                 cx,
             )
         });
@@ -64757,22 +64780,34 @@ mod tests {
                 && status.contains("custom-dictionary.txt"),
             "both startup warnings stand: {status}"
         );
+        view.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().name,
+                DocumentView::sample().name,
+                "sample stands"
+            );
+        });
 
-        // Controls: no document named and a
-        // document that opens claim no error,
-        // and the opened document is the one
-        // that stands.
-        let (_, no_error) = startup_document(None);
-        assert_eq!(no_error, None);
+        // Controls through the same seam: no
+        // document named and a document that
+        // opens claim no error, and the
+        // opened document is the one that
+        // stands.
+        let (view_none, cx) = cx.add_window_view(|_, cx| {
+            Shell::new_launched(startup_document(None), None, None, None, cx)
+        });
+        cx.run_until_parked();
+        let status = view_none.read_with(cx, |shell, _| shell.status.clone());
+        assert_eq!(
+            status, "Alpha — editing shell",
+            "no-document launch claims no error"
+        );
         let good = dir.join("good.docx");
         let mut saved = DocumentView::sample();
         saved.save_to(&good).unwrap();
         drop(saved);
-        let (doc, no_error) = startup_document(Some(&good));
-        assert_eq!(no_error, None);
-        assert_eq!(doc.name, "good.docx");
         let (view2, cx) = cx.add_window_view(|_, cx| {
-            Shell::new_with_startup_error(doc, None, None, None, no_error, cx)
+            Shell::new_launched(startup_document(Some(&good)), None, None, None, cx)
         });
         cx.run_until_parked();
         let status = view2.read_with(cx, |shell, _| shell.status.clone());
@@ -64780,6 +64815,13 @@ mod tests {
             status, "Alpha — editing shell",
             "plain startup status exact"
         );
+        view2.read_with(cx, |shell, _| {
+            assert_eq!(
+                shell.doc.borrow().name,
+                "good.docx",
+                "opened document stands"
+            );
+        });
     }
 
     #[gpui::test]
