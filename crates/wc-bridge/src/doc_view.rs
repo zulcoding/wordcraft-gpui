@@ -34999,6 +34999,34 @@ mod tests {
                 0x78, 0x52, 0xb8, 0x55,
             ]
         );
+        // Batch 331 (Dot PR #348 P3):
+        // the vectors above are single
+        // block, and the DOCX round-trip
+        // records and verifies with this
+        // same helper, so a multi-block
+        // padding/length bug would agree
+        // with itself. Pin the published
+        // NIST multi-block vectors: the
+        // 56-byte message (padding spills
+        // into a second block) and the
+        // 1,000,000-byte message (many
+        // blocks, length encoding).
+        assert_eq!(
+            recovery_content_hash(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            [
+                0x24, 0x8d, 0x6a, 0x61, 0xd2, 0x06, 0x38, 0xb8, 0xe5, 0xc0, 0x26, 0x93, 0x0c, 0x3e,
+                0x60, 0x39, 0xa3, 0x3c, 0xe4, 0x59, 0x64, 0xff, 0x21, 0x67, 0xf6, 0xec, 0xed, 0xd4,
+                0x19, 0xdb, 0x06, 0xc1,
+            ]
+        );
+        assert_eq!(
+            recovery_content_hash(&vec![b'a'; 1_000_000]),
+            [
+                0xcd, 0xc7, 0x6e, 0x5c, 0x99, 0x14, 0xfb, 0x92, 0x81, 0xa1, 0xc7, 0xe2, 0x84, 0xd7,
+                0x3e, 0x67, 0xf1, 0x80, 0x9a, 0x48, 0xa4, 0x97, 0x20, 0x0e, 0x04, 0x6d, 0x39, 0xcc,
+                0xc7, 0x11, 0x2c, 0xd0,
+            ]
+        );
     }
 
     #[cfg(unix)]
