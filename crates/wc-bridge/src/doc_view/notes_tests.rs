@@ -19,8 +19,7 @@ fn body_text(v: &DocumentView) -> String {
 
 #[test]
 fn footnote_insert_type_return_next_undo_and_round_trip() {
-    let dir = std::env::temp_dir().join(format!("wc-notes21-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("notes21");
 
     let mut v = view("Alpha beta gamma.");
     assert_eq!(v.note_kind_at_caret(), None);
@@ -102,8 +101,6 @@ fn footnote_insert_type_return_next_undo_and_round_trip() {
     assert!(notes.iter().all(|n| n.kind == NoteKind::Footnote));
     assert_eq!(notes[0].text, "First note.");
     assert_eq!(notes[1].text, "Second note.");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -132,8 +129,7 @@ fn endnote_and_insert_refused_outside_body() {
 
 #[test]
 fn comments_add_reply_edit_resolve_delete_and_navigate() {
-    let dir = std::env::temp_dir().join(format!("wc-comments21-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("comments21");
 
     let mut v = view("Alpha beta gamma delta.");
     assert!(v.comments().unwrap().is_empty());
@@ -263,8 +259,6 @@ fn comments_add_reply_edit_resolve_delete_and_navigate() {
     assert!(body_text(&v).contains("Alpha beta gamma delta."));
     v.undo().unwrap();
     assert_eq!(v.comments().unwrap().len(), 3, "undo restores the thread");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -608,8 +602,7 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
     // replies and edits until reopened, judged on the
     // branch (nested replies included), before any
     // command runs.
-    let dir = std::env::temp_dir().join(format!("wc-resolved21-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("resolved21");
 
     let mut v = view("Alpha beta gamma.");
     v.set_paragraph_selection_bytes(6, 10);
@@ -699,8 +692,6 @@ fn resolved_thread_refuses_reply_and_edit_until_reopened() {
         comments.iter().find(|c| c.id == nested).unwrap().text,
         "Nested, edited."
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -718,8 +709,7 @@ fn legacy_mixed_thread_effective_status_one_click_reopen() {
     // would arrive — this bridge never creates it.
     use super::style_list_tests::stored_zip;
 
-    let dir = std::env::temp_dir().join(format!("wc-mixed21-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("mixed21");
 
     let document = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:commentRangeStart w:id="0"/><w:commentRangeStart w:id="1"/><w:commentRangeStart w:id="2"/><w:r><w:t>Alpha beta gamma.</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r><w:commentRangeEnd w:id="1"/><w:r><w:commentReference w:id="1"/></w:r><w:commentRangeEnd w:id="2"/><w:r><w:commentReference w:id="2"/></w:r></w:p></w:body></w:document>"#;
     let comments = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"><w:comment w:id="0" w:author="Ann" w:date="2026-01-02T10:00:00" w:initials="A"><w:p w14:paraId="11111111"><w:r><w:t>Root.</w:t></w:r></w:p></w:comment><w:comment w:id="1" w:author="Ben" w:date="2026-01-03T11:00:00" w:initials="B"><w:p w14:paraId="22222222"><w:r><w:t>Reply.</w:t></w:r></w:p></w:comment><w:comment w:id="2" w:author="Ann" w:date="2026-01-04T12:00:00" w:initials="A"><w:p w14:paraId="33333333"><w:r><w:t>Nested.</w:t></w:r></w:p></w:comment></w:comments>"#;
@@ -806,8 +796,6 @@ fn legacy_mixed_thread_effective_status_one_click_reopen() {
         entries.iter().find(|c| c.id == nested.id).unwrap().text,
         "Nested, edited."
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

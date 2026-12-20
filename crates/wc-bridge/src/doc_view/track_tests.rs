@@ -156,8 +156,7 @@ fn accept_reject_no_change_move_only_and_all() {
     // the next change, like Word — and the move is
     // pure: after a save it does not dirty, bump, or
     // eat the redo stack. Accepting again resolves.
-    let dir = std::env::temp_dir().join(format!("wc-track22-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("track22");
     let mut v = view("Alpha beta gamma.");
     v.set_track_changes(true).unwrap();
     v.set_paragraph_selection_bytes(6, 6);
@@ -254,16 +253,13 @@ fn accept_reject_no_change_move_only_and_all() {
     );
     v.set_paragraph_selection_bytes(0, 5);
     assert!(!v.format_state().bold, "formatting rejected");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
 fn track_round_trip_and_protected_honesty() {
     // Pending changes and the tracking setting itself
     // survive .docx save/reopen, and resolve there.
-    let dir = std::env::temp_dir().join(format!("wc-track22-rt-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("track22-rt");
     let mut v = view("Alpha beta gamma.");
     v.set_track_changes(true).unwrap();
     v.set_paragraph_selection_bytes(6, 6);
@@ -333,8 +329,6 @@ fn track_round_trip_and_protected_honesty() {
     assert_eq!(v.content_revision(), content, "refusals bump nothing");
     assert!(!v.track_changes_enabled());
     assert!(!v.dirty() && !v.can_undo(), "refusals record nothing");
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// Two style revisions by two authors, both collapsed
@@ -433,8 +427,7 @@ fn style_revisions_at_doc_start_target_identity_and_accept_sequence() {
     // no-change that silently arms her revision for
     // the next click. The sequence is then move, Ana,
     // Bo: three clicks, each doing what it says.
-    let dir = std::env::temp_dir().join(format!("wc-track22-style-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("track22-style");
     let mut v = two_style_revisions();
     v.save_to(&dir.join("styles.docx")).unwrap();
     assert!(!v.dirty(), "saved clean");
@@ -517,8 +510,6 @@ fn style_revisions_at_doc_start_target_identity_and_accept_sequence() {
         TrackedResolve::Resolved
     );
     assert!(v.tracked_changes().is_empty());
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -566,8 +557,7 @@ fn no_change_and_next_false_collapse_preserve_exact_state() {
 
     // Saved clean with an undo step standing: NoChange
     // neither dirties nor eats the undo.
-    let dir = std::env::temp_dir().join(format!("wc-track22-r2-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("track22-r2");
     let mut v = view("Alpha beta gamma.");
     v.nav("caret.docEnd", false).unwrap();
     v.insert_text(" More.").unwrap();
@@ -677,8 +667,6 @@ fn no_change_and_next_false_collapse_preserve_exact_state() {
         None,
         "next=false targets nothing after resolving"
     );
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
@@ -703,8 +691,7 @@ fn accept_all_header_and_note_revisions_with_clean_body() {
         v.session.doc.plain_text(StoryRef::Part(*id))
     }
 
-    let dir = std::env::temp_dir().join(format!("wc-track23-p3-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("track23-p3");
     let mut v = view("Alpha beta gamma.");
     // Header and footnote first, untracked, so the body
     // (note mark included) carries no revision at all.
@@ -842,8 +829,6 @@ fn accept_all_header_and_note_revisions_with_clean_body() {
         v.notes()
     );
     assert!(!v.notes()[0].text.contains("Final"));
-
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]
