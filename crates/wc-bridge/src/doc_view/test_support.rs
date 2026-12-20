@@ -35,6 +35,15 @@
 //! cleanup — exactly the replacement-deleting behaviour
 //! batch 245 removed. Creation now fails (removing the
 //! still-empty directory) instead of arming such a guard.
+//!
+//! Batch 247: the inline PID-derived round-trip dirs in
+//! the authorities, bibliography, building-blocks,
+//! equation, figures/index, link, and xref tests move to
+//! this guard too. One of them (building blocks) even
+//! pre-cleaned with `remove_dir_all` on the predictable
+//! pathname and never cleaned up afterwards; the rest
+//! adopted whatever stood there via `create_dir_all` and
+//! deleted by pathname only after every assertion passed.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};

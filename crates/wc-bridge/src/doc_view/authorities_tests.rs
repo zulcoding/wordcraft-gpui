@@ -230,8 +230,7 @@ fn mark_insert_update_and_honesty() {
     // The table round-trips .docx: marks, entries, and
     // presence survive, and the reopened document
     // still updates.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-authorities-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("authorities-roundtrip");
     let path = dir.join("authorities.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -247,7 +246,6 @@ fn mark_insert_update_and_honesty() {
         "reopened table updates: {:?}",
         body_text(&reopened)
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

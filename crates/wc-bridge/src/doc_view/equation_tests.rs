@@ -375,8 +375,7 @@ fn header_and_table_equations_and_docx_round_trip() {
     v.nav("caret.end", false).unwrap();
     v.insert_equation("E=mc^2", EquationFormat::Linear, Some(true))
         .unwrap();
-    let dir = std::env::temp_dir().join(format!("wc-bridge-equations-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("equation-roundtrip");
     let path = dir.join("equations.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -405,7 +404,6 @@ fn header_and_table_equations_and_docx_round_trip() {
             .any(|object| matches!(object, InlineObject::Equation { .. })),
         "equation object stands after reopen"
     );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

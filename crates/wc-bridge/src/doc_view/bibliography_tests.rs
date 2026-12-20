@@ -253,8 +253,7 @@ fn sources_citations_bibliography_and_styles() {
         "MLA default heading: {:?}",
         body_text(&v)
     );
-    let dir = std::env::temp_dir().join(format!("wc-bridge-bib-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("bibliography-roundtrip");
     let path = dir.join("bib.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -267,7 +266,6 @@ fn sources_citations_bibliography_and_styles() {
     assert!(reopened.update_bibliography().unwrap());
     reopened.nav("caret.docStart", false).unwrap();
     assert_eq!(reopened.insert_citation("Riv21", "").unwrap(), "(Rivera)");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

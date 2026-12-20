@@ -489,8 +489,7 @@ fn caption_xref_update_fields_protected_and_roundtrip() {
     // Captions and cross-references round-trip .docx:
     // labels, targets, and results survive, and the
     // reopened document still updates its fields.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-xref-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("xref-roundtrip");
     let path = dir.join("xref.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -506,7 +505,6 @@ fn caption_xref_update_fields_protected_and_roundtrip() {
     assert!(body_text(&reopened).contains("See Ovens"));
     reopened.update_fields().unwrap();
     assert!(body_text(&reopened).contains("Figure 1: The kiln"));
-    std::fs::remove_dir_all(&dir).ok();
 
     // A chapter separator of ":" puts a colon inside
     // the label and number itself ("Figure 2:3:
@@ -828,8 +826,7 @@ fn update_fields_pageref_follows_toc_growth_in_one_click() {
 
     // Save/reopen keeps the final page, and a
     // further update there is stable.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-xref-toc-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("xref-toc-roundtrip");
     let path = dir.join("toc-pageref.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -844,7 +841,6 @@ fn update_fields_pageref_follows_toc_growth_in_one_click() {
     let text = body_text(&reopened);
     assert_eq!(page_of(&text, "See page "), pageref, "second update stable");
     assert_eq!(page_of(&text, "Target\t"), pageref, "entry stable");
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 #[test]

@@ -200,9 +200,7 @@ fn save_document_block_is_undoable_and_kept_in_the_file() {
     );
     // Kept in the file: save and reopen, the
     // entry stands in its gallery.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-blocks-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("building-blocks-roundtrip");
     let path = dir.join("Closing.docx");
     v.save_to(&path).unwrap();
     let reopened = DocumentView::open_path(&path).unwrap();
