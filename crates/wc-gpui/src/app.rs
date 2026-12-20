@@ -37532,7 +37532,7 @@ mod tests {
                 .expect("save dir metadata")
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o700, "save dir is private from creation");
+            assert_eq!(mode & 0o7777, 0o700, "save dir is private from creation");
         }
         std::fs::write(&first.path, b"docx").expect("write saved document");
         std::fs::write(first.path.with_extension("docx.bak"), b"bak").expect("write backup");
@@ -37562,7 +37562,7 @@ mod tests {
                 .expect("temp dir metadata")
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o700, "temp dir is private from creation");
+            assert_eq!(mode & 0o7777, 0o700, "temp dir is private from creation");
         }
         std::fs::write(first.join("doc.docx"), b"docx").expect("write fixture file");
         let first_path = first.to_path_buf();
@@ -37619,7 +37619,7 @@ mod tests {
                 .expect("fixture dir metadata")
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o700, "fixture directory is private");
+            assert_eq!(mode & 0o7777, 0o700, "fixture directory is private");
         }
         assert!(first_path.exists(), "first stands while guard lives");
         drop(first);
