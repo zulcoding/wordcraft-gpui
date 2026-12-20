@@ -14109,13 +14109,10 @@ impl DocumentView {
         // after the protection refusal so a
         // protected document still refuses
         // as protected. A missing target is
-        // created by the engine as before; a
-        // symlink to a regular file finishes
-        // through the link exactly as
-        // before. The check-then-write
-        // window a swap could still win is
-        // inherent to the engine's pathname
-        // API.
+        // created by the engine as before.
+        // The check-then-write window a swap
+        // could still win is inherent to the
+        // engine's pathname API.
         if let Some(refusal) = self.refusal_at("mailings.finish", self.session.sel.clone()) {
             return Err(refusal);
         }
@@ -14127,6 +14124,57 @@ impl DocumentView {
                 path.display()
             ));
         }
+        // Batch 291 (Dot #308 P3): the engine
+        // writes by rename, so handing it a
+        // symlink pathname replaced the link
+        // itself and left the referent holding
+        // its old bytes — batch 290's "through
+        // the link" was only true of the name.
+        // Resolve a symlink-to-regular target
+        // to its referent (the batch 42
+        // `save_target` rule) so the rename
+        // lands on the referent and the link
+        // stands.
+        let write_path;
+        let path_str = if std::fs::symlink_metadata(path)
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+            && std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+        {
+            write_path = std::fs::canonicalize(path).map_err(|e| {
+                format!(
+                    "merged document {} is a symbolic link whose \
+                     target cannot be used ({e}) — the link was \
+                     not overwritten",
+                    path.display()
+                )
+            })?;
+            // The engine picks the output format
+            // from the name it is handed, so a
+            // `.docx` link to a `.txt` referent
+            // would silently write plain text
+            // (Dot #309 P2). The referent itself
+            // must be `.docx`.
+            if write_path
+                .extension()
+                .is_none_or(|e| !e.to_string_lossy().eq_ignore_ascii_case("docx"))
+            {
+                return Err(format!(
+                    "{} points to {}: the merged document is written as .docx, \
+                     so the link target must be a .docx file",
+                    path.display(),
+                    write_path.display()
+                ));
+            }
+            write_path.to_str().ok_or_else(|| {
+                format!(
+                    "merged document {} has a non-UTF-8 path and cannot be written — \
+                     choose a different file name and try again",
+                    path.display()
+                )
+            })?
+        } else {
+            path_str
+        };
         let out = self
             .session
             .run(
