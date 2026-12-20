@@ -2116,18 +2116,28 @@ fn dictionary_path_stands(path: &Path) -> bool {
 }
 
 fn custom_dictionary_path() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os("WC_CUSTOM_DICTIONARY").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(path));
-    }
-    let config = std::env::var_os("XDG_CONFIG_HOME")
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var_os("HOME")
-                .filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(config.join("wordcraft-gpui").join("custom-dictionary.txt"))
+    custom_dictionary_path_from(
+        std::env::var_os("WC_CUSTOM_DICTIONARY"),
+        std::env::var_os("XDG_CONFIG_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
+/// [`custom_dictionary_path`] with the
+/// environment given, sharing the config
+/// resolution with preferences so the two
+/// files cannot drift apart (batch 316).
+fn custom_dictionary_path_from(
+    override_path: Option<std::ffi::OsString>,
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    config_file_path(
+        override_path,
+        xdg_config_home,
+        home,
+        "custom-dictionary.txt",
+    )
 }
 
 /// Where preferences persist (batch 42):
@@ -2158,17 +2168,44 @@ fn preferences_path_from(
     xdg_config_home: Option<std::ffi::OsString>,
     home: Option<std::ffi::OsString>,
 ) -> Option<PathBuf> {
+    config_file_path(override_path, xdg_config_home, home, "preferences.json")
+}
+
+/// Resolve one config file (batch 316):
+/// an explicit override wins as given —
+/// tests and screenshot isolation name
+/// relative paths on purpose. The
+/// environment-derived folders are
+/// different: a relative
+/// `XDG_CONFIG_HOME` is invalid per the
+/// XDG spec and a relative `HOME` names
+/// no home, so either would silently
+/// resolve the dictionary/preferences
+/// against whatever directory the app
+/// happened to launch from — settings
+/// appearing and vanishing with the
+/// working directory. Relative values
+/// count as unset: XDG falls through to
+/// `~/.config`, and with no absolute
+/// home there is no config file at all.
+fn config_file_path(
+    override_path: Option<std::ffi::OsString>,
+    xdg_config_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+    file_name: &str,
+) -> Option<PathBuf> {
     if let Some(path) = override_path.filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(path));
     }
-    let config = xdg_config_home
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            home.filter(|v| !v.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(config.join("wordcraft-gpui").join("preferences.json"))
+    let absolute = |value: Option<std::ffi::OsString>| {
+        value
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+    };
+    let config =
+        absolute(xdg_config_home).or_else(|| absolute(home).map(|home| home.join(".config")))?;
+    Some(config.join("wordcraft-gpui").join(file_name))
 }
 
 /// Whether AutoCorrect changes persist
@@ -61888,6 +61925,59 @@ mod tests {
         // save, and the panel must say so.
         assert_eq!(preferences_path_from(None, None, None), None);
         assert_eq!(preferences_path_from(some(""), None, some("")), None);
+    }
+
+    #[test]
+    fn relative_config_env_never_resolves_against_cwd() {
+        use std::ffi::OsString;
+        let some = |v: &str| Some(OsString::from(v));
+        // A relative XDG_CONFIG_HOME is
+        // invalid and counts as unset: both
+        // config files fall through to the
+        // absolute home instead of resolving
+        // against the launch directory.
+        assert_eq!(
+            preferences_path_from(None, some("relative/xdg"), some("/home/u")),
+            Some(PathBuf::from(
+                "/home/u/.config/wordcraft-gpui/preferences.json"
+            ))
+        );
+        assert_eq!(
+            custom_dictionary_path_from(None, some("relative/xdg"), some("/home/u")),
+            Some(PathBuf::from(
+                "/home/u/.config/wordcraft-gpui/custom-dictionary.txt"
+            ))
+        );
+        // A relative HOME names no home:
+        // no config file at all, for either
+        // file, rather than a cwd-relative
+        // one.
+        assert_eq!(
+            preferences_path_from(None, None, some("relative/home")),
+            None
+        );
+        assert_eq!(
+            custom_dictionary_path_from(None, some("relative/xdg"), some("relative/home")),
+            None
+        );
+        // An explicit override is the
+        // caller's own choice (tests,
+        // screenshot isolation) and stands
+        // exactly as given, relative or not.
+        assert_eq!(
+            preferences_path_from(some("relative/p.json"), some("/xdg"), some("/home/u")),
+            Some(PathBuf::from("relative/p.json"))
+        );
+        assert_eq!(
+            custom_dictionary_path_from(some("relative/d.txt"), None, None),
+            Some(PathBuf::from("relative/d.txt"))
+        );
+        // Absolute XDG still wins for the
+        // dictionary, beside preferences.
+        assert_eq!(
+            custom_dictionary_path_from(None, some("/xdg"), some("/home/u")),
+            Some(PathBuf::from("/xdg/wordcraft-gpui/custom-dictionary.txt"))
+        );
     }
 
     #[test]
