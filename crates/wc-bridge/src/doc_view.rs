@@ -31045,7 +31045,21 @@ pub fn autosave_due(dirty: bool, idle_ms: u64, since_autosave_ms: u64, edits: u6
 /// this app owns. A marker this app
 /// creates is a plain regular file,
 /// so no legitimate marker is a link.
-/// Callers keep
+/// A marker this app creates is also
+/// private (0600 on Unix, batch 332),
+/// like the recovery copy and
+/// dictionary it guards: under a
+/// permissive umask (002/000, common
+/// in group-shared folders) the
+/// default mode left the marker
+/// group/world-writable, and
+/// anyone who can open it for writing
+/// can hold its advisory lock and
+/// keep the owner's recovery offer
+/// unavailable. The create mode only
+/// applies to a marker that does not
+/// stand yet; a standing marker
+/// keeps its mode exactly. Callers keep
 /// their existing error semantics
 /// (unavailable / refuse / keep), which
 /// already cover an unopenable marker.
@@ -31057,6 +31071,7 @@ pub fn open_lock_file(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
         options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW);
     }
     let file = options.open(path)?;
@@ -32680,8 +32695,22 @@ mod tests {
             return;
         }
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::FileTypeExt;
+        use std::os::unix::fs::{FileTypeExt, PermissionsExt};
+        // Batch 332: pin the child's umask
+        // permissive before anything is
+        // created, so the fresh-marker mode
+        // assertion below cannot pass
+        // vacuously under a private runner
+        // umask; the probe proves it took.
+        unsafe { libc::umask(0o022) };
         let dir = super::test_support::temp_dir("lock-fifo");
+        let probe = dir.join("umask-probe");
+        std::fs::write(&probe, b"probe").unwrap();
+        assert_eq!(
+            std::fs::metadata(&probe).unwrap().permissions().mode() & 0o7777,
+            0o644,
+            "probe proves the child umask stands permissive"
+        );
         let fifo = dir.join("custom-dictionary.txt.lock");
         let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
@@ -32753,16 +32782,33 @@ mod tests {
         assert!(!fresh.exists(), "first-run marker starts absent");
         let lock = open_lock_file(&fresh).unwrap();
         assert!(fresh.is_file(), "first-run open creates the marker");
+        // Batch 332: a marker this app
+        // creates stands private under
+        // umask 022, like the recovery
+        // copy and dictionary it guards —
+        // a default-mode regression lands
+        // 0644 here and fails.
+        assert_eq!(
+            std::fs::metadata(&fresh).unwrap().permissions().mode() & 0o7777,
+            0o600,
+            "fresh lock marker stands private under umask 022"
+        );
         lock.try_lock().unwrap();
         drop(lock);
         assert_eq!(std::fs::read(&fresh).unwrap(), b"");
         let marker = dir.join("plain.lock");
         std::fs::write(&marker, b"sentinel").unwrap();
+        std::fs::set_permissions(&marker, std::fs::Permissions::from_mode(0o640)).unwrap();
         let lock = open_lock_file(&marker).unwrap();
         assert!(marker.is_file());
         lock.try_lock().unwrap();
         drop(lock);
         assert_eq!(std::fs::read(&marker).unwrap(), b"sentinel");
+        assert_eq!(
+            std::fs::metadata(&marker).unwrap().permissions().mode() & 0o7777,
+            0o640,
+            "a standing marker keeps its mode exactly, never chmodded"
+        );
         fifo_child_done("doc_view::tests::lock_marker_fifo_refuses_at_once_and_stands");
     }
 
