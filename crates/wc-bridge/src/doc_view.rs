@@ -31660,8 +31660,20 @@ mod tests {
         // this save, or a write-through
         // regression mutating the
         // referent, fails here.
+        // Dot PR #291 P3: the referent
+        // carries a distinct mode (0640,
+        // neither the symlink's own mode,
+        // the 0600 private tmp start, nor
+        // a 0644 default), and the
+        // published `.bak` must inherit
+        // exactly it — taking permissions
+        // from symlink metadata instead of
+        // the opened object, or skipping
+        // the source-mode restore, fails.
+        use std::os::unix::fs::PermissionsExt;
         let referent = dir.join("referent.docx");
         std::fs::write(&referent, b"PK\x03\x04old").unwrap();
+        std::fs::set_permissions(&referent, std::fs::Permissions::from_mode(0o640)).unwrap();
         let linked = dir.join("linked.docx");
         std::os::unix::fs::symlink(&referent, &linked).unwrap();
         atomic_write_docx(&linked, b"PK\x03\x04new", true).unwrap();
@@ -31669,6 +31681,15 @@ mod tests {
             std::fs::read(dir.join("linked.docx.bak")).unwrap(),
             b"PK\x03\x04old",
             "backup holds the referent's old bytes"
+        );
+        assert_eq!(
+            std::fs::metadata(dir.join("linked.docx.bak"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o640,
+            "backup inherits the referent's permissions"
         );
         assert!(
             std::fs::symlink_metadata(&linked)
@@ -31682,6 +31703,11 @@ mod tests {
             std::fs::read(&referent).unwrap(),
             b"PK\x03\x04old",
             "the referent stands unchanged"
+        );
+        assert_eq!(
+            std::fs::metadata(&referent).unwrap().permissions().mode() & 0o777,
+            0o640,
+            "the referent keeps its own permissions"
         );
         assert!(
             std::fs::read_dir(&dir).unwrap().all(|e| !e
