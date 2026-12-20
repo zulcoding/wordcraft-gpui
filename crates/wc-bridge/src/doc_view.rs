@@ -6421,9 +6421,13 @@ impl RecoveryIdentity {
     /// was written is still recognizably
     /// the copy this session wrote —
     /// for the autosave rewrite that
-    /// tightens it. Ownership deletion
-    /// and promotion keep requiring the
-    /// exact identity, ctime included.
+    /// tightens it. Promotion keeps
+    /// requiring the exact identity,
+    /// ctime included; ownership
+    /// deletion also accepts this
+    /// identity when the recorded
+    /// content hash still verifies
+    /// (batch 342).
     fn same_file(&self, other: &Self) -> bool {
         #[cfg(unix)]
         {
@@ -6631,6 +6635,40 @@ fn verify_standing_recovery_hash(
         ));
     }
     Ok(())
+}
+
+/// Whether the file standing at `path` is the recovery
+/// copy a record owns (batch 342): the exact recorded
+/// identity, or — a copy widened externally since it
+/// was written, whose chmod moved ctime — the same
+/// file object whose bytes still match the recorded
+/// content hash, a mode-only change. Modified bytes,
+/// however carefully length and mtime were preserved,
+/// fail the hash; a hash-unknown record keeps
+/// exact-only. Identity is re-checked after the hash
+/// read. Shared by bridge save cleanup and the shell's
+/// session-slot release (round 2, Dot PR #361 P2): the
+/// shell holds the slot reservation lock, so bridge
+/// cleanup retains that record and the shell release
+/// is the deletion that must recognize the widened
+/// copy. Discard/promotion keep their exact checks.
+fn own_recovery_copy_verified(
+    path: &Path,
+    identity: Option<RecoveryIdentity>,
+    hash: Option<[u8; 32]>,
+) -> bool {
+    let standing = recovery_identity(path);
+    if identity.is_some() && standing == identity {
+        return true;
+    }
+    match (identity, standing, hash) {
+        (Some(recorded), Some(now), Some(hash)) => {
+            recorded.same_file(&now)
+                && verify_standing_recovery_hash(path, now, hash).is_ok()
+                && recovery_identity(path) == Some(now)
+        }
+        _ => false,
+    }
 }
 
 /// Uncached pages the unsupported-element scan may extract per
@@ -30574,7 +30612,7 @@ impl DocumentView {
     pub fn clear_recovery(&mut self) {
         let protected = &self.protected_recovery;
         self.own_recovery
-            .retain(|recovery, (identity, _revision, _hash)| {
+            .retain(|recovery, (identity, _revision, hash)| {
                 if protected.contains(recovery) {
                     return true;
                 }
@@ -30591,11 +30629,19 @@ impl DocumentView {
                 if lock.try_lock().is_err() {
                     return true;
                 }
-                // Delete only the exact version this session owns.
+                // Delete only the version this session owns.
                 // A different file at the path (another instance
                 // promoted its autosave there after ours) is not
-                // ours: drop ownership, keep the file.
-                if identity.is_some() && recovery_identity(recovery) == *identity {
+                // ours: drop ownership, keep the file. Batch 342:
+                // a copy widened externally since it was written
+                // (batch 341) has a moved ctime, so exact identity
+                // alone left it standing through save cleanup —
+                // stale, group/world-readable, and offered as an
+                // undecided crash candidate at the next open.
+                // The hash-verified mode-only copy is deleted
+                // like the exact one (see
+                // `own_recovery_copy_verified`).
+                if own_recovery_copy_verified(recovery, *identity, *hash) {
                     let _ = std::fs::remove_file(recovery);
                 }
                 false
@@ -30675,6 +30721,21 @@ impl DocumentView {
         match self.own_recovery.get(path) {
             Some((Some(recorded), _, _)) => recovery_identity(path).as_ref() == Some(recorded),
             _ => false,
+        }
+    }
+
+    /// Whether the copy standing at `path` is this
+    /// session's own, exact or hash-verified mode-only
+    /// (batch 342 round 2, Dot PR #361 P2): the shell
+    /// holds the session slot's reservation lock, so
+    /// bridge save cleanup retains that record and the
+    /// shell's slot release is the deletion that must
+    /// recognize a widened copy. Promotion and Discard
+    /// keep the exact check above.
+    pub fn own_recovery_standing_verified(&self, path: &Path) -> bool {
+        match self.own_recovery.get(path) {
+            Some((identity, _, hash)) => own_recovery_copy_verified(path, *identity, *hash),
+            None => false,
         }
     }
 
@@ -35317,6 +35378,96 @@ mod tests {
                 "doc.wc-recovery.docx".to_string(),
             ],
             "no tmp left behind"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn widened_own_recovery_cleared_after_save() {
+        // Batch 342: a recovery copy widened
+        // externally (batch 341) has a moved
+        // ctime, so save cleanup's exact-
+        // identity check left it standing —
+        // stale, group/world-readable, and
+        // offered as an undecided crash
+        // candidate at the next open, even
+        // though the explicit save had just
+        // superseded it. The same file
+        // object whose bytes still match the
+        // recorded hash is a mode-only change
+        // and is cleared; bytes modified in
+        // place with length and mtime
+        // preserved fail the hash and stand.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = super::test_support::temp_dir("widened-recovery-cleanup");
+        let target = dir.join("doc.docx");
+        let mut v = DocumentView::sample();
+        v.save_to(&target).unwrap();
+        v.nav("caret.docStart", false).unwrap();
+        v.insert_text("WidenedCleanup ").unwrap();
+        let recovery = v.autosave_recovery().unwrap();
+        std::fs::set_permissions(&recovery, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&recovery).unwrap().permissions().mode() & 0o7777,
+            0o644,
+            "copy stands widened before the save"
+        );
+        v.insert_text("Saved ").unwrap();
+        v.save_to(&target).unwrap();
+        assert!(
+            !recovery.exists(),
+            "widened own copy cleared by the save that superseded it"
+        );
+        // Control: widened and modified in
+        // place, length and mtime preserved,
+        // is not this session's copy anymore
+        // and survives cleanup byte-exact.
+        v.insert_text("Again ").unwrap();
+        let recovery = v.autosave_recovery().unwrap();
+        {
+            use std::io::{Seek, SeekFrom, Write};
+            use std::os::unix::ffi::OsStrExt;
+            use std::os::unix::fs::MetadataExt;
+            let meta = std::fs::metadata(&recovery).unwrap();
+            let (mtime, mtime_nsec) = (meta.mtime(), meta.mtime_nsec());
+            let mut file = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&recovery)
+                .unwrap();
+            file.seek(SeekFrom::Start(0)).unwrap();
+            file.write_all(b"QK").unwrap();
+            file.sync_all().unwrap();
+            drop(file);
+            let c_path = std::ffi::CString::new(recovery.as_os_str().as_bytes()).unwrap();
+            let times = [
+                libc::timespec {
+                    tv_sec: 0,
+                    tv_nsec: libc::UTIME_OMIT,
+                },
+                libc::timespec {
+                    tv_sec: mtime,
+                    tv_nsec: mtime_nsec,
+                },
+            ];
+            assert_eq!(
+                unsafe { libc::utimensat(libc::AT_FDCWD, c_path.as_ptr(), times.as_ptr(), 0) },
+                0,
+                "mtime restored over modified bytes"
+            );
+            std::fs::set_permissions(&recovery, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
+        let modified = std::fs::read(&recovery).unwrap();
+        assert!(modified.starts_with(b"QK"), "bytes stand modified");
+        v.save_to(&target).unwrap();
+        assert_eq!(
+            std::fs::read(&recovery).unwrap(),
+            modified,
+            "modified copy stands byte-exact through cleanup"
+        );
+        assert_eq!(
+            std::fs::metadata(&recovery).unwrap().permissions().mode() & 0o7777,
+            0o644,
+            "modified copy mode stands"
         );
     }
 
