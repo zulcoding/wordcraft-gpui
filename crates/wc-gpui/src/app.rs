@@ -5182,6 +5182,46 @@ fn session_reserve_path(session: &Path) -> PathBuf {
     session.with_extension("reserve")
 }
 
+/// Whether the held reservation lock
+/// still guards the marker standing at
+/// the slot's pathname (batch 337,
+/// Dot #356 P2): the folder (or the
+/// marker alone) can be deleted
+/// externally and recreated by
+/// another instance, which reserves
+/// the same slot under a new marker
+/// inode. The stale handle then
+/// proves nothing about the standing
+/// slot, and treating the pathname
+/// as owned lets this session's next
+/// autosave replace the other
+/// instance's recovery copy. On Unix
+/// the held handle and the standing
+/// marker must be the same regular
+/// file (dev+ino, link itself never
+/// followed); anything else — missing,
+/// replaced, a link — is not standing.
+/// Non-Unix has no inode to compare
+/// and keeps the pathname check.
+fn session_reservation_standing(session: &Path, lock: &std::fs::File) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let Ok(held) = lock.metadata() else {
+            return false;
+        };
+        let Ok(standing) = std::fs::symlink_metadata(session_reserve_path(session)) else {
+            return false;
+        };
+        standing.is_file() && held.dev() == standing.dev() && held.ino() == standing.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (session, lock);
+        true
+    }
+}
+
 fn reserve_fresh_session(doc_recovery: &Path) -> Option<(PathBuf, std::fs::File)> {
     (1..=MAX_SESSION_RECOVERY)
         .map(|n| session_recovery_path_n(doc_recovery, n))
@@ -5463,10 +5503,58 @@ impl RecoveryState {
     /// the reservation stand or fall
     /// together.
     fn ensure_session_for(&mut self, doc: &mut DocumentView, recovery: PathBuf) {
-        let valid = self.session.as_ref().is_some_and(|s| {
-            self.session_base.as_deref() == Some(recovery.as_path())
-                && !self.offers.iter().any(|o| &o.path == s)
-        });
+        // Batch 337: an untitled
+        // document's recovery folder is
+        // the app's own (batch 318), and
+        // it can be deleted externally
+        // while a slot stands reserved
+        // in it — cache cleaners do
+        // exactly this. The reservation
+        // lock then guards an unlinked
+        // marker, the slot pathname
+        // names nothing, and every timer
+        // autosave failed into the
+        // missing folder forever: the
+        // slot still read valid, so
+        // nothing ever re-provisioned or
+        // re-reserved, unlike the
+        // dictionary folder beside it
+        // (batch 336). A missing folder
+        // therefore invalidates the
+        // reservation: release (the copy
+        // went with the folder; nothing
+        // standing is deleted),
+        // re-provision private, and
+        // reserve afresh under a marker
+        // that stands. A named
+        // document's folder is the
+        // user's own and is never
+        // recreated here. An existing
+        // folder is not proof enough
+        // (Dot #356 P2): another
+        // instance may have recreated it
+        // first and reserved the same
+        // slot under a new marker, so
+        // the held lock must still guard
+        // the standing marker itself —
+        // mismatched, this session
+        // relinquishes the stale
+        // pathname without deleting the
+        // foreign copy and reserves
+        // afresh.
+        let untitled_folder_stands = doc.path().is_some()
+            || recovery
+                .parent()
+                .is_none_or(|parent| parent.as_os_str().is_empty() || parent.is_dir());
+        let valid = untitled_folder_stands
+            && self.session.as_ref().is_some_and(|s| {
+                self.session_base.as_deref() == Some(recovery.as_path())
+                    && !self.offers.iter().any(|o| &o.path == s)
+                    && self
+                        .session_lock
+                        .as_ref()
+                        .is_some_and(|lock| session_reservation_standing(s, lock))
+            });
         if !valid {
             self.release_session(Some(doc));
             // Batch 318: an untitled
@@ -35003,6 +35091,130 @@ mod tests {
         // reallocating.
         state.ensure_session_for(&mut doc, recovery.clone());
         assert_eq!(state.session.as_deref(), Some(slot.as_path()));
+        // Unix-gated (Dot #356 R2 P2):
+        // deleting a folder whose marker
+        // lock stands open, and the
+        // marker-identity check that
+        // relinquishes a stale slot, are
+        // Unix semantics; non-Unix keeps
+        // the pathname check and the
+        // portable legs above.
+        #[cfg(unix)]
+        {
+            // Batch 337: the whole fallback
+            // folder deleted externally
+            // while the slot stands reserved
+            // (and written) must not strand
+            // autosave: the next reservation
+            // pass recreates the folder
+            // private, re-reserves under a
+            // marker that stands, and the
+            // slot takes a fresh autosave.
+            doc.autosave_recovery_to(&slot).unwrap();
+            state.note_autosave_written(&slot);
+            assert!(slot.exists(), "the slot copy stands before deletion");
+            std::fs::remove_dir_all(dir.join("Library")).unwrap();
+            assert!(!parent.exists(), "the fallback folder is gone");
+            state.ensure_session_for(&mut doc, recovery.clone());
+            assert!(parent.is_dir(), "reservation recreated the folder");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                assert_eq!(
+                    std::fs::metadata(&parent).unwrap().permissions().mode() & 0o7777,
+                    0o700,
+                    "the recreated folder is private"
+                );
+            }
+            assert_eq!(
+                state.session.as_deref(),
+                Some(slot.as_path()),
+                "the first slot is re-reserved beside the exact base"
+            );
+            assert!(
+                state.session_lock.is_some(),
+                "the new reservation lock is held"
+            );
+            assert!(
+                !state.session_written,
+                "the deleted copy is not claimed as written in the new folder"
+            );
+            assert!(
+                !slot.exists(),
+                "re-reservation alone writes no recovery copy"
+            );
+            doc.autosave_recovery_to(&slot).unwrap();
+            assert!(slot.exists(), "autosave lands in the recreated folder");
+            // A parent standing as a regular
+            // file is left exactly as it
+            // stands: no slot, nothing
+            // written, and reservation
+            // retries once it is gone.
+            std::fs::remove_dir_all(dir.join("Library")).unwrap();
+            std::fs::create_dir_all(parent.parent().unwrap()).unwrap();
+            std::fs::write(&parent, b"sentinel").unwrap();
+            state.ensure_session_for(&mut doc, recovery.clone());
+            assert_eq!(state.session, None, "no slot beside a standing file");
+            assert_eq!(
+                std::fs::read(&parent).unwrap(),
+                b"sentinel",
+                "the standing parent file is byte-exact"
+            );
+            std::fs::remove_file(&parent).unwrap();
+            state.ensure_session_for(&mut doc, recovery.clone());
+            assert_eq!(
+                state.session.as_deref(),
+                Some(slot.as_path()),
+                "reservation retries and recovers once the file is gone"
+            );
+            // Dot #356 P2: the folder is
+            // deleted and another instance
+            // recreates it first, reserving
+            // the same slot under a new
+            // marker and autosaving there.
+            // This session's stale handle
+            // must not read as ownership:
+            // it relinquishes the pathname
+            // without deleting the foreign
+            // copy and reserves the next
+            // slot, and its autosave lands
+            // there instead.
+            std::fs::remove_dir_all(dir.join("Library")).unwrap();
+            let mut other_doc = DocumentView::sample();
+            let mut other = RecoveryState::default();
+            other.ensure_session_for(&mut other_doc, recovery.clone());
+            assert_eq!(
+                other.session.as_deref(),
+                Some(slot.as_path()),
+                "the other instance reserves the recreated first slot"
+            );
+            std::fs::write(&slot, b"other instance recovery").unwrap();
+            other.note_autosave_written(&slot);
+            state.ensure_session_for(&mut doc, recovery.clone());
+            let slot2 = session_recovery_path_n(&recovery, 2);
+            assert_eq!(
+                state.session.as_deref(),
+                Some(slot2.as_path()),
+                "the stale reservation relinquishes slot 1 and reserves slot 2"
+            );
+            assert_eq!(
+                std::fs::read(&slot).unwrap(),
+                b"other instance recovery",
+                "the foreign copy stands byte-exact"
+            );
+            assert!(
+                session_slot_locked(&slot),
+                "the other instance's live reservation still stands"
+            );
+            doc.autosave_recovery_to(&slot2).unwrap();
+            assert!(slot2.exists(), "this session's autosave lands in slot 2");
+            assert_eq!(
+                std::fs::read(&slot).unwrap(),
+                b"other instance recovery",
+                "the foreign copy survives this session's autosave"
+            );
+            drop(other);
+        }
         drop(state);
 
         // Control: a named document's
