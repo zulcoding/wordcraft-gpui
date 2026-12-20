@@ -7113,6 +7113,33 @@ impl DocumentView {
                 ));
             }
         }
+        // Batch 284: same non-regular guard
+        // as `open_path` (batch 282) — the
+        // engine compare reads the revised
+        // side by pathname, so a FIFO
+        // standing at a `.docx` / `.md`
+        // pathname would block that open
+        // and hang the UI thread until a
+        // writer appears. Refuse here,
+        // after format dispatch so an
+        // export-only or unsupported name
+        // keeps its format refusal; the
+        // metadata check follows a symlink
+        // to a regular file, which still
+        // compares exactly as before, and
+        // a missing or dangling path falls
+        // through so the engine's own
+        // error stands. The check-then-open
+        // swap window is inherent to the
+        // engine's pathname API.
+        if let Ok(meta) = std::fs::metadata(path)
+            && !meta.is_file()
+        {
+            return Err(format!(
+                "{} is not a regular file — it cannot be compared",
+                path.display()
+            ));
+        }
         let Some(path) = path.to_str() else {
             return Err(format!(
                 "{} has a non-UTF-8 path and cannot be compared — \
@@ -31568,6 +31595,134 @@ mod tests {
         let err = DocumentView::open_path(&missing).err().expect("refused");
         assert!(!err.contains("not a regular file"), "{err}");
         fifo_child_done("doc_view::tests::open_path_fifo_refuses_at_once_and_stands");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compare_path_fifo_refuses_at_once_and_stands() {
+        // Batch 284: `compare_with_path`
+        // handed the revised pathname to
+        // the engine compare reader with
+        // no non-regular guard, so a FIFO
+        // at a `.docx` pathname blocked
+        // that open and hung the UI
+        // thread — the batch 282
+        // `open_path` hang on the compare
+        // side.
+        if !fifo_deadline_child("doc_view::tests::compare_path_fifo_refuses_at_once_and_stands") {
+            return;
+        }
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::FileTypeExt;
+        let dir = super::test_support::temp_dir("compare-fifo");
+        let mut v = DocumentView::sample();
+        let revision = v.content_revision();
+        let fifo = dir.join("planted.docx");
+        let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = v
+            .compare_with_path(&fifo, &CompareSettings::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be compared",
+                fifo.display()
+            ),
+            "FIFO revised side refuses by name"
+        );
+        assert!(
+            std::fs::symlink_metadata(&fifo)
+                .unwrap()
+                .file_type()
+                .is_fifo(),
+            "the FIFO stands untouched"
+        );
+        // A symlink to a device, and a
+        // directory wearing a document
+        // name, are not revised sides
+        // either.
+        let device = dir.join("device.md");
+        std::os::unix::fs::symlink("/dev/null", &device).unwrap();
+        let err = v
+            .compare_with_path(&device, &CompareSettings::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be compared",
+                device.display()
+            )
+        );
+        let folder = dir.join("folder.docx");
+        std::fs::create_dir(&folder).unwrap();
+        let err = v
+            .compare_with_path(&folder, &CompareSettings::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be compared",
+                folder.display()
+            )
+        );
+        // Format dispatch still wins over
+        // the non-regular check.
+        let pdf_folder = dir.join("folder.pdf");
+        std::fs::create_dir(&pdf_folder).unwrap();
+        let err = v
+            .compare_with_path(&pdf_folder, &CompareSettings::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "PDF is export-only here — compare with a .docx or .md file"
+        );
+        let xyz_folder = dir.join("folder.xyz");
+        std::fs::create_dir(&xyz_folder).unwrap();
+        let err = v
+            .compare_with_path(&xyz_folder, &CompareSettings::default())
+            .unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{}: unsupported format — compare with a .docx or .md file",
+                xyz_folder.display()
+            )
+        );
+        // Every refusal above mutated
+        // nothing: no revision move, no
+        // tracked changes, not dirty.
+        assert_eq!(v.content_revision(), revision);
+        assert!(v.tracked_changes().is_empty());
+        assert!(!v.dirty());
+        // A missing path keeps an error —
+        // never the non-regular refusal
+        // synthesized for a file that
+        // does not stand.
+        let missing = dir.join("missing.md");
+        let err = v
+            .compare_with_path(&missing, &CompareSettings::default())
+            .unwrap_err();
+        assert!(!err.contains("not a regular file"), "{err}");
+        assert_eq!(v.content_revision(), revision);
+        // The ordinary path still
+        // compares: a symlink to a
+        // regular revised file through
+        // the link, referent byte-exact.
+        let plain = dir.join("plain.md");
+        std::fs::write(&plain, "Revised words entirely.\n").unwrap();
+        let linked = dir.join("linked.md");
+        std::os::unix::fs::symlink(&plain, &linked).unwrap();
+        let outcome = v
+            .compare_with_path(&linked, &CompareSettings::default())
+            .unwrap();
+        assert!(outcome.changes > 0, "{outcome:?}");
+        assert_eq!(
+            std::fs::read(&plain).unwrap(),
+            b"Revised words entirely.\n",
+            "comparing through the link leaves the referent byte-exact"
+        );
+        fifo_child_done("doc_view::tests::compare_path_fifo_refuses_at_once_and_stands");
     }
 
     #[test]
