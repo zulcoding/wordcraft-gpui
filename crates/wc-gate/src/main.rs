@@ -1835,6 +1835,144 @@ mod tests {
     use wordcraft_engine::doc::Pos;
     use wordcraft_engine::{Selection, Session, sample};
 
+    use std::path::{Path, PathBuf};
+
+    /// Batch 259: the last inline PID-derived temp dir in
+    /// the workspace tests (the gate6.sh fake-cargo dir)
+    /// moves to the bridge `test_support` / shell
+    /// `FixtureTempDir` guard standard (batches 244-258):
+    /// exclusively created (collision retries the next
+    /// name, never adopts or deletes what stands there),
+    /// mode 0700 in the Unix mkdir call itself, held
+    /// handle + recorded identity on Unix so drop removes
+    /// the pathname only while it still names the created
+    /// directory, and Drop cleanup including unwind. The
+    /// old site adopted whatever stood at the predictable
+    /// `wc-gate6-sh-test-{pid}` pathname via
+    /// `create_dir_all` — a stale fake `cargo` from a
+    /// reused PID would be the one on PATH — and deleted
+    /// by pathname only after every assertion passed.
+    struct FixtureTempDir {
+        path: PathBuf,
+        identity: Option<(u64, u64)>,
+        #[allow(dead_code)]
+        handle: Option<std::fs::File>,
+    }
+
+    fn fixture_temp_identity(path: &Path) -> Option<(u64, u64)> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            std::fs::metadata(path)
+                .ok()
+                .map(|metadata| (metadata.dev(), metadata.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            None
+        }
+    }
+
+    impl std::ops::Deref for FixtureTempDir {
+        type Target = Path;
+
+        fn deref(&self) -> &Path {
+            &self.path
+        }
+    }
+
+    impl Drop for FixtureTempDir {
+        fn drop(&mut self) {
+            // A known identity that no longer matches means
+            // the owned directory is gone or replaced;
+            // deleting by pathname would destroy the
+            // replacement. The held handle pins the inode,
+            // so a replacement can never alias the identity.
+            if self
+                .identity
+                .is_some_and(|identity| fixture_temp_identity(&self.path) != Some(identity))
+            {
+                return;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                let _ =
+                    std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o700));
+            }
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    fn fixture_temp_dir(prefix: &str) -> FixtureTempDir {
+        assert!(
+            !prefix.is_empty()
+                && prefix
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
+            "temp dir prefix must be a plain name: {prefix:?}"
+        );
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let first = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for offset in 0..128u64 {
+            let unique = first.wrapping_add(offset);
+            let dir = std::env::temp_dir().join(format!(
+                "wc-gate-test-{prefix}-{}-{unique}",
+                std::process::id()
+            ));
+            let mut builder = std::fs::DirBuilder::new();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            match builder.create(&dir) {
+                Ok(()) => {
+                    // Pin the inode before anything can remove
+                    // and recreate this pathname; without the
+                    // held handle + recorded identity the guard
+                    // could not tell its directory from a
+                    // replacement, so fail creation (removing
+                    // the still-empty dir) instead of arming a
+                    // pathname-only delete.
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt as _;
+                        let handle = std::fs::File::open(&dir).unwrap_or_else(|error| {
+                            let _ = std::fs::remove_dir(&dir);
+                            panic!("open temp dir {dir:?}: {error}");
+                        });
+                        let identity = handle.metadata().map(|m| (m.dev(), m.ino()));
+                        match identity {
+                            Ok(identity) => {
+                                return FixtureTempDir {
+                                    path: dir,
+                                    identity: Some(identity),
+                                    handle: Some(handle),
+                                };
+                            }
+                            Err(error) => {
+                                drop(handle);
+                                let _ = std::fs::remove_dir(&dir);
+                                panic!("stat temp dir {dir:?}: {error}");
+                            }
+                        }
+                    }
+                    #[cfg(not(unix))]
+                    return FixtureTempDir {
+                        path: dir,
+                        identity: None,
+                        handle: None,
+                    };
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("create temp dir {dir:?}: {error}"),
+            }
+        }
+        panic!("128 temp dir candidates for {prefix:?} already exist");
+    }
+
     fn names(lines: &[String]) -> Vec<&str> {
         lines.iter().map(|l| l.split(',').nth(1).unwrap()).collect()
     }
@@ -2245,8 +2383,7 @@ mod tests {
         // Fake cargo: bench-native passes, real-display exits with the
         // status under test. gate6.sh must forward it verbatim so an
         // INVALID run fails the script and a valid run passes.
-        let dir = std::env::temp_dir().join(format!("wc-gate6-sh-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = fixture_temp_dir("gate6-sh");
         let fake = dir.join("cargo");
         std::fs::write(
             &fake,
@@ -2281,7 +2418,49 @@ mod tests {
                 assert_eq!(out.status.code(), fake_status.parse::<i32>().ok());
             }
         }
-        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Batch 259: the wc-gate fixture guard itself —
+    /// unique dirs, private from creation, drop cleanup
+    /// with the sibling untouched, and a replacement
+    /// directory at the owned pathname surviving drop
+    /// byte-exact.
+    #[test]
+    fn fixture_temp_dir_unique_private_and_identity_checked() {
+        let first = fixture_temp_dir("batch259-guard");
+        let second = fixture_temp_dir("batch259-guard");
+        assert_ne!(&*first, &*second, "each call owns its own directory");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&*first)
+                .expect("temp dir metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700, "temp dir is private from creation");
+        }
+        std::fs::write(first.join("cargo"), b"fake").expect("write fixture file");
+        let first_path = first.to_path_buf();
+        drop(first);
+        assert!(!first_path.exists(), "drop removes contents and dir");
+        assert!(second.exists(), "sibling guard untouched");
+        #[cfg(unix)]
+        {
+            // Replace the owned directory with a sentinel
+            // tree; drop must not delete the replacement.
+            let owned = fixture_temp_dir("batch259-replace");
+            let owned_path = owned.to_path_buf();
+            std::fs::remove_dir_all(&owned_path).expect("remove owned dir");
+            std::fs::create_dir_all(&owned_path).expect("create replacement");
+            std::fs::write(owned_path.join("sentinel"), b"keep").expect("write sentinel");
+            drop(owned);
+            assert_eq!(
+                std::fs::read(owned_path.join("sentinel")).expect("sentinel survives"),
+                b"keep",
+                "replacement directory survives guard drop"
+            );
+            std::fs::remove_dir_all(&owned_path).ok();
+        }
     }
 
     #[test]
