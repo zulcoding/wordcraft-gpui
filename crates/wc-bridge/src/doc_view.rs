@@ -31023,6 +31023,16 @@ mod tests {
     /// Returns true in the child (run the
     /// body), false in the parent (already
     /// verified the child finished in time).
+    ///
+    /// Batch 267 (Dot #284 P3): `test` is the
+    /// full test path and the child filter is
+    /// `--exact`, and the parent additionally
+    /// requires the body's own completion
+    /// sentinel plus the harness `1 passed`
+    /// line in the child's stdout. A renamed
+    /// test or a stale filter string therefore
+    /// fails here instead of running zero
+    /// tests and exiting success vacuously.
     #[cfg(unix)]
     fn fifo_deadline_child(test: &str) -> bool {
         if std::env::var_os("WC_FIFO_DEADLINE_CHILD").is_some() {
@@ -31030,8 +31040,10 @@ mod tests {
         }
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg(test)
+            .arg("--exact")
             .arg("--nocapture")
             .env("WC_FIFO_DEADLINE_CHILD", "1")
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -31039,6 +31051,29 @@ mod tests {
             match child.try_wait().unwrap() {
                 Some(status) => {
                     assert!(status.success(), "FIFO child {test} failed: {status}");
+                    // Child output is a few harness
+                    // lines plus the sentinel, far
+                    // below the pipe buffer, so
+                    // reading after exit cannot
+                    // deadlock.
+                    let mut out = String::new();
+                    use std::io::Read;
+                    child
+                        .stdout
+                        .take()
+                        .unwrap()
+                        .read_to_string(&mut out)
+                        .unwrap();
+                    assert!(
+                        out.contains(&format!("WC_FIFO_CHILD_DONE {test}")),
+                        "FIFO child {test} exited without its body \
+                         completion sentinel; stdout:\n{out}"
+                    );
+                    assert!(
+                        out.contains("1 passed; 0 failed"),
+                        "FIFO child {test} did not report exactly \
+                         one passed test; stdout:\n{out}"
+                    );
                     return false;
                 }
                 None if std::time::Instant::now() >= deadline => {
@@ -31051,6 +31086,16 @@ mod tests {
         }
     }
 
+    /// Batch 267: the child body calls this as
+    /// its last step; the parent requires the
+    /// line (see `fifo_deadline_child`).
+    #[cfg(unix)]
+    fn fifo_child_done(test: &str) {
+        use std::io::Write;
+        println!("\nWC_FIFO_CHILD_DONE {test}");
+        std::io::stdout().flush().unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn lock_marker_fifo_refuses_at_once_and_stands() {
@@ -31059,7 +31104,7 @@ mod tests {
         // write open blocked forever on a FIFO
         // planted at the predictable marker
         // pathname, before try_lock was reached.
-        if !fifo_deadline_child("lock_marker_fifo_refuses_at_once_and_stands") {
+        if !fifo_deadline_child("doc_view::tests::lock_marker_fifo_refuses_at_once_and_stands") {
             return;
         }
         use std::os::unix::ffi::OsStrExt;
@@ -31085,10 +31130,22 @@ mod tests {
         std::os::unix::fs::symlink("/dev/null", &device).unwrap();
         assert!(open_lock_file(&device).is_err());
         // The ordinary marker still opens,
-        // creates, and locks. An existing
-        // marker keeps its bytes byte-exact:
-        // a truncate(true) regression would
-        // erase the sentinel (Dot #283 P3).
+        // creates, and locks. Two separate
+        // cases (Dot #284 P3): first run, the
+        // marker does not exist yet and the
+        // open must create it — a create(false)
+        // regression fails here; and an
+        // existing marker keeps its bytes
+        // byte-exact — a truncate(true)
+        // regression would erase the sentinel
+        // (Dot #283 P3).
+        let fresh = dir.join("fresh.lock");
+        assert!(!fresh.exists(), "first-run marker starts absent");
+        let lock = open_lock_file(&fresh).unwrap();
+        assert!(fresh.is_file(), "first-run open creates the marker");
+        lock.try_lock().unwrap();
+        drop(lock);
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"");
         let marker = dir.join("plain.lock");
         std::fs::write(&marker, b"sentinel").unwrap();
         let lock = open_lock_file(&marker).unwrap();
@@ -31096,6 +31153,7 @@ mod tests {
         lock.try_lock().unwrap();
         drop(lock);
         assert_eq!(std::fs::read(&marker).unwrap(), b"sentinel");
+        fifo_child_done("doc_view::tests::lock_marker_fifo_refuses_at_once_and_stands");
     }
 
     #[test]

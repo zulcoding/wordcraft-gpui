@@ -34012,6 +34012,16 @@ mod tests {
     /// Returns true in the child (run the
     /// body), false in the parent (already
     /// verified the child finished in time).
+    ///
+    /// Batch 267 (Dot #284 P3): `test` is the
+    /// full test path and the child filter is
+    /// `--exact`, and the parent additionally
+    /// requires the body's own completion
+    /// sentinel plus the harness `1 passed`
+    /// line in the child's stdout. A renamed
+    /// test or a stale filter string therefore
+    /// fails here instead of running zero
+    /// tests and exiting success vacuously.
     #[cfg(unix)]
     fn fifo_deadline_child(test: &str) -> bool {
         if std::env::var_os("WC_FIFO_DEADLINE_CHILD").is_some() {
@@ -34019,8 +34029,10 @@ mod tests {
         }
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .arg(test)
+            .arg("--exact")
             .arg("--nocapture")
             .env("WC_FIFO_DEADLINE_CHILD", "1")
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -34028,6 +34040,29 @@ mod tests {
             match child.try_wait().unwrap() {
                 Some(status) => {
                     assert!(status.success(), "FIFO child {test} failed: {status}");
+                    // Child output is a few harness
+                    // lines plus the sentinel, far
+                    // below the pipe buffer, so
+                    // reading after exit cannot
+                    // deadlock.
+                    let mut out = String::new();
+                    use std::io::Read;
+                    child
+                        .stdout
+                        .take()
+                        .unwrap()
+                        .read_to_string(&mut out)
+                        .unwrap();
+                    assert!(
+                        out.contains(&format!("WC_FIFO_CHILD_DONE {test}")),
+                        "FIFO child {test} exited without its body \
+                         completion sentinel; stdout:\n{out}"
+                    );
+                    assert!(
+                        out.contains("1 passed; 0 failed"),
+                        "FIFO child {test} did not report exactly \
+                         one passed test; stdout:\n{out}"
+                    );
                     return false;
                 }
                 None if std::time::Instant::now() >= deadline => {
@@ -34040,6 +34075,16 @@ mod tests {
         }
     }
 
+    /// Batch 267: the child body calls this as
+    /// its last step; the parent requires the
+    /// line (see `fifo_deadline_child`).
+    #[cfg(unix)]
+    fn fifo_child_done(test: &str) {
+        use std::io::Write;
+        println!("\nWC_FIFO_CHILD_DONE {test}");
+        std::io::stdout().flush().unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn fifo_reserve_marker_refuses_at_once() {
@@ -34050,7 +34095,7 @@ mod tests {
         // block. The operation lock must refuse
         // at once, the slot probe must answer,
         // and the FIFO must stand untouched.
-        if !fifo_deadline_child("fifo_reserve_marker_refuses_at_once") {
+        if !fifo_deadline_child("app::tests::fifo_reserve_marker_refuses_at_once") {
             return;
         }
         use std::os::unix::fs::FileTypeExt;
@@ -34077,6 +34122,7 @@ mod tests {
                 .is_fifo(),
             "the FIFO stands untouched"
         );
+        fifo_child_done("app::tests::fifo_reserve_marker_refuses_at_once");
     }
 
     #[test]
