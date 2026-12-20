@@ -405,6 +405,66 @@ fn add_to_dictionary_persists_only_when_wired() {
         .unwrap();
 }
 
+/// Batch 334: the dictionary file this app
+/// creates is private (0600, batch 328), but
+/// every later add/remove rewrites it through
+/// the engine's pathname writer — nothing
+/// pinned that rewrite keeping the standing
+/// mode, so an engine bump (or a bridge
+/// rewrite) that published at the umask
+/// default would silently widen the user's
+/// own words to group/world-readable, the
+/// batch 333 mail-merge gap on the dictionary
+/// path. Pin the contract at the bridge API:
+/// standing 0600 and 0640 both survive an add
+/// and a remove exactly, with the word
+/// landing and leaving in the file.
+#[cfg(unix)]
+#[test]
+fn dictionary_add_remove_preserve_standing_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _guard = dictionary_wire_guard();
+    let dir = super::test_support::temp_dir("dict-mode");
+    let dict = dir.join("custom-dictionary.txt");
+
+    for (word, mode) in [("zxqdictmodeazz", 0o600), ("zxqdictmodebzz", 0o640)] {
+        let mut v = view(&format!("A {word} word."));
+        v.wire_custom_dictionary(&dict).unwrap();
+        std::fs::set_permissions(&dict, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "fixture mode stands before the add"
+        );
+        v.set_paragraph_selection_bytes(3, 3);
+        assert!(squiggles(&mut v) >= 1, "flagged before adding");
+        let (added, persisted) = v.add_to_dictionary(word).unwrap();
+        assert_eq!(added, word);
+        assert_eq!(persisted, DictionaryPersistence::SavedToFile);
+        assert_eq!(
+            std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "standing mode preserved across the add"
+        );
+        assert!(
+            std::fs::read_to_string(&dict).unwrap().contains(word),
+            "word landed in the dictionary file"
+        );
+
+        v.remove_from_dictionary(word).unwrap();
+        assert_eq!(
+            std::fs::metadata(&dict).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "standing mode preserved across the remove"
+        );
+        assert!(
+            !std::fs::read_to_string(&dict).unwrap().contains(word),
+            "word left the dictionary file"
+        );
+    }
+}
+
 /// Dot PR #35 P2: persistence is an exact dictionary
 /// entry under the engine loader's rules, never a
 /// substring. The file holds only a longer overlapping
