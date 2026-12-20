@@ -116,6 +116,16 @@
 //! It disarms the guard instead: fields deallocate
 //! normally and the handle stays alive through removal,
 //! on both the success and identity-mismatch paths.
+//!
+//! Batch 255: the ten inline PID-derived dirs in the
+//! doc_view save/recovery acceptance tests themselves
+//! move to this guard too. They adopted whatever stood
+//! at the predictable pathname via `create_dir_all` —
+//! a stale round.docx, .bak, or recovery copy from a
+//! reused PID could be read as fixture state (the
+//! first-save test even asserts no .bak exists, which
+//! a stale one would falsify) — and deleted by
+//! pathname only after every assertion passed.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
