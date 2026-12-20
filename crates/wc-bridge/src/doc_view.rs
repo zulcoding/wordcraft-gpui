@@ -24404,6 +24404,38 @@ impl DocumentView {
     /// before the command runs. Anything
     /// else stands as typed, as a path.
     fn expanded_folder(raw: &str) -> Result<String, String> {
+        let (first, second) = if cfg!(windows) {
+            ("USERPROFILE", "HOME")
+        } else {
+            ("HOME", "USERPROFILE")
+        };
+        Self::expanded_folder_from(
+            raw,
+            [
+                (first, std::env::var_os(first)),
+                (second, std::env::var_os(second)),
+            ],
+        )
+    }
+
+    /// [`expanded_folder`] with the home
+    /// environment given (batch 321). A
+    /// relative home names no home (batch
+    /// 316): expanding `~/Drafts` against
+    /// it would persist a working-
+    /// directory-relative folder the
+    /// dialog later refuses as not
+    /// absolute, so the act refuses here,
+    /// before any command runs, naming
+    /// the variable — it does not fall
+    /// through to the second variable,
+    /// whose expansion the engine would
+    /// not mirror. Empty values count as
+    /// unset, as before.
+    fn expanded_folder_from(
+        raw: &str,
+        homes: [(&str, Option<std::ffi::OsString>); 2],
+    ) -> Result<String, String> {
         let prefix = if cfg!(windows) && raw.starts_with("~\\") {
             "~\\"
         } else {
@@ -24412,23 +24444,21 @@ impl DocumentView {
         let Some(rest) = raw.strip_prefix(prefix) else {
             return Ok(std::path::PathBuf::from(raw).to_string_lossy().into_owned());
         };
-        let home = {
-            let (first, second) = if cfg!(windows) {
-                ("USERPROFILE", "HOME")
-            } else {
-                ("HOME", "USERPROFILE")
-            };
-            [first, second]
-                .into_iter()
-                .filter_map(std::env::var_os)
-                .find(|value| !value.is_empty())
-                .map(std::path::PathBuf::from)
-        };
-        let Some(home) = home else {
+        let Some((name, home)) = homes
+            .into_iter()
+            .filter_map(|(name, value)| value.map(|value| (name, value)))
+            .find(|(_, value)| !value.is_empty())
+        else {
             return Err(format!(
                 "cannot expand `{prefix}` because HOME or USERPROFILE is not set — nothing changed"
             ));
         };
+        let home = std::path::PathBuf::from(home);
+        if !home.is_absolute() {
+            return Err(format!(
+                "cannot expand `{prefix}` against a relative {name} — nothing changed"
+            ));
+        }
         if prefix == "~\\"
             && matches!(
                 std::path::Path::new(rest).components().next(),
@@ -33251,6 +33281,75 @@ mod tests {
         assert!(v.save().is_err(), "sample has no path");
         assert!(v.save_to(Path::new("/tmp/x.txt")).is_err());
         assert!(atomic_write_docx(Path::new("/tmp/x.docx"), b"nope", false).is_err());
+    }
+    #[test]
+    fn relative_home_never_expands_tilde_against_cwd() {
+        // Batch 321: `~/Drafts` against a
+        // relative HOME persisted a
+        // working-directory-relative
+        // default file location the dialog
+        // later refuses as not absolute.
+        // The expansion refuses by name
+        // before any command, without
+        // falling through to the second
+        // variable.
+        let home = if cfg!(windows) {
+            PathBuf::from(r"C:\Users\u")
+        } else {
+            PathBuf::from("/home/u")
+        };
+        assert!(home.is_absolute(), "fixture home is absolute");
+        let os = |value: &str| Some(std::ffi::OsString::from(value));
+        assert_eq!(
+            DocumentView::expanded_folder_from(
+                "~/Drafts",
+                [
+                    ("HOME", os("relative/home")),
+                    ("USERPROFILE", os("/elsewhere"))
+                ],
+            )
+            .unwrap_err(),
+            "cannot expand `~/` against a relative HOME — nothing changed",
+            "a relative first home refuses, never falls through"
+        );
+        assert_eq!(
+            DocumentView::expanded_folder_from(
+                "~/Drafts",
+                [("HOME", os("")), ("USERPROFILE", os("relative/profile"))],
+            )
+            .unwrap_err(),
+            "cannot expand `~/` against a relative USERPROFILE — nothing changed",
+            "an empty first value is unset; the relative second refuses"
+        );
+        assert_eq!(
+            DocumentView::expanded_folder_from(
+                "~/Drafts",
+                [("HOME", None), ("USERPROFILE", None)],
+            )
+            .unwrap_err(),
+            "cannot expand `~/` because HOME or USERPROFILE is not set — nothing changed"
+        );
+        assert_eq!(
+            DocumentView::expanded_folder_from(
+                "~/Drafts",
+                [
+                    ("HOME", Some(home.clone().into_os_string())),
+                    ("USERPROFILE", os("relative/profile")),
+                ],
+            )
+            .unwrap(),
+            home.join("Drafts").to_string_lossy(),
+            "an absolute home still expands exactly"
+        );
+        assert_eq!(
+            DocumentView::expanded_folder_from(
+                "relative/Drafts",
+                [("HOME", os("relative/home")), ("USERPROFILE", None)],
+            )
+            .unwrap(),
+            "relative/Drafts",
+            "a path without the tilde prefix stands as typed"
+        );
     }
     #[test]
     fn relative_temp_dir_never_resolves_untitled_recovery_against_cwd() {
