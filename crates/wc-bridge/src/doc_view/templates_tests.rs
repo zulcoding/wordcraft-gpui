@@ -52,11 +52,8 @@ fn add_style(
 /// one the copy meets). Saved as .docx
 /// bytes under a .dotx name, as a template file
 /// stands.
-fn template_file(tag: &str) -> PathBuf {
-    let dir =
-        std::env::temp_dir().join(format!("wc-bridge-templates-{tag}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+fn template_file(tag: &str) -> (super::test_support::TestTempDir, PathBuf) {
+    let dir = super::test_support::temp_dir(&format!("templates-{tag}"));
     let mut t = view("Template body");
     std::sync::Arc::make_mut(&mut t.session.doc.styles)
         .get_mut("Heading1")
@@ -88,7 +85,7 @@ fn template_file(tag: &str) -> PathBuf {
     t.save_to(&docx).unwrap();
     let dotx = dir.join("Report.dotx");
     std::fs::copy(&docx, &dotx).unwrap();
-    dotx
+    (dir, dotx)
 }
 
 fn row<'a>(styles: &'a [OrganizerStyle], name: &str) -> &'a OrganizerStyle {
@@ -180,7 +177,7 @@ fn attach_link_detach_are_honest_no_ops_when_standing() {
 
 #[test]
 fn organizer_lists_and_copies_from_a_template_file() {
-    let path = template_file("copy");
+    let (_dir, path) = template_file("copy");
     let path = path.to_string_lossy().into_owned();
     let mut v = view("Body text");
     add_style(
@@ -254,12 +251,11 @@ fn organizer_lists_and_copies_from_a_template_file() {
         assert!(v.organizer_file(bad).is_err(), "{bad}");
     }
     assert_eq!(v.content_revision(), revision);
-    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
 
 #[test]
 fn organizer_copy_uses_the_listed_snapshot_bytes() {
-    let path = template_file("snapshot");
+    let (_dir, path) = template_file("snapshot");
     let path = path.to_string_lossy().into_owned();
     let mut v = view("Body text");
     let file = v.organizer_file(&path).unwrap();
@@ -301,12 +297,11 @@ fn organizer_copy_uses_the_listed_snapshot_bytes() {
     let report = v.copy_style_from(&file, &callout).unwrap();
     assert_eq!(report.added, ["Box", "Callout"]);
     assert!(v.organizer_file(&path).is_err(), "the file is gone");
-    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
 
 #[test]
 fn base_kind_conflict_refuses_copy_and_update() {
-    let path = template_file("basekind");
+    let (_dir, path) = template_file("basekind");
     let path = path.to_string_lossy().into_owned();
     // This document's "Box" is a character
     // style; the template's Callout is based on
@@ -364,12 +359,11 @@ fn base_kind_conflict_refuses_copy_and_update() {
         v.templates_state().unwrap().attached.as_deref(),
         Some(path.as_str())
     );
-    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
 
 #[test]
 fn update_styles_reads_the_attached_template_once() {
-    let path = template_file("update");
+    let (_dir, path) = template_file("update");
     let path = path.to_string_lossy().into_owned();
     let mut v = view("Body text");
     // Nothing attached: refuse before any read.
@@ -414,7 +408,6 @@ fn update_styles_reads_the_attached_template_once() {
     assert!(v.update_styles_from_template().is_err());
     assert_eq!(v.content_revision(), revision);
     assert!(v.session.doc.styles.get("Callout").is_none());
-    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
 
 #[test]
@@ -482,7 +475,7 @@ fn rename_and_delete_custom_styles_only() {
 
 #[test]
 fn protected_document_refuses_edits_but_reads() {
-    let path = template_file("protected");
+    let (_dir, path) = template_file("protected");
     let path = path.to_string_lossy().into_owned();
     let mut v = view("Body text");
     add_style(
@@ -519,12 +512,11 @@ fn protected_document_refuses_edits_but_reads() {
     }
     assert_eq!(v.content_revision(), revision);
     assert_eq!(v.session.doc.styles.get("Callout").unwrap().name, "Callout");
-    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
 
 #[test]
 fn formatting_limited_document_blocks_style_imports() {
-    let path = template_file("formatting");
+    let (_dir, path) = template_file("formatting");
     let path = path.to_string_lossy().into_owned();
     let mut v = view("Body text");
     add_style(
@@ -553,7 +545,6 @@ fn formatting_limited_document_blocks_style_imports() {
     assert_eq!(v.content_revision(), revision);
     assert!(v.rename_style(&callout, "Aside").unwrap());
     assert_eq!(v.session.doc.styles.get("Callout").unwrap().name, "Aside");
-    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }
 
 #[test]
@@ -597,8 +588,7 @@ fn organizer_parser_rejects_empty_name_and_malformed_rows() {
 
 #[test]
 fn organizer_listing_resolves_relative_and_file_url_paths() {
-    let path = template_file("resolved");
-    let dir = path.parent().unwrap().to_path_buf();
+    let (dir, path) = template_file("resolved");
     let mut v = view("Body text");
     // A relative reference stands against this
     // document's folder, exactly as the engine
@@ -634,7 +624,6 @@ fn organizer_listing_resolves_relative_and_file_url_paths() {
         assert!(err.contains("not a local file"), "{bad}: {err}");
     }
     assert_eq!(v.content_revision(), revision);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -646,8 +635,7 @@ fn organizer_listing_refuses_oversize_and_non_regular_files() {
     // .dotx name; a pipe or device likewise)
     // refuse before their bytes are read whole,
     // and this document stands untouched.
-    let path = template_file("capped");
-    let dir = path.parent().unwrap().to_path_buf();
+    let (dir, _path) = template_file("capped");
     let mut v = view("Body text");
     let revision = v.content_revision();
     let big = dir.join("Big.dotx");
@@ -666,7 +654,6 @@ fn organizer_listing_refuses_oversize_and_non_regular_files() {
     assert_eq!(v.content_revision(), revision);
     assert!(!v.dirty());
     assert!(!v.can_undo());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -686,7 +673,7 @@ fn refused_style_copy_keeps_autocap_pronoun_continuation() {
     // in the engine's own order and wording, so no
     // command runs, no snapshot restores, and the
     // reversal survives both refusals of both acts.
-    let path = template_file("autocap");
+    let (_dir, path) = template_file("autocap");
     let path = path.to_string_lossy().into_owned();
     let mut v = view("Tail");
     assert!(v.attach_template(&path).unwrap());
@@ -781,5 +768,4 @@ fn refused_style_copy_keeps_autocap_pronoun_continuation() {
         "iTail",
         "the lowercase-i reversal survives the refused style copies"
     );
-    let _ = std::fs::remove_dir_all(Path::new(&path).parent().unwrap());
 }

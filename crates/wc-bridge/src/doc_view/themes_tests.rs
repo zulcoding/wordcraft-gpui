@@ -1167,8 +1167,7 @@ fn design_page_choices_survive_save_and_reopen() {
     // colour, and page borders are document
     // state, not panel state — they save to
     // .docx and stand whole on reopen.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch51-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-design");
     let path = dir.join("design-page.docx");
     let mut v = view("Alpha\nBeta");
     assert!(v.apply_paragraph_spacing("relaxed").unwrap());
@@ -1197,7 +1196,6 @@ fn design_page_choices_survive_save_and_reopen() {
         ),
         "the reopened watermark paints under the body"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1647,8 +1645,7 @@ fn watermark_layout_and_colour_paint_under_the_body() {
     // state, not panel state: they save
     // to .docx and stand on reopen,
     // painting as they stood.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch54-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-watermark-layout");
     let path = dir.join("watermark-layout.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -1661,7 +1658,6 @@ fn watermark_layout_and_colour_paint_under_the_body() {
         box_w > box_h * 2 && blue[0] > blue[1] && blue[1] > blue[2],
         "reopened ink paints level and blue: {box_w}x{box_h} {blue:?}"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // An imported custom watermark keeps
     // its text, font, and opacity beside
@@ -1895,8 +1891,7 @@ fn page_border_style_and_width_paint_on_every_section() {
     // Save/reopen: the styled box is
     // document state, standing whole and
     // painting on reopen.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch55-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-style");
     let path = dir.join("page-border-style.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -2441,8 +2436,7 @@ fn page_border_colour_paints_on_every_section() {
     // Save/reopen: the coloured box is
     // document state, standing whole and
     // painting on reopen.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch57-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-colour");
     let path = dir.join("page-border-colour.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -2871,8 +2865,7 @@ fn page_border_sides_paint_on_every_section() {
     // Save/reopen: the per-side record is
     // document state, standing and
     // painting on reopen.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch58-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-sides");
     let path = dir.join("page-border-sides.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -3440,8 +3433,7 @@ fn page_borders_section_moves_the_caret_section_alone() {
     // Save/reopen: the per-section
     // records are document state, standing
     // and painting section by section.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch59-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-section");
     let path = dir.join("page-border-section.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -3458,7 +3450,6 @@ fn page_borders_section_moves_the_caret_section_alone() {
             .any(|line| (line.x0 - 24.0).abs() < 2.0 && (line.width - 3.0).abs() < 0.01),
         "the second section's dashed 3 pt border paints on reopen"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // Dot PR #76 P2: a standing section
     // act is a no-op even where another
@@ -3804,8 +3795,7 @@ fn page_border_section_sides_paint_on_the_caret_section_alone() {
     // per-side records are document
     // state, standing and painting
     // section by section.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch60-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-section-sides");
     let path = dir.join("page-border-section-sides.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -3827,7 +3817,6 @@ fn page_border_section_sides_paint_on_the_caret_section_alone() {
         (true, false, false, false),
         "the reopened second section paints its top side alone"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     // Toggling that top side off leaves
     // no borders on the second section;
     // the first section's box stands.
@@ -4288,8 +4277,7 @@ fn page_border_section_style_and_width_paint_on_the_caret_section_alone() {
     // and width are document state,
     // standing and painting section by
     // section.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch61-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-section-style");
     let path = dir.join("page-border-section-style.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -4303,7 +4291,6 @@ fn page_border_section_style_and_width_paint_on_the_caret_section_alone() {
         (true, true, true, true),
         "the reopened second section paints wave at 1 pt"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // Thick on this section: laid over a
     // thinner width it stands at its
@@ -4824,8 +4811,7 @@ fn page_border_section_colour_paints_on_the_caret_section_alone() {
     // Save/reopen: the per-section colours
     // are document state, standing and
     // painting section by section.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch62-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-section-colour");
     let path = dir.join("page-border-section-colour.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -4839,7 +4825,6 @@ fn page_border_section_colour_paints_on_the_caret_section_alone() {
         (true, true, true, true),
         "the reopened second section paints green at 1 pt"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // Automatic on this section clears its
     // recorded colour alone; the other
@@ -4882,8 +4867,7 @@ fn page_border_section_colour_paints_on_the_caret_section_alone() {
     assert!(v.apply_page_border_color_section(None).unwrap());
     v.nav("caret.docEnd", false).unwrap();
     assert!(v.apply_page_border_color_section(Some(0x00_0000)).unwrap());
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch62-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-section-auto-black");
     let path = dir.join("page-border-section-automatic-black.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -4911,7 +4895,6 @@ fn page_border_section_colour_paints_on_the_caret_section_alone() {
         (true, true, true, true),
         "reopened black paints black on the second section"
     );
-    let _ = std::fs::remove_dir_all(&dir);
     assert!(v.apply_page_border_color_section(Some(0x1A_7F37)).unwrap());
     v.nav("caret.docStart", false).unwrap();
     assert!(v.apply_page_border_color_section(Some(0xC0_0000)).unwrap());
@@ -5474,8 +5457,7 @@ fn page_border_section_distance_paints_at_the_inset_on_the_caret_section_alone()
     // there, so a writer collapsing the
     // distance to the standard inset on
     // one section cannot pass.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch63-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-section-distance");
     let path = dir.join("page-border-section-distance.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -5500,7 +5482,6 @@ fn page_border_section_distance_paints_at_the_inset_on_the_caret_section_alone()
         (true, true, true, true),
         "the reopened second section paints green at 24 pt"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // A distance the panel does not offer
     // refuses with nothing changed,
@@ -6100,8 +6081,7 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
     // section — a writer collapsing the
     // distance to the standard inset on
     // either section cannot pass.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch64-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-border-distance-whole");
     let path = dir.join("page-border-distance-whole.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -6120,7 +6100,6 @@ fn page_border_distance_paints_at_the_inset_on_every_section() {
             "the reopened box paints at 12 pt on page {page}"
         );
     }
-    let _ = std::fs::remove_dir_all(&dir);
 
     // A distance the panel does not offer
     // refuses with nothing changed,
@@ -6894,8 +6873,7 @@ fn watermark_authored_size_stands_beside_every_act() {
 
     // Save/reopen: the authored size is
     // document state, standing whole.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch55-wm-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-watermark-size");
     let path = dir.join("watermark-size.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -7128,8 +7106,7 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
     // The stepped sizes are document state,
     // not panel state: they save to .docx
     // and stand on reopen, glyphs included.
-    let dir = std::env::temp_dir().join(format!("wc-bridge-batch53-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("themes-font-scale");
     let path = dir.join("font-scale.docx");
     v.save_to(&path).unwrap();
     let mut reopened = DocumentView::open_path(&path).unwrap();
@@ -7143,7 +7120,6 @@ fn font_scale_steps_every_style_and_moves_the_layout() {
         [vec![21.0], vec![13.0], vec![24.0, 13.0]],
         "reopened lines paint at the stepped sizes, direct standing"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 
     // At the 1 pt floor a step down can
     // move nothing: an honest no-op keeping
