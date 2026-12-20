@@ -31911,9 +31911,34 @@ mod tests {
             "regular file keeps the UTF-8 diagnostic"
         );
         assert_eq!(std::fs::read(&bad_plain).unwrap(), b"Name\nAda\n");
+        // Extension dispatch also wins
+        // over the UTF-8 check: an
+        // unsupported-extension directory
+        // under the same non-UTF-8 parent
+        // gets the exact extension
+        // diagnostic, not the UTF-8 one
+        // and not the non-regular refusal.
+        let bad_docx = bad_parent.join("folder.docx");
+        std::fs::create_dir(&bad_docx).unwrap();
+        let err = v.load_mail_merge_recipients(&bad_docx, None).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "{}: recipients come from a .csv, .tsv, .txt, .xlsx, .xlsm, .xls, or .ods file",
+                bad_docx.display()
+            ),
+            "extension wins over non-UTF-8"
+        );
         // Every refusal above kept the
-        // loaded list and mutated nothing.
+        // loaded list and mutated nothing:
+        // the actual rows, not just their
+        // count.
         assert_eq!(v.mail_merge_state().records, 2);
+        assert_eq!(
+            v.session.merge.rows,
+            vec![vec!["Ada".to_string()], vec!["Grace".to_string()]],
+            "refusals keep the loaded rows themselves"
+        );
         assert_eq!(v.content_revision(), revision);
         // A missing path keeps an error —
         // never the non-regular refusal
@@ -31923,6 +31948,11 @@ mod tests {
         let err = v.load_mail_merge_recipients(&missing, None).unwrap_err();
         assert!(!err.contains("not a regular file"), "{err}");
         assert_eq!(v.mail_merge_state().records, 2);
+        assert_eq!(
+            v.session.merge.rows,
+            vec![vec!["Ada".to_string()], vec!["Grace".to_string()]],
+            "a missing file keeps the loaded rows themselves"
+        );
         assert_eq!(v.content_revision(), revision);
         // The ordinary path still loads:
         // a symlink to a regular recipients
