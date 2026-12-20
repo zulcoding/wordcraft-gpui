@@ -30068,9 +30068,30 @@ impl DocumentView {
     /// next instance's autosave written into that same slot
     /// (Dot PR #21 round 7 P1).
     pub fn transfer_own_recovery(&mut self, from: &Path, to: &Path) {
-        let revision = self.own_recovery.remove(from).and_then(|(_, r)| r);
+        let carried = self.own_recovery.remove(from).and_then(|(_, r)| r);
+        let standing = recovery_identity(to);
+        // Never downgrade the target's own provenance
+        // (batch 295): recover autosaves the current
+        // revision to the target first, recording
+        // `(identity, Some(revision))`, then transfers
+        // ownership candidate -> target. The candidate
+        // entry carries unknown revision, so blindly
+        // inserting it overwrote the just-written
+        // revision and the next same-revision autosave
+        // rewrote the target instead of skipping. Keep
+        // the target's recorded revision while its
+        // recorded identity is still the standing file;
+        // otherwise the carried revision (promotion
+        // renames the written slot onto the target) is
+        // the provenance.
+        let revision = match self.own_recovery.get(to) {
+            Some((recorded, Some(revision))) if standing.is_some() && *recorded == standing => {
+                Some(*revision)
+            }
+            _ => carried,
+        };
         self.own_recovery
-            .insert(to.to_path_buf(), (recovery_identity(to), revision));
+            .insert(to.to_path_buf(), (standing, revision));
     }
 
     /// Drop ownership of a recovery path this session no
