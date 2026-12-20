@@ -14404,12 +14404,11 @@ impl DocumentView {
         // `save_target` rule) so the rename
         // lands on the referent and the link
         // stands.
-        let write_path;
-        let path_str = if std::fs::symlink_metadata(path)
+        let publish_path = if std::fs::symlink_metadata(path)
             .is_ok_and(|meta| meta.file_type().is_symlink())
             && std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
         {
-            write_path = std::fs::canonicalize(path).map_err(|e| {
+            let write_path = std::fs::canonicalize(path).map_err(|e| {
                 format!(
                     "merged document {} is a symbolic link whose \
                      target cannot be used ({e}) — the link was \
@@ -14434,30 +14433,138 @@ impl DocumentView {
                     write_path.display()
                 ));
             }
-            write_path.to_str().ok_or_else(|| {
-                format!(
+            if write_path.to_str().is_none() {
+                return Err(format!(
                     "merged document {} has a non-UTF-8 path and cannot be written — \
                      choose a different file name and try again",
                     path.display()
-                )
-            })?
+                ));
+            }
+            write_path
         } else {
-            path_str
+            let _ = path_str;
+            path.to_path_buf()
         };
-        let out = self
-            .session
-            .run(
-                "mailings.finish",
-                &serde_json::json!({
-                    "path": path_str,
-                    "records": if current_only { "current" } else { "all" },
-                }),
-            )
-            .map_err(|e| e.to_string())?;
+        // Batch 333: the engine writes by
+        // rename at the pathname it is
+        // handed, so finishing straight
+        // onto a standing private target
+        // replaced it at the umask default
+        // and silently widened a 0600
+        // merged document to 0644 — the
+        // batch 326 widening, on the one
+        // writer that bypassed
+        // `atomic_write_docx`. The engine
+        // now finishes into an exclusively
+        // created private tmp beside the
+        // target (`.docx` so it still picks
+        // the docx format), the merged
+        // bytes are read back under an
+        // identity check, and publication
+        // goes through `atomic_write_docx`:
+        // standing mode preserved, standing
+        // identity revalidated, non-regular
+        // target refused, link referent
+        // published with the link standing.
+        let dir = publish_path
+            .parent()
+            .filter(|d| !d.as_os_str().is_empty())
+            .map(|d| d.to_path_buf())
+            .unwrap_or_else(|| PathBuf::from("."));
+        static NEXT_MERGE_TMP: AtomicU64 = AtomicU64::new(1);
+        let (tmp, tmp_file) = create_exclusive_tmp_with_mode(
+            (0..16).map(|_| {
+                dir.join(format!(
+                    ".wc-merge-{}-{}.docx",
+                    std::process::id(),
+                    NEXT_MERGE_TMP.fetch_add(1, Ordering::Relaxed)
+                ))
+            }),
+            Some(0o600),
+        )
+        .map_err(|e| format!("merged document {} cannot be written: {e}", path.display()))?;
+        let created_identity = recovery_identity(&tmp);
+        drop(tmp_file);
+        let cleanup = |expected: Option<RecoveryIdentity>| {
+            // Only ever remove the tmp this
+            // finish created or the exact
+            // merged file the engine put
+            // there — never a replacement
+            // that swapped in afterwards.
+            if expected.is_some() && recovery_identity(&tmp) == expected {
+                let _ = std::fs::remove_file(&tmp);
+            }
+        };
+        let Some(tmp_str) = tmp.to_str() else {
+            cleanup(created_identity);
+            return Err(format!(
+                "merged document {} has a non-UTF-8 path and cannot be written — \
+                 choose a different file name and try again",
+                path.display()
+            ));
+        };
+        let out = match self.session.run(
+            "mailings.finish",
+            &serde_json::json!({
+                "path": tmp_str,
+                "records": if current_only { "current" } else { "all" },
+            }),
+        ) {
+            Ok(out) => out,
+            Err(e) => {
+                cleanup(created_identity);
+                return Err(e.to_string());
+            }
+        };
         let records = out
             .get("records")
             .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| "the merge did not report its record count".to_string())?;
+            .ok_or_else(|| "the merge did not report its record count".to_string());
+        let records = match records {
+            Ok(records) => records,
+            Err(e) => {
+                cleanup(recovery_identity(&tmp));
+                return Err(e);
+            }
+        };
+        // Read the merged bytes back without
+        // following a link or blocking on a
+        // swapped-in FIFO, held to one
+        // identity across the read.
+        let merged_identity = recovery_identity(&tmp);
+        let bytes = (|| -> Result<Vec<u8>, String> {
+            let mut options = std::fs::OpenOptions::new();
+            options.read(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOFOLLOW);
+            }
+            let mut file = options.open(&tmp).map_err(|e| e.to_string())?;
+            if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+                return Err("not a regular file".into());
+            }
+            let mut bytes = Vec::new();
+            use std::io::Read;
+            file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            if recovery_identity(&tmp) != merged_identity {
+                return Err("changed while reading".into());
+            }
+            Ok(bytes)
+        })();
+        let bytes = match bytes {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            _ => {
+                cleanup(merged_identity);
+                return Err(format!(
+                    "the merged document was not written to {}",
+                    path.display()
+                ));
+            }
+        };
+        let published = atomic_write_docx(&publish_path, &bytes, false);
+        cleanup(merged_identity);
+        published?;
         match std::fs::metadata(path) {
             Ok(meta) if meta.is_file() && meta.len() > 0 => Ok(records as usize),
             _ => Err(format!(

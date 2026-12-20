@@ -1136,3 +1136,62 @@ fn finish_target_fifo_refuses_at_once_and_stands() {
         "doc_view::mail_merge_tests::finish_target_fifo_refuses_at_once_and_stands",
     );
 }
+
+/// Batch 333: finishing onto a standing
+/// private target used to hand the engine
+/// the target pathname, and its rename
+/// replaced a 0600 merged document at the
+/// umask default — the batch 326 widening
+/// on the one writer that bypassed
+/// `atomic_write_docx`. The engine now
+/// finishes into a private tmp beside the
+/// target and publication goes through
+/// the atomic writer, so the standing
+/// mode stands, the merged content
+/// lands, and no merge tmp is left.
+#[cfg(unix)]
+#[test]
+fn finish_preserves_standing_target_mode() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = temp_dir("finish-mode");
+    let mut v = view("Dear ");
+    v.nav("caret.end", false).unwrap();
+    v.insert_merge_field("Name").unwrap();
+    v.set_mail_merge_kind(MailMergeKind::Letters).unwrap();
+    v.load_mail_merge_csv("Name\nAda\nGrace\n").unwrap();
+
+    for (name, mode) in [("private.docx", 0o600), ("group.docx", 0o640)] {
+        let target = dir.join(name);
+        std::fs::write(&target, b"sentinel").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(mode)).unwrap();
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "fixture mode stands before finish"
+        );
+        assert_eq!(v.finish_mail_merge(&target, false).unwrap(), 2);
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o7777,
+            mode,
+            "standing mode preserved across finish"
+        );
+        let text = body_text(&DocumentView::open_path(&target).unwrap());
+        assert!(text.contains("Dear Ada"), "merged content: {text:?}");
+        assert!(text.contains("Dear Grace"), "merged content: {text:?}");
+    }
+
+    // A fresh target is still created, and
+    // no merge tmp stands beside any of
+    // them afterwards.
+    let fresh = dir.join("fresh.docx");
+    assert_eq!(v.finish_mail_merge(&fresh, false).unwrap(), 2);
+    assert!(fresh.is_file(), "missing target created");
+    for entry in std::fs::read_dir(&*dir).unwrap() {
+        let name = entry.unwrap().file_name();
+        assert!(
+            !name.to_string_lossy().starts_with(".wc-merge-"),
+            "no merge tmp left behind: {name:?}"
+        );
+    }
+}
