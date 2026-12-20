@@ -1121,13 +1121,10 @@ fn restored_balloons_revisions_hides_deletions_until_inline() {
 }
 
 /// A fresh folder under the temp dir
-/// for the Save tests, removed by the
-/// caller.
-fn save_folder(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("wc-batch48-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// for the Save tests, owned by the
+/// guard the caller holds.
+fn save_folder(name: &str) -> super::test_support::TestTempDir {
+    super::test_support::temp_dir(&format!("options-save-{name}"))
 }
 
 #[test]
@@ -1156,7 +1153,7 @@ fn save_folder_defaults_none_and_set_clear_move_alone() {
         v.options_state().unwrap().default_file_location,
         Some(folder_text.clone())
     );
-    assert_eq!(v.default_file_location_dir(), Some(folder.clone()));
+    assert_eq!(v.default_file_location_dir(), Some(folder.to_path_buf()));
     let mut record_expected = record_before.clone();
     record_expected.default_file_location = Some(folder_text);
     assert_eq!(v.preferences_snapshot(), record_expected);
@@ -1192,7 +1189,6 @@ fn save_folder_defaults_none_and_set_clear_move_alone() {
     v.set_default_file_location(Some(&folder.to_string_lossy()))
         .unwrap();
     assert_eq!(v.set_default_file_location(Some("auto")).unwrap(), None);
-    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -1270,10 +1266,9 @@ fn save_folder_refusals_change_nothing() {
     assert_eq!(v.content_revision(), revision);
     assert_eq!(
         v.default_file_location_dir(),
-        Some(folder.clone()),
+        Some(folder.to_path_buf()),
         "the standing folder still starts the dialogs"
     );
-    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -1292,7 +1287,6 @@ fn protected_document_save_folder_still_changes() {
         Some(folder.to_string_lossy().into_owned())
     );
     assert_eq!(v.set_default_file_location(None).unwrap(), None);
-    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -1306,9 +1300,11 @@ fn restored_save_folder_stands_and_a_gone_folder_falls_back() {
     // silently rewritten — but no dialog
     // starts nowhere.
     let folder = save_folder("restored");
+    let folder_path = folder.to_path_buf();
+    let folder_text = folder.to_string_lossy().into_owned();
     let mut source = view("Body text");
     source
-        .set_default_file_location(Some(&folder.to_string_lossy()))
+        .set_default_file_location(Some(&folder_text))
         .unwrap();
     let record = source.preferences_snapshot();
 
@@ -1316,14 +1312,14 @@ fn restored_save_folder_stands_and_a_gone_folder_falls_back() {
     v.restore_preferences(record.clone());
     assert_eq!(
         v.options_state().unwrap().default_file_location,
-        Some(folder.to_string_lossy().into_owned())
+        Some(folder_text.clone())
     );
-    assert_eq!(v.default_file_location_dir(), Some(folder.clone()));
+    assert_eq!(v.default_file_location_dir(), Some(folder_path.clone()));
 
-    std::fs::remove_dir_all(&folder).unwrap();
+    folder.remove().unwrap();
     assert_eq!(
         v.options_state().unwrap().default_file_location,
-        Some(folder.to_string_lossy().into_owned()),
+        Some(folder_text.clone()),
         "the standing value reads as saved"
     );
     assert_eq!(
@@ -1350,10 +1346,13 @@ fn restored_ineligible_save_folder_is_retained_but_never_used() {
     // reads as not usable for the panel
     // warning, exactly as typing it
     // would refuse.
-    let relative_name = format!("wc-batch48-relative-{}", std::process::id());
-    let relative_dir = std::env::current_dir().unwrap().join(&relative_name);
-    let _ = std::fs::remove_dir_all(&relative_dir);
-    std::fs::create_dir_all(&relative_dir).unwrap();
+    let relative_dir =
+        super::test_support::temp_dir_in(&std::env::current_dir().unwrap(), "options-relative");
+    let relative_name = relative_dir
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
     assert!(
         std::path::Path::new(&relative_name).is_dir(),
         "the relative fixture really stands under the working directory"
@@ -1385,7 +1384,6 @@ fn restored_ineligible_save_folder_is_retained_but_never_used() {
         );
         assert_eq!(v.preferences_snapshot(), record);
     }
-    let _ = std::fs::remove_dir_all(&relative_dir);
 }
 
 #[test]
@@ -1426,16 +1424,16 @@ fn save_folder_eligibility_refuses_before_any_probe() {
         );
         assert_eq!(probes.get(), 0, "{rejected:?} is never probed");
     }
-    let eligible = std::env::temp_dir().join("wc-batch48-eligible");
+    let eligible = super::test_support::temp_dir("options-eligible");
     let eligible_text = eligible.to_string_lossy().into_owned();
     let probes = std::cell::Cell::new(0);
     assert_eq!(
         DocumentView::eligible_default_file_location(&eligible_text, |path| {
             probes.set(probes.get() + 1);
-            assert_eq!(path, eligible.as_path());
+            assert_eq!(path, &*eligible);
             true
         }),
-        Some(eligible.clone())
+        Some(eligible.to_path_buf())
     );
     assert_eq!(probes.get(), 1, "an eligible folder is probed once");
     assert_eq!(
@@ -1695,8 +1693,7 @@ fn dictionary_wired_add_remove_persist_and_reload() {
     // record's.
     let _guard = dictionary_wire_guard();
     let word = "zxqwiredictzz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-dict-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
+    let dir = super::test_support::temp_dir("options-dict");
     let dict = dir.join("custom-dictionary.txt");
     let mut v = view(&format!("A {word} word."));
     v.wire_custom_dictionary(&dict).unwrap();
@@ -1743,7 +1740,6 @@ fn dictionary_wired_add_remove_persist_and_reload() {
         squiggles(&mut reloaded) >= 1,
         "removal reloads: the word flags again"
     );
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1759,9 +1755,7 @@ fn dictionary_remove_forced_save_failure_not_persisted() {
     // exactly as the report stated.
     let _guard = dictionary_wire_guard();
     let word = "zxqdictsavefailzz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-fail-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-fail");
     let dict = dir.join("custom-dictionary.txt");
     let mut v = view(&format!("A {word} word."));
     v.wire_custom_dictionary(&dict).unwrap();
@@ -1800,7 +1794,6 @@ fn dictionary_remove_forced_save_failure_not_persisted() {
     reopened.wire_custom_dictionary(&dict).unwrap();
     assert_eq!(squiggles(&mut reopened), 0, "word reloads");
     reopened.remove_custom_dictionary_word(word).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1821,9 +1814,7 @@ fn dictionary_removal_survives_another_instances_add() {
     let _guard = dictionary_wire_guard();
     let alpha = "zxqalphadictzz";
     let beta = "zxqbetadictzz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-two-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-two");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n")).unwrap();
 
@@ -1880,7 +1871,6 @@ fn dictionary_removal_survives_another_instances_add() {
         "fresh load: beta stands"
     );
     fresh.remove_custom_dictionary_word(beta).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -1899,9 +1889,7 @@ fn dictionary_readd_by_another_instance_survives_unrelated_add() {
     let alpha = "zxqreaddalphazz";
     let beta = "zxqreaddbetazz";
     let gamma = "zxqreaddgammazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-readd-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-readd");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n")).unwrap();
     let mut b = view("Body text");
@@ -1933,7 +1921,6 @@ fn dictionary_readd_by_another_instance_survives_unrelated_add() {
     for word in [alpha, beta, gamma] {
         b.remove_custom_dictionary_word(word).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -1956,9 +1943,7 @@ fn dictionary_unsaved_word_survives_unrelated_add_and_retry() {
     let alpha = "zxqunsavedalphazz";
     let beta = "zxqunsavedbetazz";
     let gamma = "zxqunsavedgammazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-unsaved-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-unsaved");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, "").unwrap();
     let mut v = view(&format!("A {alpha} and {beta} here."));
@@ -2017,7 +2002,6 @@ fn dictionary_unsaved_word_survives_unrelated_add_and_retry() {
     for word in [alpha, beta, gamma] {
         v.remove_custom_dictionary_word(word).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2030,9 +2014,7 @@ fn dictionary_act_refuses_while_another_instance_holds_the_lock() {
     // than reading and saving around it.
     let _guard = dictionary_wire_guard();
     let word = "zxqlockbusydictzz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-lock-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-lock");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, "").unwrap();
     let mut v = view("Body text");
@@ -2060,7 +2042,6 @@ fn dictionary_act_refuses_while_another_instance_holds_the_lock() {
     let report = v.add_custom_dictionary_word(word).unwrap();
     assert_eq!(report.persistence, DictionaryPersistence::SavedToFile);
     v.remove_custom_dictionary_word(word).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -2079,9 +2060,7 @@ fn dictionary_unwritable_lock_sidecar_is_memory_only_no_disk_change() {
     let _guard = dictionary_wire_guard();
     let alpha = "zxqsidecaralphazz";
     let beta = "zxqsidecarbetazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-sidecar-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-sidecar");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, "").unwrap();
     let mut lock_path = dict.clone().into_os_string();
@@ -2115,7 +2094,6 @@ fn dictionary_unwritable_lock_sidecar_is_memory_only_no_disk_change() {
         );
         v.remove_custom_dictionary_word(word).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -2135,9 +2113,7 @@ fn dictionary_failed_remove_survives_external_add_and_recovery() {
     let alpha = "zxqpendremovealphazz";
     let beta = "zxqpendremovebetazz";
     let gamma = "zxqpendremovegammazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-pendrm-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-pendrm");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n")).unwrap();
     let mut v = view(&format!("A {alpha} here."));
@@ -2189,7 +2165,6 @@ fn dictionary_failed_remove_survives_external_add_and_recovery() {
         v.remove_custom_dictionary_word(word).unwrap();
     }
     assert!(squiggles(&mut v) >= 1, "alpha flagged again");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -2211,9 +2186,7 @@ fn dictionary_pending_remove_survives_external_add_while_write_fails() {
     let beta = "zxqpendvisbetazz";
     let gamma = "zxqpendvisgammazz";
     let delta = "zxqpendvisdeltazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-pendvis-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-pendvis");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n")).unwrap();
     // The lock sidecar exists and stays
@@ -2276,7 +2249,6 @@ fn dictionary_pending_remove_survives_external_add_while_write_fails() {
         );
         v.remove_custom_dictionary_word(word).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2293,9 +2265,7 @@ fn dictionary_deleted_file_is_external_reset_not_stale_resurrection() {
     let alpha = "zxqresetalphazz";
     let beta = "zxqresetbetazz";
     let gamma = "zxqresetgammazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-reset-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-reset");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
     let mut v = view(&format!("A {alpha} and {gamma} here."));
@@ -2322,7 +2292,6 @@ fn dictionary_deleted_file_is_external_reset_not_stale_resurrection() {
     fresh.wire_custom_dictionary(&dict).unwrap();
     assert_eq!(fresh.custom_dictionary_words(), vec![gamma.to_string()]);
     fresh.remove_custom_dictionary_word(gamma).unwrap();
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -2340,9 +2309,7 @@ fn dictionary_unreadable_file_is_unknown_not_external_reset() {
     let _guard = dictionary_wire_guard();
     let alpha = "zxqunknownalphazz";
     let gamma = "zxqunknowngammazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-unknown-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-unknown");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n")).unwrap();
     let mut lock_path = dict.clone().into_os_string();
@@ -2390,7 +2357,6 @@ fn dictionary_unreadable_file_is_unknown_not_external_reset() {
     for word in [alpha, gamma] {
         let _ = v.remove_custom_dictionary_word(word);
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[cfg(unix)]
@@ -2412,9 +2378,7 @@ fn dictionary_unknown_disk_state_act_writes_nothing() {
     let beta = "zxqunknownwritebetazz";
     let gamma = "zxqunknownwritegammazz";
     let delta = "zxqunknownwritedeltazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch49-unknownwr-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-unknownwr");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
     let mut lock_path = dict.clone().into_os_string();
@@ -2459,7 +2423,6 @@ fn dictionary_unknown_disk_state_act_writes_nothing() {
         );
         v.remove_custom_dictionary_word(word).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -2480,9 +2443,7 @@ fn dictionary_transient_read_fault_runs_zero_saves() {
     let beta = "zxqtransientbetazz";
     let gamma = "zxqtransientgammazz";
     let delta = "zxqtransientdeltazz";
-    let dir = std::env::temp_dir().join(format!("wc-batch50-transient-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = super::test_support::temp_dir("options-dict-transient");
     let dict = dir.join("custom-dictionary.txt");
     std::fs::write(&dict, format!("{alpha}\n{beta}\n")).unwrap();
     let mut v = view(&format!("A {delta} word."));
@@ -2548,5 +2509,4 @@ fn dictionary_transient_read_fault_runs_zero_saves() {
         );
         v.remove_custom_dictionary_word(word).unwrap();
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }
