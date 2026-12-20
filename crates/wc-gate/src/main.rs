@@ -1905,7 +1905,25 @@ mod tests {
         }
     }
 
-    fn fixture_temp_dir(prefix: &str) -> FixtureTempDir {
+    fn fixture_candidate(base: &Path, prefix: &str, unique: u64) -> PathBuf {
+        base.join(format!(
+            "wc-gate-test-{prefix}-{}-{unique}",
+            std::process::id()
+        ))
+    }
+
+    /// Batch 264 (Dot PR #277 P3): base + first candidate
+    /// are injectable so a test can plant a controlled
+    /// collision on the first candidate name and prove the
+    /// guard retries the next name instead of adopting or
+    /// deleting what stands there — the two empty-name
+    /// calls in the batch 259 test could not tell an
+    /// adopting implementation from an exclusive one.
+    fn create_fixture_temp_dir(
+        base: &Path,
+        prefix: &str,
+        first: u64,
+    ) -> std::io::Result<FixtureTempDir> {
         assert!(
             !prefix.is_empty()
                 && prefix
@@ -1913,14 +1931,8 @@ mod tests {
                     .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
             "temp dir prefix must be a plain name: {prefix:?}"
         );
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let first = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         for offset in 0..128u64 {
-            let unique = first.wrapping_add(offset);
-            let dir = std::env::temp_dir().join(format!(
-                "wc-gate-test-{prefix}-{}-{unique}",
-                std::process::id()
-            ));
+            let dir = fixture_candidate(base, prefix, first.wrapping_add(offset));
             let mut builder = std::fs::DirBuilder::new();
             #[cfg(unix)]
             {
@@ -1939,38 +1951,48 @@ mod tests {
                     #[cfg(unix)]
                     {
                         use std::os::unix::fs::MetadataExt as _;
-                        let handle = std::fs::File::open(&dir).unwrap_or_else(|error| {
-                            let _ = std::fs::remove_dir(&dir);
-                            panic!("open temp dir {dir:?}: {error}");
-                        });
-                        let identity = handle.metadata().map(|m| (m.dev(), m.ino()));
-                        match identity {
-                            Ok(identity) => {
-                                return FixtureTempDir {
-                                    path: dir,
-                                    identity: Some(identity),
-                                    handle: Some(handle),
-                                };
+                        let handle = match std::fs::File::open(&dir) {
+                            Ok(handle) => handle,
+                            Err(error) => {
+                                let _ = std::fs::remove_dir(&dir);
+                                return Err(error);
                             }
+                        };
+                        return match handle.metadata() {
+                            Ok(metadata) => Ok(FixtureTempDir {
+                                path: dir,
+                                identity: Some((metadata.dev(), metadata.ino())),
+                                handle: Some(handle),
+                            }),
                             Err(error) => {
                                 drop(handle);
                                 let _ = std::fs::remove_dir(&dir);
-                                panic!("stat temp dir {dir:?}: {error}");
+                                Err(error)
                             }
-                        }
+                        };
                     }
                     #[cfg(not(unix))]
-                    return FixtureTempDir {
+                    return Ok(FixtureTempDir {
                         path: dir,
                         identity: None,
                         handle: None,
-                    };
+                    });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                Err(error) => panic!("create temp dir {dir:?}: {error}"),
+                Err(error) => return Err(error),
             }
         }
-        panic!("128 temp dir candidates for {prefix:?} already exist");
+        Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            format!("128 temp dir candidates for {prefix:?} already exist"),
+        ))
+    }
+
+    fn fixture_temp_dir(prefix: &str) -> FixtureTempDir {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let first = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        create_fixture_temp_dir(&std::env::temp_dir(), prefix, first)
+            .unwrap_or_else(|error| panic!("create temp dir {prefix:?}: {error}"))
     }
 
     fn names(lines: &[String]) -> Vec<&str> {
@@ -2437,7 +2459,10 @@ mod tests {
                 .expect("temp dir metadata")
                 .permissions()
                 .mode();
-            assert_eq!(mode & 0o777, 0o700, "temp dir is private from creation");
+            // Mode observed when the helper returns; the
+            // 0700-in-mkdir timing itself is the builder
+            // call above, not something this read can prove.
+            assert_eq!(mode & 0o777, 0o700, "temp dir is private on return");
         }
         std::fs::write(first.join("cargo"), b"fake").expect("write fixture file");
         let first_path = first.to_path_buf();
@@ -2461,6 +2486,40 @@ mod tests {
             );
             std::fs::remove_dir_all(&owned_path).ok();
         }
+    }
+
+    /// Batch 264 (Dot PR #277 P3): a controlled collision
+    /// on the first candidate name. An implementation that
+    /// adopts the planted directory (create_dir_all) or
+    /// deletes it to make room passes the empty-name calls
+    /// above; here the sentinel must survive byte-exact
+    /// and the guard must own exactly the next candidate.
+    #[test]
+    fn fixture_temp_dir_collision_retries_next_name() {
+        let base = fixture_temp_dir("batch264-base");
+        let planted = fixture_candidate(&base, "batch264-collision", 41);
+        std::fs::create_dir(&planted).expect("plant collision");
+        std::fs::write(planted.join("sentinel"), b"keep").expect("write sentinel");
+        let created = create_fixture_temp_dir(&base, "batch264-collision", 41)
+            .expect("collision retries the next candidate");
+        assert_eq!(
+            &*created,
+            fixture_candidate(&base, "batch264-collision", 42).as_path(),
+            "guard owns the next candidate, not the planted directory"
+        );
+        assert_eq!(
+            std::fs::read(planted.join("sentinel")).expect("sentinel survives"),
+            b"keep",
+            "planted directory untouched byte-exact"
+        );
+        let created_path = created.to_path_buf();
+        drop(created);
+        assert!(!created_path.exists(), "drop removes the owned candidate");
+        assert_eq!(
+            std::fs::read(planted.join("sentinel")).expect("sentinel survives drop"),
+            b"keep",
+            "drop does not reach the planted directory"
+        );
     }
 
     #[test]
