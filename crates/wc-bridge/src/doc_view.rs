@@ -31477,9 +31477,18 @@ mod tests {
         let c_path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
         let err = DocumentView::open_path(&fifo).err().expect("refused");
-        assert!(
-            err.contains("not a regular file"),
-            "FIFO document refuses by name: {err}"
+        // Batch 283 (Dot #300 P3): the
+        // refusal is pinned path-qualified
+        // and exact — dropping the
+        // pathname, or refusing some other
+        // object, no longer passes.
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be opened for editing",
+                fifo.display()
+            ),
+            "FIFO document refuses by name"
         );
         assert!(
             std::fs::symlink_metadata(&fifo)
@@ -31494,11 +31503,49 @@ mod tests {
         let device = dir.join("device.md");
         std::os::unix::fs::symlink("/dev/null", &device).unwrap();
         let err = DocumentView::open_path(&device).err().expect("refused");
-        assert!(err.contains("not a regular file"), "{err}");
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be opened for editing",
+                device.display()
+            )
+        );
         let folder = dir.join("folder.docx");
         std::fs::create_dir(&folder).unwrap();
         let err = DocumentView::open_path(&folder).err().expect("refused");
-        assert!(err.contains("not a regular file"), "{err}");
+        assert_eq!(
+            err,
+            format!(
+                "{} is not a regular file — it cannot be opened for editing",
+                folder.display()
+            )
+        );
+        // Format dispatch still wins over
+        // the non-regular check: a
+        // directory wearing an export-only
+        // or unsupported name gets the
+        // format refusal, exactly, never
+        // the non-regular one — moving
+        // the metadata check before the
+        // format match fails here.
+        let pdf_folder = dir.join("folder.pdf");
+        std::fs::create_dir(&pdf_folder).unwrap();
+        let err = DocumentView::open_path(&pdf_folder).err().expect("refused");
+        assert_eq!(
+            err,
+            "PDF is export-only here — it cannot be opened for editing; \
+             open the .docx or .md instead"
+        );
+        let xyz_folder = dir.join("folder.xyz");
+        std::fs::create_dir(&xyz_folder).unwrap();
+        let err = DocumentView::open_path(&xyz_folder).err().expect("refused");
+        assert_eq!(
+            err,
+            format!(
+                "{}: unsupported format — open a .docx or .md file",
+                xyz_folder.display()
+            )
+        );
         // The ordinary paths still open: a
         // plain file, and a symlink to a
         // regular file through the link.
